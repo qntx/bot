@@ -228,7 +228,7 @@ pub fn transform_messages(
                     .collect();
                 if !tool_calls.is_empty() {
                     pending_tool_calls = tool_calls;
-                    existing_result_ids = BTreeSet::new();
+                    existing_result_ids.clear();
                 }
                 result.push(msg);
             }
