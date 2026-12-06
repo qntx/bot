@@ -16,7 +16,7 @@
 //! asynchronous retry loop inside a 30 s deadline (upstream
 //! auth-storage.ts uses `staleMs = 30_000`).
 
-use std::fs;
+use std::fs::{self, File};
 use std::future::Future;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -59,7 +59,10 @@ impl std::fmt::Debug for FileCredentialStore {
 
 /// Run `f` on the blocking pool; the store's file IO must never run on
 /// an executor thread.
-async fn blocking<T: Send + 'static>(
+/// Spawn `f` on the blocking pool of the current runtime; the closure is
+/// always written inline at the call site so blocking calls stay visible
+/// inside `spawn_blocking(`.
+async fn spawn_blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, AuthError> + Send + 'static,
 ) -> Result<T, AuthError> {
     let handle =
@@ -154,24 +157,24 @@ impl FileCredentialStore {
     /// The validated raw entries of auth.json.
     async fn load(&self) -> Result<Map<String, Value>, AuthError> {
         let path = self.path.clone();
-        blocking(move || load_sync(&path)).await
+        spawn_blocking(move || load_sync(&path)).await
     }
 
     /// The serialized write of every entry.
     async fn write_all(&self, data: &Map<String, Value>) -> Result<(), AuthError> {
         let path = self.path.clone();
         let data = data.clone();
-        blocking(move || write_all_sync(&path, &data)).await
+        spawn_blocking(move || write_all_sync(&path, &data)).await
     }
 
     /// Take the exclusive sidecar lock: `try_lock` inside the blocking
     /// pool, an asynchronous sleep between attempts, and an error after
     /// the 30 s deadline (upstream `staleMs`).
-    async fn take_lock(&self) -> Result<fs::File, AuthError> {
+    async fn take_lock(&self) -> Result<File, AuthError> {
         let deadline = tokio::time::Instant::now() + LOCK_DEADLINE;
         loop {
             let lock_path = self.lock_path();
-            let attempt = blocking(move || {
+            let attempt = spawn_blocking(move || {
                 let lock = fs::OpenOptions::new()
                     .create(true)
                     .truncate(false)

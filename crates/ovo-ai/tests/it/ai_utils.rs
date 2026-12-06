@@ -337,7 +337,7 @@ fn openrouter_cost_matches_upstream() {
 // `{"x":1.0}` is 9 chars with serde_json but 7 with JSON.stringify.
 #[test]
 fn tool_call_estimate_uses_js_stringify() {
-    let message: ovo_ai::types::message::Message = serde_json::from_value(serde_json::json!({
+    let message: Message = serde_json::from_value(serde_json::json!({
         "role": "assistant",
         "content": [{
             "type": "toolCall",
