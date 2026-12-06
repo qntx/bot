@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use ovo_agent::{Agent, AgentInitialState, AgentOptions, QueueMode};
 use proptest as _;
 use serde_json::{Value, json};
@@ -36,7 +36,6 @@ fn snapshot_state(agent: &Agent) -> Value {
 
 async fn run_agent_case(case: &Value) -> Value {
     let input = &case["input"];
-    let events = Arc::new(Mutex::new(Vec::<Value>::new()));
     let requests = Arc::new(Mutex::new(Vec::<Value>::new()));
     let hook_calls = Arc::new(Mutex::new(Vec::<Value>::new()));
     let request_record = {
@@ -128,18 +127,11 @@ async fn run_agent_case(case: &Value) -> Value {
     let agent = Arc::new(Agent::new(options, Arc::new(TokioSpawn)));
     *driver.agent.lock().expect("agent ref") = Some(Arc::downgrade(&agent));
 
+    // Drained after the agent is idle: every event of a settled run is
+    // already queued (the capacity is far above any scenario's event count,
+    // so nothing coalesces), and draining here instead of in a concurrent
+    // task cannot lose the trailing events on a slow runner.
     let mut subscription = agent.subscribe(4096);
-    let event_sink = Arc::clone(&events);
-    let subscriber = tokio::spawn(async move {
-        while let Some(item) = subscription.next().await {
-            if let Ok(event) = item {
-                event_sink
-                    .lock()
-                    .expect("events")
-                    .push(snapshot_event(&event));
-            }
-        }
-    });
 
     let mut results = Vec::new();
     for action in input["actions"].as_array().expect("actions") {
@@ -199,14 +191,16 @@ async fn run_agent_case(case: &Value) -> Value {
         };
         results.push(result);
     }
-    for _ in 0..10 {
-        tokio::task::yield_now().await;
-    }
+    agent.wait_for_idle().await;
     let state = snapshot_state(&agent);
-    subscriber.abort();
-    let _ = subscriber.await;
+    let mut events = Vec::new();
+    while let Some(Some(item)) = subscription.next().now_or_never() {
+        events.push(snapshot_event(
+            &item.expect("subscriber never lags at this capacity"),
+        ));
+    }
     json!({
-        "events": events.lock().expect("events").clone(),
+        "events": events,
         "requests": requests.lock().expect("requests").clone(),
         "hooks": hook_calls.lock().expect("hooks").clone(),
         "agentErrors": driver.agent_errors.lock().expect("agent errors").clone(),
