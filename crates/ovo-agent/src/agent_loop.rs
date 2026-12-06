@@ -15,11 +15,12 @@
 
 use std::fmt;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
-use std::task::{Context as TaskContext, Poll, Waker};
+use std::sync::Arc;
+use std::task::{Context as TaskContext, Poll};
 
 use futures::Stream;
-use futures::future::{self, BoxFuture, poll_fn};
+use futures::channel::{mpsc, oneshot};
+use futures::future::{self, BoxFuture};
 use futures::stream::StreamExt;
 use ovo_ai::identity::merge_client_identity;
 use ovo_ai::stream::AssistantMessageEvent;
@@ -56,101 +57,28 @@ pub enum ContinueError {
     LastMessageIsAssistant,
 }
 
-#[derive(Debug, Default)]
-struct SlotState {
-    event: Option<AgentEvent>,
-    fill_sequence: u64,
-    take_sequence: u64,
-    done: bool,
-    consumer_waker: Option<Waker>,
-    producer_wakers: Vec<Waker>,
-}
-
-#[derive(Debug, Default)]
-struct SharedSlot {
-    state: Mutex<SlotState>,
-}
-
-impl SharedSlot {
-    fn take(&self) -> Option<AgentEvent> {
-        let (event, wakers) = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let event = state.event.take();
-            let wakers = if event.is_some() {
-                state.take_sequence = state.take_sequence.saturating_add(1);
-                std::mem::take(&mut state.producer_wakers)
-            } else {
-                Vec::new()
-            };
-            (event, wakers)
-        };
-        for waker in wakers {
-            waker.wake();
-        }
-        event
-    }
-
-    fn finish(&self) {
-        let consumer = {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            state.done = true;
-            state.consumer_waker.take()
-        };
-        if let Some(waker) = consumer {
-            waker.wake();
-        }
-    }
-}
+// Rendezvous between the loop future and `AgentEventStream`: `Emitter::emit`
+// completes only after `poll_next` has handed that event to the consumer, and
+// the loop future is polled only from `poll_next`, so the loop never runs past
+// an event the consumer has not taken. This is upstream's `await emit(event)`
+// on awaited listeners, and it is what makes hook calls and steering/follow-up
+// polling happen in upstream's order relative to the events. The channel is
+// unbounded only nominally: each emitting task has at most one event in flight
+// because it waits for that event to be taken.
+type EventRendezvous = (AgentEvent, oneshot::Sender<()>);
 
 #[derive(Clone)]
 pub(crate) struct Emitter {
-    shared: Arc<SharedSlot>,
+    sender: mpsc::UnboundedSender<EventRendezvous>,
 }
 
 impl Emitter {
     pub(crate) async fn emit(&self, event: AgentEvent) {
-        let mut event = Some(event);
-        let sequence = poll_fn(|cx| {
-            let mut state = self
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.event.is_none() {
-                state.fill_sequence = state.fill_sequence.saturating_add(1);
-                let sequence = state.fill_sequence;
-                state.event = event.take();
-                if let Some(waker) = state.consumer_waker.take() {
-                    drop(state);
-                    waker.wake();
-                }
-                Poll::Ready(sequence)
-            } else {
-                state.producer_wakers.push(cx.waker().clone());
-                Poll::Pending
-            }
-        })
-        .await;
-        poll_fn(|cx| {
-            let mut state = self
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.take_sequence >= sequence {
-                Poll::Ready(())
-            } else {
-                state.producer_wakers.push(cx.waker().clone());
-                Poll::Pending
-            }
-        })
-        .await;
+        let (taken, wait) = oneshot::channel();
+        if self.sender.unbounded_send((event, taken)).is_err() {
+            return;
+        }
+        wait.await.unwrap_or(());
     }
 }
 
@@ -158,8 +86,9 @@ impl Emitter {
 /// drops the loop future, the model stream, and every in-flight tool stream.
 pub struct AgentEventStream {
     child: CancellationToken,
-    shared: Arc<SharedSlot>,
+    receiver: mpsc::UnboundedReceiver<EventRendezvous>,
     driver: BoxFuture<'static, ()>,
+    driver_done: bool,
 }
 
 impl fmt::Debug for AgentEventStream {
@@ -175,37 +104,24 @@ impl Stream for AgentEventStream {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        if let Some(event) = this.shared.take() {
-            return Poll::Ready(Some(event));
+        if let Poll::Ready(item) = Pin::new(&mut this.receiver).poll_next(cx) {
+            return Poll::Ready(item.map(|(event, taken)| {
+                taken.send(()).unwrap_or(());
+                event
+            }));
         }
-        let done = {
-            let mut state = this
-                .shared
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if state.done {
-                true
-            } else {
-                state.consumer_waker = Some(cx.waker().clone());
-                false
+        if !this.driver_done {
+            if let Poll::Ready(()) = this.driver.as_mut().poll(cx) {
+                this.driver_done = true;
             }
-        };
-        if done {
-            return Poll::Ready(None);
-        }
-        match this.driver.as_mut().poll(cx) {
-            Poll::Ready(()) => {
-                this.shared.finish();
-                this.shared
-                    .take()
-                    .map_or_else(|| Poll::Ready(None), |event| Poll::Ready(Some(event)))
+            if let Poll::Ready(item) = Pin::new(&mut this.receiver).poll_next(cx) {
+                return Poll::Ready(item.map(|(event, taken)| {
+                    taken.send(()).unwrap_or(());
+                    event
+                }));
             }
-            Poll::Pending => this
-                .shared
-                .take()
-                .map_or(Poll::Pending, |event| Poll::Ready(Some(event))),
         }
+        Poll::Pending
     }
 }
 
@@ -224,15 +140,14 @@ fn stream_with_future(
     future: impl FnOnce(Emitter, CancellationToken) -> BoxFuture<'static, ()>,
 ) -> AgentEventStream {
     let child = signal.child_token();
-    let shared = Arc::new(SharedSlot::default());
-    let emitter = Emitter {
-        shared: Arc::clone(&shared),
-    };
+    let (sender, receiver) = mpsc::unbounded();
+    let emitter = Emitter { sender };
     let driver = future(emitter, child.clone());
     AgentEventStream {
         child,
-        shared,
+        receiver,
         driver,
+        driver_done: false,
     }
 }
 
@@ -1170,29 +1085,54 @@ async fn emit_tool_result_message(message: &ToolResultMessage, emitter: &Emitter
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use futures::StreamExt;
+
     use super::*;
 
     #[tokio::test(flavor = "current_thread")]
+    async fn emit_waits_until_the_event_is_taken() {
+        let continued = Arc::new(AtomicBool::new(false));
+        let flag = Arc::clone(&continued);
+        let mut stream = stream_with_future(CancellationToken::new(), move |emitter, _| {
+            Box::pin(async move {
+                emitter.emit(AgentEvent::AgentStart).await;
+                flag.store(true, Ordering::Release);
+                emitter.emit(AgentEvent::TurnStart).await;
+            })
+        });
+
+        let first = stream.next().await.expect("first event");
+        assert!(matches!(first, AgentEvent::AgentStart));
+        assert!(!continued.load(Ordering::Acquire));
+
+        let second = stream.next().await.expect("second event");
+        assert!(matches!(second, AgentEvent::TurnStart));
+        assert!(continued.load(Ordering::Acquire));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
     async fn concurrent_emitters_both_make_rendezvous_progress() {
-        let shared = Arc::new(SharedSlot::default());
+        let (sender, mut receiver) = mpsc::unbounded();
         let first = Emitter {
-            shared: Arc::clone(&shared),
+            sender: sender.clone(),
         };
-        let second = Emitter {
-            shared: Arc::clone(&shared),
-        };
+        let second = Emitter { sender };
         let mut first_task = tokio::spawn(async move { first.emit(AgentEvent::AgentStart).await });
         let mut second_task = tokio::spawn(async move { second.emit(AgentEvent::TurnStart).await });
         tokio::task::yield_now().await;
         assert!(!first_task.is_finished() || !second_task.is_finished());
 
-        let first_event = shared.take().expect("first emitted event");
+        let (first_event, taken) = receiver.next().await.expect("first emitted event");
+        taken.send(()).unwrap_or(());
         assert!(matches!(
             first_event,
             AgentEvent::AgentStart | AgentEvent::TurnStart
         ));
         tokio::task::yield_now().await;
-        let second_event = shared.take().expect("second emitted event");
+        let (second_event, taken) = receiver.next().await.expect("second emitted event");
+        taken.send(()).unwrap_or(());
         assert!(matches!(
             second_event,
             AgentEvent::AgentStart | AgentEvent::TurnStart

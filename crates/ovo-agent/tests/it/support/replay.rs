@@ -86,7 +86,7 @@ fn short(value: &impl serde::Serialize) -> String {
 pub(crate) fn mask(value: Value) -> Value {
     match value {
         Value::Array(items) => Value::Array(items.into_iter().map(mask).collect()),
-        Value::Object(mut map) => Value::Object(
+        Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(key, child)| {
                     let child = if key == "durationMs" && child.is_number() {
