@@ -22,6 +22,10 @@ secrecy    = "0.10.3"
 tracing    = { workspace = true }
 
 
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
 [dev-dependencies]
 tokio        = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "test-util"] }
 proptest     = { workspace = true }
