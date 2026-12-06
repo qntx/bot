@@ -1,0 +1,7 @@
+{"type":"session","version":3,"id":"019b7caa-0846-7000-8000-004a00000000","timestamp":"2026-01-02T03:04:06.678Z","cwd":"/tmp/root/project"}
+{"type":"model_change","id":"00000001","parentId":null,"timestamp":"2026-01-02T03:04:07.678Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}
+{"type":"thinking_level_change","id":"00000002","parentId":"00000001","timestamp":"2026-01-02T03:04:08.678Z","thinkingLevel":"off"}
+{"type":"message","id":"00000003","parentId":"00000002","timestamp":"2026-01-02T03:04:09.678Z","message":{"role":"system","content":"","sections":{"preamble":"You are a test."},"toolsAdded":[{"name":"read","description":"read tool","parameters":{"type":"object","properties":{}}}],"timestamp":0}}
+{"type":"message","id":"00000004","parentId":"00000003","timestamp":"2026-01-02T03:04:11.678Z","message":{"role":"user","content":"first question","timestamp":1}}
+{"type":"custom","customType":"preset-state","data":{"name":"plan"},"id":"00000005","parentId":"00000004","timestamp":"2026-01-02T03:04:13.678Z"}
+{"type":"message","id":"00000006","parentId":"00000005","timestamp":"2026-01-02T03:04:14.678Z","message":{"role":"assistant","content":[{"type":"text","text":"first answer"}],"api":"anthropic-messages","provider":"anthropic","model":"claude-test","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}

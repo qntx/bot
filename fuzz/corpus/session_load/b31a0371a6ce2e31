@@ -1,0 +1,3 @@
+{"type":"session","version":3,"id":"019b7caa-0846-7000-8000-004e00000000","timestamp":"2026-01-02T03:04:27.678Z","cwd":"/tmp/root/project"}
+{"type":"model_change","id":"0000000a","parentId":null,"timestamp":"2026-01-02T03:04:28.678Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}
+{"type":"message","id":"0000000c","parentId":"0000000a","timestamp":"2026-01-02T03:04:33.678Z","message":{"role":"user","content":"second question","timestamp":1}}

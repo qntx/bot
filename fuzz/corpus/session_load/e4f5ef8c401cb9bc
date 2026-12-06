@@ -1,0 +1,5 @@
+{"type":"session","version":3,"id":"019b7ca9-c5de-7000-8000-000e00000000","timestamp":"2026-01-02T03:04:10.678Z","cwd":"/tmp/root/project","parentSession":"/tmp/root/sessions/2026-01-02T03-04-06-678Z_019b7ca9-c5de-7000-8000-000c00000000.jsonl"}
+{"type":"model_change","id":"00000001","parentId":null,"timestamp":"2026-01-02T03:04:07.678Z","provider":"anthropic","modelId":"claude-sonnet-4-5"}
+{"type":"message","id":"00000004","parentId":"00000001","timestamp":"2026-01-02T03:04:12.678Z","message":{"role":"user","content":"new question","timestamp":1}}
+{"type":"custom","customType":"preset-state","data":{"name":"plan"},"id":"00000005","parentId":"00000004","timestamp":"2026-01-02T03:04:13.678Z"}
+{"type":"message","id":"00000006","parentId":"00000005","timestamp":"2026-01-02T03:04:14.678Z","message":{"role":"assistant","content":[{"type":"text","text":"new answer"}],"api":"anthropic-messages","provider":"anthropic","model":"claude-test","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}

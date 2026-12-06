@@ -1,0 +1,2 @@
+{"type":"session","version":3,"id":"019b7caa-0846-7000-8000-004c00000000","timestamp":"2026-01-02T03:04:18.678Z","cwd":"/tmp/root/project"}
+{"type":"message","id":"00000007","parentId":null,"timestamp":"2026-01-02T03:04:19.678Z","message":{"role":"user","content":"first question","timestamp":1}}

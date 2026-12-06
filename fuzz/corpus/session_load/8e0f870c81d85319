@@ -1,0 +1,2 @@
+{"type":"session","version":3,"id":"existing-id","timestamp":"2026-01-02T03:05:05.678Z","cwd":"/tmp/root/project-a","parentSession":"/tmp/root/agent/sessions/---tmp-root-project-a--/2026-01-02T03-04-13-678Z_source-id.jsonl"}
+{"type":"message","id":"00000002","parentId":null,"timestamp":"2026-01-02T03:04:14.678Z","message":{"role":"user","content":"source","timestamp":1}}
