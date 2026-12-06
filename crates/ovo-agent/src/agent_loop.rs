@@ -1,18 +1,5 @@
 //! The low-level tool-calling agent loop.
 
-#![expect(
-    clippy::excessive_nesting,
-    reason = "the event loop mirrors the upstream state machine branching structure"
-)]
-#![expect(
-    clippy::cognitive_complexity,
-    reason = "the event loop mirrors the upstream state machine"
-)]
-#![expect(
-    clippy::too_many_lines,
-    reason = "the loop is one upstream state machine and splitting it obscures control flow"
-)]
-
 use std::fmt;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -99,26 +86,32 @@ impl fmt::Debug for AgentEventStream {
     }
 }
 
+fn receive_rendezvous(
+    receiver: &mut mpsc::UnboundedReceiver<EventRendezvous>,
+    cx: &mut TaskContext<'_>,
+) -> Poll<Option<AgentEvent>> {
+    Pin::new(receiver).poll_next(cx).map(|item| {
+        item.map(|(event, taken)| {
+            taken.send(()).unwrap_or(());
+            event
+        })
+    })
+}
+
 impl Stream for AgentEventStream {
     type Item = AgentEvent;
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        if let Poll::Ready(item) = Pin::new(&mut this.receiver).poll_next(cx) {
-            return Poll::Ready(item.map(|(event, taken)| {
-                taken.send(()).unwrap_or(());
-                event
-            }));
+        if let Poll::Ready(item) = receive_rendezvous(&mut this.receiver, cx) {
+            return Poll::Ready(item);
         }
         if !this.driver_done {
-            if let Poll::Ready(()) = this.driver.as_mut().poll(cx) {
+            if this.driver.as_mut().poll(cx) == Poll::Ready(()) {
                 this.driver_done = true;
             }
-            if let Poll::Ready(item) = Pin::new(&mut this.receiver).poll_next(cx) {
-                return Poll::Ready(item.map(|(event, taken)| {
-                    taken.send(()).unwrap_or(());
-                    event
-                }));
+            if let Poll::Ready(item) = receive_rendezvous(&mut this.receiver, cx) {
+                return Poll::Ready(item);
             }
         }
         Poll::Pending
@@ -318,6 +311,14 @@ impl TurnOutcome {
     }
 }
 
+#[expect(
+    clippy::cognitive_complexity,
+    reason = "run_turn is the turn body of upstream's single runLoop state machine"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "run_turn is the turn body of upstream's single runLoop state machine"
+)]
 async fn run_turn(
     current_context: &mut AgentContext,
     new_messages: &mut Vec<AgentMessage>,
@@ -1091,16 +1092,20 @@ mod tests {
 
     use super::*;
 
+    fn rendezvous_probe(emitter: Emitter, continued: Arc<AtomicBool>) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            emitter.emit(AgentEvent::AgentStart).await;
+            continued.store(true, Ordering::Release);
+            emitter.emit(AgentEvent::TurnStart).await;
+        })
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn emit_waits_until_the_event_is_taken() {
         let continued = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&continued);
         let mut stream = stream_with_future(CancellationToken::new(), move |emitter, _| {
-            Box::pin(async move {
-                emitter.emit(AgentEvent::AgentStart).await;
-                flag.store(true, Ordering::Release);
-                emitter.emit(AgentEvent::TurnStart).await;
-            })
+            rendezvous_probe(emitter, flag)
         });
 
         let first = stream.next().await.expect("first event");
@@ -1124,15 +1129,15 @@ mod tests {
         tokio::task::yield_now().await;
         assert!(!first_task.is_finished() || !second_task.is_finished());
 
-        let (first_event, taken) = receiver.next().await.expect("first emitted event");
-        taken.send(()).unwrap_or(());
+        let (first_event, first_taken) = receiver.next().await.expect("first emitted event");
+        first_taken.send(()).unwrap_or(());
         assert!(matches!(
             first_event,
             AgentEvent::AgentStart | AgentEvent::TurnStart
         ));
         tokio::task::yield_now().await;
-        let (second_event, taken) = receiver.next().await.expect("second emitted event");
-        taken.send(()).unwrap_or(());
+        let (second_event, second_taken) = receiver.next().await.expect("second emitted event");
+        second_taken.send(()).unwrap_or(());
         assert!(matches!(
             second_event,
             AgentEvent::AgentStart | AgentEvent::TurnStart
