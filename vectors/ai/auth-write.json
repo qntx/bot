@@ -1,7 +1,6 @@
 [
   {
     "name": "modify-roundtrip",
-    "seed": null,
     "ops": [
       {
         "op": "modify",
@@ -67,7 +66,6 @@
   },
   {
     "name": "write-oauth-expires",
-    "seed": null,
     "ops": [
       {
         "op": "modify",
