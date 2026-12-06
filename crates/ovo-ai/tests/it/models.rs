@@ -1879,7 +1879,7 @@ async fn refresh_static_provider_no_op() {
 /// `FauxResponseStep::Deferred` emits `done:deferred` with a handle;
 /// `fetch_deferred` replays the eventual message.
 #[tokio::test]
-async fn stream_deferred_then_fetch() {
+async fn stream_simple_deferred_then_fetch() {
     let faux =
         faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("faux provider: {e}"));
     let models = create_models(CreateModelsOptions::default());
@@ -1891,7 +1891,7 @@ async fn stream_deferred_then_fetch() {
     let model = models
         .get_model("faux", "faux-1")
         .unwrap_or_else(|| panic!("model"));
-    let stream = models.stream_deferred(&model, &text_context("hi"), None);
+    let stream = models.stream_simple(&model, &text_context("hi"), None);
     let result = stream.result().await;
     assert_eq!(result.stop_reason, StopReason::Deferred, "{result:?}");
     let handle = ovo_ai::types::deferred::DeferredHandle::new("faux", "faux-1", "faux", "d-1");

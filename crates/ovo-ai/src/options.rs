@@ -75,16 +75,12 @@ pub struct StreamOptions {
     pub identity: Option<ClientIdentity>,
     /// `timeoutMs`.
     pub timeout_ms: Option<u64>,
-    /// `websocketConnectTimeoutMs`.
-    pub websocket_connect_timeout_ms: Option<u64>,
     /// `maxRetries` — SDK retry budget (default 2 upstream).
     pub max_retries: Option<u32>,
     /// `maxRetryDelayMs` — cap on server-requested delay (0 disables).
     pub max_retry_delay_ms: Option<f64>,
     /// `metadata` — provider-interpreted request metadata.
     pub metadata: Option<Map<String, Value>>,
-    /// `transport`.
-    pub transport: Option<Transport>,
     /// `cacheRetention`.
     pub cache_retention: Option<CacheRetention>,
     /// `sessionId`.
@@ -100,24 +96,8 @@ pub struct StreamOptions {
     pub on_payload: Option<OnPayload>,
     /// `onProviderStreamEvent` — raw provider events, pre-fold.
     pub on_provider_stream_event: Option<OnProviderStreamEvent>,
-    /// `options.deferred.pendingFetches` — how many fetches a
-    /// scripted deferred provider tolerates before resolving.
-    pub deferred_pending_fetches: Option<usize>,
 }
 
-/// `Transport`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Transport {
-    /// `sse`.
-    Sse,
-    /// `websocket`.
-    Websocket,
-    /// `websocket-cached`.
-    WebsocketCached,
-    /// `auto`.
-    Auto,
-}
 
 /// `resolveCacheRetention`: the option, else `PI_CACHE_RETENTION=long`,
 /// else short.
@@ -161,24 +141,10 @@ pub struct SimpleStreamOptions {
     pub tool_choice: Option<ToolChoice>,
     /// `reasoning`.
     pub reasoning: Option<ThinkingLevel>,
-    /// `deferred`.
-    pub deferred: Option<Deferred>,
     /// `thinkingBudgets`.
     pub thinking_budgets: Option<crate::simple_options::ThinkingBudgets>,
 }
 
-/// `deferred?: boolean | { window?: "15m" | "1h" | "24h" }`.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(untagged)]
-pub enum Deferred {
-    /// `true`/`false`.
-    Flag(bool),
-    /// `{ window?: ... }`.
-    Window {
-        /// The durability window.
-        window: Option<String>,
-    },
-}
 
 /// `buildBaseOptions(model, context, options?, apiKey?)`.
 ///
@@ -219,11 +185,9 @@ pub fn build_base_options(
         headers: base.headers,
         identity: base.identity,
         timeout_ms: base.timeout_ms,
-        websocket_connect_timeout_ms: base.websocket_connect_timeout_ms,
         max_retries: base.max_retries,
         max_retry_delay_ms: base.max_retry_delay_ms,
         metadata: base.metadata,
-        transport: base.transport,
         cache_retention: base.cache_retention,
         session_id: base.session_id,
         signal: base.signal,
@@ -231,7 +195,6 @@ pub fn build_base_options(
         on_response: base.on_response,
         on_payload: base.on_payload,
         on_provider_stream_event: base.on_provider_stream_event,
-        deferred_pending_fetches: base.deferred_pending_fetches,
     }
 }
 
