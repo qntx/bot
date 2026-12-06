@@ -218,6 +218,27 @@ export function spawnBlockingClosureSpans(source: string): Span[] {
   return spans;
 }
 
+// Names of non-async fns/methods whose bodies contain a blocking token.
+export function blockingFnNames(source: string): string[] {
+  const names: string[] = [];
+  const re =
+    /(?:^|[^A-Za-z0-9_])(?<async>async\s+)?fn\s+(?<name>[A-Za-z_][A-Za-z0-9_]*)(?:<[^>{]*>)?\s*\([^)]*\)[^{]*\{/g;
+  for (let m = re.exec(source); m !== null; m = re.exec(source)) {
+    if (m.groups?.["async"] !== undefined) {
+      continue;
+    } // async fn — scanned directly
+    const open = m.index + m[0].length - 1;
+    const body = new Set(source.slice(open, matchBrace(source, open)));
+    if (BLOCKING_TOKENS.some((token) => body.has(token))) {
+      const name = m.groups?.["name"];
+      if (name !== undefined && !names.includes(name)) {
+        names.push(name);
+      }
+    }
+  }
+  return names;
+}
+
 export function censusSource(file: string, source: string, isOvoAi: boolean): CensusMatch[] {
   const stripped = stripRust(source);
   const excluded = cfgTestSpans(stripped);
@@ -238,8 +259,29 @@ export function censusSource(file: string, source: string, isOvoAi: boolean): Ce
     }
   }
   if (isOvoAi) {
+    // One-level call check: non-async fns whose bodies carry a blocking
+    // token are blocking; calling them from an async body blocks the
+    // executor just the same.
+    const blockingNames = blockingFnNames(stripped);
     const asyncs = asyncSpans(stripped);
     const closures = spawnBlockingClosureSpans(stripped);
+    for (const name of blockingNames) {
+      const callRe = new RegExp(`(?:\\.|^|[^A-Za-z0-9_:])${name}\\s*\\(`, "g");
+      for (const span of asyncs) {
+        const body = stripped.slice(span.start, span.end);
+        for (let m = callRe.exec(body); m !== null; m = callRe.exec(body)) {
+          const absolute = span.start + m.index;
+          if (!inSpans(closures, absolute) && !inSpans(excluded, absolute)) {
+            matches.push({
+              file,
+              line: lineOf(absolute),
+              kind: "blocking-call-in-async",
+              text: `${name}(`,
+            });
+          }
+        }
+      }
+    }
     for (const span of asyncs) {
       const body = stripped.slice(span.start, span.end);
       for (const token of BLOCKING_TOKENS) {

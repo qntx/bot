@@ -74,4 +74,31 @@ describe("censusSource", () => {
     );
     expect(report).toHaveLength(0);
   });
+
+  test("flags a blocking helper fn called from an async block", () => {
+    const report = censusSource(
+      "crates/ovo-ai/src/x.rs",
+      "fn load() { let _ = fs::read_to_string(p); }\nfn read(&self) { Box::pin(async move { let _ = self.load(); }) }",
+      true,
+    );
+    expect(report.map((m) => m.kind)).toContain("blocking-call-in-async");
+  });
+
+  test("does not flag the helper call inside a spawn_blocking closure", () => {
+    const report = censusSource(
+      "crates/ovo-ai/src/x.rs",
+      "fn load() { let _ = fs::read_to_string(p); }\nasync fn read(&self) { spawn_blocking(move || self.load()).await; }",
+      true,
+    );
+    expect(report).toHaveLength(0);
+  });
+
+  test("does not flag blocking fns only called from sync code", () => {
+    const report = censusSource(
+      "crates/ovo-ai/src/x.rs",
+      "fn load() { let _ = fs::read_to_string(p); }\nfn read(&self) { let _ = self.load(); }",
+      true,
+    );
+    expect(report).toHaveLength(0);
+  });
 });
