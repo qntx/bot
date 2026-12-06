@@ -1,8 +1,7 @@
 /// <reference types="node" />
 /**
  * `sync-catalog.ts` — copy the built-in model catalog of the registered providers from the pinned
- * `@earendil-works/pi-ai` package into `crates/ovo-ai/catalog/` (ADR-006) and record the version in
- * `PIN`.
+ * `@earendil-works/pi-ai` package into `crates/ovo-ai/catalog/` and record the version in `PIN`.
  *
  * The registered providers are the `<id>.json` files already in the catalog directory; ids passed
  * as arguments are added. Files are copied byte for byte: `check-catalog.ts` compares them with the

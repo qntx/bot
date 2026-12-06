@@ -3,9 +3,12 @@
 ## Prerequisites
 
 - **Bun 1.4** — package scripts, tests, and tooling.
-- **Rust 1.99** — via `rust-toolchain.toml` (kept in sync with
-  `[workspace.package].rust-version`).
+- **Rust 1.100** — via `rust-toolchain.toml` (`[workspace.package].rust-version`
+  stays at the 1.99 MSRV).
+- **Rust nightly** — the toolchain pinned in `.github/nightly-toolchain`,
+  for `cargo fmt` (`group_imports` is nightly-only) and cargo-fuzz.
 - **cargo-deny** for the supply-chain check (`cargo install cargo-deny`).
+- **cargo-fuzz** for the fuzz targets (`cargo install cargo-fuzz --locked`).
 - **Tauri Linux prerequisites** — only needed on Linux:
 
   ```bash
@@ -81,12 +84,19 @@ Contributions are dual-licensed under MIT OR Apache-2.0.
 
 ## Upstream reference checkout
 
-The design docs and parity tooling pin upstream pi at v1.5.0. For local
-auditing and the `check.ts --upstream` mode, keep a read-only checkout under
-`3rdparty/` (gitignored):
+The parity tooling pins upstream pi at `@earendil-works/pi-*` 1.5.2, commit
+`b4afdddf44e059c67ccf5097e5317d913521b470` (the `upstream` block of
+`parity.json`). The v1.5.0 tag does not contain that commit, so clone and
+check out the commit itself. `list-upstream-tests.ts` (part of vector
+regeneration) needs this read-only checkout under `3rdparty/` (gitignored):
 
 ```bash
-git clone --branch v1.5.0 https://github.com/earendil-works/pi 3rdparty/pi
+git clone https://github.com/earendil-works/pi 3rdparty/pi
+git -C 3rdparty/pi checkout b4afdddf44e059c67ccf5097e5317d913521b470
 ```
 
 It is a reference only: never build, install, or commit it.
+
+`bun run lint` includes the parity checks (`scripts/parity/check.ts` —
+vector/generator cross-checks) and the census (`scripts/census.ts` — no
+blocking calls in async bodies, no `unreachable!` in library code).

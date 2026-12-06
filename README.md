@@ -4,6 +4,43 @@ Local desktop AI bot built on ovo, a Rust port of the pi agent harness, with a T
 
 Changes are tracked in [CHANGELOG.md](CHANGELOG.md); contributor invariants and the local gate live in [AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## What is here
+
+- **`crates/ovo-ai`** — a unified LLM API in Rust: a port of pi-ai 1.5.2
+  (providers, streaming, auth, retries, schema validation), checked against
+  upstream byte for byte through the frozen parity vectors in `vectors/`
+  (`parity.json` maps each capability to its vectors and Rust tests).
+- **`crates/ovo-testkit`** — test infrastructure: the faux provider (a
+  deterministic in-memory model used by tests) and the shared vector-loading
+  helpers.
+- **`packages/ovo`** — `@qntx/ovo`, the platform-neutral TypeScript SDK;
+  currently strict JSONL framing (`JsonlDecoder`, `JsonlError`,
+  `encodeJsonl`) for the ovo RPC stream.
+- **`apps/desktop`** — the Tauri 2 desktop shell: a React frontend talking to
+  the `ovo-desktop` bin crate over typed tauri-specta commands (today the
+  shell wires up the window and reports app name/version; the harness lands
+  per milestone).
+
+## Repository layout
+
+```text
+apps/desktop/       Tauri 2 shell — React frontend, ovo-desktop bin crate in src-tauri/
+packages/ovo/       @qntx/ovo TypeScript SDK
+crates/             ovo-ai, ovo-testkit
+vectors/            frozen parity vectors (regenerate only with bun run vectors)
+scripts/            repository checks and parity tooling
+```
+
+## Building and running
+
+Prerequisites, the full local gate, and the parity rules are in
+[AGENTS.md](AGENTS.md) and [CONTRIBUTING.md](CONTRIBUTING.md). Short version:
+
+```bash
+bun install --frozen-lockfile
+bun run dev       # the desktop app (Tauri dev mode)
+```
+
 ## License
 
 Licensed under either of:

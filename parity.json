@@ -483,14 +483,14 @@
       "excluded": "tests the JavaScript fetch injection option; ovo injects its HTTP client instead"
     },
     "packages/ai/test/fireworks-model-generation.test.ts": {
-      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output (ADR-006)"
+      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
     "packages/ai/test/fireworks-models.test.ts": {
       "milestone": "M5",
       "capability": "AI-PROVIDERS-ALL"
     },
     "packages/ai/test/generate-models-strict.test.ts": {
-      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output (ADR-006)"
+      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
     "packages/ai/test/github-copilot-anthropic.test.ts": {
       "milestone": "M5",
@@ -545,7 +545,7 @@
     },
     "packages/ai/test/identity.test.ts": ["AI-IDENTITY"],
     "packages/ai/test/image-model-data.test.ts": {
-      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output (ADR-006)"
+      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
     "packages/ai/test/image-tool-result.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
@@ -602,10 +602,10 @@
       "excluded": "TypeScript type-level checks of the generated catalog wrappers"
     },
     "packages/ai/test/model-cost-tiers.test.ts": {
-      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output (ADR-006)"
+      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
     "packages/ai/test/model-data-validation.test.ts": {
-      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output (ADR-006)"
+      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
     "packages/ai/test/model-types.test.ts": ["AI-MODELS-REGISTRY"],
     "packages/ai/test/models-entry.test.ts": ["AI-MODELS-REGISTRY"],
@@ -689,7 +689,7 @@
     "packages/ai/test/openai-responses-tool-result-images.test.ts": ["AI-API-OPENAI-RESPONSES"],
     "packages/ai/test/openai-responses-usage-limit.test.ts": ["AI-API-OPENAI-RESPONSES"],
     "packages/ai/test/opencode-model-generation.test.ts": {
-      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output (ADR-006)"
+      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
     "packages/ai/test/opencode-provider-headers.test.ts": {
       "milestone": "M5",
@@ -708,7 +708,7 @@
       "capability": "AI-AUTH-OAUTH"
     },
     "packages/ai/test/openrouter-reasoning-options.test.ts": {
-      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output (ADR-006)"
+      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
     "packages/ai/test/openrouter-user-models.test.ts": {
       "milestone": "M5",
@@ -753,7 +753,7 @@
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
     "packages/ai/test/reasoning-options.test.ts": {
-      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output (ADR-006)"
+      "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
     "packages/ai/test/responseid.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
@@ -776,10 +776,10 @@
     "packages/ai/test/supports-xhigh.test.ts": ["AI-COST"],
     "packages/ai/test/system-message-replay.test.ts": ["AI-TRANSCRIPT"],
     "packages/ai/test/telemetry-options.test.ts": {
-      "excluded": "pi-telemetry is replaced by tracing (ADR-001)"
+      "excluded": "pi-telemetry is replaced by tracing in the Rust port"
     },
     "packages/ai/test/telemetry.test.ts": {
-      "excluded": "pi-telemetry is replaced by tracing (ADR-001)"
+      "excluded": "pi-telemetry is replaced by tracing in the Rust port"
     },
     "packages/ai/test/text.test.ts": ["AI-TRANSCRIPT"],
     "packages/ai/test/together-models.test.ts": {
@@ -811,7 +811,7 @@
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
     "packages/ai/test/uuid.test.ts": {
-      "excluded": "UUIDs come from the uuid crate (ADR on time and ids); the session id rules are tested with M3 sessions"
+      "excluded": "UUIDs come from the uuid crate rather than a hand-rolled generator; the session id rules are tested with M3 sessions"
     },
     "packages/ai/test/validation-probes.test.ts": ["AI-SCHEMA-VALIDATE"],
     "packages/ai/test/validation.test.ts": ["AI-SCHEMA-VALIDATE"],

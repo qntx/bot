@@ -27,10 +27,20 @@ Local gate before a pull request:
 bun run lint && bun run typecheck && bun run build && bun run test   # lint includes
                                                     # taplo and the version check
 cargo fmt --all --check
+cargo +"$(cat .github/nightly-toolchain)" fmt --all -- --check   # group_imports
+                                                    # is nightly-only
 cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo +"$(cat .github/nightly-toolchain)" clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
 
 bun run dev       # the desktop app (Tauri dev mode)
+```
+
+Fuzz one target locally (needs the nightly toolchain pinned in
+`.github/nightly-toolchain` and cargo-fuzz):
+
+```bash
+cargo +"$(cat .github/nightly-toolchain)" fuzz run <target> -- -max_total_time=60
 ```
