@@ -64,6 +64,7 @@ impl OpenAiResponsesApi {
         let base = initial_message(model);
         let model = model.clone();
         let http = Arc::clone(&self.http);
+        let fallback = base.clone();
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
             let outcome = run(&http, &model, &context, &options, &signal, &mut sender)
@@ -71,6 +72,7 @@ impl OpenAiResponsesApi {
                 .map_err(with_usage_limit_hint);
             finish(sender, outcome, signal.is_cancelled()).await;
         })
+        .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
     }
 }
 

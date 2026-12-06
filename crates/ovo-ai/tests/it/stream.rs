@@ -344,7 +344,8 @@ mod spawn_tests {
                     .unwrap_or_else(|e| panic!("text: {e}"));
             sender.text_end(i, block).await.expect("end");
             sender.done(DoneReason::Stop).await.expect("done");
-        });
+        })
+        .unwrap_or_else(|e| panic!("{e}"));
         let message = stream.result().await;
         let text = match &message.content[0] {
             AssistantContentBlock::Text(t) => t.text.as_str(),
@@ -352,4 +353,71 @@ mod spawn_tests {
         };
         assert_eq!(text, "hello");
     }
+}
+
+// D5: no panic without a Tokio runtime — the error is encoded in-band.
+#[test]
+fn stream_without_runtime_errors_in_band() {
+    use ovo_ai::faux::{
+        FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
+    };
+    use ovo_ai::models::create_models;
+    use ovo_ai::types::context::Context;
+    use std::sync::Arc;
+
+    let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    let models = create_models(ovo_ai::models::CreateModelsOptions::default());
+    models.set_provider(Arc::clone(&faux.provider));
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text("hi")]),
+    ))]);
+    let model = models
+        .get_model("faux", "faux-1")
+        .unwrap_or_else(|| panic!("model"));
+    let context: Context = serde_json::from_value(serde_json::json!({
+        "messages": [{"role": "user", "content": "hi", "timestamp": 0}],
+    }))
+    .unwrap_or_else(|e| panic!("{e}"));
+    let stream = models.stream(&model, &context, None);
+    let result = futures::executor::block_on(stream.result());
+    assert_eq!(
+        result.stop_reason,
+        ovo_ai::types::content::StopReason::Error
+    );
+    assert!(
+        result
+            .error_message
+            .unwrap_or_default()
+            .contains("Tokio runtime"),
+        "must name the missing runtime"
+    );
+}
+
+// D5: spawn itself reports the missing runtime instead of panicking.
+#[test]
+fn spawn_without_runtime_returns_err() {
+    let base = base_from(&serde_json::json!({
+        "role": "assistant",
+        "content": [],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "m",
+        "usage": {
+            "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+            "totalTokens": 0,
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}
+        },
+        "stopReason": "stop",
+        "timestamp": 0
+    }));
+    let outcome = AssistantStream::spawn(base, 8, |_sender| async move {});
+    let error = outcome.err().unwrap_or_else(|| panic!("expected Err"));
+    assert!(
+        error.to_string().contains("Tokio runtime"),
+        "human message: {error}"
+    );
+    assert!(
+        std::error::Error::source(&error).is_some(),
+        "carries the TryCurrentError source"
+    );
 }

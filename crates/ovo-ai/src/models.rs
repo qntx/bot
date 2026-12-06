@@ -315,6 +315,7 @@ fn lazy_stream(
     setup: impl Future<Output = Result<AssistantStream, ModelsError>> + Send + 'static,
 ) -> AssistantStream {
     let base = empty_message(model);
+    let fallback = base.clone();
     AssistantStream::spawn(base, 16, move |mut sender| async move {
         match setup.await {
             Ok(stream) => {
@@ -328,6 +329,7 @@ fn lazy_stream(
             }
         }
     })
+    .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
 }
 
 /// `lazyStream` for an immediate `ModelsError` — upstream's

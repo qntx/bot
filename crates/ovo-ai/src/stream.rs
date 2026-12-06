@@ -30,6 +30,11 @@ use sender::Item;
 
 use crate::types::message::AssistantMessage;
 
+/// `AssistantStream::spawn` without a running Tokio runtime.
+#[derive(Debug, thiserror::Error)]
+#[error("no Tokio runtime is running: stream producers must be spawned inside a runtime")]
+pub struct SpawnError(#[source] pub tokio::runtime::TryCurrentError);
+
 /// The consuming stream of one assistant response (`partial()` + `result()`).
 pub struct AssistantStream {
     receiver: mpsc::Receiver<Item>,
@@ -60,19 +65,37 @@ impl AssistantStream {
     /// `spawn`: channel + a producer task on the current runtime.
     /// Dropping the stream aborts the producer; the producer is not
     /// awaited (panics are outside the contract).
-    #[must_use]
+    ///
+    /// # Errors
+    /// [`SpawnError`] when no Tokio runtime is running on the current
+    /// thread.
     pub fn spawn<Fut>(
         base: AssistantMessage,
         capacity: usize,
         producer: impl FnOnce(AssistantStreamSender) -> Fut + Send + 'static,
-    ) -> Self
+    ) -> Result<Self, SpawnError>
     where
         Fut: Future<Output = ()> + Send + 'static,
     {
+        let handle = tokio::runtime::Handle::try_current().map_err(SpawnError)?;
         let (sender, mut stream) = Self::channel(base, capacity);
-        stream.producer = Some(tokio_util::task::AbortOnDropHandle::new(tokio::spawn(
-            producer(sender),
-        )));
+        stream.producer = Some(tokio_util::task::AbortOnDropHandle::new(
+            handle.spawn(producer(sender)),
+        ));
+        Ok(stream)
+    }
+
+    /// A producer-less stream that yields a single `error` event
+    /// (`stopReason: error` with `error_message`) — the in-band error
+    /// upstream encodes into the stream instead of throwing.
+    #[must_use]
+    pub fn failed(base: AssistantMessage, error_message: impl Into<String>) -> Self {
+        let (mut sender, stream) = Self::channel(base, 16);
+        sender.try_send_item(Item::Event(AssistantMessageEvent::Error {
+            reason: ErrorReason::Error,
+            error_message: error_message.into(),
+        }));
+        drop(sender);
         stream
     }
 
