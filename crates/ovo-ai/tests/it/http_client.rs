@@ -289,3 +289,62 @@ async fn idle_timeout_aborts_a_stalled_body() {
     let outcome = body.unwrap_or_else(|_| panic!("body guard timed out"));
     assert!(outcome.is_err(), "stalled body must error: {outcome:?}");
 }
+
+#[tokio::test]
+async fn error_body_is_capped() {
+    let server = MockServer::start().await;
+    let big = "x".repeat(10 * 1024 * 1024);
+    Mock::given(method("POST"))
+        .and(path("/v1"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(big))
+        .mount(&server)
+        .await;
+    let err = client()
+        .post_json(
+            &format!("{}/v1", server.uri()),
+            &json_body(),
+            &[],
+            &policy(0, None),
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("expected error"));
+    let SendError::Provider(http) = &err else {
+        panic!("expected provider error: {err:?}");
+    };
+    assert!(
+        http.body.as_ref().map_or(0, String::len) <= ovo_ai::http::client::MAX_ERROR_BODY_BYTES,
+        "body len {:?} exceeds cap",
+        http.body.as_ref().map(String::len)
+    );
+    assert!(!http.message.is_empty(), "message still formed");
+}
+
+#[tokio::test]
+async fn small_json_error_body_is_unchanged() {
+    let server = MockServer::start().await;
+    let body = r#"{"error":{"message":"bad things","type":"invalid_request_error"}}"#;
+    Mock::given(method("POST"))
+        .and(path("/v1"))
+        .respond_with(ResponseTemplate::new(400).set_body_string(body))
+        .mount(&server)
+        .await;
+    let err = client()
+        .post_json(
+            &format!("{}/v1", server.uri()),
+            &json_body(),
+            &[],
+            &policy(0, None),
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("expected error"));
+    let SendError::Provider(http) = &err else {
+        panic!("expected provider error: {err:?}");
+    };
+    assert_eq!(http.body.as_deref(), Some(body));
+}

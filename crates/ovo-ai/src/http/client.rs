@@ -324,10 +324,36 @@ fn now_ms() -> f64 {
         .unwrap_or_default()
 }
 
+/// `MAX_ERROR_BODY_BYTES`: cap on the bytes read of an error response
+/// body — the normalized message keeps only
+/// `MAX_PROVIDER_ERROR_BODY_CHARS` = 4000 chars anyway and upstream MCP
+/// caps error bodies at 8 KiB; 64 KiB keeps enough for the JSON error
+/// object to parse.
+pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
+/// Read at most `cap` bytes of the response body, lossy-decoded.
+async fn read_capped_body(response: &mut reqwest::Response, cap: usize) -> String {
+    let mut out: Vec<u8> = Vec::new();
+    loop {
+        if out.len() >= cap {
+            break;
+        }
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let remaining = cap - out.len();
+                let take = chunk.len().min(remaining);
+                out.extend_from_slice(&chunk[..take]);
+            }
+            Ok(None) | Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Normalize the final error response like upstream `error-body.ts`, or a
 /// bare transport message when no response arrived.
 async fn finish_error(response: Option<reqwest::Response>) -> HttpError {
-    let Some(response) = response else {
+    let Some(mut response) = response else {
         return HttpError {
             message: String::from("request failed"),
             status: None,
@@ -335,7 +361,7 @@ async fn finish_error(response: Option<reqwest::Response>) -> HttpError {
         };
     };
     let status = response.status().as_u16();
-    let body = response.text().await.unwrap_or_default();
+    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES).await;
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
     HttpError {
