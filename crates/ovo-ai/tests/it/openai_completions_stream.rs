@@ -20,15 +20,7 @@ use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::js_value_eq;
-
-fn vectors() -> Value {
-    let text = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/openai-completions-stream.json"
-    ));
-    serde_json::from_str(text).unwrap_or_else(|e| panic!("vector file: {e}"))
-}
+use crate::support::{js_value_eq, vector};
 
 /// An event as the generator records it: terminal events keep type and reason.
 fn recorded(event: &AssistantMessageEvent) -> Value {
@@ -108,7 +100,7 @@ fn stream_options(case: &Value) -> StreamOptions {
 /// parity: AI-API-OPENAI-COMPLETIONS-STREAM
 #[tokio::test]
 async fn openai_completions_stream_replays_upstream_events() {
-    let vectors = vectors();
+    let vectors = vector("vectors/ai/openai-completions-stream.json");
     let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
     assert!(!cases.is_empty(), "no cases");
     let api = OpenAiCompletionsApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
@@ -194,4 +186,57 @@ async fn openai_completions_stream_replays_upstream_events() {
             "{name}: message\n  got:  {message}\n  want: {want_message}"
         );
     }
+}
+
+// D9: a connect failure reaches the model-visible message with the
+// SDK-style message and the deepest cause appended (`withCauseDetail`).
+#[tokio::test]
+async fn connect_failure_message_carries_the_cause() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("{e}"))
+        .port();
+    drop(listener);
+    let api = OpenAiCompletionsApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let mut model: Model = serde_json::from_value(serde_json::json!({
+        "id": "m",
+        "name": "m",
+        "api": "openai-completions",
+        "provider": "openai",
+        "baseUrl": "http://127.0.0.1:1",
+        "headers": null,
+        "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "contextWindow": 128_000,
+        "maxTokens": 8192,
+        "reasoning": false
+    }))
+    .unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = format!("http://127.0.0.1:{port}");
+    let context: Context = serde_json::from_value(serde_json::json!({
+        "messages": [{"role": "user", "content": "hi", "timestamp": 0}],
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let context = normalize_context(&context);
+    let options = StreamOptions {
+        max_retries: Some(0),
+        api_key: Some(secrecy::SecretString::from(String::from("sk-test"))),
+        ..StreamOptions::default()
+    };
+    let stream = api.stream(&model, context, options);
+    let message = stream.result().await;
+    assert_eq!(
+        message.stop_reason,
+        ovo_ai::types::content::StopReason::Error
+    );
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Connection error."),
+        "SDK message present: {error}"
+    );
+    assert!(
+        error.len() > "Connection error.".len() + 2,
+        "cause detail appended: {error}"
+    );
 }

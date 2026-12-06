@@ -19,15 +19,7 @@ use serde_json::Value;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::js_value_eq;
-
-fn vectors() -> Value {
-    let text = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/anthropic-stream.json"
-    ));
-    serde_json::from_str(text).unwrap_or_else(|e| panic!("vector file: {e}"))
-}
+use crate::support::{js_value_eq, vector};
 
 /// An event as the generator records it: terminal events keep type and reason.
 fn recorded(event: &AssistantMessageEvent) -> Value {
@@ -68,7 +60,7 @@ async fn serve(case: &Value) -> MockServer {
 /// parity: AI-API-ANTHROPIC
 #[tokio::test]
 async fn anthropic_stream_replays_upstream_events() {
-    let vectors = vectors();
+    let vectors = vector("vectors/ai/anthropic-stream.json");
     let context: Context = serde_json::from_value(vectors["context"].clone())
         .unwrap_or_else(|e| panic!("context: {e}"));
     let cases = vectors["cases"].as_array().cloned().unwrap_or_default();

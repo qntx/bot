@@ -117,6 +117,15 @@ impl AssistantStreamSender {
         }
     }
 
+    /// Non-async send for pre-filled channels (`AssistantStream::failed`):
+    /// the fresh channel always has capacity, so a failure is impossible
+    /// in practice and simply drops the item.
+    pub(crate) fn try_send_item(&self, item: Item) {
+        // Ignored deliberately: a full channel only means the consumer is
+        // already gone, and the consumer folds whatever arrived.
+        self.sender.try_send(item).ok();
+    }
+
     /// The one channel send path: terminated errs, a pending violation is
     /// flushed as the terminal `error` event (the item is dropped), else
     /// the item is sent.

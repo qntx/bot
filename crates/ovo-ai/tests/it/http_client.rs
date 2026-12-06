@@ -189,7 +189,7 @@ async fn error_body_is_normalized() {
         panic!("expected Provider, got {err:?}")
     };
     assert!(e.message.contains("bad request"), "{}", e.message);
-    assert_eq!(e.status, Some(400.0));
+    assert_eq!(e.status, Some(400));
 }
 
 /// C5 — an invalid header value fails before any send and never
@@ -217,8 +217,12 @@ async fn invalid_header_value_fails_before_sending() {
     };
     let message = error.to_string();
     assert!(
-        message.contains("Invalid request header: x-bad"),
+        message.contains("invalid request header value for x-bad"),
         "{message}"
+    );
+    assert!(
+        matches!(error, SendError::InvalidHeaderValue { .. }),
+        "typed variant: {error:?}"
     );
     assert!(!message.contains("line1"), "value must not leak: {message}");
     assert_eq!(
@@ -288,4 +292,157 @@ async fn idle_timeout_aborts_a_stalled_body() {
     let body = tokio::time::timeout(std::time::Duration::from_secs(5), response.text()).await;
     let outcome = body.unwrap_or_else(|_| panic!("body guard timed out"));
     assert!(outcome.is_err(), "stalled body must error: {outcome:?}");
+}
+
+#[tokio::test]
+async fn error_body_is_capped() {
+    let server = MockServer::start().await;
+    let big = "x".repeat(10 * 1024 * 1024);
+    Mock::given(method("POST"))
+        .and(path("/v1"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(big))
+        .mount(&server)
+        .await;
+    let err = client()
+        .post_json(
+            &format!("{}/v1", server.uri()),
+            &json_body(),
+            &[],
+            &policy(0, None),
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("expected error"));
+    let SendError::Provider(http) = &err else {
+        panic!("expected provider error: {err:?}");
+    };
+    assert!(
+        http.body.as_ref().map_or(0, String::len) <= ovo_ai::http::client::MAX_ERROR_BODY_BYTES,
+        "body len {:?} exceeds cap",
+        http.body.as_ref().map(String::len)
+    );
+    assert!(!http.message.is_empty(), "message still formed");
+}
+
+#[tokio::test]
+async fn small_json_error_body_is_unchanged() {
+    let server = MockServer::start().await;
+    let body = r#"{"error":{"message":"bad things","type":"invalid_request_error"}}"#;
+    Mock::given(method("POST"))
+        .and(path("/v1"))
+        .respond_with(ResponseTemplate::new(400).set_body_string(body))
+        .mount(&server)
+        .await;
+    let err = client()
+        .post_json(
+            &format!("{}/v1", server.uri()),
+            &json_body(),
+            &[],
+            &policy(0, None),
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("expected error"));
+    let SendError::Provider(http) = &err else {
+        panic!("expected provider error: {err:?}");
+    };
+    assert_eq!(http.body.as_deref(), Some(body));
+}
+
+// D9: connect failure surfaces as a typed connect error, not "request failed".
+#[tokio::test]
+async fn connect_failure_is_a_connect_error() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("{e}"))
+        .port();
+    drop(listener);
+    let client = client();
+    let err = client
+        .post_json(
+            &format!("http://127.0.0.1:{port}/v1"),
+            &json_body(),
+            &[],
+            &policy(0, None),
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("expected error"));
+    assert_eq!(err.to_string(), "Connection error.");
+    let mut depth = 0;
+    let mut source = std::error::Error::source(&err);
+    while let Some(s) = source {
+        depth += 1;
+        source = s.source();
+    }
+    assert!(depth > 0, "connect error must carry a source chain");
+    assert!(
+        matches!(err, SendError::Connect(_)),
+        "typed connect error: {err:?}"
+    );
+}
+
+// D9: a headers timeout surfaces as a typed timeout.
+#[tokio::test]
+async fn headers_timeout_is_a_timeout_error() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1"))
+        .respond_with(ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(2)))
+        .mount(&server)
+        .await;
+    let client = client();
+    let err = client
+        .post_json(
+            &format!("{}/v1", server.uri()),
+            &json_body(),
+            &[],
+            &RequestPolicy {
+                timeout: std::time::Duration::from_millis(50),
+                max_retries: 0,
+                max_retry_delay_ms: None,
+            },
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("expected error"));
+    assert_eq!(err.to_string(), "Request timed out.");
+    assert!(
+        matches!(err, SendError::Timeout { .. }),
+        "typed timeout error: {err:?}"
+    );
+}
+
+// D16: SseStreamError Display is human text, not Debug.
+#[test]
+fn sse_stream_error_display_is_human() {
+    use ovo_ai::http::sse::SseStreamError;
+    let error: SseStreamError<std::io::Error> =
+        SseStreamError::Source(std::io::Error::other("boom"));
+    assert_eq!(error.to_string(), "SSE byte stream failed: boom");
+    assert!(std::error::Error::source(&error).is_some());
+    let cap: SseStreamError<std::io::Error> =
+        SseStreamError::Limit(ovo_ai::http::sse::SseCapError::LineTooLong { limit: 16 });
+    assert!(cap.to_string().contains("16"));
+    assert!(std::error::Error::source(&cap).is_some());
+}
+
+// D15: HttpError status is a u16.
+#[test]
+fn http_error_status_is_u16() {
+    let error = ovo_ai::http::client::HttpError {
+        message: String::from("x"),
+        status: Some(429u16),
+        body: None,
+    };
+    assert_eq!(error.status, Some(429));
 }

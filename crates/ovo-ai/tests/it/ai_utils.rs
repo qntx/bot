@@ -16,20 +16,7 @@ use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_ai::types::model::{Model, ModelThinkingLevel, ThinkingLevel};
 use ovo_ai::types::usage::Usage;
 
-use crate::support::js_value_eq;
-
-fn cases(path: &str) -> Vec<Value> {
-    let text = std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), path))
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    let file: Value = match ovo_ai::json::from_str(&text) {
-        Ok(value) => value,
-        Err(error) => panic!("{path}: invalid vector file: {error}"),
-    };
-    file.get("cases")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-}
+use crate::support::{js_value_eq, vector_cases};
 
 fn decode<T: serde::de::DeserializeOwned>(name: &str, value: &Value) -> T {
     match serde_json::from_value(value.clone()) {
@@ -45,7 +32,7 @@ fn json_of<T: ?Sized + serde::Serialize>(value: &T) -> Value {
 /// parity: AI-ESTIMATE
 #[test]
 fn estimate_cases_replay() {
-    for case in cases("vectors/ai/estimate.json") {
+    for case in vector_cases("vectors/ai/estimate.json") {
         let name = case["name"].as_str().unwrap_or("?");
         let kind = case["kind"].as_str().unwrap_or("?");
         let args = &case["args"];
@@ -89,7 +76,7 @@ fn estimate_cases_replay() {
 /// parity: AI-OVERFLOW
 #[test]
 fn overflow_cases_replay() {
-    for case in cases("vectors/ai/overflow.json") {
+    for case in vector_cases("vectors/ai/overflow.json") {
         let name = case["name"].as_str().unwrap_or("?");
         let kind = case["kind"].as_str().unwrap_or("?");
         let args = &case["args"];
@@ -117,7 +104,7 @@ fn overflow_cases_replay() {
 /// parity: AI-RETRY-POLICY
 #[test]
 fn retry_cases_replay() {
-    for case in cases("vectors/ai/retry.json") {
+    for case in vector_cases("vectors/ai/retry.json") {
         let name = case["name"].as_str().unwrap_or("?");
         let kind = case["kind"].as_str().unwrap_or("?");
         let args = &case["args"];
@@ -144,7 +131,7 @@ fn retry_cases_replay() {
 /// parity: AI-COST
 #[test]
 fn cost_cases_replay() {
-    for case in cases("vectors/ai/cost.json") {
+    for case in vector_cases("vectors/ai/cost.json") {
         let name = case["name"].as_str().unwrap_or("?");
         let kind = case["kind"].as_str().unwrap_or("?");
         let args = &case["args"];
@@ -176,7 +163,7 @@ fn cost_cases_replay() {
 /// parity: AI-SIMPLE-OPTIONS
 #[test]
 fn simple_options_cases_replay() {
-    for case in cases("vectors/ai/simple-options.json") {
+    for case in vector_cases("vectors/ai/simple-options.json") {
         let name = case["name"].as_str().unwrap_or("?");
         let kind = case["kind"].as_str().unwrap_or("?");
         let args = &case["args"];
@@ -256,10 +243,7 @@ fn simple_options_cases_replay() {
 /// parity: AI-SHORT-HASH
 #[test]
 fn short_hash_matches_upstream() {
-    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../vectors/ai/hash.json");
-    let document: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_default())
-        .unwrap_or_default();
-    let cases = document["cases"].as_array().cloned().unwrap_or_default();
+    let cases = vector_cases("vectors/ai/hash.json");
     assert!(!cases.is_empty(), "no cases");
     for case in &cases {
         match case["kind"].as_str().unwrap_or_default() {
@@ -290,7 +274,7 @@ fn short_hash_matches_upstream() {
 /// parity: AI-OPENROUTER-COST
 #[test]
 fn openrouter_cost_matches_upstream() {
-    let cases = cases("vectors/ai/openrouter-cost.json");
+    let cases = vector_cases("vectors/ai/openrouter-cost.json");
     assert!(!cases.is_empty(), "no cases");
     for case in &cases {
         let name = case["name"].as_str().unwrap_or("?");
@@ -331,4 +315,32 @@ fn openrouter_cost_matches_upstream() {
             other => panic!("{name}: unknown kind {other}"),
         }
     }
+}
+
+// A2: tool-call token estimates use JS JSON.stringify semantics —
+// `{"x":1.0}` is 9 chars with serde_json but 7 with JSON.stringify.
+#[test]
+fn tool_call_estimate_uses_js_stringify() {
+    let message: Message = serde_json::from_value(serde_json::json!({
+        "role": "assistant",
+        "content": [{
+            "type": "toolCall",
+            "id": "1",
+            "name": "t",
+            "arguments": {"x": 1.0}
+        }],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "m",
+        "usage": {
+            "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+            "totalTokens": 0,
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}
+        },
+        "stopReason": "stop",
+        "timestamp": 0
+    }))
+    .unwrap_or_else(|e| panic!("message: {e}"));
+    // name 1 + arguments `{"x":1}` (7 chars) = 8 chars, ceil(8 / 3.5) = 3.
+    assert_eq!(estimate::estimate_message_tokens(&message), 3);
 }

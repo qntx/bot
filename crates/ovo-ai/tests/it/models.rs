@@ -160,6 +160,7 @@ impl Provider for TestProvider {
             sender.start().await.ok();
             sender.done(DoneReason::Stop).await.ok();
         })
+        .unwrap_or_else(|e| panic!("{e}"))
     }
     fn stream_simple(
         &self,
@@ -201,7 +202,7 @@ impl Provider for Handwritten {
         self.faux.provider.auth()
     }
     fn get_models(&self) -> Arc<[Model]> {
-        self.faux.models.clone().into()
+        self.faux.models().to_vec().into()
     }
     fn stream(
         &self,
@@ -693,7 +694,7 @@ async fn work_through_a_handwritten_provider_without_get_all_models() {
     .unwrap_or_else(|error| panic!("faux provider: {error}"));
     let models = models();
     let handwritten = Handwritten { faux };
-    let faux_models = handwritten.faux.models.clone();
+    let faux_models = handwritten.faux.models().to_vec();
     models.set_provider(Arc::new(handwritten));
     let model = models
         .get_model("handwritten", "faux-1")
@@ -1801,12 +1802,12 @@ fn registry_lookups_and_filters() {
     assert!(has_api(&AnyModel::Chat(Box::new(model.clone())), "faux"));
     assert!(models_are_equal(
         &AnyModel::Chat(Box::new(model)),
-        &AnyModel::Chat(Box::new(faux.models[0].clone())),
+        &AnyModel::Chat(Box::new(faux.models()[0].clone())),
     ));
-    let levels = get_supported_thinking_levels(&faux.models[0]);
+    let levels = get_supported_thinking_levels(&faux.models()[0]);
     assert_eq!(levels, [ModelThinkingLevel::Off]);
     assert_eq!(
-        clamp_thinking_level(&faux.models[0], ModelThinkingLevel::High),
+        clamp_thinking_level(&faux.models()[0], ModelThinkingLevel::High),
         ModelThinkingLevel::Off
     );
 }
@@ -1878,7 +1879,7 @@ async fn refresh_static_provider_no_op() {
 /// `FauxResponseStep::Deferred` emits `done:deferred` with a handle;
 /// `fetch_deferred` replays the eventual message.
 #[tokio::test]
-async fn stream_deferred_then_fetch() {
+async fn stream_simple_deferred_then_fetch() {
     let faux =
         faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("faux provider: {e}"));
     let models = create_models(CreateModelsOptions::default());
@@ -1890,7 +1891,7 @@ async fn stream_deferred_then_fetch() {
     let model = models
         .get_model("faux", "faux-1")
         .unwrap_or_else(|| panic!("model"));
-    let stream = models.stream_deferred(&model, &text_context("hi"), None);
+    let stream = models.stream_simple(&model, &text_context("hi"), None);
     let result = stream.result().await;
     assert_eq!(result.stop_reason, StopReason::Deferred, "{result:?}");
     let handle = ovo_ai::types::deferred::DeferredHandle::new("faux", "faux-1", "faux", "d-1");
@@ -2454,6 +2455,7 @@ impl ovo_ai::provider::ChatApi for NoopChat {
                     .ok();
             },
         )
+        .unwrap_or_else(|e| panic!("{e}"))
     }
 }
 

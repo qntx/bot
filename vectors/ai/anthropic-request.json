@@ -1,2354 +1,2361 @@
-[
-	{
-		"name": "plain-text",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "hello",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
+{
+	"generator": {
+		"script": "scripts/parity/generate-anthropic.ts",
+		"node": "v26.13.0",
+		"upstream": "@earendil-works/pi-ai@1.5.2"
 	},
-	{
-		"name": "system-prompt",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"systemPrompt": "you are helpful",
-			"messages": [
-				{
-					"role": "user",
-					"content": "hello",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "image-only",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": [
-						{
-							"type": "image",
-							"data": "aW1hZ2U=",
-							"mimeType": "image/png"
-						}
-					],
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "mixed-text-image",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": [
-						{
-							"type": "text",
-							"text": "see this"
-						},
-						{
-							"type": "image",
-							"data": "aW1hZ2U=",
-							"mimeType": "image/jpeg"
-						}
-					],
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see this\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "assistant-thinking-signature",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "q",
-					"timestamp": 0
+	"cases": [
+		{
+			"name": "plain-text",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
 				},
-				{
-					"role": "assistant",
-					"content": [
-						{
-							"type": "thinking",
-							"thinking": "hmm",
-							"thinkingSignature": "sig-1"
-						},
-						{
-							"type": "text",
-							"text": "answer"
-						}
-					],
-					"api": "anthropic-messages",
-					"provider": "anthropic",
-					"model": "claude-test",
-					"usage": {
-						"input": 0,
-						"output": 0,
-						"cacheRead": 0,
-						"cacheWrite": 0,
-						"totalTokens": 0,
-						"cost": {
-							"input": 0,
-							"output": 0,
-							"cacheRead": 0,
-							"cacheWrite": 0,
-							"total": 0
-						}
-					},
-					"stopReason": "stop",
-					"timestamp": 0
-				},
-				{
-					"role": "user",
-					"content": "followup",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
 			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\",\"signature\":\"sig-1\"},{\"type\":\"text\",\"text\":\"answer\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"followup\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "redacted-thinking",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "q",
-					"timestamp": 0
-				},
-				{
-					"role": "assistant",
-					"content": [
-						{
-							"type": "thinking",
-							"thinking": "",
-							"thinkingSignature": "redacted-blob",
-							"redacted": true
-						}
-					],
-					"api": "anthropic-messages",
-					"provider": "anthropic",
-					"model": "claude-test",
-					"usage": {
-						"input": 0,
-						"output": 0,
-						"cacheRead": 0,
-						"cacheWrite": 0,
-						"totalTokens": 0,
-						"cost": {
-							"input": 0,
-							"output": 0,
-							"cacheRead": 0,
-							"cacheWrite": 0,
-							"total": 0
-						}
-					},
-					"stopReason": "stop",
-					"timestamp": 0
-				},
-				{
-					"role": "user",
-					"content": "next",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"redacted_thinking\",\"data\":\"redacted-blob\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"next\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "tool-use-and-result",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "check",
-					"timestamp": 0
-				},
-				{
-					"role": "assistant",
-					"content": [
-						{
-							"type": "toolCall",
-							"id": "call_1",
-							"name": "Read",
-							"arguments": {
-								"path": "/tmp/a"
-							}
-						}
-					],
-					"api": "anthropic-messages",
-					"provider": "anthropic",
-					"model": "claude-test",
-					"usage": {
-						"input": 0,
-						"output": 0,
-						"cacheRead": 0,
-						"cacheWrite": 0,
-						"totalTokens": 0,
-						"cost": {
-							"input": 0,
-							"output": 0,
-							"cacheRead": 0,
-							"cacheWrite": 0,
-							"total": 0
-						}
-					},
-					"stopReason": "toolUse",
-					"timestamp": 0
-				},
-				{
-					"role": "toolResult",
-					"toolCallId": "call_1",
-					"toolName": "Read",
-					"content": [
-						{
-							"type": "text",
-							"text": "file contents"
-						}
-					],
-					"isError": false,
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Read\",\"input\":{\"path\":\"/tmp/a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"file contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "tool-result-error-with-image",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "check",
-					"timestamp": 0
-				},
-				{
-					"role": "assistant",
-					"content": [
-						{
-							"type": "toolCall",
-							"id": "call_1",
-							"name": "Screenshot",
-							"arguments": {}
-						}
-					],
-					"api": "anthropic-messages",
-					"provider": "anthropic",
-					"model": "claude-test",
-					"usage": {
-						"input": 0,
-						"output": 0,
-						"cacheRead": 0,
-						"cacheWrite": 0,
-						"totalTokens": 0,
-						"cost": {
-							"input": 0,
-							"output": 0,
-							"cacheRead": 0,
-							"cacheWrite": 0,
-							"total": 0
-						}
-					},
-					"stopReason": "toolUse",
-					"timestamp": 0
-				},
-				{
-					"role": "toolResult",
-					"toolCallId": "call_1",
-					"toolName": "Screenshot",
-					"content": [
-						{
-							"type": "text",
-							"text": "failed"
-						},
-						{
-							"type": "image",
-							"data": "aW1hZ2U=",
-							"mimeType": "image/png"
-						}
-					],
-					"isError": true,
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Screenshot\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"failed\\n(image attached after the tool results)\",\"is_error\":true},{\"type\":\"text\",\"text\":\"Images from the error result of tool call call_1 (Screenshot):\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "consecutive-tool-results",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "check",
-					"timestamp": 0
-				},
-				{
-					"role": "assistant",
-					"content": [
-						{
-							"type": "toolCall",
-							"id": "c1",
-							"name": "Read",
-							"arguments": {}
-						},
-						{
-							"type": "toolCall",
-							"id": "c2",
-							"name": "Read",
-							"arguments": {}
-						}
-					],
-					"api": "anthropic-messages",
-					"provider": "anthropic",
-					"model": "claude-test",
-					"usage": {
-						"input": 0,
-						"output": 0,
-						"cacheRead": 0,
-						"cacheWrite": 0,
-						"totalTokens": 0,
-						"cost": {
-							"input": 0,
-							"output": 0,
-							"cacheRead": 0,
-							"cacheWrite": 0,
-							"total": 0
-						}
-					},
-					"stopReason": "toolUse",
-					"timestamp": 0
-				},
-				{
-					"role": "toolResult",
-					"toolCallId": "c1",
-					"toolName": "Read",
-					"content": [
-						{
-							"type": "text",
-							"text": "r1"
-						}
-					],
-					"isError": false,
-					"timestamp": 0
-				},
-				{
-					"role": "toolResult",
-					"toolCallId": "c2",
-					"toolName": "Read",
-					"content": [
-						{
-							"type": "text",
-							"text": "r2"
-						}
-					],
-					"isError": false,
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"Read\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"c2\",\"name\":\"Read\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":\"r1\",\"is_error\":false},{\"type\":\"tool_result\",\"tool_use_id\":\"c2\",\"content\":\"r2\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "oauth-token",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"systemPrompt": "system",
-			"messages": [
-				{
-					"role": "user",
-					"content": "hi",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-oat-oauth-token",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "claude-code-20250219,oauth-2025-04-20,message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"authorization": "Bearer sk-ant-oat-oauth-token",
-				"content-type": "application/json",
-				"user-agent": "claude-cli/2.1.322",
-				"x-app": "cli"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "cache-retention-long",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"systemPrompt": "system",
-			"messages": [
-				{
-					"role": "user",
-					"content": "hi",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"cacheRetention": "long"
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "cache-retention-none",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"systemPrompt": "system",
-			"messages": [
-				{
-					"role": "user",
-					"content": "hi",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"cacheRetention": "none"
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":8192,\"stream\":true}"
-		}
-	},
-	{
-		"name": "temperature-and-tools",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"systemPrompt": "system",
-			"messages": [
-				{
-					"role": "user",
-					"content": "hi",
-					"timestamp": 0
-				}
-			],
-			"tools": [
-				{
-					"name": "Read",
-					"description": "read a file",
-					"parameters": {
-						"type": "object",
-						"properties": {
-							"path": {
-								"type": "string"
-							}
-						},
-						"required": [
-							"path"
-						]
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
 					}
-				}
-			]
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"temperature": 0.5
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
+				],
+				"tools": []
 			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"temperature\":0.5,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "thinking-budget",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
 			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "think",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"thinkingEnabled": true,
-			"thinkingBudgetTokens": 2048,
-			"temperature": 0.3
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "interleaved-thinking-2025-05-14,message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "thinking-budget-default",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "think",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"thinkingEnabled": true,
-			"interleavedThinking": false
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "thinking-adaptive-effort",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192,
-			"compat": {
-				"forceAdaptiveThinking": true
-			}
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "think",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"thinkingEnabled": true,
-			"effort": "medium",
-			"thinkingDisplay": "omitted"
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"omitted\"},\"output_config\":{\"effort\":\"medium\"},\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "thinking-disabled",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "no thinking",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"thinkingEnabled": false
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"no thinking\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"disabled\"},\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "managed-effort",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192,
-			"compat": {
-				"supportsMidConvoEffort": true
-			}
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "one",
-					"timestamp": 0
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
 				},
-				{
-					"role": "assistant",
-					"content": [
-						{
-							"type": "text",
-							"text": "earlier"
-						}
-					],
-					"api": "anthropic-messages",
-					"provider": "anthropic",
-					"model": "claude-test",
-					"providerThinkingLevel": "medium",
-					"usage": {
-						"input": 0,
-						"output": 0,
-						"cacheRead": 0,
-						"cacheWrite": 0,
-						"totalTokens": 0,
-						"cost": {
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "system-prompt",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"systemPrompt": "you are helpful",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "image-only",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "image",
+								"data": "aW1hZ2U=",
+								"mimeType": "image/png"
+							}
+						],
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "mixed-text-image",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "see this"
+							},
+							{
+								"type": "image",
+								"data": "aW1hZ2U=",
+								"mimeType": "image/jpeg"
+							}
+						],
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"see this\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/jpeg\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "assistant-thinking-signature",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "hmm",
+								"thinkingSignature": "sig-1"
+							},
+							{
+								"type": "text",
+								"text": "answer"
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"usage": {
 							"input": 0,
 							"output": 0,
 							"cacheRead": 0,
 							"cacheWrite": 0,
-							"total": 0
-						}
-					},
-					"stopReason": "stop",
-					"timestamp": 0
-				},
-				{
-					"role": "user",
-					"content": "two",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"effort": "xhigh",
-			"temperature": 0.5
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "mid-conversation-output-config-2026-07-01,thinking-binding-controls-2026-08-01,message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"medium\"}},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"earlier\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"xhigh\"}}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}},\"output_config\":{\"effort\":\"low\"},\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "native-tool-changes",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192,
-			"compat": {
-				"supportsMidConvoSystemMessages": true,
-				"supportsMidConvoToolChanges": true
-			}
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "system",
-					"content": "You are helpful.",
-					"toolsAdded": [
-						{
-							"name": "Read",
-							"description": "Read tool",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"path": {
-										"type": "string"
-									},
-									"limit": {
-										"type": "number",
-										"minimum": 1
-									}
-								},
-								"required": [
-									"path"
-								]
-							}
-						}
-					],
-					"timestamp": 0
-				},
-				{
-					"role": "user",
-					"content": "one",
-					"timestamp": 0
-				},
-				{
-					"role": "system",
-					"content": "You are helpful.",
-					"toolsAdded": [
-						{
-							"name": "Grep",
-							"description": "Grep tool",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"path": {
-										"type": "string"
-									},
-									"limit": {
-										"type": "number",
-										"minimum": 1
-									}
-								},
-								"required": [
-									"path"
-								]
-							}
-						}
-					],
-					"toolsRemoved": [
-						{
-							"name": "Read"
-						}
-					],
-					"timestamp": 0
-				},
-				{
-					"role": "user",
-					"content": "two",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "inline-tools-2026-09-15,message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"user\",\"content\":\"two\"},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"You are helpful.\"},{\"type\":\"tool_removal\",\"tool\":{\"type\":\"tool_reference\",\"name\":\"Read\"}},{\"type\":\"tool_addition\",\"tool\":{\"type\":\"tool_definition\",\"definition\":{\"name\":\"Grep\",\"description\":\"Grep tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}}},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}},{\"name\":\"__pi_deferred_placeholder__\",\"description\":\"Reserved placeholder. Never available. Never call this.\",\"input_schema\":{\"type\":\"object\",\"properties\":{},\"required\":[]},\"defer_loading\":true}],\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "strict-tools-prefer",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192,
-			"compat": {
-				"supportsStrictTools": true
-			}
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "system",
-					"content": "You are helpful.",
-					"toolsAdded": [
-						{
-							"name": "Read",
-							"description": "Read tool",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"path": {
-										"type": "string"
-									},
-									"limit": {
-										"type": "number",
-										"minimum": 1
-									}
-								},
-								"required": [
-									"path"
-								]
-							},
-							"constrainedSampling": {
-								"type": "json_schema",
-								"strict": "prefer"
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
 							}
 						},
-						{
-							"name": "Write",
-							"description": "write",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"path": {
-										"type": "string"
-									}
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "followup",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\",\"signature\":\"sig-1\"},{\"type\":\"text\",\"text\":\"answer\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"followup\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "redacted-thinking",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "",
+								"thinkingSignature": "redacted-blob",
+								"redacted": true
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "next",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"redacted_thinking\",\"data\":\"redacted-blob\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"next\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "tool-use-and-result",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "check",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "call_1",
+								"name": "Read",
+								"arguments": {
+									"path": "/tmp/a"
+								}
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "call_1",
+						"toolName": "Read",
+						"content": [
+							{
+								"type": "text",
+								"text": "file contents"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Read\",\"input\":{\"path\":\"/tmp/a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"file contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "tool-result-error-with-image",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "check",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "call_1",
+								"name": "Screenshot",
+								"arguments": {}
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "call_1",
+						"toolName": "Screenshot",
+						"content": [
+							{
+								"type": "text",
+								"text": "failed"
+							},
+							{
+								"type": "image",
+								"data": "aW1hZ2U=",
+								"mimeType": "image/png"
+							}
+						],
+						"isError": true,
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Screenshot\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"failed\\n(image attached after the tool results)\",\"is_error\":true},{\"type\":\"text\",\"text\":\"Images from the error result of tool call call_1 (Screenshot):\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aW1hZ2U=\"},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "consecutive-tool-results",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "check",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "c1",
+								"name": "Read",
+								"arguments": {}
+							},
+							{
+								"type": "toolCall",
+								"id": "c2",
+								"name": "Read",
+								"arguments": {}
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c1",
+						"toolName": "Read",
+						"content": [
+							{
+								"type": "text",
+								"text": "r1"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c2",
+						"toolName": "Read",
+						"content": [
+							{
+								"type": "text",
+								"text": "r2"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"check\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"Read\",\"input\":{}},{\"type\":\"tool_use\",\"id\":\"c2\",\"name\":\"Read\",\"input\":{}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":\"r1\",\"is_error\":false},{\"type\":\"tool_result\",\"tool_use_id\":\"c2\",\"content\":\"r2\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "oauth-token",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-oat-oauth-token",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20,message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"authorization": "Bearer sk-ant-oat-oauth-token",
+					"content-type": "application/json",
+					"user-agent": "claude-cli/2.1.322",
+					"x-app": "cli"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "cache-retention-long",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"cacheRetention": "long"
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "cache-retention-none",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"cacheRetention": "none"
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":8192,\"stream\":true}"
+			}
+		},
+		{
+			"name": "temperature-and-tools",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "Read",
+						"description": "read a file",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
 								}
 							},
-							"constrainedSampling": {
-								"type": "json_schema",
-								"strict": "prefer"
-							}
+							"required": [
+								"path"
+							]
 						}
-					],
-					"timestamp": 0
-				},
-				{
-					"role": "user",
-					"content": "strict",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"strict\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}},{\"name\":\"Write\",\"description\":\"write\",\"eager_input_streaming\":true,\"strict\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}},\"required\":[\"path\"],\"additionalProperties\":false},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "strict-tools-require-unsupported",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "system",
-					"content": "You are helpful.",
-					"toolsAdded": [
-						{
-							"name": "Read",
-							"description": "Read tool",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"path": {
-										"type": "string"
-									},
-									"limit": {
-										"type": "number",
-										"minimum": 1
-									}
-								},
-								"required": [
-									"path"
-								]
-							},
-							"constrainedSampling": {
-								"type": "json_schema",
-								"strict": "require"
-							}
-						}
-					],
-					"timestamp": 0
-				},
-				{
-					"role": "user",
-					"content": "strict",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"error": "Tool \"Read\" requires JSON-schema constrained sampling, but strict tools are unsupported."
-		}
-	},
-	{
-		"name": "metadata-tool-choice-fallbacks",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192,
-			"compat": {
-				"allowedFallbackModels": [
-					{
-						"provider": "anthropic",
-						"model": "claude-fallback"
 					}
 				]
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"temperature": 0.5
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"temperature\":0.5,\"thread\":{\"type\":\"create\"}}"
 			}
 		},
-		"context": {
-			"messages": [
-				{
-					"role": "system",
-					"content": "You are helpful.",
-					"toolsAdded": [
-						{
-							"name": "Read",
-							"description": "Read tool",
-							"parameters": {
-								"type": "object",
-								"properties": {
-									"path": {
-										"type": "string"
+		{
+			"name": "thinking-budget",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"thinkingEnabled": true,
+				"thinkingBudgetTokens": 2048,
+				"temperature": 0.3
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "interleaved-thinking-2025-05-14,message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "thinking-budget-default",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"thinkingEnabled": true,
+				"interleavedThinking": false
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "thinking-adaptive-effort",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"compat": {
+					"forceAdaptiveThinking": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"thinkingEnabled": true,
+				"effort": "medium",
+				"thinkingDisplay": "omitted"
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"think\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"omitted\"},\"output_config\":{\"effort\":\"medium\"},\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "thinking-disabled",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "no thinking",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"thinkingEnabled": false
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"no thinking\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"disabled\"},\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "managed-effort",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"compat": {
+					"supportsMidConvoEffort": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "one",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "earlier"
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"providerThinkingLevel": "medium",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "two",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"effort": "xhigh",
+				"temperature": 0.5
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "mid-conversation-output-config-2026-07-01,thinking-binding-controls-2026-08-01,message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"medium\"}},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"earlier\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"two\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"system\",\"content\":[],\"output_config\":{\"effort\":\"xhigh\"}}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}},\"output_config\":{\"effort\":\"low\"},\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "native-tool-changes",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"compat": {
+					"supportsMidConvoSystemMessages": true,
+					"supportsMidConvoToolChanges": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are helpful.",
+						"toolsAdded": [
+							{
+								"name": "Read",
+								"description": "Read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number",
+											"minimum": 1
+										}
 									},
-									"limit": {
-										"type": "number",
-										"minimum": 1
+									"required": [
+										"path"
+									]
+								}
+							}
+						],
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "one",
+						"timestamp": 0
+					},
+					{
+						"role": "system",
+						"content": "You are helpful.",
+						"toolsAdded": [
+							{
+								"name": "Grep",
+								"description": "Grep tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number",
+											"minimum": 1
+										}
+									},
+									"required": [
+										"path"
+									]
+								}
+							}
+						],
+						"toolsRemoved": [
+							{
+								"name": "Read"
+							}
+						],
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "two",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "inline-tools-2026-09-15,message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"one\"},{\"role\":\"user\",\"content\":\"two\"},{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"You are helpful.\"},{\"type\":\"tool_removal\",\"tool\":{\"type\":\"tool_reference\",\"name\":\"Read\"}},{\"type\":\"tool_addition\",\"tool\":{\"type\":\"tool_definition\",\"definition\":{\"name\":\"Grep\",\"description\":\"Grep tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}}},\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}},{\"name\":\"__pi_deferred_placeholder__\",\"description\":\"Reserved placeholder. Never available. Never call this.\",\"input_schema\":{\"type\":\"object\",\"properties\":{},\"required\":[]},\"defer_loading\":true}],\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "strict-tools-prefer",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"compat": {
+					"supportsStrictTools": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are helpful.",
+						"toolsAdded": [
+							{
+								"name": "Read",
+								"description": "Read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number",
+											"minimum": 1
+										}
+									},
+									"required": [
+										"path"
+									]
+								},
+								"constrainedSampling": {
+									"type": "json_schema",
+									"strict": "prefer"
+								}
+							},
+							{
+								"name": "Write",
+								"description": "write",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										}
 									}
 								},
-								"required": [
-									"path"
-								]
+								"constrainedSampling": {
+									"type": "json_schema",
+									"strict": "prefer"
+								}
 							}
-						}
-					],
-					"timestamp": 0
+						],
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "strict",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
 				},
-				{
-					"role": "user",
-					"content": "pick",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"metadata": {
-				"user_id": "u-1",
-				"other": 1
-			},
-			"toolChoice": {
-				"type": "tool",
-				"name": "Read"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"strict\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}},{\"name\":\"Write\",\"description\":\"write\",\"eager_input_streaming\":true,\"strict\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}},\"required\":[\"path\"],\"additionalProperties\":false},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
 			}
 		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "server-side-fallback-2026-07-01,message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
+		{
+			"name": "strict-tools-require-unsupported",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
 			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"pick\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"metadata\":{\"user_id\":\"u-1\"},\"tool_choice\":{\"type\":\"tool\",\"name\":\"Read\"},\"fallbacks\":[{\"model\":\"claude-fallback\"}],\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "configured-beta-header",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
+			"context": {
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are helpful.",
+						"toolsAdded": [
+							{
+								"name": "Read",
+								"description": "Read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number",
+											"minimum": 1
+										}
+									},
+									"required": [
+										"path"
+									]
+								},
+								"constrainedSampling": {
+									"type": "json_schema",
+									"strict": "require"
+								}
+							}
+						],
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "strict",
+						"timestamp": 0
+					}
+				],
+				"tools": []
 			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "beta",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {
-				"Anthropic-Beta": "a-1, b-2,a-1",
-				"x-extra": "1"
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
 			},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"thinkingEnabled": true
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "a-1,b-2",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test",
-				"x-extra": "1"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"beta\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "configured-beta-null",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "beta",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {
-				"anthropic-beta": null
-			},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"thinkingEnabled": true
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"beta\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "simple-no-reasoning",
-		"simple": true,
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "simple",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"toolChoice": "auto"
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"disabled\"},\"tool_choice\":{\"type\":\"auto\"},\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "simple-reasoning-budget",
-		"simple": true,
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "simple",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"reasoning": "high",
-			"maxTokens": 4000
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "interleaved-thinking-2025-05-14,message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
-			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":7168,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "simple-reasoning-adaptive",
-		"simple": true,
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192,
-			"thinkingLevelMap": {
-				"minimal": "low",
-				"xhigh": "xhigh"
-			},
-			"compat": {
-				"forceAdaptiveThinking": true
+			"request": {
+				"error": "Tool \"Read\" requires JSON-schema constrained sampling, but strict tools are unsupported."
 			}
 		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "simple",
-					"timestamp": 0
+		{
+			"name": "metadata-tool-choice-fallbacks",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"compat": {
+					"allowedFallbackModels": [
+						{
+							"provider": "anthropic",
+							"model": "claude-fallback"
+						}
+					]
 				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0,
-			"reasoning": "xhigh"
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
 			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"output_config\":{\"effort\":\"xhigh\"},\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "session-affinity-openrouter-default",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "openrouter",
-			"baseUrl": "https://openrouter.ai/api/v1",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
+			"context": {
+				"messages": [
+					{
+						"role": "system",
+						"content": "You are helpful.",
+						"toolsAdded": [
+							{
+								"name": "Read",
+								"description": "Read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number",
+											"minimum": 1
+										}
+									},
+									"required": [
+										"path"
+									]
+								}
+							}
+						],
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "pick",
+						"timestamp": 0
+					}
+				],
+				"tools": []
 			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
-		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "hello",
-					"timestamp": 0
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"metadata": {
+					"user_id": "u-1",
+					"other": 1
+				},
+				"toolChoice": {
+					"type": "tool",
+					"name": "Read"
 				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": "sess-1",
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://openrouter.ai/api/v1/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test",
-				"x-session-id": "sess-1"
 			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
-		}
-	},
-	{
-		"name": "session-affinity-explicit",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
-			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192,
-			"compat": {
-				"sendSessionAffinityHeaders": true
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "server-side-fallback-2026-07-01,message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"pick\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"Read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"metadata\":{\"user_id\":\"u-1\"},\"tool_choice\":{\"type\":\"tool\",\"name\":\"Read\"},\"fallbacks\":[{\"model\":\"claude-fallback\"}],\"thread\":{\"type\":\"create\"}}"
 			}
 		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "hello",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": "sess-1",
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test",
-				"x-session-affinity": "sess-1"
+		{
+			"name": "configured-beta-header",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
 			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "session-affinity-off",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "beta",
+						"timestamp": 0
+					}
+				],
+				"tools": []
 			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192,
-			"compat": {
-				"sendSessionAffinityHeaders": false
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {
+					"Anthropic-Beta": "a-1, b-2,a-1",
+					"x-extra": "1"
+				},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"thinkingEnabled": true
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "a-1,b-2",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test",
+					"x-extra": "1"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"beta\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
 			}
 		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "hello",
-					"timestamp": 0
-				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": "sess-1",
-			"signal": null,
-			"maxRetries": 0
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
+		{
+			"name": "configured-beta-null",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
 			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "session-affinity-cache-retention-none",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "beta",
+						"timestamp": 0
+					}
+				],
+				"tools": []
 			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192,
-			"compat": {
-				"sendSessionAffinityHeaders": true
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {
+					"anthropic-beta": null
+				},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"thinkingEnabled": true
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"beta\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":1024,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
 			}
 		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "hello",
-					"timestamp": 0
+		{
+			"name": "simple-no-reasoning",
+			"simple": true,
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "simple",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"toolChoice": "auto"
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"disabled\"},\"tool_choice\":{\"type\":\"auto\"},\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "simple-reasoning-budget",
+			"simple": true,
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "simple",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"reasoning": "high",
+				"maxTokens": 4000
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "interleaved-thinking-2025-05-14,message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":7168,\"display\":\"summarized\"},\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "simple-reasoning-adaptive",
+			"simple": true,
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"thinkingLevelMap": {
+					"minimal": "low",
+					"xhigh": "xhigh"
+				},
+				"compat": {
+					"forceAdaptiveThinking": true
 				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": "sess-1",
-			"signal": null,
-			"maxRetries": 0,
-			"cacheRetention": "none"
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
 			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"max_tokens\":8192,\"stream\":true}"
-		}
-	},
-	{
-		"name": "onPayload-patch",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "simple",
+						"timestamp": 0
+					}
+				],
+				"tools": []
 			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"reasoning": "xhigh"
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"simple\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\"},\"output_config\":{\"effort\":\"xhigh\"},\"thread\":{\"type\":\"create\"}}"
+			}
 		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "hello",
-					"timestamp": 0
+		{
+			"name": "session-affinity-openrouter-default",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "openrouter",
+				"baseUrl": "https://openrouter.ai/api/v1",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": "sess-1",
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://openrouter.ai/api/v1/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test",
+					"x-session-id": "sess-1"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true}"
+			}
+		},
+		{
+			"name": "session-affinity-explicit",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"compat": {
+					"sendSessionAffinityHeaders": true
 				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"payloadPatch": {
-			"set": {
-				"x-ovo-probe": "anthropic"
 			},
-			"delete": [
-				"metadata"
-			]
-		},
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
 			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"x-ovo-probe\":\"anthropic\",\"thread\":{\"type\":\"create\"}}"
-		}
-	},
-	{
-		"name": "onPayload-undefined",
-		"model": {
-			"id": "claude-test",
-			"name": "Test",
-			"api": "anthropic-messages",
-			"provider": "anthropic",
-			"baseUrl": "https://api.anthropic.com",
-			"input": [
-				"text",
-				"image"
-			],
-			"cost": {
-				"input": 0,
-				"output": 0,
-				"cacheRead": 0,
-				"cacheWrite": 0
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": "sess-1",
+				"signal": null,
+				"maxRetries": 0
 			},
-			"reasoning": true,
-			"contextWindow": 200000,
-			"maxTokens": 8192
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test",
+					"x-session-affinity": "sess-1"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
 		},
-		"context": {
-			"messages": [
-				{
-					"role": "user",
-					"content": "hello",
-					"timestamp": 0
+		{
+			"name": "session-affinity-off",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"compat": {
+					"sendSessionAffinityHeaders": false
 				}
-			],
-			"tools": []
-		},
-		"options": {
-			"apiKey": "sk-ant-api03-test",
-			"env": {},
-			"headers": {},
-			"identity": null,
-			"sessionId": null,
-			"signal": null,
-			"maxRetries": 0
-		},
-		"payloadUndefined": true,
-		"request": {
-			"url": "https://api.anthropic.com/v1/messages?beta=true",
-			"method": "POST",
-			"headers": {
-				"accept": "application/json",
-				"anthropic-beta": "message-threads-2026-08-12",
-				"anthropic-dangerous-direct-browser-access": "true",
-				"anthropic-version": "2023-06-01",
-				"content-type": "application/json",
-				"x-api-key": "sk-ant-api03-test"
 			},
-			"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": "sess-1",
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "session-affinity-cache-retention-none",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192,
+				"compat": {
+					"sendSessionAffinityHeaders": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": "sess-1",
+				"signal": null,
+				"maxRetries": 0,
+				"cacheRetention": "none"
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"max_tokens\":8192,\"stream\":true}"
+			}
+		},
+		{
+			"name": "onPayload-patch",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"payloadPatch": {
+				"set": {
+					"x-ovo-probe": "anthropic"
+				},
+				"delete": [
+					"metadata"
+				]
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"x-ovo-probe\":\"anthropic\",\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "onPayload-undefined",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"payloadUndefined": true,
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+			}
 		}
-	}
-]
+	]
+}

@@ -1,5 +1,5 @@
 /// <reference types="node" />
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 // Validates parity.json: capability ids, referenced files, difference
@@ -12,6 +12,8 @@ type JsonObject = Record<string, unknown>;
 export type ParityFs = {
   fileExists: (path: string) => boolean;
   fileText: (path: string) => string | undefined;
+  /** All files under `dir`, as repo-relative paths including `dir`; optional in tests. */
+  listFiles?: (dir: string) => string[];
 };
 
 function isRecord(value: unknown): value is JsonObject {
@@ -41,6 +43,66 @@ function vectorCaseClasses(fs: ParityFs, path: string): string[][] {
     return [];
   }
   return cases.map((entry) => (isRecord(entry) ? asStringArray(entry["classes"]) : []));
+}
+
+const HELPER_CALL = /vector(?:_cases)?\(\s*"([^"]+)"\s*\)/g;
+
+/** The literal paths a rust file loads through vector()/vector_cases(). */
+export function helperLoadedPaths(rustText: string): string[] {
+  return [...rustText.matchAll(HELPER_CALL)].map((match) => match[1] ?? "");
+}
+
+/** `text` with every vector()/vector_cases() call removed. */
+function withoutHelperCalls(text: string): string {
+  return text.replaceAll(HELPER_CALL, "");
+}
+
+/** Validate one vector file's generator header, cases/files shape and node pin. */
+function validateVectorHeader(
+  fs: ParityFs,
+  id: string,
+  path: string,
+  expectedNode: string | undefined,
+  errors: string[],
+): void {
+  const text = fs.fileText(path) ?? "";
+  let document: unknown;
+  try {
+    document = JSON.parse(text);
+  } catch {
+    errors.push(`${id}: vector ${path} is not valid JSON`);
+    return;
+  }
+  if (!isRecord(document)) {
+    errors.push(`${id}: vector ${path} is not an object with a generator header`);
+    return;
+  }
+  const { generator } = document;
+  if (isRecord(generator)) {
+    const { script } = generator;
+    const { node } = generator;
+    if (typeof script !== "string" || !fs.fileExists(script)) {
+      errors.push(`${id}: vector ${path} generator script missing: ${String(script)}`);
+    } else if (!(fs.fileText(script) ?? "").includes(path)) {
+      errors.push(
+        `${id}: vector ${path} generator script does not mention the vector path: ${script}`,
+      );
+    }
+    if (expectedNode !== undefined && node !== expectedNode) {
+      errors.push(
+        `${id}: vector ${path} generator node ${String(node)} does not match .node-version (${expectedNode})`,
+      );
+    }
+  } else {
+    errors.push(`${id}: vector ${path} lacks the generator header`);
+  }
+  if (path === "vectors/upstream/tests.json") {
+    if (!isRecord(document["files"])) {
+      errors.push(`${id}: vector ${path} lacks a files object`);
+    }
+  } else if (!Array.isArray(document["cases"])) {
+    errors.push(`${id}: vector ${path} lacks a cases array`);
+  }
 }
 
 const ID_PATTERN = /^[A-Z]+(-[A-Z0-9]+)+$/;
@@ -118,6 +180,123 @@ export function checkParity(parity: unknown, fs: ParityFs, upstream = false): st
   for (const name of definedClasses) {
     if (!usedClasses.has(name)) {
       errors.push(`class "${name}" is defined but never used`);
+    }
+  }
+
+  // (1) Every listed vector carries the generator header: an existing script
+  // whose text mentions the vector path, the node version of `.node-version`,
+  // and a cases array (the upstream inventory holds a files object instead).
+  const nodeText = fs.fileText(".node-version");
+  const expectedNode = nodeText === undefined ? undefined : `v${nodeText.trim().replace(/^v/, "")}`;
+  if (expectedNode === undefined) {
+    errors.push(".node-version missing");
+  }
+  const vectorPaths = new Set<string>();
+  const capabilityVectors = new Map<string, { vectors: string[]; rust: string[] }>();
+  for (const capability of capabilities) {
+    const entry = isRecord(capability) ? capability : {};
+    const id = typeof entry["id"] === "string" ? entry["id"] : "<missing>";
+    capabilityVectors.set(id, {
+      vectors: asStringArray(entry["vectors"]),
+      rust: asStringArray(entry["rust"]),
+    });
+    for (const path of asStringArray(entry["vectors"])) {
+      vectorPaths.add(path);
+      if (fs.fileExists(path)) {
+        validateVectorHeader(fs, id, path, expectedNode, errors);
+      }
+    }
+  }
+  // The upstream inventory is not listed by any capability but carries the
+  // same generator header.
+  if (fs.fileExists("vectors/upstream/tests.json")) {
+    validateVectorHeader(fs, "UPSTREAM-TESTS", "vectors/upstream/tests.json", expectedNode, errors);
+  } else {
+    errors.push("vector file missing: vectors/upstream/tests.json");
+  }
+
+  // (2) Each vector of a capability is loaded through vector()/vector_cases()
+  // in at least one of the capability's rust files.
+  const rustTextCache = new Map<string, string>();
+  const rustText = (path: string): string => {
+    let text = rustTextCache.get(path);
+    if (text === undefined) {
+      text = fs.fileText(path) ?? "";
+      rustTextCache.set(path, text);
+    }
+    return text;
+  };
+  for (const capability of capabilities) {
+    const entry = isRecord(capability) ? capability : {};
+    const id = typeof entry["id"] === "string" ? entry["id"] : "<missing>";
+    const vectors = asStringArray(entry["vectors"]);
+    const rustFiles = asStringArray(entry["rust"]);
+    for (const path of vectors) {
+      const loaded = rustFiles.some((rust) => helperLoadedPaths(rustText(rust)).includes(path));
+      if (!loaded) {
+        errors.push(
+          `${id}: vector ${path} is not loaded through vector()/vector_cases() in any rust file`,
+        );
+      }
+    }
+  }
+
+  // (3)/(4) scan rust files: every file named by a capability plus every
+  // source and test file of every crate, except the helper modules
+  // themselves (they define `fn vector(`).
+  const rustPaths = new Set<string>();
+  for (const capability of capabilities) {
+    const entry = isRecord(capability) ? capability : {};
+    for (const path of asStringArray(entry["rust"])) {
+      rustPaths.add(path);
+    }
+  }
+  const crateFile = /^crates\/[^/]+\/(?:tests|src)\/.*\.rs$/;
+  for (const path of fs.listFiles?.("crates") ?? []) {
+    if (crateFile.test(path)) {
+      rustPaths.add(path);
+    }
+  }
+  const vectorOwners = new Map<string, Array<{ id: string; rust: string[] }>>();
+  for (const capability of capabilities) {
+    const entry = isRecord(capability) ? capability : {};
+    const id = typeof entry["id"] === "string" ? entry["id"] : "<missing>";
+    for (const path of asStringArray(entry["vectors"])) {
+      const owners = vectorOwners.get(path) ?? [];
+      owners.push({ id, rust: asStringArray(entry["rust"]) });
+      vectorOwners.set(path, owners);
+    }
+  }
+  for (const rust of [...rustPaths].toSorted()) {
+    if (!fs.fileExists(rust)) {
+      continue;
+    }
+    const text = rustText(rust);
+    if (text.includes("fn vector(")) {
+      continue;
+    }
+    if (withoutHelperCalls(text).includes("vectors/")) {
+      errors.push(`${rust}: mentions vectors/ outside vector()/vector_cases() helper calls`);
+    }
+    for (const path of helperLoadedPaths(text)) {
+      const owners = vectorOwners.get(path) ?? [];
+      if (!owners.some((owner) => owner.rust.includes(rust))) {
+        errors.push(
+          `${rust}: loads ${path} but no capability covering this file lists that vector`,
+        );
+      }
+    }
+  }
+
+  // (5) orphans: every file under vectors/ is listed by a capability, or is
+  // the upstream inventory or the README.
+  for (const path of fs.listFiles?.("vectors") ?? []) {
+    if (
+      path !== "vectors/README.md" &&
+      path !== "vectors/upstream/tests.json" &&
+      !vectorPaths.has(path)
+    ) {
+      errors.push(`orphan vector file not listed by any capability: ${path}`);
     }
   }
 
@@ -211,6 +390,11 @@ if (import.meta.main) {
   const fs: ParityFs = {
     fileExists: (path) => existsSync(path),
     fileText: (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined),
+    listFiles: (dir) =>
+      readdirSync(dir, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => join(entry.parentPath, entry.name))
+        .toSorted(),
   };
   const inventory = JSON.parse(readFileSync("vectors/upstream/tests.json", "utf8")) as unknown;
   const errors = [...checkParity(parity, fs, upstream), ...checkUpstreamTests(parity, inventory)];

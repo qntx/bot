@@ -74,11 +74,13 @@ impl AnthropicMessagesApi {
         let base = initial_message(model);
         let model = model.clone();
         let http = Arc::clone(&self.http);
+        let fallback = base.clone();
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
             let outcome = run(&http, &model, &context, &options, &signal, &mut sender).await;
             finish(sender, outcome, signal.is_cancelled()).await;
         })
+        .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
     }
 }
 
@@ -179,8 +181,8 @@ async fn run(
                 .await?;
             }
             Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
-            Err(SendError::Transport(message)) => return Err(message),
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
+            Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
     };
     notify_response(base, &response, model).await;
@@ -269,7 +271,7 @@ fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
             .and_then(Value::as_str)
             .map(str::to_owned)
     });
-    error.status == Some(400.0)
+    error.status == Some(400)
         && kind.as_deref() == Some("invalid_request_error")
         && is_strict_tool_limit_error_message(&sdk_error_message(error))
 }

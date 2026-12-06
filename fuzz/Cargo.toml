@@ -27,6 +27,12 @@ test = false
 doc  = false
 
 [[bin]]
+name = "sse_chunking"
+path = "fuzz_targets/sse_chunking.rs"
+test = false
+doc  = false
+
+[[bin]]
 name = "sse_parser"
 path = "fuzz_targets/sse_parser.rs"
 test = false

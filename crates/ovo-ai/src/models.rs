@@ -25,8 +25,8 @@ use crate::http::headers::ProviderHeaders;
 use crate::identity::{ClientIdentity, merge_client_identity};
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::options::{
-    ClassifierOptions, Deferred, DeferredCancelOptions, DeferredFetchOptions, ImagesOptions,
-    RequestOptions, SimpleStreamOptions, StreamOptions, build_base_options,
+    ClassifierOptions, DeferredCancelOptions, DeferredFetchOptions, ImagesOptions, RequestOptions,
+    SimpleStreamOptions, StreamOptions, build_base_options,
 };
 use crate::provider::{
     BoxFuture, ModelsPublication, ModelsStoreEntry, PersistAction, Provider, RefreshModelsContext,
@@ -315,6 +315,7 @@ fn lazy_stream(
     setup: impl Future<Output = Result<AssistantStream, ModelsError>> + Send + 'static,
 ) -> AssistantStream {
     let base = empty_message(model);
+    let fallback = base.clone();
     AssistantStream::spawn(base, 16, move |mut sender| async move {
         match setup.await {
             Ok(stream) => {
@@ -328,6 +329,7 @@ fn lazy_stream(
             }
         }
     })
+    .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
 }
 
 /// `lazyStream` for an immediate `ModelsError` — upstream's
@@ -1182,19 +1184,6 @@ impl Models {
         options: Option<SimpleStreamOptions>,
     ) -> AssistantMessage {
         self.stream_simple(model, context, options).result().await
-    }
-
-    /// `streamDeferred` — a simple stream with `deferred` set.
-    #[must_use]
-    pub fn stream_deferred(
-        self: &Arc<Self>,
-        model: &Model,
-        context: &Context,
-        options: Option<SimpleStreamOptions>,
-    ) -> AssistantStream {
-        let mut options = options.unwrap_or_default();
-        options.deferred = Some(Deferred::Flag(true));
-        self.stream_simple(model, context, Some(options))
     }
 
     /// `fetchDeferred` — resume a deferred response by handle.

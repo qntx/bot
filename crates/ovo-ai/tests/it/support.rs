@@ -1,5 +1,30 @@
 //! Shared helpers for integration tests.
 
+/// Load one vector file as parsed JSON. `path` is a repo-relative
+/// literal (`vectors/ai/sse.json`); the file must carry the `generator`
+/// header every generator writes.
+pub(crate) fn vector(path: &str) -> serde_json::Value {
+    let full = format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), path);
+    let text = std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let value: serde_json::Value =
+        ovo_ai::json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let generator = value.get("generator");
+    assert!(
+        generator.is_some_and(|g| g.get("script").is_some() && g.get("node").is_some()),
+        "{path}: missing the generator header"
+    );
+    value
+}
+
+/// The `cases` array of a vector file.
+pub(crate) fn vector_cases(path: &str) -> Vec<serde_json::Value> {
+    vector(path)
+        .get("cases")
+        .and_then(serde_json::Value::as_array)
+        .unwrap_or_else(|| panic!("{path}: no cases array"))
+        .clone()
+}
+
 /// Compare two JSON values with JS semantics: objects order-insensitive,
 /// arrays ordered, numbers equal when their `f64` values are equal.
 pub(crate) fn js_value_eq(left: &serde_json::Value, right: &serde_json::Value) -> bool {

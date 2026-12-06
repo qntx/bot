@@ -6,17 +6,13 @@
 //! `openai` emits it), the vector carries both expectations; the Rust
 //! decoder follows the `openai` `flush()` semantics by default.
 
+use crate::support::vector_cases;
 use ovo_ai::http::sse::{EndOfStream, LineDecoder, SseDecoder};
 use serde_json::Value;
 
 #[test]
 fn sse_vectors() {
-    let text = std::fs::read_to_string(format!(
-        "{}/../../vectors/ai/sse.json",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap_or_else(|e| panic!("read sse.json: {e}"));
-    let cases: Vec<Value> = serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse: {e}"));
+    let cases = vector_cases("vectors/ai/sse.json");
     for case in cases {
         let name = case["name"].as_str().unwrap_or_default();
         let bytes: Vec<u8> = case["bytes_hex"]
@@ -49,8 +45,14 @@ fn sse_vectors() {
         for end in splits.iter().copied().chain([bytes.len()]) {
             let end = end.min(bytes.len());
             if end > at {
-                for line in lines.decode(&bytes[at..end]) {
-                    if let Some(e) = decoder.decode(&line) {
+                for line in lines
+                    .decode(&bytes[at..end])
+                    .unwrap_or_else(|e| panic!("{name}: line decode: {e}"))
+                {
+                    if let Some(e) = decoder
+                        .decode(&line)
+                        .unwrap_or_else(|e| panic!("{name}: decode: {e}"))
+                    {
                         got.push(
                             serde_json::json!({"event": e.event, "data": e.data, "raw": e.raw}),
                         );
@@ -59,12 +61,21 @@ fn sse_vectors() {
             }
             at = end;
         }
-        for line in lines.flush() {
-            if let Some(e) = decoder.decode(&line) {
+        for line in lines
+            .flush()
+            .unwrap_or_else(|e| panic!("{name}: line flush: {e}"))
+        {
+            if let Some(e) = decoder
+                .decode(&line)
+                .unwrap_or_else(|e| panic!("{name}: decode: {e}"))
+            {
                 got.push(serde_json::json!({"event": e.event, "data": e.data, "raw": e.raw}));
             }
         }
-        if let Some(e) = decoder.flush() {
+        if let Some(e) = decoder
+            .flush()
+            .unwrap_or_else(|e| panic!("{name}: flush: {e}"))
+        {
             got.push(serde_json::json!({"event": e.event, "data": e.data, "raw": e.raw}));
         }
         assert_eq!(Value::Array(got), expected, "{name}");

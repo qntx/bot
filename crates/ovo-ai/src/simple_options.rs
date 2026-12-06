@@ -4,9 +4,7 @@
 //! `clampReasoning`, `thinkingBudgetForLevel`,
 //! `clampThinkingBudgetToAnswerRoom`, and `adjustMaxTokensForThinking`.
 //!
-//! `buildBaseOptions` is not ported: it assembles `StreamOptions` (signal,
-//! fetch, telemetry, headers, callbacks, env), which does not exist until
-//! the HTTP layer (M1-08).
+//! `buildBaseOptions` lives in `crate::options`.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

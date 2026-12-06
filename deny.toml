@@ -17,23 +17,7 @@ feature-depth = 1
 db-path = "~/.cargo/advisory-db"
 db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked  = "deny"
-# Unmaintained, not vulnerable; transitive-only and not removable:
-#   paste (RUSTSEC-2024-0436)          via specta-macros / tauri-specta
-#   proc-macro-error (RUSTSEC-2024-0370) via glib-macros (Linux GTK tree)
-ignore = [
-  "RUSTSEC-2024-0436",
-  "RUSTSEC-2024-0370",
-  # cookie < 0.18.3: `PrivateJar::add`/`add_original` nonces can repeat
-  # after fork(). cookie 0.18.2 arrives via tauri/tauri-runtime/wry
-  # (ovo-desktop only). `PrivateJar` is `#[cfg(feature = "private")]` and
-  # only cookie's `default` feature is enabled in this graph, so the
-  # vulnerable type is not even compiled; nothing calls `.private()`/
-  # `.private_mut()`/`add_original`, and ovo-desktop never fork()s.
-  # Fixed in 0.18.3, published 2026-11-23T07:45Z.
-  # Revisit: from 2026-11-30 (7-day rule) run `cargo update -p cookie`
-  # to 0.18.3 and remove this entry.
-  { id = "RUSTSEC-2026-0594", reason = "cookie PrivateJar nonce reuse after fork; cookie's private feature is off so PrivateJar is not compiled, and nothing calls it; bump cookie to 0.18.3 and remove from 2026-11-30" },
-]
+ignore  = [{ id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, not vulnerable; transitive-only via specta-macros / tauri-specta and not removable. Reviewed 2026-12-06" }, { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained, not vulnerable; transitive-only via glib-macros (Linux GTK tree) and not removable. Reviewed 2026-12-06" }]
 
 [licenses]
 # BSD-2-Clause: Inflector via specta-macros. Apache-2.0 WITH LLVM-exception:

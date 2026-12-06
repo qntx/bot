@@ -13,7 +13,7 @@ use ovo_ai::types::model::AnyModel;
 use ovo_ai::types::tool::Tool;
 use ovo_ai::types::usage::Usage;
 
-use crate::support::js_value_eq;
+use crate::support::{js_value_eq, vector};
 
 #[derive(Debug, Deserialize)]
 struct VectorFile {
@@ -44,11 +44,7 @@ fn json_text(value: &Value) -> Result<String, String> {
 /// parity: AI-TYPES-SERDE
 #[test]
 fn types_round_trip_by_value() {
-    let text = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/types.json"
-    ));
-    let file: VectorFile = match serde_json::from_str(text) {
+    let file: VectorFile = match serde_json::from_value(vector("vectors/ai/types.json")) {
         Ok(file) => file,
         Err(error) => panic!("invalid vector file: {error}"),
     };

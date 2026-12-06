@@ -7,6 +7,7 @@
     reason = "integration test files are test modules"
 )]
 
+use crate::support::vector;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -25,11 +26,7 @@ struct VectorCase {
 }
 
 fn load_cases() -> Vec<VectorCase> {
-    let text = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/js-json.json"
-    ));
-    match serde_json::from_str::<VectorFile>(text) {
+    match serde_json::from_value::<VectorFile>(vector("vectors/ai/js-json.json")) {
         Ok(file) => file.cases,
         Err(error) => panic!("invalid vector file: {error}"),
     }

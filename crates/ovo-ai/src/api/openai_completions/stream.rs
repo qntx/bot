@@ -60,11 +60,13 @@ impl OpenAiCompletionsApi {
         let base = initial_message(model);
         let model = model.clone();
         let http = Arc::clone(&self.http);
+        let fallback = base.clone();
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
             let outcome = run(&http, &model, &context, &options, &signal, &mut sender).await;
             finish(sender, outcome, signal.is_cancelled()).await;
         })
+        .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
     }
 }
 
@@ -130,8 +132,8 @@ async fn run(
         // `retryProviderRequest` replaces any failure of an aborted request.
         Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
         Err(SendError::Provider(error)) => return Err(catch_message(&status_error(&error))),
-        Err(SendError::Transport(message)) => return Err(message),
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
+        Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
     };
     notify_response(base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;

@@ -1,4 +1,4 @@
-//! ECMAScript-flavored JSON read and write (ADR-011).
+//! ECMAScript-flavored JSON read and write.
 //!
 //! [`to_string`] and [`to_vec`] produce the same bytes as `JSON.stringify`
 //! (compact form) of the same value: numbers follow ECMAScript
@@ -68,6 +68,33 @@ pub fn to_vec<T: ?Sized + Serialize>(value: &T) -> Result<Vec<u8>, JsonError> {
     let (writer, buffer) = SharedBuffer::pair();
     {
         let formatter = JsFormatter::new(Rc::clone(&buffer));
+        let mut serializer = Serializer::with_formatter(writer, formatter);
+        value.serialize(&mut serializer).map_err(JsonError)?;
+    }
+    Ok(std::mem::take(&mut *buffer.borrow_mut()))
+}
+
+/// Serialize `value` into the exact bytes `JSON.stringify(value, null, 2)`
+/// produces: two-space indentation, `[]`/`{}` for empty containers, the
+/// same number formatting and array-index-key ordering as [`to_string`].
+///
+/// # Errors
+/// Returns the `serde_json` error when serialization fails.
+pub fn to_string_pretty<T: ?Sized + Serialize>(value: &T) -> Result<String, JsonError> {
+    let bytes = to_vec_pretty(value)?;
+    // serde_json only ever emits valid UTF-8.
+    String::from_utf8(bytes).map_err(|error| {
+        JsonError(serde_json::Error::io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            error,
+        )))
+    })
+}
+
+fn to_vec_pretty<T: ?Sized + Serialize>(value: &T) -> Result<Vec<u8>, JsonError> {
+    let (writer, buffer) = SharedBuffer::pair();
+    {
+        let formatter = JsFormatter::pretty(Rc::clone(&buffer));
         let mut serializer = Serializer::with_formatter(writer, formatter);
         value.serialize(&mut serializer).map_err(JsonError)?;
     }

@@ -1,4 +1,8 @@
 {
+  "generator": {
+    "script": "scripts/parity/list-upstream-tests.ts",
+    "node": "v26.13.0"
+  },
   "commit": "b4afdddf44e059c67ccf5097e5317d913521b470",
   "files": {
     "packages/agent/test/agent-loop.test.ts": [

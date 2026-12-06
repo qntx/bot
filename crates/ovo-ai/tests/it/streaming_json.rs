@@ -9,7 +9,7 @@ use serde_json::Value;
 use ovo_ai::json::repair::{parse_json_with_repair, parse_tool_call_arguments, repair_json};
 use ovo_ai::json::streaming::StreamingJsonParser;
 
-use crate::support::js_value_eq;
+use crate::support::{js_value_eq, vector};
 
 #[derive(Debug, Deserialize)]
 struct VectorFile {
@@ -43,11 +43,7 @@ struct Finish {
 }
 
 fn load_cases() -> Vec<VectorCase> {
-    let text = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/streaming-json.json"
-    ));
-    match ovo_ai::json::from_str::<VectorFile>(text) {
+    match serde_json::from_value::<VectorFile>(vector("vectors/ai/streaming-json.json")) {
         Ok(file) => file.cases,
         Err(error) => panic!("invalid vector file: {error}"),
     }

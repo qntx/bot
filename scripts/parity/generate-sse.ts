@@ -134,7 +134,12 @@ for (const [name, bytes, n] of inputs) {
     same ? { ...base, expected: a } : { ...base, expected_anthropic: a, expected_openai: o },
   );
 }
-writeFileSync("vectors/ai/sse.json", `${JSON.stringify(cases, null, 2)}\n`);
+const generator = {
+  script: "scripts/parity/generate-sse.ts",
+  node: process.version,
+  upstream: "@earendil-works/pi-ai@1.5.2",
+};
+writeFileSync("vectors/ai/sse.json", `${JSON.stringify({ generator, cases }, null, 2)}\n`);
 console.log(
   `cases=${cases.length} differ=${cases.filter((c) => "expected_anthropic" in c).length}`,
 );

@@ -27,7 +27,7 @@ use crate::types::deferred::DeferredHandle;
 use crate::types::images::{AssistantImages, ImagesContext};
 use crate::types::model::{AnyModel, Model};
 
-/// `BoxFuture` per ADR-009 (object-safe async APIs).
+/// `BoxFuture` for object-safe async APIs.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// `ModelType`: `"chat"` | `"image"` | `"classifier"` — the `type` tag

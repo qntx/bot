@@ -2,7 +2,7 @@
 //!
 //! Dispatch upstream is by string, so these are newtypes over
 //! `Cow<'static, str>` with associated constants for every value known at
-//! v1.5.0 rather than closed enums.
+//! v1.5.2 rather than closed enums.
 
 use std::borrow::Cow;
 use std::fmt;

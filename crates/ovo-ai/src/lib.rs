@@ -1,4 +1,4 @@
-//! `ovo-ai` is the Rust port of `pi-ai` 1.5.0, the unified multi-provider
+//! `ovo-ai` is the Rust port of `pi-ai` 1.5.2, the unified multi-provider
 //! LLM API used by the ovo agent harness. Behaviour is verified against the
 //! published TypeScript package with replay vectors (`parity.json`).
 //!

@@ -1,14 +1,14 @@
 //! Agent-level retry classification and policy: upstream `utils/retry.ts`.
 //!
-//! `retryAssistantCall` itself is deferred to M1-08: cancellation in ovo is
-//! `tokio_util::sync::CancellationToken` (ADR-009), and the backoff sleep
-//! needs the runtime timer that arrives with the HTTP layer.
+//! Cancellation in ovo is `tokio_util::sync::CancellationToken` and the
+//! backoff sleep uses the Tokio timer.
 //!
-//! Error-text classification uses the upstream pattern fragments verbatim,
-//! compiled with `regex::bytes` (ASCII `\d`/`\w`/`\s` classes and ASCII
-//! case-insensitivity, matching the JS `i` flag on provider error text).
-//! The two look-around fragments are rewritten RE2-equivalently for the
-//! boolean `.test()` semantics upstream uses; each is commented.
+//! Error-text classification keeps the upstream pattern fragments
+//! verbatim and translates them into Rust regexes with the exact boolean
+//! `.test()` semantics of JS non-unicode `/i` matching
+//! (`js_fragment_to_rust`): per-letter case classes instead of Unicode
+//! folding, the JS `.`/`\s`/`\S` classes, and the look-arounds as
+//! boundary classes.
 
 use std::sync::LazyLock;
 
@@ -19,7 +19,8 @@ use crate::types::content::StopReason;
 use crate::types::message::AssistantMessage;
 
 /// Verbatim upstream `NON_RETRYABLE_PROVIDER_LIMIT_ERROR_PATTERN`
-/// fragments, joined with `|` under the `i` flag.
+/// fragments (`utils/retry.ts` at the pinned commit), joined with `|`
+/// under the JS `i` flag upstream.
 const NON_RETRYABLE_FRAGMENTS: &[&str] = &[
     "GoUsageLimitError",
     "FreeUsageLimitError",
@@ -31,9 +32,7 @@ const NON_RETRYABLE_FRAGMENTS: &[&str] = &[
     "billing",
     "subscription_sharing_usage_limit_exceeded",
     "subscription_sharing_workplace_individual_usage_limit_exceeded",
-    // `"code"\\s*:\\s*"?1308(?![0-9])` — the lookahead consumes one extra
-    // byte here; `.test()` only asks whether a match exists.
-    r#""code"\s*:\s*"?1308(?:[^0-9]|$)"#,
+    r#""code"\s*:\s*"?1308(?![0-9])"#,
 ];
 
 /// Verbatim upstream `RETRYABLE_PROVIDER_ERROR_PATTERN` fragments.
@@ -45,9 +44,7 @@ const RETRYABLE_FRAGMENTS: &[&str] = &[
     "model is at capacity",
     "rate.?limit",
     "too many requests",
-    // `(?<![a-z0-9])(?:429|...)(?![a-z0-9])` — lookbehind/lookahead are
-    // rewritten as boundary classes; `.test()` semantics are identical.
-    r"(?:^|[^a-z0-9])(?:429|500|502|503|504|520|524)(?:[^0-9]|$)",
+    r"(?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9])",
     "service.?(?:is.?)?(?:temporarily.?)?unavailable",
     "server.?error",
     "internal.?error",
@@ -82,6 +79,7 @@ const RETRYABLE_FRAGMENTS: &[&str] = &[
     "stream ended before a terminal response event",
     "http2 request did not get a response",
     "stream disconnected before completion",
+    "cut short after the reply had begun",
     "pending stream has been canceled",
     "retry delay",
     "you can retry your request",
@@ -92,18 +90,93 @@ const RETRYABLE_FRAGMENTS: &[&str] = &[
     "subscription_sharing_user_unavailable",
 ];
 
-static NON_RETRYABLE: LazyLock<Option<regex::bytes::Regex>> = LazyLock::new(|| {
-    regex::bytes::Regex::new(&format!("(?i){}", NON_RETRYABLE_FRAGMENTS.join("|"))).ok()
-});
+/// The JS `\s` class as a Rust regex class: JS includes U+FEFF and
+/// excludes U+0085, unlike the Rust Unicode `\s`.
+const JS_SPACE_CLASS: &str = r"[\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
+/// The JS `\S` class (negation of [`JS_SPACE_CLASS`]).
+const JS_NON_SPACE_CLASS: &str = r"[^\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
+/// The JS `.` as a Rust class: JS excludes the line terminators
+/// `\n\r\u{2028}\u{2029}` and matches one UTF-16 unit, so a whole astral
+/// character is never one `.`; Rust strings carry no lone surrogates, so
+/// excluding astral scalars reproduces the `.test()` semantics.
+const JS_DOT_CLASS: &str = r"[^\n\r\u{2028}\u{2029}\u{10000}-\u{10FFFF}]";
 
-static RETRYABLE: LazyLock<Option<regex::bytes::Regex>> = LazyLock::new(|| {
-    regex::bytes::Regex::new(&format!("(?i){}", RETRYABLE_FRAGMENTS.join("|"))).ok()
-});
+/// Translate one upstream regex fragment into the exact Rust regex with
+/// the same boolean `.test()` semantics under the JS non-unicode `i`
+/// flag. Handles exactly the constructs the upstream fragments use:
+/// ASCII letters (per-letter classes — the JS non-unicode `i` flag folds
+/// no non-ASCII letters, unlike Rust's Unicode-aware `(?i)`), `.`, `\s`,
+/// `\S`, the three look-arounds, operators and literals. Look-arounds
+/// become consuming boundary classes, which is exact for the
+/// exists-a-match question `.test()` asks. Anything else (e.g. a `[`
+/// class or `{}` repetition in a future upstream edit) yields `None` so
+/// the compile test flags it.
+fn js_fragment_to_rust(fragment: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut rest = fragment;
+    'outer: while !rest.is_empty() {
+        for (lookaround, replacement) in [
+            ("(?<![a-z0-9])", "(?:^|[^a-zA-Z0-9])"),
+            ("(?![a-z0-9])", "(?:[^a-zA-Z0-9]|$)"),
+            ("(?![0-9])", "(?:[^0-9]|$)"),
+        ] {
+            if let Some(tail) = rest.strip_prefix(lookaround) {
+                out.push_str(replacement);
+                rest = tail;
+                continue 'outer;
+            }
+        }
+        let c = rest.chars().next()?;
+        rest = &rest[c.len_utf8()..];
+        match c {
+            'a'..='z' | 'A'..='Z' => {
+                out.push('[');
+                out.push(c.to_ascii_lowercase());
+                out.push(c.to_ascii_uppercase());
+                out.push(']');
+            }
+            '.' => out.push_str(JS_DOT_CLASS),
+            '\\' => {
+                let escaped = rest.chars().next()?;
+                rest = &rest[escaped.len_utf8()..];
+                match escaped {
+                    's' => out.push_str(JS_SPACE_CLASS),
+                    'S' => out.push_str(JS_NON_SPACE_CLASS),
+                    punctuation if punctuation.is_ascii_punctuation() => {
+                        out.push('\\');
+                        out.push(punctuation);
+                    }
+                    _ => return None,
+                }
+            }
+            '(' | ')' | '?' | '*' | '+' | '|' => out.push(c),
+            '[' | ']' | '{' | '}' | '$' | '^' => return None,
+            literal if literal.is_ascii() && !literal.is_ascii_control() => out.push(literal),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
 
-fn matches(pattern: &LazyLock<Option<regex::bytes::Regex>>, text: &str) -> bool {
-    pattern
-        .as_ref()
-        .is_some_and(|regex| regex.is_match(text.as_bytes()))
+/// Compile the upstream fragments: each must translate, then the joined
+/// alternation compiles without `(?i)` — case-insensitivity is encoded
+/// per letter by the translation.
+fn compile_patterns(fragments: &[&str]) -> Option<regex::Regex> {
+    let translated = fragments
+        .iter()
+        .map(|fragment| js_fragment_to_rust(fragment))
+        .collect::<Option<Vec<_>>>()?;
+    regex::Regex::new(&translated.join("|")).ok()
+}
+
+static NON_RETRYABLE: LazyLock<Option<regex::Regex>> =
+    LazyLock::new(|| compile_patterns(NON_RETRYABLE_FRAGMENTS));
+
+static RETRYABLE: LazyLock<Option<regex::Regex>> =
+    LazyLock::new(|| compile_patterns(RETRYABLE_FRAGMENTS));
+
+fn matches(pattern: &LazyLock<Option<regex::Regex>>, text: &str) -> bool {
+    pattern.as_ref().is_some_and(|regex| regex.is_match(text))
 }
 
 /// `RetryPolicy`: bounded attempts with exponential backoff
@@ -308,6 +381,35 @@ mod tests {
             "non-retryable patterns must compile"
         );
         assert!(RETRYABLE.is_some(), "retryable patterns must compile");
+    }
+
+    #[test]
+    fn every_fragment_translates() {
+        for fragment in NON_RETRYABLE_FRAGMENTS.iter().chain(RETRYABLE_FRAGMENTS) {
+            assert!(
+                js_fragment_to_rust(fragment).is_some(),
+                "fragment does not translate: {fragment}"
+            );
+        }
+    }
+
+    #[test]
+    fn translation_boundaries() {
+        let retryable = |text: &str| !matches(&NON_RETRYABLE, text) && matches(&RETRYABLE, text);
+        assert!(!retryable("status 429x"), "a letter must end the code");
+        assert!(!retryable("HTTP 500ms"));
+        assert!(retryable("HTTP 500 error"));
+        assert!(!retryable("\u{17f}ocket hang up"));
+        assert!(!retryable("rate\rlimit"));
+        assert!(retryable("rate limit"));
+        assert!(!retryable("rate\u{1f600}limit"));
+        assert!(
+            !retryable("so\u{212a}et hang up"),
+            "JS does not fold U+212A"
+        );
+        assert!(retryable("cut short after the reply had begun"));
+        assert!(matches(&NON_RETRYABLE, "429 {\"code\":\u{feff}1308}"));
+        assert!(!matches(&NON_RETRYABLE, "{\"code\":\"13080\"}"));
     }
 
     /// Upstream "returns a successful response immediately without retrying".
@@ -625,7 +727,7 @@ impl std::fmt::Debug for RetryCallbacks {
 /// Aborts are terminal and never retried; an abort during the backoff
 /// sleep is normalized to an `aborted` [`AssistantMessage`] without
 /// `errorMessage`. `token` stands in for `AbortSignal` (ovo uses
-/// `CancellationToken` per ADR-009). When `policy` is `None` or
+/// `CancellationToken`). When `policy` is `None` or
 /// disabled the first response returns unchanged.
 pub async fn retry_assistant_call<F, Fut>(
     mut produce: F,

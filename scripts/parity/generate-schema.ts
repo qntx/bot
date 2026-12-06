@@ -325,6 +325,15 @@ validate(
   {},
 );
 
-writeFileSync("vectors/ai/schema-coerce.json", `${JSON.stringify(coerceCases, null, 2)}\n`);
-writeFileSync("vectors/ai/schema-validate.json", `${JSON.stringify(validateCases, null, 2)}\n`);
+const generator = {
+  script: "scripts/parity/generate-schema.ts",
+  node: process.version,
+  upstream: "@earendil-works/pi-ai@1.5.2",
+};
+for (const [file, cases] of [
+  ["vectors/ai/schema-coerce.json", coerceCases],
+  ["vectors/ai/schema-validate.json", validateCases],
+] as const) {
+  writeFileSync(file, `${JSON.stringify({ generator, cases }, null, 2)}\n`);
+}
 console.log(`coerce=${coerceCases.length} validate=${validateCases.length}`);

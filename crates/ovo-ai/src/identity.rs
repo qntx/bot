@@ -10,8 +10,7 @@
 //! ovo has no such telemetry and sends no attribution by default, while
 //! keeping the header logic for hosts that supply their own. Vectors
 //! exercise the logic with upstream's `pi` inputs injected.
-//! `with_client_identity` wraps the upstream `Models` registry, which does
-//! not exist yet (M1-08).
+//! `with_client_identity` wraps the `Models` registry.
 
 /// The ovo product name in `User-Agent` and attribution contexts.
 pub const OVO_PRODUCT: &str = "ovo";

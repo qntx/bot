@@ -348,10 +348,19 @@ Math.random = realRandom;
 Date.now = realNow;
 globalThis.setTimeout = realSetTimeout;
 
-writeFileSync("vectors/ai/http-retry.json", `${JSON.stringify(retryCases, null, 2)}\n`);
-writeFileSync("vectors/ai/http-error-body.json", `${JSON.stringify(errorCases, null, 2)}\n`);
-writeFileSync("vectors/ai/http-headers.json", `${JSON.stringify(headerCases, null, 2)}\n`);
-writeFileSync("vectors/ai/http-proxy.json", `${JSON.stringify(proxyCases, null, 2)}\n`);
+const generator = {
+  script: "scripts/parity/generate-http-policy.ts",
+  node: process.version,
+  upstream: "@earendil-works/pi-ai@1.5.2",
+};
+for (const [file, cases] of [
+  ["vectors/ai/http-retry.json", retryCases],
+  ["vectors/ai/http-error-body.json", errorCases],
+  ["vectors/ai/http-headers.json", headerCases],
+  ["vectors/ai/http-proxy.json", proxyCases],
+] as const) {
+  writeFileSync(file, `${JSON.stringify({ generator, cases }, null, 2)}\n`);
+}
 console.log(
   `retry=${retryCases.length} errors=${errorCases.length} headers=${headerCases.length} proxy=${proxyCases.length}`,
 );

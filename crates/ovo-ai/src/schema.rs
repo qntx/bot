@@ -812,7 +812,7 @@ pub fn validate_tool_arguments_with(
             let message = format!(
                 "Validation failed for tool \"{}\":\n{details}\n\nReceived arguments:\n{}",
                 tool_call.name,
-                serde_json::to_string_pretty(&tool_call.arguments).unwrap_or_default(),
+                crate::json::to_string_pretty(&tool_call.arguments).unwrap_or_default(),
             );
             Err(ToolArgumentsError::ValidationFailed { message, errors })
         }

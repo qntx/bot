@@ -4,16 +4,7 @@
 /// replays `validateToolArguments`' upstream result.
 use serde_json::Value;
 
-use crate::support::js_value_eq;
-
-fn read_vectors<T: serde::de::DeserializeOwned>(path: &str) -> Vec<T> {
-    let text = std::fs::read_to_string(format!(
-        "{}/../../vectors/{path}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap_or_else(|e| panic!("read {path}: {e}"));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}"))
-}
+use crate::support::{js_value_eq, vector_cases};
 
 #[test]
 fn schema_coerce() {
@@ -24,7 +15,10 @@ fn schema_coerce() {
         input: Value,
         expected: Value,
     }
-    let cases: Vec<Case> = read_vectors("ai/schema-coerce.json");
+    let cases: Vec<Case> = vector_cases("vectors/ai/schema-coerce.json")
+        .into_iter()
+        .map(|case| serde_json::from_value(case).unwrap_or_else(|e| panic!("parse: {e}")))
+        .collect();
     for case in cases {
         let validator = ovo_ai::schema::ToolSchemaValidator::compile(&case.schema)
             .unwrap_or_else(|e| panic!("{name}: compile: {e}", name = case.name));
@@ -48,7 +42,10 @@ fn schema_validate() {
         arguments: serde_json::Map<String, Value>,
         expected: Value,
     }
-    let cases: Vec<Case> = read_vectors("ai/schema-validate.json");
+    let cases: Vec<Case> = vector_cases("vectors/ai/schema-validate.json")
+        .into_iter()
+        .map(|case| serde_json::from_value(case).unwrap_or_else(|e| panic!("parse: {e}")))
+        .collect();
     for case in cases {
         let validator = ovo_ai::schema::ToolSchemaValidator::compile(&case.schema)
             .unwrap_or_else(|e| panic!("{name}: compile: {e}", name = case.name));
@@ -89,4 +86,52 @@ fn schema_validate() {
             other => panic!("{}: bad expected kind {:?}", case.name, other),
         }
     }
+}
+
+// A1: the validation message pretty-prints arguments with JS semantics:
+// integer-like keys first in ascending order, floats like 1.0 print as 1.
+#[test]
+fn validation_message_uses_js_json_formatting() {
+    let tool: ovo_ai::types::tool::Tool = serde_json::from_value(serde_json::json!({
+        "name": "t",
+        "description": "t",
+        "parameters": {
+            "type": "object",
+            "properties": {"b": {"type": "integer"}},
+            "required": ["b"],
+            "additionalProperties": false
+        }
+    }))
+    .unwrap_or_else(|e| panic!("tool: {e}"));
+    let call: ovo_ai::types::content::ToolCall = serde_json::from_value(serde_json::json!({
+        "type": "toolCall",
+        "id": "1",
+        "name": "t",
+        "arguments": {"b": 1.0, "1": 2}
+    }))
+    .unwrap_or_else(|e| panic!("call: {e}"));
+    let err = ovo_ai::schema::validate_tool_arguments(&tool, &call)
+        .err()
+        .unwrap_or_else(|| panic!("must fail validation"));
+    let text = err.to_string();
+    let received = text
+        .split("Received arguments:\n")
+        .nth(1)
+        .unwrap_or_default();
+    assert!(
+        received.contains("\"1\": 2"),
+        "integer-like key first: {received}"
+    );
+    assert!(
+        received.contains("\"b\": 1\n") || received.contains("\"b\": 1}"),
+        "1.0 prints as 1: {received}"
+    );
+    assert!(
+        !received.contains("1.0"),
+        "no serde float rendering: {received}"
+    );
+    assert!(
+        received.find("\"1\"").unwrap_or(usize::MAX) < received.find("\"b\"").unwrap_or(usize::MAX),
+        "integer-like keys sort before string keys: {received}"
+    );
 }

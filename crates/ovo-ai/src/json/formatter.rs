@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use serde_json::ser::{CompactFormatter, Formatter};
+use serde_json::ser::{CompactFormatter, Formatter, PrettyFormatter};
 
 /// Largest key value JS treats as an array index (`2^32 - 2`).
 const ARRAY_INDEX_MAX: u64 = 4_294_967_294;
@@ -49,12 +49,13 @@ struct Entry {
     index_key: Option<u64>,
 }
 
-/// `serde_json` `Formatter` with `JSON.stringify` semantics. Methods not
-/// overridden here keep the trait's compact defaults, matching
-/// `JSON.stringify` output.
-pub(crate) struct JsFormatter {
+/// `serde_json` `Formatter` with `JSON.stringify` semantics, generic over
+/// the whitespace style: [`CompactFormatter`] for `JSON.stringify(value)`,
+/// [`PrettyFormatter`] for `JSON.stringify(value, null, 2)`. Methods not
+/// overridden here keep the inner formatter's output.
+pub(crate) struct JsFormatter<F> {
     buffer: Rc<RefCell<Vec<u8>>>,
-    compact: CompactFormatter,
+    inner: F,
     /// Recorded entry ranges of every object still open; a shared stack so
     /// objects without index keys cost only bookkeeping.
     entries: Vec<Entry>,
@@ -65,18 +66,33 @@ pub(crate) struct JsFormatter {
     key_start: usize,
 }
 
-impl JsFormatter {
-    /// Create a formatter writing through `buffer`.
+impl JsFormatter<CompactFormatter> {
+    /// Create a compact formatter writing through `buffer`.
     pub(crate) const fn new(buffer: Rc<RefCell<Vec<u8>>>) -> Self {
         Self {
             buffer,
-            compact: CompactFormatter,
+            inner: CompactFormatter,
             entries: Vec::new(),
             frames: Vec::new(),
             key_start: 0,
         }
     }
+}
 
+impl JsFormatter<PrettyFormatter<'_>> {
+    /// Create the `JSON.stringify(value, null, 2)` pretty formatter.
+    pub(crate) fn pretty(buffer: Rc<RefCell<Vec<u8>>>) -> Self {
+        Self {
+            buffer,
+            inner: PrettyFormatter::with_indent(b"  "),
+            entries: Vec::new(),
+            frames: Vec::new(),
+            key_start: 0,
+        }
+    }
+}
+
+impl<F> JsFormatter<F> {
     fn buffer_len(&self) -> usize {
         self.buffer.borrow().len()
     }
@@ -178,12 +194,93 @@ fn array_index_key(bytes: &[u8]) -> Option<u64> {
     (value <= ARRAY_INDEX_MAX).then_some(value)
 }
 
-impl Formatter for JsFormatter {
+impl<F: Formatter> Formatter for JsFormatter<F> {
+    fn write_null<W>(&mut self, writer: &mut W) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.write_null(writer)
+    }
+
+    fn write_bool<W>(&mut self, writer: &mut W, value: bool) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.write_bool(writer, value)
+    }
+
+    fn begin_string<W>(&mut self, writer: &mut W) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.begin_string(writer)
+    }
+
+    fn end_string<W>(&mut self, writer: &mut W) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.end_string(writer)
+    }
+
+    fn write_string_fragment<W>(&mut self, writer: &mut W, fragment: &str) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.write_string_fragment(writer, fragment)
+    }
+
+    fn write_char_escape<W>(
+        &mut self,
+        writer: &mut W,
+        char_escape: serde_json::ser::CharEscape,
+    ) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.write_char_escape(writer, char_escape)
+    }
+
+    fn begin_array<W>(&mut self, writer: &mut W) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.begin_array(writer)
+    }
+
+    fn end_array<W>(&mut self, writer: &mut W) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.end_array(writer)
+    }
+
+    fn begin_array_value<W>(&mut self, writer: &mut W, first: bool) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.begin_array_value(writer, first)
+    }
+
+    fn end_array_value<W>(&mut self, writer: &mut W) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.end_array_value(writer)
+    }
+
+    fn begin_object_value<W>(&mut self, writer: &mut W) -> io::Result<()>
+    where
+        W: ?Sized + Write,
+    {
+        self.inner.begin_object_value(writer)
+    }
+
     fn begin_object<W>(&mut self, writer: &mut W) -> io::Result<()>
     where
         W: ?Sized + Write,
     {
-        self.compact.begin_object(writer)?;
+        self.inner.begin_object(writer)?;
         self.frames.push((self.entries.len(), self.buffer_len()));
         Ok(())
     }
@@ -192,7 +289,7 @@ impl Formatter for JsFormatter {
     where
         W: ?Sized + Write,
     {
-        self.compact.begin_object_key(writer, first)?;
+        self.inner.begin_object_key(writer, first)?;
         self.key_start = self.buffer_len();
         Ok(())
     }
@@ -201,7 +298,7 @@ impl Formatter for JsFormatter {
     where
         W: ?Sized + Write,
     {
-        self.compact.end_object_key(writer)?;
+        self.inner.end_object_key(writer)?;
         let index_key = {
             let buffer = self.buffer.borrow();
             buffer.get(self.key_start..).and_then(array_index_key)
@@ -218,7 +315,7 @@ impl Formatter for JsFormatter {
     where
         W: ?Sized + Write,
     {
-        self.compact.end_object_value(writer)?;
+        self.inner.end_object_value(writer)?;
         let end = self.buffer_len();
         if let Some(entry) = self.entries.last_mut() {
             entry.end = end;
@@ -240,7 +337,7 @@ impl Formatter for JsFormatter {
             }
             self.entries.truncate(base);
         }
-        self.compact.end_object(writer)
+        self.inner.end_object(writer)
     }
 
     fn write_u64<W>(&mut self, writer: &mut W, value: u64) -> io::Result<()>
@@ -248,7 +345,7 @@ impl Formatter for JsFormatter {
         W: ?Sized + Write,
     {
         if value <= MAX_SAFE_INTEGER {
-            self.compact.write_u64(writer, value)
+            self.inner.write_u64(writer, value)
         } else {
             self.write_f64(writer, value as f64)
         }
@@ -259,7 +356,7 @@ impl Formatter for JsFormatter {
         W: ?Sized + Write,
     {
         if value.unsigned_abs() <= MAX_SAFE_INTEGER {
-            self.compact.write_i64(writer, value)
+            self.inner.write_i64(writer, value)
         } else {
             self.write_f64(writer, value as f64)
         }
@@ -270,7 +367,7 @@ impl Formatter for JsFormatter {
         W: ?Sized + Write,
     {
         if value <= u128::from(MAX_SAFE_INTEGER) {
-            self.compact.write_u128(writer, value)
+            self.inner.write_u128(writer, value)
         } else {
             self.write_f64(writer, value as f64)
         }
@@ -281,7 +378,7 @@ impl Formatter for JsFormatter {
         W: ?Sized + Write,
     {
         if value.unsigned_abs() <= u128::from(MAX_SAFE_INTEGER) {
-            self.compact.write_i128(writer, value)
+            self.inner.write_i128(writer, value)
         } else {
             self.write_f64(writer, value as f64)
         }
@@ -299,7 +396,7 @@ impl Formatter for JsFormatter {
         W: ?Sized + Write,
     {
         if !value.is_finite() {
-            return self.compact.write_null(writer);
+            return self.inner.write_null(writer);
         }
         // JSON.stringify writes "0" for both 0 and -0.
         if value == 0.0 {
@@ -382,6 +479,64 @@ mod tests {
         map.insert(1u32, "a");
         map.insert(0u32, "b");
         assert_eq!(emit(&map), r#"{"0":"b","1":"a"}"#);
+    }
+
+    #[expect(clippy::panic, reason = "serialization cannot fail for these inputs")]
+    fn emit_pretty<T: ?Sized + serde::Serialize>(value: &T) -> String {
+        match crate::json::to_string_pretty(value) {
+            Ok(text) => text,
+            Err(error) => panic!("serialize failed: {error}"),
+        }
+    }
+
+    /// Hand-checked against Node `JSON.stringify(value, null, 2)`.
+    #[test]
+    fn pretty_matches_json_stringify_indent2() {
+        let mut root = Map::new();
+        root.insert("a".to_owned(), serde_json::json!(1));
+        root.insert("b".to_owned(), serde_json::json!([1, 2, {"c": null}]));
+        root.insert("d".to_owned(), serde_json::json!({}));
+        root.insert("e".to_owned(), serde_json::json!([]));
+        assert_eq!(
+            emit_pretty(&Value::Object(root)),
+            "{\n  \"a\": 1,\n  \"b\": [\n    1,\n    2,\n    {\n      \"c\": null\n    }\n  ],\n  \"d\": {},\n  \"e\": []\n}"
+        );
+        assert_eq!(emit_pretty(&serde_json::json!({})), "{}");
+        assert_eq!(emit_pretty(&serde_json::json!([])), "[]");
+    }
+
+    #[test]
+    fn pretty_orders_index_keys_first() {
+        let mut map = Map::new();
+        map.insert("b".to_owned(), Value::from(1));
+        map.insert("2".to_owned(), Value::from(1));
+        map.insert("1".to_owned(), Value::from(1));
+        assert_eq!(
+            emit_pretty(&Value::Object(map)),
+            "{\n  \"1\": 1,\n  \"2\": 1,\n  \"b\": 1\n}"
+        );
+    }
+
+    #[test]
+    fn pretty_formats_js_numbers() {
+        let mut map = Map::new();
+        map.insert("x".to_owned(), serde_json::json!(1.0));
+        map.insert("z".to_owned(), serde_json::json!(-0.0));
+        map.insert("w".to_owned(), serde_json::json!(0.5));
+        assert_eq!(
+            emit_pretty(&Value::Object(map)),
+            "{\n  \"x\": 1,\n  \"z\": 0,\n  \"w\": 0.5\n}"
+        );
+    }
+
+    #[test]
+    fn pretty_orders_nested_index_keys() {
+        let inner = serde_json::json!({"10": 1, "a": 2});
+        let doc = serde_json::json!({"outer": {"inner": [inner]}});
+        assert_eq!(
+            emit_pretty(&doc),
+            "{\n  \"outer\": {\n    \"inner\": [\n      {\n        \"10\": 1,\n        \"a\": 2\n      }\n    ]\n  }\n}"
+        );
     }
 
     #[test]

@@ -146,6 +146,13 @@
       "classes": []
     },
     {
+      "id": "AI-HTTP-HEADERS",
+      "upstream": ["packages/ai/src/models.ts"],
+      "vectors": ["vectors/ai/http-headers.json"],
+      "rust": ["crates/ovo-ai/tests/it/http_policy.rs"],
+      "classes": []
+    },
+    {
       "id": "AI-HTTP-SSE",
       "upstream": [
         "node_modules/@anthropic-ai/sdk@0.129.0 internal/decoders/line.js + core/streaming.js",
@@ -172,8 +179,8 @@
         "packages/coding-agent/src/core/auth-storage.ts",
         "packages/coding-agent/src/core/runtime-credentials.ts"
       ],
-      "vectors": ["vectors/ai/auth-store.json"],
-      "rust": ["crates/ovo-ai/tests/it/auth.rs"],
+      "vectors": ["vectors/ai/auth-store.json", "vectors/ai/auth-write.json"],
+      "rust": ["crates/ovo-ai/tests/it/auth.rs", "crates/ovo-ai/tests/it/auth_file.rs"],
       "classes": []
     },
     {

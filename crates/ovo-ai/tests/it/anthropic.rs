@@ -2,15 +2,8 @@
 //!
 //! `AI-API-ANTHROPIC` — `build_request` parity against the upstream
 //! dist `streamAnthropic` (vectors capture the request the SDK sends).
+use crate::support::vector_cases;
 use serde_json::Value;
-
-fn vectors() -> Value {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/anthropic-request.json"
-    );
-    serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_default()).unwrap_or_default()
-}
 
 /// `payloadPatch`/`payloadUndefined` — the deterministic `onPayload`
 /// the vectors' generator applies before the request is sent.
@@ -48,7 +41,7 @@ fn patched_body(
 
 #[test]
 fn anthropic_request() {
-    for case in vectors().as_array().unwrap_or(&Vec::new()) {
+    for case in &vector_cases("vectors/ai/anthropic-request.json") {
         let name = case["name"].as_str().unwrap_or("?");
         let model: ovo_ai::types::model::Model = serde_json::from_value(case["model"].clone())
             .unwrap_or_else(|e| panic!("{name}: model: {e}"));

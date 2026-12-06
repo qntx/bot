@@ -632,8 +632,13 @@ for (const testCase of CASES) {
     request: recorded[0] ?? { error: failure ?? "no request was sent" },
   });
 }
+const generator = {
+  script: "scripts/parity/generate-anthropic.ts",
+  node: process.version,
+  upstream: "@earendil-works/pi-ai@1.5.2",
+};
 writeFileSync(
   join(import.meta.dirname, "../../vectors/ai/anthropic-request.json"),
-  `${JSON.stringify(results, null, "\t")}\n`,
+  `${JSON.stringify({ generator, cases: results }, null, "\t")}\n`,
 );
 console.log(`wrote ${results.length} cases`);
