@@ -49,3 +49,50 @@ if (agentHostLeaks.length > 0) {
   console.error(`ovo-agent enables tokio ${agentHostLeaks.join(", ")}:\n${agentFeatures}`);
   process.exitCode = 1;
 }
+
+// ovo-session sits between ai and agent: only workspace deps, no async
+// runtime or HTTP transport of its own, and it must not enable tokio
+// host features either.
+const sessionManifest = execSync("cargo metadata --format-version 1 --no-deps", {
+  encoding: "utf8",
+});
+// oxlint-disable-next-line no-unsafe-type-assertion -- cargo metadata JSON shape is inherent
+const cargoMetadata = JSON.parse(sessionManifest) as {
+  packages: Array<{ name: string; dependencies: Array<{ name: string; kind: unknown }> }>;
+};
+const sessionPkg = cargoMetadata.packages.find((p) => p.name === "ovo-session");
+if (sessionPkg) {
+  const normal = sessionPkg.dependencies.filter((d) => d.kind === null);
+  const workspace = normal.filter((d) => d.name.startsWith("ovo-")).map((d) => d.name);
+  const badWorkspace = workspace.filter((n) => !["ovo-ai", "ovo-agent"].includes(n));
+  const bannedDeps = normal.filter((d) =>
+    ["tokio", "tokio-util", "futures", "reqwest"].includes(d.name),
+  );
+  if (badWorkspace.length > 0 || bannedDeps.length > 0) {
+    console.error(
+      `ovo-session deps violate the layering: workspace ${badWorkspace.join(", ") || "ok"}, banned ${bannedDeps.map((d) => d.name).join(", ") || "ok"}`,
+    );
+    process.exitCode = 1;
+  }
+} else {
+  console.error("ovo-session not found in workspace metadata");
+  process.exitCode = 1;
+}
+const sessionTree = execSync("cargo tree -p ovo-session -e normal", { encoding: "utf8" });
+const sessionBanned = /\b(reqwest|hyper|rustls|h2)\b/.exec(sessionTree);
+if (sessionBanned) {
+  console.error(`ovo-session pulls ${sessionBanned[0]}:\n${sessionTree}`);
+  process.exitCode = 1;
+} else {
+  console.log("layers: ovo-session tree is clean");
+}
+const sessionFeatures = execSync(
+  "cargo tree -p ovo-session -e features,no-dev -i tokio --prefix none",
+  { encoding: "utf8" },
+);
+const sessionEnabled = [...sessionFeatures.matchAll(tokioBlock)].map((m) => m[1] ?? "");
+const sessionHostLeaks = sessionEnabled.filter((f) => ["process", "fs", "net"].includes(f));
+if (sessionHostLeaks.length > 0) {
+  console.error(`ovo-session enables tokio ${sessionHostLeaks.join(", ")}:\n${sessionFeatures}`);
+  process.exitCode = 1;
+}
