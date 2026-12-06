@@ -1,0 +1,3213 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-faux.ts",
+    "node": "v26.13.0"
+  },
+  "context": {
+    "systemPrompt": "Be brief.",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Read a.txt please",
+        "timestamp": 0
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "text-with-response-id",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello from the faux world"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "responseId": "resp-1",
+        "timestamp": 1234
+      },
+      "events": [
+        {
+          "type": "start",
+          "partial": {
+            "role": "assistant",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 7,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 17,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-1",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": ""
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 7,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 17,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-1",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Hello fr",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello fr"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 7,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 17,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-1",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "om the f",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello from the f"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 7,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 17,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-1",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "aux worl",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello from the faux worl"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 7,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 17,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-1",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "d",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello from the faux world"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 7,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 17,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-1",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Hello from the faux world",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Hello from the faux world"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 7,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 17,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-1",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello from the faux world"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 7,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 17,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "responseId": "resp-1",
+        "timestamp": 1234
+      }
+    },
+    {
+      "name": "thinking-text-tool-call",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "Let me look at the file"
+          },
+          {
+            "type": "text",
+            "text": "Reading it now"
+          },
+          {
+            "type": "toolCall",
+            "id": "call-1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt",
+              "limit": 20
+            }
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "responseId": "resp-2",
+        "timestamp": 1234
+      },
+      "events": [
+        {
+          "type": "start",
+          "partial": {
+            "role": "assistant",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": ""
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Let me l",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me l"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "ook at t",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at t"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "he file",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Let me look at the file",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              },
+              {
+                "type": "text",
+                "text": ""
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "Reading ",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              },
+              {
+                "type": "text",
+                "text": "Reading "
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "it now",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              },
+              {
+                "type": "text",
+                "text": "Reading it now"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "Reading it now",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              },
+              {
+                "type": "text",
+                "text": "Reading it now"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 2,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              },
+              {
+                "type": "text",
+                "text": "Reading it now"
+              },
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "{\"path\":",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              },
+              {
+                "type": "text",
+                "text": "Reading it now"
+              },
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "\"a.txt\",",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              },
+              {
+                "type": "text",
+                "text": "Reading it now"
+              },
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt"
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "\"limit\":",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              },
+              {
+                "type": "text",
+                "text": "Reading it now"
+              },
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt"
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "20}",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              },
+              {
+                "type": "text",
+                "text": "Reading it now"
+              },
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt",
+                  "limit": 20
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 2,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call-1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt",
+              "limit": 20
+            }
+          },
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Let me look at the file"
+              },
+              {
+                "type": "text",
+                "text": "Reading it now"
+              },
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt",
+                  "limit": 20
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 18,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 28,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-2",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "Let me look at the file"
+          },
+          {
+            "type": "text",
+            "text": "Reading it now"
+          },
+          {
+            "type": "toolCall",
+            "id": "call-1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt",
+              "limit": 20
+            }
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 18,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 28,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "responseId": "resp-2",
+        "timestamp": 1234
+      }
+    },
+    {
+      "name": "two-tool-calls",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call-1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "call-2",
+            "name": "write",
+            "arguments": {
+              "path": "b.txt",
+              "content": "x"
+            }
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 1234
+      },
+      "events": [
+        {
+          "type": "start",
+          "partial": {
+            "role": "assistant",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "{\"path\":",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "\"a.txt\"}",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt"
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 0,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call-1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          },
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt"
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 1,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "call-2",
+                "name": "write",
+                "arguments": {}
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "{\"path\":",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "call-2",
+                "name": "write",
+                "arguments": {}
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "\"b.txt\",",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "call-2",
+                "name": "write",
+                "arguments": {
+                  "path": "b.txt"
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "\"content",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "call-2",
+                "name": "write",
+                "arguments": {
+                  "path": "b.txt"
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "\":\"x\"}",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "call-2",
+                "name": "write",
+                "arguments": {
+                  "path": "b.txt",
+                  "content": "x"
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 1,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call-2",
+            "name": "write",
+            "arguments": {
+              "path": "b.txt",
+              "content": "x"
+            }
+          },
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call-1",
+                "name": "read",
+                "arguments": {
+                  "path": "a.txt"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "call-2",
+                "name": "write",
+                "arguments": {
+                  "path": "b.txt",
+                  "content": "x"
+                }
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 15,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 25,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call-1",
+            "name": "read",
+            "arguments": {
+              "path": "a.txt"
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "call-2",
+            "name": "write",
+            "arguments": {
+              "path": "b.txt",
+              "content": "x"
+            }
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 15,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 25,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "timestamp": 1234
+      }
+    },
+    {
+      "name": "length-stop",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Cut off mid sentence"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "length",
+        "responseId": "resp-3",
+        "timestamp": 1234
+      },
+      "events": [
+        {
+          "type": "start",
+          "partial": {
+            "role": "assistant",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 15,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-3",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": ""
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 15,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-3",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Cut off ",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Cut off "
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 15,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-3",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "mid sent",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Cut off mid sent"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 15,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-3",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ence",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Cut off mid sentence"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 15,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-3",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Cut off mid sentence",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Cut off mid sentence"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 5,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 15,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-3",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "done",
+          "reason": "length"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Cut off mid sentence"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 5,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 15,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "length",
+        "responseId": "resp-3",
+        "timestamp": 1234
+      }
+    },
+    {
+      "name": "error-with-message",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Partial answer"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "upstream exploded",
+        "responseId": "resp-4",
+        "timestamp": 1234
+      },
+      "events": [
+        {
+          "type": "start",
+          "partial": {
+            "role": "assistant",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 14,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "upstream exploded",
+            "responseId": "resp-4",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": ""
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 14,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "upstream exploded",
+            "responseId": "resp-4",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Partial ",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Partial "
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 14,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "upstream exploded",
+            "responseId": "resp-4",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "answer",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Partial answer"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 14,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "upstream exploded",
+            "responseId": "resp-4",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Partial answer",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Partial answer"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 14,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "upstream exploded",
+            "responseId": "resp-4",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Partial answer"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 4,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 14,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "upstream exploded",
+        "responseId": "resp-4",
+        "timestamp": 1234
+      }
+    },
+    {
+      "name": "stop-with-error-message",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Fine"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "errorMessage": "carried along",
+        "timestamp": 1234
+      },
+      "events": [
+        {
+          "type": "start",
+          "partial": {
+            "role": "assistant",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 1,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 11,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "carried along",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": ""
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 1,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 11,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "carried along",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Fine",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Fine"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 1,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 11,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "carried along",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Fine",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Fine"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 1,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 11,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "carried along",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Fine"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 1,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 11,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "errorMessage": "carried along",
+        "timestamp": 1234
+      }
+    },
+    {
+      "name": "aborted-message",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Stopped"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "errorMessage": "Request was aborted",
+        "timestamp": 1234
+      },
+      "events": [
+        {
+          "type": "start",
+          "partial": {
+            "role": "assistant",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "Request was aborted",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": ""
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "Request was aborted",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Stopped",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Stopped"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "Request was aborted",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Stopped",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Stopped"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "errorMessage": "Request was aborted",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "error",
+          "reason": "aborted"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Stopped"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 2,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "errorMessage": "Request was aborted",
+        "timestamp": 1234
+      }
+    },
+    {
+      "name": "timestamp-zero",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Epoch"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 0
+      },
+      "events": [
+        {
+          "type": "start",
+          "partial": {
+            "role": "assistant",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 0
+          }
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": ""
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 0
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Epoch",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Epoch"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 0
+          }
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Epoch",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Epoch"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 0
+          }
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Epoch"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 2,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 0
+      }
+    },
+    {
+      "name": "stamped-now",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Timed reply"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "responseId": "resp-5",
+        "timestamp": 1234
+      },
+      "stampNow": true,
+      "events": [
+        {
+          "type": "start",
+          "partial": {
+            "role": "assistant",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 3,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 13,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-5",
+            "timestamp": 0
+          }
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": ""
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 3,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 13,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-5",
+            "timestamp": 0
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Timed re",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Timed re"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 3,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 13,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-5",
+            "timestamp": 0
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "ply",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Timed reply"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 3,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 13,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-5",
+            "timestamp": 0
+          }
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Timed reply",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Timed reply"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 10,
+              "output": 3,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 13,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "responseId": "resp-5",
+            "timestamp": 0
+          }
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Timed reply"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 3,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 13,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "responseId": "resp-5",
+        "timestamp": 0,
+        "durationMs": 0
+      }
+    },
+    {
+      "name": "session-cache-usage",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Cached"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 1234
+      },
+      "options": {
+        "sessionId": "session-1"
+      },
+      "events": [
+        {
+          "type": "start",
+          "partial": {
+            "role": "assistant",
+            "content": [],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 0,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 10,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": ""
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 0,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 10,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "Cached",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Cached"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 0,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 10,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "Cached",
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Cached"
+              }
+            ],
+            "api": "faux",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {
+              "input": 0,
+              "output": 2,
+              "cacheRead": 0,
+              "cacheWrite": 10,
+              "totalTokens": 12,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending",
+            "timestamp": 1234
+          }
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Cached"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 2,
+          "cacheRead": 0,
+          "cacheWrite": 10,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "timestamp": 1234
+      }
+    },
+    {
+      "name": "abort-before-start",
+      "scripted": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Never sent"
+          }
+        ],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "responseId": "resp-6",
+        "timestamp": 1234
+      },
+      "abort": "before",
+      "events": [
+        {
+          "type": "error",
+          "reason": "aborted"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 3,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 13,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "responseId": "resp-6",
+        "timestamp": 0,
+        "errorMessage": "Request was aborted",
+        "durationMs": 0
+      }
+    },
+    {
+      "name": "queue-exhausted",
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 10,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 10,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "No more faux responses queued",
+        "timestamp": 0,
+        "durationMs": 0
+      }
+    },
+    {
+      "name": "factory-throws",
+      "throws": "factory failed",
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "faux",
+        "provider": "faux",
+        "model": "faux-1",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "factory failed",
+        "timestamp": 0,
+        "durationMs": 0
+      }
+    }
+  ]
+}

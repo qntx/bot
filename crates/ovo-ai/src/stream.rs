@@ -146,16 +146,27 @@ impl std::fmt::Debug for AssistantStream {
 impl AssistantStream {
     /// Fold one channel item into the accumulator; returns the wire event
     /// to yield when the item carries one (an `Item::Event` or the event
-    /// synthesized from `ToolcallEnd`/a continued `ToolcallReplace`).
+    /// synthesized from `ToolcallStart`, `ToolcallEnd` or a continued
+    /// `ToolcallReplace`).
     fn fold_item(&mut self, item: Item) -> Option<AssistantMessageEvent> {
         match item {
             Item::Meta(metadata) => {
                 self.acc.apply_metadata(metadata);
                 None
             }
+            Item::Replace(message) => {
+                self.acc.replace(*message);
+                None
+            }
             Item::Patch { index, block } => {
                 self.acc.ensure_block(index, block);
                 None
+            }
+            Item::ToolcallStart { index, call } => {
+                self.acc.toolcall_start(index, call);
+                Some(AssistantMessageEvent::ToolcallStart {
+                    content_index: index,
+                })
             }
             Item::ToolcallReset { index, text } => {
                 self.acc.toolcall_reset(index, &text);
@@ -325,6 +336,38 @@ mod tests {
             assert_eq!(block.text, "hello");
             assert_eq!(message.stop_reason, StopReason::Stop);
             assert!(message.duration_ms.is_some());
+        });
+    }
+
+    /// At the yielded `toolcall_start`, `partial()` already carries the
+    /// call's id, name and initial arguments.
+    #[test]
+    fn toolcall_start_partial_carries_call() {
+        futures::executor::block_on(async {
+            let (mut tx, mut stream) = AssistantStream::channel(base(), 16);
+            let call = ToolCall {
+                id: String::from("call-1"),
+                name: String::from("write"),
+                arguments: serde_json::Map::from_iter([(String::from("path"), json!("a"))]),
+                thought_signature: None,
+                namespace: None,
+                arguments_error: None,
+            };
+            tx.start().await.ok();
+            let index = tx.toolcall_start(call).await.unwrap_or(0);
+            assert_eq!(stream.next().await, Some(AssistantMessageEvent::Start));
+            assert_eq!(
+                stream.next().await,
+                Some(AssistantMessageEvent::ToolcallStart {
+                    content_index: index
+                })
+            );
+            let AssistantContentBlock::ToolCall(block) = &stream.partial().content[0] else {
+                panic!("expected tool call");
+            };
+            assert_eq!(block.id, "call-1");
+            assert_eq!(block.name, "write");
+            assert_eq!(block.arguments["path"], json!("a"));
         });
     }
 

@@ -254,6 +254,41 @@ describe("checkParity vector cross-checks", () => {
     );
   });
 
+  test("rejects a vector with an empty cases array", () => {
+    const files = {
+      ...FILES,
+      [VECTOR_PATH]: JSON.stringify({
+        generator: { script: "scripts/parity/generate-js-json.ts", node: "v26.13.0" },
+        cases: [],
+      }),
+    };
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "AI-JSON-JS: vector vectors/ai/js-json.json has an empty cases array",
+    );
+  });
+
+  test("rejects a vector loader defined outside ovo-testkit's support module", () => {
+    const fs = fsWithDirs(
+      {
+        ...FILES,
+        "crates/ovo-agent/tests/it/support/replay.rs":
+          'pub fn vector(path: &str) -> Value { read(path).unwrap_or_default() }\nfn t() { read("vectors/x.json"); }',
+        "crates/ovo-testkit/src/support.rs":
+          "pub fn vector(path: &str) -> Value { load(path) }\npub fn vector_cases(path: &str) {}",
+      },
+      {
+        crates: [
+          "crates/ovo-agent/tests/it/support/replay.rs",
+          "crates/ovo-testkit/src/support.rs",
+        ],
+      },
+    );
+    expect(checkParity(parity(), fs)).toStrictEqual([
+      "crates/ovo-agent/tests/it/support/replay.rs: defines its own vector loader; load vectors through ovo_testkit::support",
+      "crates/ovo-agent/tests/it/support/replay.rs: mentions vectors/ outside vector()/vector_cases() helper calls",
+    ]);
+  });
+
   test("rejects a bare-array vector", () => {
     const files = { ...FILES, [VECTOR_PATH]: JSON.stringify([]) };
     expect(checkParity(parity(), fsWith(files))).toContain(

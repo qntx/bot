@@ -324,7 +324,7 @@ fn tool_call_estimate_uses_js_stringify() {
         "content": [{
             "type": "toolCall",
             "id": "1",
-            "name": "t",
+            "name": "ab",
             "arguments": {"x": 1.0}
         }],
         "api": "anthropic-messages",
@@ -339,6 +339,7 @@ fn tool_call_estimate_uses_js_stringify() {
         "timestamp": 0
     }))
     .unwrap_or_else(|e| panic!("message: {e}"));
-    // name 1 + arguments `{"x":1}` (7 chars) = 8 chars, ceil(8 / 3.5) = 3.
+    // name 2 + arguments `{"x":1}` (7 chars) = 9 chars, ceil(9 / 3.5) = 3;
+    // serde_json would write `{"x":1.0}`: 11 chars and 4 tokens.
     assert_eq!(estimate::estimate_message_tokens(&message), 3);
 }

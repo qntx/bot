@@ -472,7 +472,39 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "toolu_1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-test",
+            "usage": {
+              "input": 10,
+              "output": 1,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 11,
+              "cost": {
+                "input": 0.00003,
+                "output": 0.000015,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.000045,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "pending",
+            "responseId": "msg_1"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -632,7 +664,43 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 1
+          "contentIndex": 1,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Reading."
+              },
+              {
+                "type": "toolCall",
+                "id": "toolu_1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-test",
+            "usage": {
+              "input": 10,
+              "output": 1,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 11,
+              "cost": {
+                "input": 0.00003,
+                "output": 0.000015,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.000045,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "pending",
+            "responseId": "msg_1"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -653,7 +721,51 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 2
+          "contentIndex": 2,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Reading."
+              },
+              {
+                "type": "toolCall",
+                "id": "toolu_1",
+                "name": "read",
+                "arguments": {
+                  "path": "a"
+                }
+              },
+              {
+                "type": "toolCall",
+                "id": "toolu_2",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "anthropic-messages",
+            "provider": "anthropic",
+            "model": "claude-test",
+            "usage": {
+              "input": 10,
+              "output": 1,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 11,
+              "cost": {
+                "input": 0.00003,
+                "output": 0.000015,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0.000045,
+                "totalFromProvider": false
+              },
+              "cacheWrite1h": 0
+            },
+            "stopReason": "pending",
+            "responseId": "msg_1"
+          }
         },
         {
           "type": "toolcall_delta",

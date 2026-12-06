@@ -1,13 +1,15 @@
 // Parity vectors for the anthropic-messages response side (AI-API-ANTHROPIC):
 // scripted SSE bodies and error responses run through the published adapter's
-// `stream`; each case records the events (without `partial`) and the final
-// message. Run with `node scripts/parity/generate-anthropic-stream.ts`.
+// `stream`; each case records the events (without `partial`, except the
+// push-time `partial` of `toolcall_start`) and the final message. Run with
+// `node scripts/parity/generate-anthropic-stream.ts`.
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 type StreamResult = AsyncIterable<Record<string, unknown>> & {
   result: () => Promise<Record<string, unknown>>;
+  push: (event: Record<string, unknown>) => void;
 };
 type StreamFn = (
   model: unknown,
@@ -330,13 +332,45 @@ function respond(testCase: Case): Response {
   });
 }
 
-/** Events without `partial`; terminal events keep only their type and reason. */
+/**
+ * Events without `partial`, except `toolcall_start` with its push-time snapshot; terminal events
+ * keep only their type and reason.
+ */
 function recordEvent(event: Record<string, unknown>): Record<string, unknown> {
   if (event["type"] === "done" || event["type"] === "error") {
     return { type: event["type"], reason: event["reason"] };
   }
+  if (event["type"] === "toolcall_start") {
+    return event;
+  }
   const { partial: _partial, ...rest } = event;
   return rest;
+}
+
+/** A deep copy of `partial` without its wall-clock `timestamp`. */
+function snapshot(partial: unknown): unknown {
+  if (typeof partial !== "object" || partial === null) {
+    return partial;
+  }
+  const { timestamp: _timestamp, ...copy }: Record<string, unknown> = structuredClone({
+    ...partial,
+  });
+  return copy;
+}
+
+/**
+ * Snapshot `toolcall_start`'s partial when the adapter pushes it: the adapter keeps mutating the
+ * same object, so a consumer reading it later would see later state.
+ */
+function snapshotToolcallStart(stream: StreamResult): void {
+  const push = stream.push.bind(stream);
+  stream.push = (event) => {
+    push(
+      event["type"] === "toolcall_start"
+        ? { ...event, partial: snapshot(event["partial"]) }
+        : event,
+    );
+  };
 }
 
 const results: Array<Record<string, unknown>> = [];
@@ -358,6 +392,7 @@ for (const testCase of CASES) {
       providerEvents.push(data);
     },
   });
+  snapshotToolcallStart(stream);
   const events: Array<Record<string, unknown>> = [];
   // Cases run one at a time so each records only its own events.
   // oxlint-disable-next-line no-await-in-loop -- sequential by design

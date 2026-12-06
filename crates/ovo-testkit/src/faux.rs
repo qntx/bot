@@ -593,9 +593,6 @@ fn clone_message(
     cloned.api = ovo_ai::types::api::Api::from(api.to_owned());
     cloned.provider = ovo_ai::types::api::ProviderId::from(provider.to_owned());
     model_id.clone_into(&mut cloned.model);
-    if cloned.timestamp == 0 {
-        cloned.timestamp = wall_ms();
-    }
     cloned
 }
 
@@ -642,14 +639,18 @@ async fn stream_with_deltas(
     tokens_per_second: Option<f64>,
     signal: Option<tokio_util::sync::CancellationToken>,
 ) {
+    let mut template = message.clone();
+    template.content.clear();
+    template.stop_reason = StopReason::Pending;
+    sender.replace(template).await.ok();
     if is_aborted(signal.as_ref()) {
-        abort_stream(sender, message).await;
+        abort_stream(sender).await;
         return;
     }
     sender.start().await.ok();
     for block in &message.content {
         if is_aborted(signal.as_ref()) {
-            abort_stream(sender, message).await;
+            abort_stream(sender).await;
             return;
         }
         let aborted = match block {
@@ -689,7 +690,7 @@ async fn stream_with_deltas(
             _ => false,
         };
         if aborted {
-            abort_stream(sender, message).await;
+            abort_stream(sender).await;
             return;
         }
     }
@@ -768,8 +769,8 @@ async fn emit_tool_call(
         id: block.id.clone(),
         name: block.name.clone(),
         arguments: Map::new(),
-        thought_signature: block.thought_signature.clone(),
-        namespace: block.namespace.clone(),
+        thought_signature: None,
+        namespace: None,
         arguments_error: None,
     };
     let index = sender.toolcall_start(open).await.unwrap_or(usize::MAX);
@@ -782,18 +783,16 @@ async fn emit_tool_call(
         }
         sender.toolcall_delta(index, &chunk).await.ok();
     }
+    sender.toolcall_fields(index, block.clone()).await.ok();
     sender.toolcall_end(index).await.ok();
     false
 }
 
-/// `createAbortedMessage(partial)` — usage metadata then
+/// `createAbortedMessage(partial)` — stamp `Date.now()` then
 /// `error:aborted` with `"Request was aborted"`.
-async fn abort_stream(
-    mut sender: ovo_ai::stream::AssistantStreamSender,
-    message: &AssistantMessage,
-) {
+async fn abort_stream(mut sender: ovo_ai::stream::AssistantStreamSender) {
     sender
-        .metadata(ovo_ai::stream::Metadata::Usage(message.usage))
+        .metadata(ovo_ai::stream::Metadata::Timestamp(wall_ms()))
         .await
         .ok();
     sender
@@ -805,17 +804,16 @@ async fn abort_stream(
         .ok();
 }
 
-/// The catch-path terminal — `error:error` with no usage metadata
-/// (upstream's `createErrorMessage` carries `DEFAULT_USAGE`).
+/// The catch-path terminal — replace the live message with upstream's
+/// fresh `createErrorMessage`, then `error:error`.
 async fn send_error_message(
-    sender: ovo_ai::stream::AssistantStreamSender,
+    mut sender: ovo_ai::stream::AssistantStreamSender,
     message: AssistantMessage,
 ) {
+    let error_message = message.error_message.clone().unwrap_or_default();
+    sender.replace(message).await.ok();
     sender
-        .error(
-            ovo_ai::stream::event::ErrorReason::Error,
-            message.error_message.unwrap_or_default(),
-        )
+        .error(ovo_ai::stream::event::ErrorReason::Error, error_message)
         .await
         .ok();
 }
@@ -867,6 +865,10 @@ impl ChatApi for FauxChatApi {
         let fallback = base.clone();
         Some(
             AssistantStream::spawn(base, 16, move |mut sender| async move {
+                let mut template = message.clone();
+                template.content.clear();
+                template.stop_reason = StopReason::Pending;
+                sender.replace(template).await.ok();
                 emit_blocks(&mut sender, &message).await;
                 if let Some(on_response) = &options.on_response {
                     let metadata = ovo_ai::options::ResponseMetadata {
@@ -945,7 +947,7 @@ impl ChatApi for FauxChatApi {
         let tokens_per_second = self.tokens_per_second;
         let base = base_message(&model);
         let fallback = base.clone();
-        AssistantStream::spawn(base, 16, move |mut sender| async move {
+        AssistantStream::spawn(base, 16, move |sender| async move {
             if let Some(on_response) = &options.on_response {
                 let metadata = ovo_ai::options::ResponseMetadata {
                     status: 200,
@@ -961,10 +963,6 @@ impl ChatApi for FauxChatApi {
                     &model.id,
                 );
                 message = with_usage_estimate(message, &context, &options, &prompt_cache);
-                sender
-                    .metadata(ovo_ai::stream::Metadata::Usage(message.usage))
-                    .await
-                    .ok();
                 send_error_message(sender, message).await;
                 return;
             };

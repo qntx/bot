@@ -233,7 +233,7 @@
     {
       "id": "AI-FAUX",
       "upstream": ["packages/ai/src/providers/faux.ts"],
-      "vectors": [],
+      "vectors": ["vectors/ai/faux.json"],
       "rust": ["crates/ovo-testkit/tests/faux.rs", "crates/ovo-ai/tests/it/models.rs"],
       "classes": []
     },
