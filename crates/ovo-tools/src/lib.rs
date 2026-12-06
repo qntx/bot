@@ -36,7 +36,10 @@ pub use exec::{
 };
 pub use path::{PathError, resolve_read_path, resolve_to_cwd};
 pub use queue::{FileMutationQueue, QueueError};
-pub use tools::{BashOptions, BashTool, EditTool, ReadTool, WriteTool, coding_tools};
+pub use tools::{
+    BashOptions, BashTool, EditTool, FindTool, GrepTool, LsTool, PowerShellTool, ReadTool,
+    WriteTool, all_tools, coding_tools,
+};
 pub use truncate::{
     DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, GREP_MAX_LINE_LENGTH, TruncatedBy, TruncationOptions,
     TruncationResult, format_size, truncate_head, truncate_line, truncate_tail,

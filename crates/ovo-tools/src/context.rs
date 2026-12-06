@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use ovo_ai::types::model::{Model, ModelImageResizeOptions};
 
-use crate::{Executor, FileMutationQueue};
+use crate::{EnvBase, Executor, FileMutationQueue};
 
 /// Per-run context shared by the built-in tools.
 #[derive(Clone)]
@@ -19,6 +19,8 @@ pub struct ToolContext {
     pub temp_dir: PathBuf,
     /// Agent binary directory prepended to shell `PATH`.
     pub bin_dir: Option<PathBuf>,
+    /// Base process environment.
+    pub env_base: EnvBase,
     /// Process executor.
     pub executor: Arc<dyn Executor>,
     /// File mutation queue shared by write and edit.
@@ -69,6 +71,7 @@ impl ToolContext {
             home_dir: None,
             temp_dir: std::env::temp_dir(),
             bin_dir: None,
+            env_base: EnvBase::Inherit,
             executor,
             mutation_queue: FileMutationQueue::new(),
             session: None,
@@ -94,6 +97,13 @@ impl ToolContext {
     #[must_use]
     pub fn with_bin_dir(mut self, bin_dir: Option<PathBuf>) -> Self {
         self.bin_dir = bin_dir;
+        self
+    }
+
+    /// Set the base process environment.
+    #[must_use]
+    pub fn with_env_base(mut self, env_base: EnvBase) -> Self {
+        self.env_base = env_base;
         self
     }
 

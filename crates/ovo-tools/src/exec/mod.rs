@@ -31,8 +31,10 @@ pub trait Executor: Send + Sync + 'static {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ExecEvent {
-    /// Bytes received on stdout or stderr in arrival order.
+    /// Bytes received on stdout (or merged stdout/stderr for shell commands).
     Output(Bytes),
+    /// Bytes received on stderr for direct program commands.
+    Stderr(Bytes),
     /// Terminal process status or execution failure.
     Exit(Result<ExecExit, ExecError>),
 }
@@ -47,6 +49,13 @@ pub enum ExecCommand {
         shell: Shell,
         /// Shell command text.
         command: String,
+    },
+    /// Run one program directly without a shell.
+    Program {
+        /// Program executable or command name.
+        program: PathBuf,
+        /// Program arguments.
+        args: Vec<String>,
     },
 }
 
@@ -83,6 +92,8 @@ pub enum Shell {
         /// Optional explicit executable path.
         path: Option<PathBuf>,
     },
+    /// PowerShell (available on Windows only).
+    PowerShell,
 }
 
 /// Execution policy.
@@ -307,6 +318,14 @@ pub enum ShellError {
     /// Explicit shell path does not exist.
     #[error("Custom shell path not found: {}", .0.display())]
     CustomShellNotFound(PathBuf),
+    /// PowerShell is unavailable on this platform.
+    #[error("The powershell tool is only available on Windows.")]
+    PowerShellUnavailable,
+    /// No PowerShell executable was found on Windows.
+    #[error(
+        "No PowerShell executable found. Install PowerShell or add powershell.exe/pwsh.exe to PATH."
+    )]
+    NoPowerShell,
     /// No usable bash was found on Windows.
     #[error("No bash shell found. Options:
   1. Install Git for Windows: https://git-scm.com/download/win
