@@ -6,7 +6,7 @@
 //! Error-text classification keeps the upstream pattern fragments
 //! verbatim and translates them into Rust regexes with the exact boolean
 //! `.test()` semantics of JS non-unicode `/i` matching
-//! ([`js_fragment_to_rust`]): per-letter case classes instead of Unicode
+//! (`js_fragment_to_rust`): per-letter case classes instead of Unicode
 //! folding, the JS `.`/`\s`/`\S` classes, and the look-arounds as
 //! boundary classes.
 

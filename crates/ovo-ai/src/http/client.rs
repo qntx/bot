@@ -448,7 +448,10 @@ fn transport_failure(failure: Option<AttemptFailure>) -> Option<SendError> {
 
 /// Give up after a failed attempt: the typed transport error when no
 /// response arrived, else the normalized provider error.
-async fn give_up(response: Option<reqwest::Response>, failure: Option<AttemptFailure>) -> SendError {
+async fn give_up(
+    response: Option<reqwest::Response>,
+    failure: Option<AttemptFailure>,
+) -> SendError {
     if response.is_none()
         && let Some(error) = transport_failure(failure)
     {

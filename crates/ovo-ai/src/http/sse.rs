@@ -479,8 +479,13 @@ where
     fn poll_source(&mut self, cx: &mut Context<'_>) -> SourcePoll<E> {
         match Pin::new(&mut self.inner).poll_next(cx) {
             Poll::Ready(Some(Ok(chunk))) => {
-                let failed = decode_chunk(&mut self.lines, &mut self.decoder, &mut self.pending, &chunk)
-                    .err();
+                let failed = decode_chunk(
+                    &mut self.lines,
+                    &mut self.decoder,
+                    &mut self.pending,
+                    &chunk,
+                )
+                .err();
                 failed.map_or_else(
                     || SourcePoll::Continue,
                     |error| {
@@ -495,8 +500,8 @@ where
             }
             Poll::Ready(None) => {
                 self.done = true;
-                let failed = finish_decoder(&mut self.lines, &mut self.decoder, &mut self.pending)
-                    .err();
+                let failed =
+                    finish_decoder(&mut self.lines, &mut self.decoder, &mut self.pending).err();
                 failed.map_or_else(
                     || SourcePoll::Continue,
                     |error| SourcePoll::Item(Poll::Ready(Some(Err(cap_stream_error(error))))),
