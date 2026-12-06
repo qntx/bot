@@ -105,6 +105,11 @@ jobs:
           persist-credentials: false
       - name: Install nightly rustfmt and clippy
         run: rustup toolchain install "$NIGHTLY" --profile minimal --component rustfmt,clippy
+      # Workspace clippy builds ovo-desktop, which links the Tauri GTK stack.
+      - name: Install Tauri system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: nightly-${{ needs.toolchain.outputs.nightly }}
