@@ -547,14 +547,12 @@ pub(crate) fn list_all_sessions(
             _ => match (b.1, a.1) {
                 (Some(bm), Some(am)) if bm != am => bm.cmp(&am),
                 _ => {
-                    let name_a = a
-                        .0
-                        .file_name()
-                        .map_or_default(|n| n.to_string_lossy().into_owned());
-                    let name_b = b
-                        .0
-                        .file_name()
-                        .map_or_default(|n| n.to_string_lossy().into_owned());
+                    let name_a =
+                        a.0.file_name()
+                            .map_or_default(|n| n.to_string_lossy().into_owned());
+                    let name_b =
+                        b.0.file_name()
+                            .map_or_default(|n| n.to_string_lossy().into_owned());
                     name_b.cmp(&name_a)
                 }
             },

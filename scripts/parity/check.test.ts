@@ -204,7 +204,7 @@ describe("checkParity vector cross-checks", () => {
   test("rejects a vector without the generator header", () => {
     const files = {
       ...FILES,
-      [VECTOR_PATH]: JSON.stringify({ cases: [] }),
+      [VECTOR_PATH]: JSON.stringify({ cases: [{ name: "x", input: null, expected: null }] }),
     };
     expect(checkParity(parity(), fsWith(files))).toContain(
       "AI-JSON-JS: vector vectors/ai/js-json.json lacks the generator header",
@@ -234,7 +234,7 @@ describe("checkParity vector cross-checks", () => {
       ...FILES,
       [VECTOR_PATH]: JSON.stringify({
         generator: { script: "scripts/parity/generate-js-json.ts", node: "v22.0.0" },
-        cases: [],
+        cases: [{ name: "x", input: null, expected: null }],
       }),
     };
     expect(checkParity(parity(), fsWith(files))).toContain(
@@ -419,7 +419,7 @@ describe("checkParity upstreamPackage", () => {
         node: "v26.13.0",
         upstream: "@earendil-works/pi-coding-agent@1.7.0",
       },
-      cases: [],
+      cases: [{ name: "x", input: null, expected: null }],
     }),
     "scripts/parity/generate-session.ts": 'write("vectors/session/manager.json", cases);',
     "vectors/upstream/tests.json": JSON.stringify({
@@ -479,7 +479,7 @@ describe("checkParity upstreamPackage", () => {
           node: "v26.13.0",
           upstream: "@earendil-works/pi-coding-agent@1.8.0",
         },
-        cases: [],
+        cases: [{ name: "x", input: null, expected: null }],
       }),
     };
     expect(checkParity(sessionParity(), fsWith(files))).toStrictEqual([

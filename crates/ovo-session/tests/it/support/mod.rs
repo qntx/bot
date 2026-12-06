@@ -1,8 +1,7 @@
 //! Shared frozen-vector replay support.
 
-use serde_json::Value;
-
 pub(crate) use ovo_testkit::support::{js_value_eq, vector_cases};
+use serde_json::Value;
 
 /// First difference between two JSON values, for failure messages.
 pub(crate) fn first_diff(left: &Value, right: &Value, path: &str) -> Option<String> {
