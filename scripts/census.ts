@@ -228,8 +228,9 @@ export function blockingFnNames(source: string): string[] {
       continue;
     } // async fn — scanned directly
     const open = m.index + m[0].length - 1;
-    const body = new Set(source.slice(open, matchBrace(source, open)));
-    if (BLOCKING_TOKENS.some((token) => body.has(token))) {
+    const body = source.slice(open, matchBrace(source, open));
+    // oxlint-disable-next-line prefer-includes -- includes() triggers prefer-set-has, which is wrong for strings
+    if (BLOCKING_TOKENS.some((token) => body.indexOf(token) !== -1)) {
       const name = m.groups?.["name"];
       if (name !== undefined && !names.includes(name)) {
         names.push(name);
