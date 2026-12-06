@@ -430,8 +430,10 @@ fn sse_stream_error_display_is_human() {
         SseStreamError::Source(std::io::Error::other("boom"));
     assert_eq!(error.to_string(), "SSE byte stream failed: boom");
     assert!(std::error::Error::source(&error).is_some());
-    let cap: SseStreamError<std::io::Error> = SseStreamError::LineTooLong { limit: 16 };
+    let cap: SseStreamError<std::io::Error> =
+        SseStreamError::Limit(ovo_ai::http::sse::SseCapError::LineTooLong { limit: 16 });
     assert!(cap.to_string().contains("16"));
+    assert!(std::error::Error::source(&cap).is_some());
 }
 
 // D15: HttpError status is a u16.

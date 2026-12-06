@@ -121,8 +121,9 @@ impl AssistantStreamSender {
     /// the fresh channel always has capacity, so a failure is impossible
     /// in practice and simply drops the item.
     pub(crate) fn try_send_item(&self, item: Item) {
-        let sent = self.sender.try_send(item);
-        debug_assert!(sent.is_ok(), "a fresh channel has capacity");
+        // Ignored deliberately: a full channel only means the consumer is
+        // already gone, and the consumer folds whatever arrived.
+        self.sender.try_send(item).ok();
     }
 
     /// The one channel send path: terminated errs, a pending violation is

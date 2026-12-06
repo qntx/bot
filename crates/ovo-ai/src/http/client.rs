@@ -112,7 +112,7 @@ pub enum SendError {
     #[error("Connection error.")]
     Connect(#[source] reqwest::Error),
     /// A reqwest failure that is neither a timeout nor a connect failure.
-    #[error("request failed: {0}")]
+    #[error("HTTP request failed")]
     Request(#[source] reqwest::Error),
     /// A caller header name is not a valid header name.
     #[error("invalid request header name {name:?}")]

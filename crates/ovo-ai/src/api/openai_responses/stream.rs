@@ -143,7 +143,7 @@ async fn run(
         Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
         Err(SendError::Provider(error)) => return Err(catch_message(&status_error(&error), model)),
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
-        Err(error) => return Err(transport_message(&error)),
+        Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
     };
     notify_response(base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
@@ -983,10 +983,4 @@ fn js_template(value: Option<&Value>) -> String {
         Some(Value::Object(_)) => String::from("[object Object]"),
         Some(other) => crate::json::to_string(other).unwrap_or_default(),
     }
-}
-
-/// `withCauseDetail` of a non-provider send failure: the top message
-/// with the deepest source appended (`error-body.ts`).
-fn transport_message(error: &SendError) -> String {
-    crate::http::error_body::with_cause_detail(error)
 }

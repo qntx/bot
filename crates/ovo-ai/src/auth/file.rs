@@ -57,10 +57,9 @@ impl std::fmt::Debug for FileCredentialStore {
     }
 }
 
-/// Run `f` on the blocking pool; the store's file IO must never run on
-/// an executor thread.
-/// Spawn `f` on the blocking pool of the current runtime; the closure is
-/// always written inline at the call site so blocking calls stay visible
+/// Run `f` on the blocking pool of the current runtime — the store's
+/// file IO must never run on an executor thread; the closure is always
+/// written inline at the call site so blocking calls stay visible
 /// inside `spawn_blocking(`.
 async fn spawn_blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, AuthError> + Send + 'static,
@@ -76,7 +75,7 @@ async fn spawn_blocking<T: Send + 'static>(
 
 /// Read + parse auth.json — missing file is `{}`, BOM stripped,
 /// credentials validated like `parseStorageData`. Blocking: call only
-/// through [`blocking`].
+/// through [`spawn_blocking`].
 fn load_sync(path: &Path) -> Result<Map<String, Value>, AuthError> {
     let content = match fs::read_to_string(path) {
         Ok(c) => c,
@@ -97,7 +96,7 @@ fn load_sync(path: &Path) -> Result<Map<String, Value>, AuthError> {
 
 /// Atomic write: random temp file in the same dir (0600 on unix),
 /// fsync, rename over `path`; a failed write cleans the temp file up.
-/// Blocking: call only through [`blocking`].
+/// Blocking: call only through [`spawn_blocking`].
 fn write_all_sync(path: &Path, data: &Map<String, Value>) -> Result<(), AuthError> {
     let dir = path
         .parent()

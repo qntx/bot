@@ -379,28 +379,15 @@ where
 pub enum SseStreamError<E> {
     /// The underlying byte stream failed.
     Source(E),
-    /// The pending line grew past the byte limit; the stream ends.
-    LineTooLong {
-        /// The configured limit.
-        limit: usize,
-    },
-    /// The accumulated record grew past the byte limit; the stream ends.
-    EventTooLarge {
-        /// The configured limit.
-        limit: usize,
-    },
+    /// A byte cap was exceeded; the stream ends.
+    Limit(SseCapError),
 }
 
 impl<E: std::error::Error + 'static> std::fmt::Display for SseStreamError<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Source(source) => write!(f, "SSE byte stream failed: {source}"),
-            Self::LineTooLong { limit } => {
-                write!(f, "SSE line exceeded the {limit}-byte limit")
-            }
-            Self::EventTooLarge { limit } => {
-                write!(f, "SSE event exceeded the {limit}-byte limit")
-            }
+            Self::Limit(error) => write!(f, "{error}")
         }
     }
 }
@@ -409,7 +396,7 @@ impl<E: std::error::Error + 'static> std::error::Error for SseStreamError<E> {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Source(source) => Some(source),
-            Self::LineTooLong { .. } | Self::EventTooLarge { .. } => None,
+            Self::Limit(error) => Some(error),
         }
     }
 }
@@ -456,10 +443,7 @@ fn finish_decoder(
 }
 
 const fn cap_stream_error<E>(error: SseCapError) -> SseStreamError<E> {
-    match error {
-        SseCapError::LineTooLong { limit } => SseStreamError::LineTooLong { limit },
-        SseCapError::EventTooLarge { limit } => SseStreamError::EventTooLarge { limit },
-    }
+    SseStreamError::Limit(error)
 }
 
 /// What one inner poll produced: a terminal item for the outer stream,
@@ -653,7 +637,7 @@ mod tests {
         assert!(
             matches!(
                 saw.first(),
-                Some(Err(SseStreamError::LineTooLong { limit: 8 }))
+                Some(Err(SseStreamError::Limit(SseCapError::LineTooLong { limit: 8 })))
             ),
             "{saw:?}"
         );

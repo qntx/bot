@@ -133,7 +133,7 @@ async fn run(
         Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
         Err(SendError::Provider(error)) => return Err(catch_message(&status_error(&error))),
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
-        Err(error) => return Err(transport_message(&error)),
+        Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
     };
     notify_response(base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
@@ -1007,10 +1007,4 @@ fn append_reasoning_detail(details: &mut Vec<ReasoningDetail>, detail: Reasoning
 fn serialize_reasoning_details(details: &[ReasoningDetail]) -> String {
     let values: Vec<Value> = details.iter().map(ReasoningDetail::to_value).collect();
     crate::json::to_string(&values).unwrap_or_default()
-}
-
-/// `withCauseDetail` of a non-provider send failure: the top message
-/// with the deepest source appended (`error-body.ts`).
-fn transport_message(error: &SendError) -> String {
-    crate::http::error_body::with_cause_detail(error)
 }
