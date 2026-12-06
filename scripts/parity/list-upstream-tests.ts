@@ -57,7 +57,11 @@ for (const path of paths) {
   files[path] = [...text.matchAll(CASE)].map((match) => match[2] ?? "");
 }
 
-const inventory = `${JSON.stringify({ commit, files }, null, 2)}\n`;
+const generator = {
+  script: "scripts/parity/list-upstream-tests.ts",
+  node: process.version,
+};
+const inventory = `${JSON.stringify({ generator, commit, files }, null, 2)}\n`;
 if (process.argv.includes("--check")) {
   if (readFileSync(join(root, TARGET), "utf8") !== inventory) {
     throw new Error(

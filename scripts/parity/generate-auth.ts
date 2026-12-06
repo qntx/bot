@@ -268,10 +268,19 @@ await runWriteCase(
   ],
 );
 
-writeFileSync("vectors/ai/auth-apikey.json", `${JSON.stringify(apiKeyCases, null, 2)}\n`);
-writeFileSync("vectors/ai/auth-config.json", `${JSON.stringify(configCases, null, 2)}\n`);
-writeFileSync("vectors/ai/auth-store.json", `${JSON.stringify(storeCases, null, 2)}\n`);
-writeFileSync("vectors/ai/auth-write.json", `${JSON.stringify(writeCases, null, 2)}\n`);
+const generator = {
+  script: "scripts/parity/generate-auth.ts",
+  node: process.version,
+  upstream: "@earendil-works/pi-ai@1.5.2",
+};
+for (const [file, cases] of [
+  ["vectors/ai/auth-apikey.json", apiKeyCases],
+  ["vectors/ai/auth-config.json", configCases],
+  ["vectors/ai/auth-store.json", storeCases],
+  ["vectors/ai/auth-write.json", writeCases],
+] as const) {
+  writeFileSync(file, `${JSON.stringify({ generator, cases }, null, 2)}\n`);
+}
 console.log(
   `apikey=${apiKeyCases.length} config=${configCases.length} store=${storeCases.length} write=${writeCases.length}`,
 );

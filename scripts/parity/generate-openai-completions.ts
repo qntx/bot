@@ -1085,8 +1085,13 @@ for (const testCase of CASES) {
   }
   results.push({ ...testCase, request: request ?? { error: failure ?? "" } });
 }
+const generator = {
+  script: "scripts/parity/generate-openai-completions.ts",
+  node: process.version,
+  upstream: "@earendil-works/pi-ai@1.5.2",
+};
 writeFileSync(
   join(import.meta.dirname, "../../vectors/ai/openai-completions-request.json"),
-  `${JSON.stringify(results, null, "\t")}\n`,
+  `${JSON.stringify({ generator, cases: results }, null, "\t")}\n`,
 );
 console.log(`wrote ${results.length} cases`);
