@@ -6,6 +6,7 @@ use crate::stream::event::{AssistantMessageEvent, DoneReason, ErrorReason};
 use crate::types::content::{AssistantContentBlock, TextContent, ThinkingContent, ToolCall};
 use crate::types::deferred::DeferredHandle;
 use crate::types::diagnostic::AssistantMessageDiagnostic;
+use crate::types::message::AssistantMessage;
 use crate::types::usage::Usage;
 
 #[derive(Debug)]
@@ -28,6 +29,9 @@ pub enum Metadata {
     Diagnostic(AssistantMessageDiagnostic),
     /// A deferred tool call handle.
     Deferred(DeferredHandle),
+    /// Unix timestamp in milliseconds (upstream faux's aborted message stamps
+    /// `Date.now()`).
+    Timestamp(i64),
 }
 
 /// The receiving half is gone.
@@ -47,6 +51,14 @@ pub(crate) enum Item {
     Patch {
         index: usize,
         block: AssistantContentBlock,
+    },
+    /// Replace the live message wholesale (no wire event).
+    Replace(Box<AssistantMessage>),
+    /// `toolcall_start`: the consumer puts the call on its live block before
+    /// yielding the event, like upstream pushing the block before `partial`.
+    ToolcallStart {
+        index: usize,
+        call: ToolCall,
     },
     /// Provider `replace` restart or field-less assignment: the consumer's
     /// fold restarts from `text` (upstream assigns `block.arguments`
@@ -185,12 +197,17 @@ impl AssistantStreamSender {
         self.block_start(BlockKind::Thinking).await
     }
 
-    async fn block_start(&mut self, kind: BlockKind) -> Result<usize, StreamClosed> {
+    fn open_block(&mut self, kind: BlockKind) -> usize {
         self.check(self.started, "block start before start()");
         let index = self.next_index;
         self.next_index += 1;
         self.kinds.push(kind);
         self.open.push((index, kind));
+        index
+    }
+
+    async fn block_start(&mut self, kind: BlockKind) -> Result<usize, StreamClosed> {
+        let index = self.open_block(kind);
         let event = match kind {
             BlockKind::Text => AssistantMessageEvent::TextStart {
                 content_index: index,
@@ -279,13 +296,13 @@ impl AssistantStreamSender {
     }
 
     /// Open a tool-call block with the call's id, name and any initial
-    /// arguments text; returns its content index.
+    /// arguments; the consumer's `partial()` carries them when the
+    /// `toolcall_start` event is yielded. Returns the content index.
     /// # Errors
     /// Returns `Err(StreamClosed)` when the consumer is gone.
     pub async fn toolcall_start(&mut self, call: ToolCall) -> Result<usize, StreamClosed> {
-        let index = self.block_start(BlockKind::ToolCall).await?;
-        self.patch_block(index, AssistantContentBlock::ToolCall(call))
-            .await?;
+        let index = self.open_block(BlockKind::ToolCall);
+        self.send(Item::ToolcallStart { index, call }).await?;
         Ok(index)
     }
 
@@ -419,6 +436,29 @@ impl AssistantStreamSender {
         );
         self.close(index);
         self.send_item(Item::ToolcallEnd { index }).await
+    }
+
+    /// Replace the live message with one the adapter built itself, without a
+    /// wire event. No block may be open; the replacement's content length
+    /// becomes the next content index. Upstream faux uses this for its
+    /// partial template (`{ ...message, content: [], stopReason: "pending" }`)
+    /// and its terminal error messages.
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    pub async fn replace(&mut self, message: AssistantMessage) -> Result<(), StreamClosed> {
+        self.check(!self.terminated, "replace() after a terminal event");
+        self.check(self.open.is_empty(), "replace() while a block is open");
+        self.next_index = message.content.len();
+        self.kinds = message
+            .content
+            .iter()
+            .map(|block| match block {
+                AssistantContentBlock::Text(_) => BlockKind::Text,
+                AssistantContentBlock::Thinking(_) => BlockKind::Thinking,
+                AssistantContentBlock::ToolCall(_) => BlockKind::ToolCall,
+            })
+            .collect();
+        self.send(Item::Replace(Box::new(message))).await
     }
 
     /// Mutate a non-event field of the message (usage, response id, …).

@@ -24,6 +24,7 @@ use crate::http::error_body::format_provider_error;
 use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::json::is_truthy;
+use crate::json::streaming::ToolCallArgumentsStream;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
@@ -446,16 +447,15 @@ impl<'a> ResponsesState<'a> {
                 text: String::new(),
             },
             Some("function_call") => {
-                let call = tool_call(item, Map::new());
+                let arguments = field("arguments").map_or_else(Map::new, initial_arguments);
+                let call = tool_call(item, arguments);
                 let index = sender
                     .toolcall_start(call.clone())
                     .await
                     .map_err(|_| closed())?;
-                if let Some(arguments) =
-                    field("arguments").filter(|arguments| !arguments.is_empty())
-                {
+                if let Some(argument_text) = field("arguments").filter(|text| !text.is_empty()) {
                     sender
-                        .toolcall_arguments(index, arguments)
+                        .toolcall_arguments(index, argument_text)
                         .await
                         .map_err(|_| closed())?;
                 }
@@ -851,6 +851,17 @@ async fn send_piece(
         .toolcall_delta(index, &piece)
         .await
         .map_err(|_| closed())
+}
+
+/// Parse an item's initial argument text with the streaming parser, the
+/// partial value upstream's `args.append(item.arguments)` puts on the block.
+fn initial_arguments(text: &str) -> Map<String, Value> {
+    let mut stream = ToolCallArgumentsStream::new();
+    let mut value = Value::Object(Map::new());
+    for change in stream.append(text) {
+        change.apply(&mut value);
+    }
+    value.as_object().cloned().unwrap_or_default()
 }
 
 /// A tool call block for a function or custom call item: `call_id|id`.

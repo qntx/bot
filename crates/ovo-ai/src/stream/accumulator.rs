@@ -4,13 +4,17 @@
 //! pushes an empty block, deltas append, `*_end` sets the authoritative
 //! content, and tool-call argument deltas go through
 //! `ToolCallArgumentsStream` with their changes applied in place to the
-//! block's `arguments`. Metadata mutations arrive as internal channel items
-//! (upstream assigns fields of the live `output` object between events).
+//! block's `arguments`. Metadata mutations and wholesale message replacements
+//! arrive as internal channel items (upstream assigns fields of the live
+//! `output` object between events).
 //!
-//! Note for wire folds: on a provider `replace` restart the accumulator's
-//! parser is reset through an internal patch as well, but a fold that only
-//! replays `toolcall_delta` events sees the transient pre-`toolcall_end`
-//! state, same as upstream's wire clients.
+//! Note for wire folds: a public `toolcall_start` event still opens an empty
+//! placeholder because the wire event carries no call fields; the channel's
+//! internal `ToolcallStart` item seeds id/name/initial arguments before the
+//! event is yielded. On a provider `replace` restart the accumulator's parser
+//! is reset through an internal patch as well, but a fold that only replays
+//! `toolcall_delta` events sees the transient pre-`toolcall_end` state, same
+//! as upstream's wire clients.
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -179,7 +183,16 @@ impl AssistantMessageAccumulator {
                     .push(diagnostic);
             }
             Metadata::Deferred(handle) => self.message.deferred = Some(handle),
+            Metadata::Timestamp(timestamp) => self.message.timestamp = timestamp,
         }
+    }
+
+    /// Internal `Replace` item: the adapter's message becomes the live one.
+    /// Open tool-call folds are cleared; the creation instants stay so
+    /// `durationMs` still measures from stream creation.
+    pub(crate) fn replace(&mut self, message: AssistantMessage) {
+        self.message = message;
+        self.tool_calls.clear();
     }
 
     /// Internal: set the authoritative block fields (`Patch` channel item).
@@ -279,6 +292,13 @@ impl AssistantMessageAccumulator {
         if let Some(AssistantContentBlock::ToolCall(call)) = self.message.content.get_mut(index) {
             apply_argument_changes(&mut call.arguments, &changes);
         }
+    }
+
+    /// Internal `ToolcallStart` item: put the call on the block and seed its
+    /// argument fold before the public event is yielded.
+    pub(crate) fn toolcall_start(&mut self, index: usize, call: ToolCall) {
+        self.tool_calls.insert(index, FoldToolCall::new(&call));
+        self.ensure_slot(index, AssistantContentBlock::ToolCall(call));
     }
 
     /// Internal `ToolcallEnd` item: finish the open fold at `index` and
