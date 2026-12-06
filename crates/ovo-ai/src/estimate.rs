@@ -49,7 +49,7 @@ pub const fn calculate_context_tokens(usage: &Usage) -> u64 {
 }
 
 fn safe_json_stringify<T: serde::Serialize>(value: &T) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "[unserializable]".to_owned())
+    crate::json::to_string(value).unwrap_or_else(|_| "[unserializable]".to_owned())
 }
 
 /// `estimateTextTokens`: `ceil(jsLen(text) / 3.5)` — text length is in

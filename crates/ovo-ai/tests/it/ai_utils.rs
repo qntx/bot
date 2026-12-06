@@ -332,3 +332,31 @@ fn openrouter_cost_matches_upstream() {
         }
     }
 }
+
+// A2: tool-call token estimates use JS JSON.stringify semantics —
+// `{"x":1.0}` is 9 chars with serde_json but 7 with JSON.stringify.
+#[test]
+fn tool_call_estimate_uses_js_stringify() {
+    let message: ovo_ai::types::message::Message = serde_json::from_value(serde_json::json!({
+        "role": "assistant",
+        "content": [{
+            "type": "toolCall",
+            "id": "1",
+            "name": "t",
+            "arguments": {"x": 1.0}
+        }],
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "model": "m",
+        "usage": {
+            "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0,
+            "totalTokens": 0,
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}
+        },
+        "stopReason": "stop",
+        "timestamp": 0
+    }))
+    .unwrap_or_else(|e| panic!("message: {e}"));
+    // name 1 + arguments `{"x":1}` (7 chars) = 8 chars, ceil(8 / 3.5) = 3.
+    assert_eq!(estimate::estimate_message_tokens(&message), 3);
+}
