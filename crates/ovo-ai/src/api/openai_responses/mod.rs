@@ -26,9 +26,11 @@ use crate::transcript::{
 };
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevel, ThinkingLevelMapValue};
 
-pub mod convert;
+mod convert;
 #[cfg(feature = "http")]
-pub mod stream;
+mod stream;
+
+pub use stream::OpenAiResponsesApi;
 
 use convert::{ConvertOptions, ToolOptions, convert_messages, convert_tools, tool_support};
 
@@ -282,7 +284,7 @@ pub struct OpenAiResponsesRequest {
 /// items (and recorded as the reply's `providerThinkingLevel`), or `None`
 /// when it goes in `reasoning.effort`.
 #[must_use]
-pub fn configuration_update_effort(
+pub(crate) fn configuration_update_effort(
     model: &Model,
     options: &OpenAiResponsesOptions,
 ) -> Option<String> {

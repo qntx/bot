@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use futures::StreamExt;
+use ovo_ai::api::openai_responses::OpenAiResponsesApi;
 use ovo_ai::api::openai_responses::OpenAiResponsesOptions;
-use ovo_ai::api::openai_responses::stream::OpenAiResponsesApi;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::ChatApi;

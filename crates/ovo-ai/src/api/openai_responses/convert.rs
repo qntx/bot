@@ -27,7 +27,7 @@ use crate::types::tool::Tool;
 
 /// How tools are sent: strict schemas and grammar tools where supported.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct ToolOptions {
+pub(crate) struct ToolOptions {
     /// `strict` is sent on function tools.
     pub supports_strict_mode: bool,
     /// Grammar tools are sent as `custom` tools.
@@ -36,7 +36,7 @@ pub struct ToolOptions {
 
 /// `ConvertResponsesMessagesOptions`.
 #[derive(Clone, Copy, Debug)]
-pub struct ConvertOptions<'a> {
+pub(crate) struct ConvertOptions<'a> {
     /// The input property of each tool sent as a grammar tool, by name.
     pub grammar_tool_input_properties: &'a BTreeMap<String, String>,
     /// Later system messages are sent in place, not folded into the prompt.
@@ -57,7 +57,7 @@ pub struct ConvertOptions<'a> {
 /// system messages and `additional_tools`, else additions through tool
 /// search, else none.
 #[must_use]
-pub const fn tool_support(
+pub(crate) const fn tool_support(
     supports_mid_convo_system_messages: bool,
     supports_additional_tools: bool,
     supports_tool_search: bool,
@@ -79,7 +79,7 @@ pub const fn tool_support(
 /// # Errors
 /// Returns the error when a tool cannot be sent, a grammar tool call has no
 /// string input, or a replayed reasoning item is not JSON.
-pub fn convert_messages(
+pub(crate) fn convert_messages(
     model: &Model,
     context: &TranscriptContext,
     allowed_tool_call_providers: &[&str],
@@ -571,7 +571,7 @@ fn render_tool_removal_notice(names: &[String]) -> String {
 /// # Errors
 /// Returns upstream's message for a grammar or strict tool that cannot be
 /// sent.
-pub fn convert_tools(
+pub(crate) fn convert_tools(
     tools: &[Tool],
     options: ToolOptions,
     tool_search_result: bool,
