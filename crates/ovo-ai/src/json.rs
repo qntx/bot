@@ -1,4 +1,4 @@
-//! ECMAScript-flavored JSON read and write (ADR-011).
+//! ECMAScript-flavored JSON read and write.
 //!
 //! [`to_string`] and [`to_vec`] produce the same bytes as `JSON.stringify`
 //! (compact form) of the same value: numbers follow ECMAScript

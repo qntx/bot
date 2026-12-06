@@ -201,7 +201,7 @@ pub trait CommandRunner: Send + Sync {
 
 /// `CommandCache`: process-lifetime result memo.
 ///
-/// *Owned by the store* (ADR-020) — never a global.
+/// *Owned by the store* — never a global.
 #[derive(Debug, Default)]
 pub struct CommandCache {
     inner: Mutex<HashMap<String, Option<String>>>,

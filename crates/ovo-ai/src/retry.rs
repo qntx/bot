@@ -1,8 +1,7 @@
 //! Agent-level retry classification and policy: upstream `utils/retry.ts`.
 //!
-//! `retryAssistantCall` itself is deferred to M1-08: cancellation in ovo is
-//! `tokio_util::sync::CancellationToken` (ADR-009), and the backoff sleep
-//! needs the runtime timer that arrives with the HTTP layer.
+//! Cancellation in ovo is `tokio_util::sync::CancellationToken` and the
+//! backoff sleep uses the Tokio timer.
 //!
 //! Error-text classification keeps the upstream pattern fragments
 //! verbatim and translates them into Rust regexes with the exact boolean
@@ -734,7 +733,7 @@ impl std::fmt::Debug for RetryCallbacks {
 /// Aborts are terminal and never retried; an abort during the backoff
 /// sleep is normalized to an `aborted` [`AssistantMessage`] without
 /// `errorMessage`. `token` stands in for `AbortSignal` (ovo uses
-/// `CancellationToken` per ADR-009). When `policy` is `None` or
+/// `CancellationToken`). When `policy` is `None` or
 /// disabled the first response returns unchanged.
 pub async fn retry_assistant_call<F, Fut>(
     mut produce: F,
