@@ -47,6 +47,10 @@ function vectorCaseClasses(fs: ParityFs, path: string): string[][] {
 
 const HELPER_CALL = /vector(?:_cases)?\(\s*"([^"]+)"\s*\)/g;
 
+/** The only module allowed to define the vector loaders. */
+const HELPER_MODULE = "crates/ovo-testkit/src/support.rs";
+const LOADER_DEFINITION = /\bfn\s+vector(?:_cases)?\s*[(<]/;
+
 /** The literal paths a rust file loads through vector()/vector_cases(). */
 export function helperLoadedPaths(rustText: string): string[] {
   return [...rustText.matchAll(HELPER_CALL)].map((match) => match[1] ?? "");
@@ -102,6 +106,8 @@ function validateVectorHeader(
     }
   } else if (!Array.isArray(document["cases"])) {
     errors.push(`${id}: vector ${path} lacks a cases array`);
+  } else if (document["cases"].length === 0) {
+    errors.push(`${id}: vector ${path} has an empty cases array`);
   }
 }
 
@@ -242,8 +248,9 @@ export function checkParity(parity: unknown, fs: ParityFs, upstream = false): st
   }
 
   // (3)/(4) scan rust files: every file named by a capability plus every
-  // source and test file of every crate, except the helper modules
-  // themselves (they define `fn vector(`).
+  // source and test file of every crate, except the one helper module that
+  // defines vector()/vector_cases(); a loader defined anywhere else could
+  // skip a missing or empty vector silently.
   const rustPaths = new Set<string>();
   for (const capability of capabilities) {
     const entry = isRecord(capability) ? capability : {};
@@ -271,9 +278,14 @@ export function checkParity(parity: unknown, fs: ParityFs, upstream = false): st
     if (!fs.fileExists(rust)) {
       continue;
     }
-    const text = rustText(rust);
-    if (text.includes("fn vector(")) {
+    if (rust === HELPER_MODULE) {
       continue;
+    }
+    const text = rustText(rust);
+    if (LOADER_DEFINITION.test(text)) {
+      errors.push(
+        `${rust}: defines its own vector loader; load vectors through ovo_testkit::support`,
+      );
     }
     if (withoutHelperCalls(text).includes("vectors/")) {
       errors.push(`${rust}: mentions vectors/ outside vector()/vector_cases() helper calls`);

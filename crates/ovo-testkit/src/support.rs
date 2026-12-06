@@ -2,21 +2,32 @@
 
 /// Load one vector file as parsed JSON. `path` is a repo-relative
 /// literal (`vectors/ai/sse.json`); the file must carry the `generator`
-/// header every generator writes.
+/// header every generator writes and a non-empty `cases` array.
 ///
 /// # Panics
 ///
-/// The file is missing, invalid JSON, or lacks the generator header.
+/// The file is missing, invalid JSON, lacks the generator header, or has no
+/// non-empty `cases` array.
 #[must_use]
 pub fn vector(path: &str) -> serde_json::Value {
     let full = format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), path);
-    let text = std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{path}: {e}"));
+    load_vector(path, &full)
+}
+
+fn load_vector(path: &str, full: &str) -> serde_json::Value {
+    let text = std::fs::read_to_string(full).unwrap_or_else(|e| panic!("{path}: {e}"));
     let value: serde_json::Value =
         ovo_ai::json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
     let generator = value.get("generator");
     assert!(
         generator.is_some_and(|g| g.get("script").is_some() && g.get("node").is_some()),
         "{path}: missing the generator header"
+    );
+    let cases = value.get("cases").and_then(serde_json::Value::as_array);
+    assert!(cases.is_some(), "{path}: no cases array");
+    assert!(
+        cases.is_some_and(|cases| !cases.is_empty()),
+        "{path}: empty cases array"
     );
     value
 }
@@ -25,7 +36,7 @@ pub fn vector(path: &str) -> serde_json::Value {
 ///
 /// # Panics
 ///
-/// The file is missing or has no `cases` array.
+/// The file is missing or has no non-empty `cases` array.
 #[must_use]
 pub fn vector_cases(path: &str) -> Vec<serde_json::Value> {
     vector(path)
@@ -59,6 +70,86 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    struct TempFile {
+        path: std::path::PathBuf,
+    }
+
+    impl TempFile {
+        fn new(name: &str) -> Self {
+            Self {
+                path: std::env::temp_dir().join(format!(
+                    "ovo-vector-{name}-{}-{}",
+                    std::process::id(),
+                    unique_nanos()
+                )),
+            }
+        }
+
+        fn write(name: &str, text: &str) -> Self {
+            let file = Self::new(name);
+            std::fs::write(&file.path, text)
+                .unwrap_or_else(|error| panic!("write {:?}: {error}", file.path));
+            file
+        }
+
+        fn path(&self) -> &str {
+            self.path.to_str().unwrap_or_default()
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            std::fs::remove_file(&self.path).ok();
+        }
+    }
+
+    fn unique_nanos() -> u128 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_nanos())
+    }
+
+    #[test]
+    #[should_panic(expected = "missing-vector")]
+    fn vector_panics_on_a_missing_file() {
+        let file = TempFile::new("missing-vector");
+        load_vector("missing-vector", file.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "invalid-json")]
+    fn vector_panics_on_invalid_json() {
+        let full = TempFile::write("invalid-json", "not json");
+        load_vector("invalid-json", full.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "missing the generator header")]
+    fn vector_panics_without_the_generator_header() {
+        let full = TempFile::write("missing-generator", r#"{"cases":[{}]}"#);
+        load_vector("missing-generator", full.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "no cases array")]
+    fn vector_panics_without_cases() {
+        let full = TempFile::write(
+            "missing-cases",
+            r#"{"generator":{"script":"x","node":"v"}}"#,
+        );
+        load_vector("missing-cases", full.path());
+    }
+
+    #[test]
+    #[should_panic(expected = "empty cases array")]
+    fn vector_panics_on_empty_cases() {
+        let full = TempFile::write(
+            "empty-cases",
+            r#"{"generator":{"script":"x","node":"v"},"cases":[]}"#,
+        );
+        load_vector("empty-cases", full.path());
+    }
 
     #[test]
     fn compares_numbers_by_f64() {
