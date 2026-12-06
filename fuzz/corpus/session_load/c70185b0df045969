@@ -1,0 +1,11 @@
+{"type":"session","version":3,"id":"stored-session","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/tmp/root/project"}
+{"type":"message","id":"r1","parentId":null,"timestamp":"2026-01-01T00:00:05.000Z","message":{"role":"user","content":"root","timestamp":1}}
+{"type":"message","id":"c3","parentId":"r1","timestamp":"2026-01-01T00:00:09.000Z","message":{"role":"user","content":"late","timestamp":1}}
+{"type":"message","id":"c1","parentId":"r1","timestamp":"2026-01-01T00:00:07.000Z","message":{"role":"user","content":"tie a","timestamp":1}}
+{"type":"message","id":"c2","parentId":"r1","timestamp":"2026-01-01T00:00:07.000Z","message":{"role":"user","content":"tie b","timestamp":1}}
+{"type":"message","id":"c0","parentId":"r1","timestamp":"2026-01-01T00:00:06Z","message":{"role":"user","content":"early, no millis","timestamp":1}}
+{"type":"message","id":"self","parentId":"self","timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"self parent","timestamp":1}}
+{"type":"message","id":"s1","parentId":"self","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"user","content":"child of self","timestamp":1}}
+{"type":"message","id":"o1","parentId":"missing","timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"user","content":"orphan","timestamp":1}}
+{"type":"message","id":"nop","timestamp":"2026-01-01T00:00:04.000Z","message":{"role":"user","content":"no parentId key","timestamp":1}}
+{"type":"message","id":"c4","parentId":"r1","timestamp":"2026-01-01T00:00:08.000Z","message":{"role":"user","content":"leaf","timestamp":1}}

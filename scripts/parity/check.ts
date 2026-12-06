@@ -111,6 +111,98 @@ function validateVectorHeader(
   }
 }
 
+/** The `generator.upstream` field of a vector file, when a string. */
+function vectorUpstream(fs: ParityFs, path: string): string | undefined {
+  const text = fs.fileText(path);
+  if (text === undefined) {
+    return undefined;
+  }
+  try {
+    const document: unknown = JSON.parse(text);
+    if (isRecord(document) && isRecord(document["generator"])) {
+      const { upstream } = document["generator"];
+      return typeof upstream === "string" ? upstream : undefined;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
+
+const UPSTREAM_PACKAGE_PATTERN = /^(@[a-z0-9-]+\/)?[a-z0-9.-]+@\d+\.\d+\.\d+$/;
+
+/** `name@x.y.z` → `x.y.z` (the part after the last `@`). */
+function packageVersion(field: string): string {
+  return field.slice(field.lastIndexOf("@") + 1);
+}
+
+/** Validate one capability's optional upstreamPackage pin. */
+function checkUpstreamPackage(
+  fs: ParityFs,
+  id: string,
+  capability: JsonObject,
+  parityVersion: string | undefined,
+  errors: string[],
+): void {
+  const field = capability["upstreamPackage"];
+  const vectors = asStringArray(capability["vectors"]);
+  if (typeof field === "string") {
+    if (!UPSTREAM_PACKAGE_PATTERN.test(field)) {
+      errors.push(
+        `${id}: upstreamPackage "${field}" must match ${UPSTREAM_PACKAGE_PATTERN.source}`,
+      );
+    }
+    let devDeps: JsonObject = {};
+    try {
+      const manifest: unknown = JSON.parse(fs.fileText("package.json") ?? "{}");
+      if (isRecord(manifest) && isRecord(manifest["devDependencies"])) {
+        devDeps = manifest["devDependencies"];
+      }
+    } catch {
+      // A missing or malformed manifest fails the dependency check below.
+    }
+    const name = field.slice(0, field.lastIndexOf("@"));
+    const version = packageVersion(field);
+    const pinned = Object.entries(devDeps).some(
+      ([key, value]) => value === `npm:${name}@${version}` || (key === name && value === version),
+    );
+    if (!pinned) {
+      errors.push(
+        `${id}: upstreamPackage ${field} is not pinned in package.json devDependencies (npm:${name}@${version} or "${name}": "${version}")`,
+      );
+    }
+    for (const path of vectors) {
+      if (!fs.fileExists(path)) {
+        continue;
+      }
+      const upstream = vectorUpstream(fs, path);
+      if (upstream !== field) {
+        errors.push(
+          `${id}: vector ${path} generator upstream ${String(upstream)} does not equal upstreamPackage ${field}`,
+        );
+      }
+    }
+    return;
+  }
+  if (field !== undefined) {
+    errors.push(`${id}: upstreamPackage must be a string like "name@x.y.z"`);
+    return;
+  }
+  // Without a per-capability pin a vector's generator upstream, when set,
+  // must name the pinned upstream version.
+  for (const path of vectors) {
+    if (!fs.fileExists(path)) {
+      continue;
+    }
+    const upstream = vectorUpstream(fs, path);
+    if (upstream !== undefined && packageVersion(upstream) !== parityVersion) {
+      errors.push(
+        `${id}: vector ${path} generator upstream ${upstream} does not name the pinned version ${String(parityVersion)}`,
+      );
+    }
+  }
+}
+
 const ID_PATTERN = /^[A-Z]+(-[A-Z0-9]+)+$/;
 
 /** Validate a parsed parity.json; returns one error string per violation. */
@@ -181,6 +273,12 @@ export function checkParity(parity: unknown, fs: ParityFs, upstream = false): st
         }
       }
     }
+
+    const parityVersion =
+      isRecord(root["upstream"]) && typeof root["upstream"]["version"] === "string"
+        ? root["upstream"]["version"]
+        : undefined;
+    checkUpstreamPackage(fs, id, entry, parityVersion, errors);
   }
 
   for (const name of definedClasses) {

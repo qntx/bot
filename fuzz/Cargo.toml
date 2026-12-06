@@ -14,6 +14,7 @@ serde_json    = "1"
 arbitrary     = { version = "1", features = ["derive"] }
 ovo-ai        = { path = "../crates/ovo-ai" }
 ovo-agent     = { path = "../crates/ovo-agent" }
+ovo-session   = { path = "../crates/ovo-session" }
 
 [[bin]]
 name = "streaming_json"
@@ -44,5 +45,11 @@ doc  = false
 [[bin]]
 name = "agent_json"
 path = "fuzz_targets/agent_json.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "session_load"
+path = "fuzz_targets/session_load.rs"
 test = false
 doc  = false

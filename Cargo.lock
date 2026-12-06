@@ -2692,6 +2692,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ovo-session"
+version = "0.10.0"
+dependencies = [
+ "ovo-agent",
+ "ovo-ai",
+ "ovo-testkit",
+ "proptest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "uuid",
+]
+
+[[package]]
 name = "ovo-testkit"
 version = "0.10.0"
 dependencies = [

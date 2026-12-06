@@ -1,0 +1,2 @@
+{"type":"session","version":3,"id":"019b7caa-333e-7000-8000-006600000000","timestamp":"2026-01-02T03:04:11.678Z","cwd":"/tmp/root/project","parentSession":"/tmp/root/tree.jsonl"}
+{"type":"message","id":"o1","parentId":null,"timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"user","content":"orphan","timestamp":1}}

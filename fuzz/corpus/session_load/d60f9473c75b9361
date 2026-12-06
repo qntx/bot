@@ -1,0 +1,5 @@
+{"type":"session","version":3,"id":"019b7caa-333e-7000-8000-006e00000000","timestamp":"2026-01-02T03:04:13.678Z","cwd":"/tmp/root/project-b","parentSession":"/tmp/root/sessions-a/2026-01-02T03-04-06-678Z_source.jsonl"}
+{"type":"message","id":"00000001","parentId":null,"timestamp":"2026-01-02T03:04:07.678Z","message":{"role":"user","content":"one","timestamp":1}}
+{"type":"message","id":"00000002","parentId":"00000001","timestamp":"2026-01-02T03:04:08.678Z","message":{"role":"assistant","content":[{"type":"text","text":"two"}],"api":"anthropic-messages","provider":"anthropic","model":"claude-test","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}
+{"type":"message","id":"00000003","parentId":"00000001","timestamp":"2026-01-02T03:04:10.678Z","message":{"role":"user","content":"alternative","timestamp":1}}
+{"type":"label","id":"00000004","parentId":"00000003","timestamp":"2026-01-02T03:04:11.678Z","targetId":"00000001","label":"start"}

@@ -1,0 +1,9 @@
+{"type":"session","version":3,"id":"stored-session","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/tmp/root/project"}
+{"type":"message","id":"a1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"assistant","content":[{"type":"text","text":"original"}],"api":"anthropic-messages","provider":"anthropic","model":"claude-test","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}
+{"type":"context_edit","id":"e1","parentId":"a1","timestamp":"2026-01-01T00:00:02.000Z","targetId":"a1","replacement":{"content":"imported replacement"}}
+{"type":"message","id":"t1","parentId":"e1","timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"toolResult","toolCallId":"call-1","toolName":"read","content":[{"type":"text","text":"tool"}],"isError":false,"timestamp":3}}
+{"type":"context_edit","id":"e2","parentId":"t1","timestamp":"2026-01-01T00:00:04.000Z","targetId":"t1","replacement":{"content":[{"type":"text","text":"blocks stay"}]}}
+{"type":"message","id":"u1","parentId":"e2","timestamp":"2026-01-01T00:00:05.000Z","message":{"role":"user","content":"u","timestamp":1}}
+{"type":"context_edit","id":"e3","parentId":"u1","timestamp":"2026-01-01T00:00:06.000Z","targetId":"u1","replacement":"not an object"}
+{"type":"custom_message","customType":"c","content":"c","display":true,"id":"c1","parentId":"e3","timestamp":"2026-01-01T00:00:07.000Z"}
+{"type":"context_edit","id":"e4","parentId":"c1","timestamp":"2026-01-01T00:00:08.000Z","targetId":"c1","replacement":{"content":[{"type":"image","data":"AA==","mimeType":"image/png"}]}}

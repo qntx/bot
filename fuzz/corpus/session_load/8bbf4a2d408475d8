@@ -1,0 +1,13 @@
+{"type":"session","version":3,"id":"stored-session","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/tmp/root/project"}
+{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":null,"timestamp":1}}
+{"type":"message","id":"u2","parentId":"u1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","api":"a","provider":"p","model":"m","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}
+{"type":"message","id":"u3","parentId":"u2","timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"system","timestamp":3}}
+{"type":"custom_message","id":"c1","parentId":"u3","timestamp":"bad time","customType":"x"}
+{"type":"branch_summary","id":"b1","parentId":"c1","timestamp":"2026-01-01T00:00:04.000Z","summary":""}
+{"type":"branch_summary","id":"b2","parentId":"b1","timestamp":"2026-01-01T00:00:05.000Z","summary":"kept","fromId":null}
+{"type":"label","id":"l1","parentId":"b2","timestamp":"2026-01-01T00:00:06.000Z","targetId":"u1","label":""}
+{"type":"label","id":"l2","parentId":"l1","timestamp":"2026-01-01T00:00:07.000Z","targetId":"missing-target","label":"dangling"}
+{"type":"session_info","id":"i1","parentId":"l2","timestamp":"2026-01-01T00:00:08.000Z"}
+{"type":"usage","id":"us1","parentId":"i1","timestamp":"2026-01-01T00:00:09.000Z","kind":"k","provider":"p","model":"m"}
+{"type":"compaction","id":"k1","parentId":"us1","timestamp":"2026-01-01T00:00:10.000Z","summary":"","tokensBefore":1,"firstKeptEntryId":"u2"}
+{"type":"message","id":"u4","parentId":"k1","timestamp":"2026-01-01T00:00:11.000Z","message":{"role":"toolResult","toolCallId":"c","toolName":"t","isError":false,"timestamp":4}}

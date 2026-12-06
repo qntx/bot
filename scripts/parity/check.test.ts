@@ -204,7 +204,7 @@ describe("checkParity vector cross-checks", () => {
   test("rejects a vector without the generator header", () => {
     const files = {
       ...FILES,
-      [VECTOR_PATH]: JSON.stringify({ cases: [] }),
+      [VECTOR_PATH]: JSON.stringify({ cases: [{ name: "x", input: null, expected: null }] }),
     };
     expect(checkParity(parity(), fsWith(files))).toContain(
       "AI-JSON-JS: vector vectors/ai/js-json.json lacks the generator header",
@@ -234,7 +234,7 @@ describe("checkParity vector cross-checks", () => {
       ...FILES,
       [VECTOR_PATH]: JSON.stringify({
         generator: { script: "scripts/parity/generate-js-json.ts", node: "v22.0.0" },
-        cases: [],
+        cases: [{ name: "x", input: null, expected: null }],
       }),
     };
     expect(checkParity(parity(), fsWith(files))).toContain(
@@ -399,5 +399,97 @@ describe("checkParity vector cross-checks", () => {
       ],
     };
     expect(checkParity(parity(), fs)).toStrictEqual([]);
+  });
+});
+
+describe("checkParity upstreamPackage", () => {
+  const SESSION_CAPABILITY = {
+    id: "SESSION-MANAGER",
+    upstream: ["packages/coding-agent/src/core/session-manager.ts"],
+    vectors: ["vectors/session/manager.json"],
+    rust: ["crates/ovo-session/tests/it/manager_vectors.rs"],
+    classes: [],
+    upstreamPackage: "@earendil-works/pi-coding-agent@1.7.0",
+  };
+  const SESSION_FILES: Record<string, string> = {
+    ".node-version": "26.13.0\n",
+    "vectors/session/manager.json": JSON.stringify({
+      generator: {
+        script: "scripts/parity/generate-session.ts",
+        node: "v26.13.0",
+        upstream: "@earendil-works/pi-coding-agent@1.7.0",
+      },
+      cases: [{ name: "x", input: null, expected: null }],
+    }),
+    "scripts/parity/generate-session.ts": 'write("vectors/session/manager.json", cases);',
+    "vectors/upstream/tests.json": JSON.stringify({
+      generator: { script: "scripts/parity/list-upstream-tests.ts", node: "v26.13.0" },
+      commit: "abc",
+      files: {},
+    }),
+    "scripts/parity/list-upstream-tests.ts": 'const TARGET = "vectors/upstream/tests.json";',
+    "crates/ovo-session/tests/it/manager_vectors.rs":
+      '/// parity: SESSION-MANAGER\n#[test] fn t() { vector_cases("vectors/session/manager.json"); }',
+    "package.json": JSON.stringify({
+      devDependencies: { "pi-coding-agent-1.7.0": "npm:@earendil-works/pi-coding-agent@1.7.0" },
+    }),
+  };
+  const sessionParity = (capability: Record<string, unknown> = SESSION_CAPABILITY) => ({
+    upstream: { package: "@earendil-works/pi-coding-agent", version: "1.5.2", commit: "abc" },
+    classes: {},
+    capabilities: [capability],
+  });
+
+  test("accepts a pinned upstreamPackage", () => {
+    expect(checkParity(sessionParity(), fsWith(SESSION_FILES))).toStrictEqual([]);
+  });
+
+  test("accepts a pin by direct key and version", () => {
+    const files = {
+      ...SESSION_FILES,
+      "package.json": JSON.stringify({
+        devDependencies: { "@earendil-works/pi-coding-agent": "1.7.0" },
+      }),
+    };
+    expect(checkParity(sessionParity(), fsWith(files))).toStrictEqual([]);
+  });
+
+  test("rejects a malformed upstreamPackage", () => {
+    const bad = { ...SESSION_CAPABILITY, upstreamPackage: "pi-coding-agent@1.7" };
+    expect(checkParity(sessionParity(bad), fsWith(SESSION_FILES))).toStrictEqual([
+      expect.stringContaining('upstreamPackage "pi-coding-agent@1.7" must match'),
+      expect.stringContaining("is not pinned in package.json devDependencies"),
+      expect.stringContaining("does not equal upstreamPackage"),
+    ]);
+  });
+
+  test("rejects an upstreamPackage missing from devDependencies", () => {
+    const files = { ...SESSION_FILES, "package.json": JSON.stringify({ devDependencies: {} }) };
+    expect(checkParity(sessionParity(), fsWith(files))).toStrictEqual([
+      expect.stringContaining("is not pinned in package.json devDependencies"),
+    ]);
+  });
+
+  test("rejects a vector whose generator upstream differs from upstreamPackage", () => {
+    const files = {
+      ...SESSION_FILES,
+      "vectors/session/manager.json": JSON.stringify({
+        generator: {
+          script: "scripts/parity/generate-session.ts",
+          node: "v26.13.0",
+          upstream: "@earendil-works/pi-coding-agent@1.8.0",
+        },
+        cases: [{ name: "x", input: null, expected: null }],
+      }),
+    };
+    expect(checkParity(sessionParity(), fsWith(files))).toStrictEqual([
+      expect.stringContaining("does not equal upstreamPackage"),
+    ]);
+  });
+
+  test("rejects a stray generator upstream without a capability pin", () => {
+    const { upstreamPackage: _, ...noPin } = SESSION_CAPABILITY;
+    const errors = checkParity(sessionParity(noPin), fsWith(SESSION_FILES));
+    expect(errors).toStrictEqual([expect.stringContaining("does not name the pinned version")]);
   });
 });

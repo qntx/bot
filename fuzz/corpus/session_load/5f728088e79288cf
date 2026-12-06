@@ -1,0 +1,7 @@
+{"type":"session","version":3,"id":"019b7caa-333e-7000-8000-006c00000000","timestamp":"2026-01-02T03:04:13.678Z","cwd":"/tmp/root/project","parentSession":"/tmp/root/unknown.jsonl"}
+{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"hi","timestamp":1,"extraMessageField":true},"extraEntryField":"kept"}
+{"type":"future_entry","id":"f1","parentId":"u1","timestamp":"2026-01-01T00:00:02.000Z","payload":{"1":"one","a":"a"}}
+{"type":"message","id":"x1","parentId":"f1","timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"notification","text":"unknown role","timestamp":3}}
+{"type":"compaction","id":"k1","parentId":"x1","timestamp":"2026-01-01T00:00:05.000Z","summary":"s","firstKeptEntryId":"k1","tokensBefore":3,"estimatedTokensAfter":1}
+{"type":"message","id":"a1","parentId":"k1","timestamp":"2026-01-01T00:00:07.000Z","message":{"role":"assistant","content":[{"type":"text","text":"answer"}],"api":"anthropic-messages","provider":"anthropic","model":"claude-test","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2,"futureAssistantField":{"x":1}}}
+{"type":"label","id":"00000002","parentId":"a1","timestamp":"2026-01-01T00:00:04.000Z","targetId":"u1","label":"bookmark"}
