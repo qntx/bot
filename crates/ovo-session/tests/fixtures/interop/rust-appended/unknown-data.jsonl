@@ -1,0 +1,6 @@
+{"type":"session","version":3,"id":"stored-session","timestamp":"2026-01-01T00:00:00.000Z","cwd":"$ROOT/project","futureHeaderField":1}
+{"type":"message","id":"u1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"hi","timestamp":1,"extra":true},"extraEntry":"x"}
+{"type":"future_entry","id":"f1","parentId":"u1","timestamp":"2026-01-01T00:00:02.000Z","payload":{"a":1}}
+{"type":"message","id":"00000001","parentId":"f1","timestamp":"2026-01-02T03:04:08.678Z","message":{"role":"assistant","content":[{"type":"text","text":"pi appended"}],"api":"anthropic-messages","provider":"anthropic","model":"claude-test","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0,"totalTokens":2,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":2}}
+{"type":"message","id":"00000002","parentId":"00000001","timestamp":"2026-01-02T03:04:06.678Z","message":{"role":"user","content":"ovo appended","timestamp":300}}
+{"type":"label","id":"00000003","parentId":"00000002","timestamp":"2026-01-02T03:04:07.678Z","targetId":"f1","label":"future"}

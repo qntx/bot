@@ -1,0 +1,6 @@
+{"type":"session","version":3,"id":"019b7ca9-0000-7000-8000-000000000001","timestamp":"2026-01-02T03:04:22.678Z","cwd":"$ROOT/project"}
+{"type":"message","id":"00000001","parentId":null,"timestamp":"2026-01-02T03:04:06.678Z","message":{"role":"system","content":"Base.","sections":{"preamble":"P","tools":"T"},"toolsAdded":[{"name":"read","description":"read tool","parameters":{"type":"object","properties":{}}}],"timestamp":5}}
+{"type":"model_change","id":"00000002","parentId":"00000001","timestamp":"2026-01-02T03:04:07.678Z","provider":"anthropic","modelId":"claude-test"}
+{"type":"thinking_level_change","id":"00000003","parentId":"00000002","timestamp":"2026-01-02T03:04:08.678Z","thinkingLevel":"high"}
+{"type":"message","id":"00000004","parentId":"00000003","timestamp":"2026-01-02T03:04:09.678Z","message":{"role":"user","content":"hello","timestamp":1}}
+{"type":"label","id":"00000011","parentId":"00000004","timestamp":"2026-01-02T03:04:16.678Z","targetId":"00000004","label":"start"}
