@@ -96,3 +96,30 @@ if (sessionHostLeaks.length > 0) {
   console.error(`ovo-session enables tokio ${sessionHostLeaks.join(", ")}:\n${sessionFeatures}`);
   process.exitCode = 1;
 }
+
+// ovo-tools is the host execution layer: it may use tokio `process` (and is
+// the only one of ovo-agent/ovo-session/ovo-tools allowed to do so), while
+// remaining transport-free and depending only on ovo-ai/ovo-agent internally.
+const toolsPkg = cargoMetadata.packages.find((p) => p.name === "ovo-tools");
+if (toolsPkg) {
+  const normal = toolsPkg.dependencies.filter((d) => d.kind === null);
+  const workspace = normal.filter((d) => d.name.startsWith("ovo-")).map((d) => d.name);
+  const badWorkspace = workspace.filter((n) => !["ovo-ai", "ovo-agent"].includes(n));
+  if (badWorkspace.length > 0) {
+    console.error(`ovo-tools workspace deps violate the layering: ${badWorkspace.join(", ")}`);
+    process.exitCode = 1;
+  } else {
+    console.log("layers: ovo-tools workspace deps are clean");
+  }
+} else {
+  console.error("ovo-tools not found in workspace metadata");
+  process.exitCode = 1;
+}
+const toolsTree = execSync("cargo tree -p ovo-tools -e normal", { encoding: "utf8" });
+const toolsBanned = /\b(reqwest|hyper|rustls|h2)\b/.exec(toolsTree);
+if (toolsBanned) {
+  console.error(`ovo-tools pulls ${toolsBanned[0]}:\n${toolsTree}`);
+  process.exitCode = 1;
+} else {
+  console.log("layers: ovo-tools tree is clean");
+}
