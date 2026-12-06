@@ -49,8 +49,14 @@ fn sse_vectors() {
         for end in splits.iter().copied().chain([bytes.len()]) {
             let end = end.min(bytes.len());
             if end > at {
-                for line in lines.decode(&bytes[at..end]) {
-                    if let Some(e) = decoder.decode(&line) {
+                for line in lines
+                    .decode(&bytes[at..end])
+                    .unwrap_or_else(|e| panic!("{name}: line decode: {e}"))
+                {
+                    if let Some(e) = decoder
+                        .decode(&line)
+                        .unwrap_or_else(|e| panic!("{name}: decode: {e}"))
+                    {
                         got.push(
                             serde_json::json!({"event": e.event, "data": e.data, "raw": e.raw}),
                         );
@@ -59,12 +65,21 @@ fn sse_vectors() {
             }
             at = end;
         }
-        for line in lines.flush() {
-            if let Some(e) = decoder.decode(&line) {
+        for line in lines
+            .flush()
+            .unwrap_or_else(|e| panic!("{name}: line flush: {e}"))
+        {
+            if let Some(e) = decoder
+                .decode(&line)
+                .unwrap_or_else(|e| panic!("{name}: decode: {e}"))
+            {
                 got.push(serde_json::json!({"event": e.event, "data": e.data, "raw": e.raw}));
             }
         }
-        if let Some(e) = decoder.flush() {
+        if let Some(e) = decoder
+            .flush()
+            .unwrap_or_else(|e| panic!("{name}: flush: {e}"))
+        {
             got.push(serde_json::json!({"event": e.event, "data": e.data, "raw": e.raw}));
         }
         assert_eq!(Value::Array(got), expected, "{name}");
