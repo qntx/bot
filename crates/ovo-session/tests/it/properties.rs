@@ -6,13 +6,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
-use proptest::prelude::*;
-use serde_json::{Map, Value};
-
 use ovo_agent::AgentMessage;
 use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::message::UserMessage;
 use ovo_session::{CreateOptions, NewEntry, NewSessionOptions, Session, SessionStore, Sources};
+use proptest::prelude::*;
+use serde_json::{Map, Value};
 
 /// Unique sequential ids; entry ids are the uuid's first 8 characters.
 struct PropSources {

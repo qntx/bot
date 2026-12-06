@@ -934,11 +934,7 @@ impl SessionManager {
             Ok(())
         };
         if let Err(source) = write_result {
-            let path = self
-                .file
-                .as_ref()
-                .map(|file| file.file.clone())
-                .unwrap_or_default();
+            let path = self.file.as_ref().map_or_default(|file| file.file.clone());
             self.session.rollback_append(&id, previous_leaf, labels);
             return Err(AppendError::Write { path, source });
         }

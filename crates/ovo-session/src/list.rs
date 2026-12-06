@@ -28,10 +28,9 @@ use std::io::Read;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
-
 use ovo_ai::json;
 use ovo_ai::text::js_trim;
+use serde_json::Value;
 
 use crate::entry::SessionHeader;
 use crate::js::date_value;
@@ -548,14 +547,14 @@ pub(crate) fn list_all_sessions(
             _ => match (b.1, a.1) {
                 (Some(bm), Some(am)) if bm != am => bm.cmp(&am),
                 _ => {
-                    let name_a =
-                        a.0.file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                    let name_b =
-                        b.0.file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
+                    let name_a = a
+                        .0
+                        .file_name()
+                        .map_or_default(|n| n.to_string_lossy().into_owned());
+                    let name_b = b
+                        .0
+                        .file_name()
+                        .map_or_default(|n| n.to_string_lossy().into_owned());
                     name_b.cmp(&name_a)
                 }
             },

@@ -24,7 +24,8 @@ name = "it"
 path = "tests/it/main.rs"
 
 [dev-dependencies]
-proptest = { workspace = true }
+ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+proptest    = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

@@ -2,9 +2,8 @@
 //! `session-manager/*.test.ts` cases that express in-memory.
 
 #![expect(clippy::indexing_slicing, reason = "test code asserts freely")]
-use serde_json::{Value, json};
-
 use ovo_ai::types::content::TextOrBlocksWithImages;
+use serde_json::{Value, json};
 
 use crate::projection::LeafSelector;
 use crate::session::{NewEntry, NewSessionOptions, Session};

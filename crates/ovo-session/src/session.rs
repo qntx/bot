@@ -20,13 +20,12 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use serde_json::{Map, Value};
-
 use ovo_agent::AgentMessage;
 use ovo_ai::json::{self, JsonError};
 use ovo_ai::text::js_trim;
 use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::usage::Usage;
+use serde_json::{Map, Value};
 
 use crate::entry::{Entry, SessionHeader};
 use crate::js;
@@ -1095,7 +1094,7 @@ impl Session {
         for entry in &path {
             let entry_id = entry.id().unwrap_or_default().to_owned();
             if entry.entry_type() == Some("label") {
-                pending_labels.push(entry_id.clone());
+                pending_labels.push(entry_id);
                 continue;
             }
             for label_id in std::mem::take(&mut pending_labels) {

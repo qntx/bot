@@ -2,42 +2,7 @@
 
 use serde_json::Value;
 
-pub(crate) fn vector(path: &str) -> Value {
-    let full = format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), path);
-    let text = std::fs::read_to_string(&full).unwrap_or_else(|error| panic!("{path}: {error}"));
-    let value: Value =
-        ovo_ai::json::from_str(&text).unwrap_or_else(|error| panic!("{path}: {error}"));
-    assert!(
-        value.get("generator").is_some_and(
-            |generator| generator.get("script").is_some() && generator.get("node").is_some()
-        ),
-        "{path}: missing the generator header"
-    );
-    value
-}
-
-pub(crate) fn vector_cases(path: &str) -> Vec<Value> {
-    vector(path)
-        .get("cases")
-        .and_then(Value::as_array)
-        .unwrap_or_else(|| panic!("{path}: no cases array"))
-        .clone()
-}
-
-pub(crate) fn js_value_eq(left: &Value, right: &Value) -> bool {
-    match (left, right) {
-        (Value::Object(a), Value::Object(b)) => {
-            a.len() == b.len()
-                && a.iter()
-                    .all(|(key, value)| b.get(key).is_some_and(|other| js_value_eq(value, other)))
-        }
-        (Value::Array(a), Value::Array(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|(a, b)| js_value_eq(a, b))
-        }
-        (Value::Number(a), Value::Number(b)) => a.as_f64() == b.as_f64(),
-        _ => left == right,
-    }
-}
+pub(crate) use ovo_testkit::support::{js_value_eq, vector_cases};
 
 /// First difference between two JSON values, for failure messages.
 pub(crate) fn first_diff(left: &Value, right: &Value, path: &str) -> Option<String> {
@@ -89,7 +54,7 @@ pub(crate) fn first_diff(left: &Value, right: &Value, path: &str) -> Option<Stri
 }
 
 fn short(value: &impl serde::Serialize) -> String {
-    let text = serde_json::to_string(value).unwrap_or_default();
+    let text = ovo_ai::json::to_string(value).unwrap_or_default();
     if text.len() > 2000 {
         format!("{}...", &text[..2000])
     } else {

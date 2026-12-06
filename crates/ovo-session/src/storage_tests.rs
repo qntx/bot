@@ -490,9 +490,8 @@ mod info_details {
 // the generator package is pinned to 1.7.0. Mirrors `file-operations.test.ts`
 // describe "SessionManager session directory".
 mod session_directory {
-    use crate::session::NewSessionOptions;
-
     use super::*;
+    use crate::session::NewSessionOptions;
 
     fn canonical(path: &std::path::Path) -> std::path::PathBuf {
         path.canonicalize().unwrap()

@@ -6,12 +6,11 @@
     reason = "serde_json::Value and f64 fields cannot implement Eq"
 )]
 
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
-
 use ovo_agent::{AgentMessage, CustomMessage};
 use ovo_ai::json::{self, JsonError};
 use ovo_ai::types::content::TextOrBlocksWithImages;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// Message for bash executions via the `!` command (role `bashExecution`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

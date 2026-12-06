@@ -1,12 +1,11 @@
 //! Typed views over session header and entry objects, kept as raw JSON.
 
-use serde_json::{Map, Value};
-
 use ovo_agent::AgentMessage;
 use ovo_ai::json::{self, JsonError};
 use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::message::SystemMessage;
 use ovo_ai::types::usage::Usage;
+use serde_json::{Map, Value};
 
 /// A session header line (`type: "session"`), kept as its parsed object.
 ///

@@ -2697,6 +2697,7 @@ version = "0.10.0"
 dependencies = [
  "ovo-agent",
  "ovo-ai",
+ "ovo-testkit",
  "proptest",
  "serde",
  "serde_json",

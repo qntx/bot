@@ -1,9 +1,8 @@
 //! Session file line parsing: JS-truthy JSON values in file order.
 
-use serde_json::Value;
-
 use ovo_ai::json;
 use ovo_ai::text::js_trim;
+use serde_json::Value;
 
 /// One parsed line of a session file: JS-truthy JSON values in file order.
 ///

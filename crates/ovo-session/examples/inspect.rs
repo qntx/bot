@@ -14,9 +14,8 @@
 
 use std::process::ExitCode;
 
-use serde_json::Value;
-
 use ovo_session::{NewSessionOptions, Session, SessionTree, Sources, SystemSources};
+use serde_json::Value;
 
 fn text_preview(map: &serde_json::Map<String, Value>) -> String {
     let content = map
@@ -51,10 +50,7 @@ fn print_tree(tree: &SessionTree<'_>) {
         let entry = node.entry;
         let id = entry.id().unwrap_or("?");
         let kind = entry.entry_type().unwrap_or("?");
-        let label = node
-            .label
-            .map(|label| format!(" [{label}]"))
-            .unwrap_or_default();
+        let label = node.label.map_or_default(|label| format!(" [{label}]"));
         let preview = text_preview(entry.as_map());
         let preview = if preview.is_empty() {
             String::new()

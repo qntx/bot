@@ -374,18 +374,8 @@ mod vectors {
 
     use super::{date_value, parse_date, to_iso_string};
 
-    fn vector(path: &str) -> Value {
-        let full = format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), path);
-        let text = std::fs::read_to_string(&full).unwrap_or_else(|error| panic!("{path}: {error}"));
-        ovo_ai::json::from_str(&text).unwrap_or_else(|error| panic!("{path}: {error}"))
-    }
-
     fn cases() -> Vec<Value> {
-        vector("vectors/session/js-date.json")
-            .get("cases")
-            .and_then(Value::as_array)
-            .expect("cases")
-            .clone()
+        ovo_testkit::support::vector_cases("vectors/session/js-date.json")
     }
 
     #[test]
