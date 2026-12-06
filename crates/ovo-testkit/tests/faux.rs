@@ -20,7 +20,6 @@
     reason = "integration test files are test modules"
 )]
 
-/// parity: AI-FAUX
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -29,14 +28,155 @@ use ovo_ai::options::{CacheRetention, StreamOptions};
 use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
 use ovo_ai::types::content::{AssistantContentBlock, StopReason};
 use ovo_ai::types::context::Context;
-use ovo_ai::types::message::AssistantMessage;
+use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_testkit::faux::{
     FauxMessageOptions, FauxModelDefinition, FauxOptions, FauxProvider, FauxResponseStep,
     FauxTokenSize, faux_assistant_message, faux_assistant_message_with, faux_provider, faux_text,
     faux_thinking, faux_tool_call,
 };
+use ovo_testkit::support::{js_value_eq, vector};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
+
+/// Wall-clock milliseconds for `stampNow` factories.
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |duration| {
+            i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+        })
+}
+
+fn scripted_assistant(value: &Value) -> AssistantMessage {
+    let message: Message = serde_json::from_value(value.clone())
+        .unwrap_or_else(|error| panic!("scripted message: {error}"));
+    match message {
+        Message::Assistant(assistant) => *assistant,
+        _ => panic!("scripted message is not an assistant message"),
+    }
+}
+
+/// Normalize exactly like the vector generator: `durationMs` numbers and
+/// wall-clock `timestamp` numbers become zero, recursively.
+fn normalized(value: &Value, key: &str) -> Value {
+    if key == "durationMs" && value.is_number() {
+        return json!(0);
+    }
+    if key == "timestamp"
+        && value
+            .as_i64()
+            .is_some_and(|number| number >= 1_000_000_000_000)
+    {
+        return json!(0);
+    }
+    match value {
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| normalized(item, "")).collect())
+        }
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(name, child)| (name.clone(), normalized(child, name)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn message_value(message: AssistantMessage) -> Value {
+    ovo_ai::json::to_string(&Message::Assistant(Box::new(message)))
+        .and_then(|text| ovo_ai::json::from_str(&text))
+        .unwrap_or_else(|error| panic!("message json: {error}"))
+}
+
+fn recorded_faux_event(event: &AssistantMessageEvent, partial: &AssistantMessage) -> Value {
+    let mut value: Value = ovo_ai::json::to_string(event)
+        .and_then(|text| ovo_ai::json::from_str(&text))
+        .unwrap_or_else(|error| panic!("event json: {error}"));
+    if matches!(
+        event,
+        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. }
+    ) {
+        return json!({ "type": value["type"], "reason": value["reason"] });
+    }
+    if let Some(object) = value.as_object_mut() {
+        object.insert(String::from("partial"), message_value(partial.clone()));
+    }
+    value
+}
+
+/// parity: AI-FAUX
+#[tokio::test]
+async fn faux_replays_upstream_stream_vectors() {
+    let vectors = vector("vectors/ai/faux.json");
+    let ctx = context(vectors["context"].clone());
+    let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
+    assert!(!cases.is_empty(), "no cases");
+    for case in &cases {
+        let name = case["name"].as_str().unwrap_or("?");
+        let (models, faux) = seeded_with(FauxOptions {
+            api: Some(String::from("faux")),
+            token_size: Some(FauxTokenSize {
+                min: Some(2),
+                max: Some(2),
+            }),
+            ..FauxOptions::default()
+        });
+        if let Some(throws) = case.get("throws").and_then(Value::as_str) {
+            let throws = throws.to_owned();
+            faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+                move |_context, _options, _state, _model| {
+                    let throws = throws.clone();
+                    Box::pin(async move { Err(throws) })
+                },
+            ))]);
+        } else if let Some(scripted) = case.get("scripted") {
+            let scripted = scripted_assistant(scripted);
+            if case.get("stampNow").and_then(Value::as_bool) == Some(true) {
+                faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+                    move |_context, _options, _state, _model| {
+                        let mut message = scripted.clone();
+                        Box::pin(async move {
+                            message.timestamp = wall_ms();
+                            Ok(message)
+                        })
+                    },
+                ))]);
+            } else {
+                faux.set_responses(vec![FauxResponseStep::Message(Box::new(scripted))]);
+            }
+        }
+        let mut options = StreamOptions::default();
+        if let Some(session_id) = case["options"].get("sessionId").and_then(Value::as_str) {
+            options.session_id = Some(session_id.to_owned());
+        }
+        if case.get("abort").and_then(Value::as_str) == Some("before") {
+            let signal = CancellationToken::new();
+            signal.cancel();
+            options.signal = Some(signal);
+        }
+        let mut stream = models.stream(faux.get_model(), &ctx, Some(options));
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            events.push(normalized(
+                &recorded_faux_event(&event, stream.partial()),
+                "",
+            ));
+        }
+        let events = Value::Array(events);
+        let message = normalized(&message_value(stream.result().await), "");
+        let want_events = normalized(&case["events"], "");
+        let want_message = normalized(&case["message"], "");
+        assert!(
+            js_value_eq(&events, &want_events),
+            "{name}: events\n  got:  {events}\n  want: {want_events}"
+        );
+        assert!(
+            js_value_eq(&message, &want_message),
+            "{name}: message\n  got:  {message}\n  want: {want_message}"
+        );
+    }
+}
 
 fn seeded() -> (Arc<Models>, FauxProvider) {
     seeded_with(FauxOptions::default())
@@ -385,9 +525,9 @@ async fn estimates_prompt_and_output_tokens_from_serialized_context() {
         "description": "Echo back text",
         "parameters": {"type": "object", "required": ["text"], "properties": {"text": {"type": "string"}}},
     });
-    let prior = serde_json::to_value(ovo_ai::types::message::Message::Assistant(Box::new(
-        faux_assistant_message(vec![faux_text("prior")]),
-    )))
+    let prior = serde_json::to_value(Message::Assistant(Box::new(faux_assistant_message(vec![
+        faux_text("prior"),
+    ]))))
     .unwrap_or_else(|error| panic!("assistant message serializes: {error}"));
     let ctx = context(json!({
         "systemPrompt": "sys",
@@ -459,10 +599,8 @@ async fn does_not_share_cache_across_sessions_or_requests_without_session_id() {
         .await;
     assert!(first.usage.cache_write > 0, "{:?}", first.usage);
     messages.push(
-        serde_json::to_value(ovo_ai::types::message::Message::Assistant(Box::new(
-            first.clone(),
-        )))
-        .unwrap_or_else(|error| panic!("serialize: {error}")),
+        serde_json::to_value(Message::Assistant(Box::new(first.clone())))
+            .unwrap_or_else(|error| panic!("serialize: {error}")),
     );
     messages.push(json!({"role": "user", "content": "follow up", "timestamp": 1}));
     let ctx = context(json!({"messages": messages}));
@@ -500,10 +638,8 @@ async fn simulates_prompt_caching_per_session_id() {
     assert_eq!(first.usage.cache_read, 0, "{:?}", first.usage);
     assert!(first.usage.cache_write > 0, "{:?}", first.usage);
     messages.push(
-        serde_json::to_value(ovo_ai::types::message::Message::Assistant(Box::new(
-            first.clone(),
-        )))
-        .unwrap_or_else(|error| panic!("serialize: {error}")),
+        serde_json::to_value(Message::Assistant(Box::new(first.clone())))
+            .unwrap_or_else(|error| panic!("serialize: {error}")),
     );
     messages.push(json!({"role": "user", "content": "follow up", "timestamp": 1}));
     let second = models
@@ -594,9 +730,9 @@ async fn does_not_simulate_caching_when_cache_retention_is_none() {
         )
         .await;
     messages.push(
-        serde_json::to_value(ovo_ai::types::message::Message::Assistant(Box::new(
-            faux_assistant_message(vec![faux_text("first")]),
-        )))
+        serde_json::to_value(Message::Assistant(Box::new(faux_assistant_message(vec![
+            faux_text("first"),
+        ]))))
         .unwrap_or_else(|error| panic!("serialize: {error}")),
     );
     messages.push(json!({"role": "user", "content": "follow up", "timestamp": 1}));
@@ -979,6 +1115,132 @@ async fn unregisters_the_provider() {
         result.error_message.as_deref(),
         Some("Unknown provider: faux")
     );
+}
+
+#[tokio::test]
+async fn mid_stream_abort_stamps_the_partial_and_keeps_response_id() {
+    let (models, faux) = seeded_with(FauxOptions {
+        tokens_per_second: Some(100.0),
+        token_size: Some(FauxTokenSize {
+            min: Some(3),
+            max: Some(3),
+        }),
+        ..FauxOptions::default()
+    });
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message_with(
+            vec![faux_text("abcdefghijklmnopqrstuvwxyz")],
+            &FauxMessageOptions {
+                response_id: Some(String::from("resp-abort")),
+                timestamp: Some(1234),
+                ..FauxMessageOptions::default()
+            },
+        ),
+    ))]);
+    let signal = CancellationToken::new();
+    let options = {
+        let mut value = StreamOptions::default();
+        value.signal = Some(signal.clone());
+        value
+    };
+    let before = wall_ms();
+    let mut stream = models.stream(faux.get_model(), &user_context("hi"), Some(options));
+    while let Some(event) = stream.next().await {
+        if matches!(event, AssistantMessageEvent::TextDelta { .. }) {
+            signal.cancel();
+        }
+    }
+    let message = stream.result().await;
+    assert_eq!(message.response_id.as_deref(), Some("resp-abort"));
+    assert!(
+        message.timestamp >= before,
+        "timestamp {} is before the request's {before}",
+        message.timestamp
+    );
+    assert!(message.duration_ms.is_some(), "{message:?}");
+}
+
+#[tokio::test]
+async fn toolcall_signature_arrives_at_toolcall_end_not_start() {
+    let (models, faux) = seeded_with(FauxOptions {
+        token_size: Some(FauxTokenSize {
+            min: Some(2),
+            max: Some(2),
+        }),
+        ..FauxOptions::default()
+    });
+    let scripted_call = AssistantContentBlock::ToolCall(ovo_ai::types::content::ToolCall {
+        id: String::from("tool-1"),
+        name: String::from("echo"),
+        arguments: args(json!({"text": "hi"})),
+        thought_signature: Some(String::from("signature")),
+        namespace: Some(String::from("namespace")),
+        arguments_error: None,
+    });
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message_with(
+            vec![scripted_call],
+            &FauxMessageOptions {
+                stop_reason: Some(StopReason::ToolUse),
+                ..FauxMessageOptions::default()
+            },
+        ),
+    ))]);
+    let mut stream = models.stream(faux.get_model(), &user_context("hi"), None);
+    let mut saw_start = false;
+    let mut end_has_signature = false;
+    while let Some(event) = stream.next().await {
+        match event {
+            AssistantMessageEvent::ToolcallStart { content_index } => {
+                saw_start = true;
+                let AssistantContentBlock::ToolCall(partial_call) =
+                    &stream.partial().content[content_index]
+                else {
+                    panic!("tool call partial: {:?}", stream.partial());
+                };
+                assert_eq!(partial_call.thought_signature, None);
+                assert_eq!(partial_call.namespace, None);
+            }
+            AssistantMessageEvent::ToolcallEnd { tool_call, .. } => {
+                end_has_signature = tool_call.thought_signature.as_deref() == Some("signature")
+                    && tool_call.namespace.as_deref() == Some("namespace");
+            }
+            _ => {}
+        }
+    }
+    let message = stream.result().await;
+    let AssistantContentBlock::ToolCall(final_call) = &message.content[0] else {
+        panic!("tool call result: {message:?}");
+    };
+    assert!(saw_start);
+    assert!(end_has_signature);
+    assert_eq!(final_call.thought_signature.as_deref(), Some("signature"));
+    assert_eq!(final_call.namespace.as_deref(), Some("namespace"));
+}
+
+#[tokio::test]
+async fn pending_stop_reason_ends_with_a_fresh_error_message() {
+    let (models, faux) = seeded();
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message_with(
+            vec![faux_text("partial")],
+            &FauxMessageOptions {
+                stop_reason: Some(StopReason::Pending),
+                response_id: Some(String::from("resp-scripted")),
+                ..FauxMessageOptions::default()
+            },
+        ),
+    ))]);
+    let stream = models.stream(faux.get_model(), &user_context("hi"), None);
+    let message = stream.result().await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Faux response ended without a stop reason")
+    );
+    assert!(message.content.is_empty(), "{message:?}");
+    assert_eq!(message.usage, ovo_ai::types::usage::Usage::default());
+    assert_eq!(message.response_id, None);
 }
 
 // D8: get_model is infallible — the models vec is private and the first
