@@ -1,0 +1,610 @@
+//! Behaviour tests for the stateful `Agent` runtime.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::future::BoxFuture;
+use futures::future::FutureExt;
+use futures::stream::{self, StreamExt};
+use ovo_agent::{
+    Agent, AgentHooks, AgentInitialState, AgentMessage, AgentOptions, AgentTool, AgentToolResult,
+    BeforeToolCallContext, BeforeToolCallResult, QueueMode, RunToolCallOptions, ToolCallRequest,
+    ToolRun, ToolRunEvent, run_tool_call,
+};
+use ovo_ai::options::SimpleStreamOptions;
+use ovo_ai::stream::{AssistantStream, DoneReason};
+use ovo_ai::transcript::TranscriptContext;
+use ovo_ai::types::content::{ToolCall, UserContentBlock};
+use ovo_ai::types::message::{AssistantMessage, UserMessage};
+use ovo_ai::types::model::Model;
+use ovo_ai::types::tool::Tool;
+use serde_json::json;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+use crate::support::zero_usage;
+
+fn model() -> Model {
+    serde_json::from_value(json!({
+        "id":"faux-1","name":"Faux","api":"faux","provider":"faux","baseUrl":"faux:",
+        "input":["text"],"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0},
+        "reasoning":false,"contextWindow":128000,"maxTokens":16384
+    }))
+    .expect("model")
+}
+
+fn base_message(model: &Model) -> AssistantMessage {
+    serde_json::from_value(json!({
+        "role":"assistant","content":[],"api":model.api.as_str(),"provider":model.provider.as_str(),"model":model.id,
+        "usage":serde_json::to_value(zero_usage()).expect("usage"),"stopReason":"pending","timestamp":0
+    }))
+    .expect("assistant base")
+}
+
+fn text_stream(model: &Model, text: &'static str) -> AssistantStream {
+    let (mut sender, stream) = AssistantStream::channel(base_message(model), 16);
+    tokio::spawn(async move {
+        let _ = sender.start().await;
+        if let Ok(index) = sender.text_start().await {
+            let _ = sender.text_delta(index, text).await;
+            let _ = sender
+                .text_end(
+                    index,
+                    ovo_ai::types::content::TextContent {
+                        text: text.to_owned(),
+                        text_signature: None,
+                    },
+                )
+                .await;
+        }
+        let _ = sender.done(DoneReason::Stop).await;
+    });
+    stream
+}
+
+fn tool_call_stream(model: &Model, call: ToolCall) -> AssistantStream {
+    let (mut sender, stream) = AssistantStream::channel(base_message(model), 16);
+    tokio::spawn(async move {
+        let _ = sender.start().await;
+        if let Ok(index) = sender.toolcall_start(call).await {
+            let _ = sender.toolcall_end(index).await;
+        }
+        let _ = sender.done(DoneReason::ToolUse).await;
+    });
+    stream
+}
+
+fn text_tool(_id: &str, name: &str) -> Tool {
+    Tool {
+        name: name.to_owned(),
+        description: "test tool".to_owned(),
+        parameters: serde_json::from_value(json!({"type":"object"})).expect("schema"),
+        constrained_sampling: None,
+    }
+}
+
+fn tool_call(id: &str, name: &str) -> ToolCall {
+    serde_json::from_value(json!({
+        "type":"toolCall","id":id,"name":name,"arguments":{}
+    }))
+    .expect("tool call")
+}
+
+struct FnTool {
+    declaration: Tool,
+    run: Arc<dyn Fn(ToolCallRequest) -> ToolRun + Send + Sync>,
+}
+
+impl AgentTool for FnTool {
+    fn tool(&self) -> &Tool {
+        &self.declaration
+    }
+    fn label(&self) -> &str {
+        "test tool"
+    }
+    fn execute(&self, call: ToolCallRequest) -> ToolRun {
+        (self.run)(call)
+    }
+}
+
+fn user_text(text: &str) -> AgentMessage {
+    AgentMessage::User(UserMessage {
+        content: ovo_ai::types::content::TextOrBlocksWithImages::Text(text.to_owned()),
+        timestamp: 1,
+    })
+}
+
+fn agent_with_stream(
+    stream_fn: Arc<dyn ovo_agent::StreamFn>,
+    tools: Vec<Arc<dyn AgentTool>>,
+) -> Agent {
+    let mut options = AgentOptions::new(stream_fn);
+    options.initial_state = AgentInitialState::new();
+    options.initial_state.model = Some(model());
+    options.initial_state.tools = tools;
+    Agent::new(
+        options,
+        Arc::new(|task| {
+            tokio::spawn(task);
+        }),
+    )
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn state_mutators_queues_and_idle_handle() {
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            text_stream(model, "done")
+        },
+    );
+    let agent = agent_with_stream(stream_fn, Vec::new());
+    agent.set_thinking_level(ovo_ai::types::model::ModelThinkingLevel::High);
+    agent.set_session_id(Some("session-a".to_owned()));
+    agent.steer(user_text("steer"));
+    agent.follow_up(user_text("follow"));
+    assert_eq!(agent.steering_mode(), QueueMode::OneAtATime);
+    assert!(
+        !ovo_ai::json::to_string(&agent.state().messages)
+            .expect("messages")
+            .contains("steer")
+    );
+    agent.clear_steering_queue();
+    agent.abort();
+    agent.wait_for_idle().await;
+    assert!(!agent.state().is_streaming);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_text_shape_and_options_reach_stream_fn() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = Arc::clone(&seen);
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, options: SimpleStreamOptions| {
+            seen_clone.lock().expect("seen").push(json!({
+                "sessionId": options.base.session_id,
+                "hasProviderEvents": options.base.on_provider_stream_event.is_some(),
+                "identity": options.base.identity,
+            }));
+            text_stream(model, "done")
+        },
+    );
+    let mut options = AgentOptions::new(stream_fn);
+    options.initial_state.model = Some(model());
+    options.stream_options.base.session_id = Some("session-1".to_owned());
+    options.stream_options.base.on_provider_stream_event =
+        Some(Arc::new(|_, _| Box::pin(async {})));
+    let spawn = Arc::new(|task: BoxFuture<'static, ()>| {
+        tokio::spawn(task);
+    });
+    let agent = Agent::new(options, spawn);
+    let image = serde_json::from_value(json!({"type":"image","data":"","mimeType":"image/png"}))
+        .expect("image");
+    let handle = agent.prompt_text("hello", vec![image]).expect("prompt");
+    handle.await;
+    let messages = agent.state().messages;
+    let user = messages
+        .iter()
+        .find_map(|message| match message {
+            AgentMessage::User(user) => Some(user),
+            _ => None,
+        })
+        .expect("user message");
+    let ovo_ai::types::content::TextOrBlocksWithImages::Blocks(blocks) = &user.content else {
+        panic!("prompt_text must use block content")
+    };
+    assert!(matches!(&blocks[0], UserContentBlock::Text(text) if text.text == "hello"));
+    assert!(matches!(&blocks[1], UserContentBlock::Image(_)));
+    let seen = seen.lock().expect("seen");
+    assert_eq!(seen[0]["sessionId"], json!("session-1"));
+    assert_eq!(seen[0]["hasProviderEvents"], json!(true));
+}
+
+struct SignalHooks {
+    seen: Arc<Mutex<Option<CancellationToken>>>,
+}
+impl AgentHooks for SignalHooks {
+    fn transform_context<'a>(
+        &'a self,
+        _messages: &'a [AgentMessage],
+        signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<Vec<AgentMessage>>> {
+        *self.seen.lock().expect("signal") = Some(signal.clone());
+        Box::pin(async { None })
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn hooks_receive_the_run_signal() {
+    let seen = Arc::new(Mutex::new(None));
+    let hooks = Arc::new(SignalHooks {
+        seen: Arc::clone(&seen),
+    });
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, options: SimpleStreamOptions| {
+            let (mut sender, stream) = AssistantStream::channel(base_message(model), 4);
+            let signal = options.base.signal.clone().expect("run signal");
+            tokio::spawn(async move {
+                let _ = sender.start().await;
+                signal.cancelled().await;
+                let _ = sender
+                    .error(
+                        ovo_ai::stream::ErrorReason::Aborted,
+                        "Operation aborted".to_owned(),
+                    )
+                    .await;
+            });
+            stream
+        },
+    );
+    let mut options = AgentOptions::new(stream_fn);
+    options.initial_state.model = Some(model());
+    options.hooks = hooks;
+    let agent = Agent::new(
+        options,
+        Arc::new(|task| {
+            tokio::spawn(task);
+        }),
+    );
+    let handle = agent.prompt(vec![user_text("hi")]).expect("prompt");
+    for _ in 0..100 {
+        if seen.lock().expect("signal").is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    agent.abort();
+    handle.await;
+    assert!(
+        seen.lock()
+            .expect("signal")
+            .as_ref()
+            .expect("hook signal")
+            .is_cancelled()
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn never_polled_subscriber_does_not_stall_and_drop_unsubscribes() {
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            text_stream(model, "done")
+        },
+    );
+    let agent = agent_with_stream(stream_fn, Vec::new());
+    let subscription = agent.subscribe(1);
+    let dropped = agent.subscribe(1);
+    drop(dropped);
+    let handle = agent.prompt(vec![user_text("hi")]).expect("prompt");
+    handle.await;
+    assert!(!agent.state().is_streaming);
+    drop(subscription);
+}
+
+struct LateUpdateTool;
+impl AgentTool for LateUpdateTool {
+    fn tool(&self) -> &Tool {
+        static TOOL: std::sync::OnceLock<Tool> = std::sync::OnceLock::new();
+        TOOL.get_or_init(|| text_tool("late", "late"))
+    }
+    fn label(&self) -> &str {
+        "late"
+    }
+    fn execute(&self, _call: ToolCallRequest) -> ToolRun {
+        stream::iter(vec![
+            ToolRunEvent::Finished(Ok(AgentToolResult::text("done"))),
+            ToolRunEvent::Update(AgentToolResult::text("late")),
+        ])
+        .boxed()
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn late_tool_updates_after_finished_are_not_emitted() {
+    let tool = Arc::new(LateUpdateTool);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                tool_call_stream(model, tool_call("call-1", "late"))
+            } else {
+                text_stream(model, "done")
+            }
+        },
+    );
+    let agent = agent_with_stream(stream_fn, vec![tool]);
+    let mut subscription = agent.subscribe(32);
+    let handle = agent.prompt(vec![user_text("hi")]).expect("prompt");
+    let finished = tokio::time::timeout(Duration::from_secs(1), handle).await;
+    if finished.is_err() {
+        let mut events = Vec::new();
+        while let Some(Some(event)) = subscription.next().now_or_never() {
+            events.push(format!("{event:?}"));
+        }
+        panic!(
+            "run did not finish; state {:?}; events {events:?}",
+            agent.state()
+        );
+    }
+    let mut update_count = 0;
+    while let Some(Some(event)) = subscription.next().now_or_never() {
+        if matches!(event, Ok(ovo_agent::AgentEvent::ToolExecutionUpdate { .. })) {
+            update_count += 1;
+        }
+    }
+    assert_eq!(update_count, 0);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn pending_tool_calls_are_visible_during_tool_execution() {
+    let notify = Arc::new(Notify::new());
+    let notify_tool = Arc::clone(&notify);
+    let tool = Arc::new(FnTool {
+        declaration: text_tool("wait", "wait"),
+        run: Arc::new(move |_call| {
+            let notify = Arc::clone(&notify_tool);
+            stream::once(async move {
+                notify.notified().await;
+                ToolRunEvent::Finished(Ok(AgentToolResult::text("done")))
+            })
+            .boxed()
+        }),
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                tool_call_stream(model, tool_call("call-wait", "wait"))
+            } else {
+                text_stream(model, "done")
+            }
+        },
+    );
+    let agent = agent_with_stream(stream_fn, vec![tool]);
+    let handle = agent.prompt(vec![user_text("hi")]).expect("prompt");
+    for _ in 0..100 {
+        if agent.state().pending_tool_calls == ["call-wait"] {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(agent.state().pending_tool_calls, ["call-wait"]);
+    notify.notify_waiters();
+    handle.await;
+    assert!(agent.state().pending_tool_calls.is_empty());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn agent_drop_aborts_driver_task() {
+    let live = Arc::new(AtomicUsize::new(0));
+    let live_spawn = Arc::clone(&live);
+    let spawn = Arc::new(move |task: BoxFuture<'static, ()>| {
+        struct Guard(Arc<AtomicUsize>);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        live_spawn.fetch_add(1, Ordering::SeqCst);
+        let guard = Guard(Arc::clone(&live_spawn));
+        tokio::spawn(async move {
+            let _guard = guard;
+            task.await;
+        });
+    });
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, options: SimpleStreamOptions| {
+            let (_sender, stream) = AssistantStream::channel(base_message(model), 4);
+            let _ = options;
+            stream
+        },
+    );
+    let mut options = AgentOptions::new(stream_fn);
+    options.initial_state.model = Some(model());
+    let agent = Agent::new(options, spawn);
+    let handle = agent.prompt(vec![user_text("hi")]).expect("prompt");
+    for _ in 0..100 {
+        if live.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    drop(agent);
+    for _ in 0..100 {
+        if live.load(Ordering::SeqCst) == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(live.load(Ordering::SeqCst), 0);
+    tokio::time::timeout(Duration::from_secs(1), handle)
+        .await
+        .expect("dropped agent left RunHandle pending");
+}
+
+struct SlowBeforeHooks {
+    block: bool,
+}
+impl AgentHooks for SlowBeforeHooks {
+    fn before_tool_call<'a>(
+        &'a self,
+        _ctx: BeforeToolCallContext<'a>,
+        _signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<BeforeToolCallResult>> {
+        let block = self.block;
+        Box::pin(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let mut result = BeforeToolCallResult::new();
+            result.block = block;
+            result.reason = block.then(|| "blocked".to_owned());
+            result.terminate = false;
+            Some(result)
+        })
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn tool_duration_excludes_before_hook_and_blocked_calls_have_none() {
+    let tool = Arc::new(FnTool {
+        declaration: text_tool("sleep", "sleep"),
+        run: Arc::new(move |_call| {
+            stream::once(async move {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                ToolRunEvent::Finished(Ok(AgentToolResult::text("done")))
+            })
+            .boxed()
+        }),
+    });
+    let tools = vec![tool as Arc<dyn AgentTool>];
+    let assistant = base_message(&model());
+    let context = ovo_agent::AgentContext::new(Vec::new(), tools.clone());
+    let hooks = SlowBeforeHooks { block: false };
+    let outcome = run_tool_call(
+        &tool_call("duration", "sleep"),
+        ovo_agent::RunToolCallOptions::new(
+            &tools,
+            &assistant,
+            &context,
+            &hooks,
+            CancellationToken::new(),
+        ),
+    )
+    .await;
+    let duration = outcome.duration_ms.expect("duration");
+    assert!((25..100).contains(&duration), "duration was {duration}");
+
+    let hooks = SlowBeforeHooks { block: true };
+    let blocked = run_tool_call(
+        &tool_call("blocked", "sleep"),
+        RunToolCallOptions::new(
+            &tools,
+            &assistant,
+            &context,
+            &hooks,
+            CancellationToken::new(),
+        ),
+    )
+    .await;
+    assert!(blocked.is_error);
+    assert_eq!(blocked.duration_ms, None);
+}
+
+fn two_tool_stream(model: &Model) -> AssistantStream {
+    let (mut sender, stream) = AssistantStream::channel(base_message(model), 32);
+    tokio::spawn(async move {
+        let _ = sender.start().await;
+        if let Ok(index) = sender
+            .toolcall_start(tool_call("call-a", "emitter-a"))
+            .await
+        {
+            let _ = sender.toolcall_end(index).await;
+        }
+        if let Ok(index) = sender
+            .toolcall_start(tool_call("call-b", "emitter-b"))
+            .await
+        {
+            let _ = sender.toolcall_end(index).await;
+        }
+        let _ = sender.done(DoneReason::ToolUse).await;
+    });
+    stream
+}
+
+fn updating_tool(name: &str) -> Arc<dyn AgentTool> {
+    Arc::new(FnTool {
+        declaration: text_tool(name, name),
+        run: Arc::new(|_call| {
+            stream::iter(vec![
+                ToolRunEvent::Update(AgentToolResult::text("progress")),
+                ToolRunEvent::Finished(Ok(AgentToolResult::text("done"))),
+            ])
+            .boxed()
+        }),
+    })
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn two_concurrently_emitting_parallel_tools_both_make_progress() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                two_tool_stream(model)
+            } else {
+                text_stream(model, "done")
+            }
+        },
+    );
+    let agent = agent_with_stream(
+        stream_fn,
+        vec![updating_tool("emitter-a"), updating_tool("emitter-b")],
+    );
+    let mut subscription = agent.subscribe(64);
+    let handle = agent.prompt(vec![user_text("hi")]).expect("prompt");
+    tokio::time::timeout(Duration::from_secs(1), handle)
+        .await
+        .expect("parallel emitters stalled");
+    let mut updated = Vec::new();
+    while let Some(Some(event)) = subscription.next().now_or_never() {
+        if let Ok(ovo_agent::AgentEvent::ToolExecutionUpdate { tool_call_id, .. }) = event {
+            updated.push(tool_call_id);
+        }
+    }
+    assert!(updated.contains(&"call-a".to_owned()));
+    assert!(updated.contains(&"call-b".to_owned()));
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn run_tool_call_passes_caller_signal_to_tool() {
+    let seen = Arc::new(Mutex::new(None));
+    let seen_tool = Arc::clone(&seen);
+    let tool = Arc::new(FnTool {
+        declaration: text_tool("signal", "signal"),
+        run: Arc::new(move |call| {
+            *seen_tool.lock().expect("signal") = Some(call.signal.clone());
+            stream::once(async move {
+                call.signal.cancelled().await;
+                ToolRunEvent::Finished(Err(ovo_agent::ToolError::new("aborted")))
+            })
+            .boxed()
+        }),
+    });
+    let tools: Vec<Arc<dyn AgentTool>> = vec![tool];
+    let assistant: AssistantMessage = serde_json::from_value(json!({
+        "role":"assistant","content":[],"api":"faux","provider":"faux","model":"faux-1",
+        "usage":serde_json::to_value(zero_usage()).expect("usage"),"stopReason":"toolUse","timestamp":0
+    }))
+    .expect("assistant");
+    let context = ovo_agent::AgentContext::new(Vec::new(), tools.clone());
+    let hooks = ovo_agent::NoHooks;
+    let token = CancellationToken::new();
+    let outcome = tokio::spawn({
+        let token = token.clone();
+        async move {
+            run_tool_call(
+                &tool_call("signal-call", "signal"),
+                RunToolCallOptions::new(&tools, &assistant, &context, &hooks, token),
+            )
+            .await
+        }
+    });
+    for _ in 0..20 {
+        if seen.lock().expect("signal").is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    token.cancel();
+    let outcome = tokio::time::timeout(Duration::from_secs(1), outcome)
+        .await
+        .expect("tool did not observe caller cancellation")
+        .expect("join");
+    assert!(outcome.is_error);
+    assert!(
+        seen.lock()
+            .expect("signal")
+            .as_ref()
+            .expect("signal")
+            .is_cancelled()
+    );
+}

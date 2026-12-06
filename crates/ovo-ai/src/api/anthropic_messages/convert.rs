@@ -64,6 +64,7 @@ pub(crate) fn to_claude_code_name(name: &str) -> String {
 }
 
 /// `fromClaudeCodeName` — prefer the transcript-defined tool spelling.
+#[cfg(feature = "http")]
 #[must_use]
 pub(crate) fn from_claude_code_name(name: &str, tools: &[Tool]) -> String {
     tools

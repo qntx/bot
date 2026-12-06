@@ -1018,6 +1018,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
+name = "ovo-agent"
+version = "0.10.0"
+dependencies = [
+ "futures",
+ "ovo-ai",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio-util",
+ "tracing",
+]
+
+[[package]]
 name = "ovo-ai"
 version = "0.10.0"
 dependencies = [
@@ -1045,6 +1059,7 @@ version = "0.0.0"
 dependencies = [
  "arbitrary",
  "libfuzzer-sys",
+ "ovo-agent",
  "ovo-ai",
  "serde_json",
 ]

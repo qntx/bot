@@ -38,6 +38,7 @@ pub use compat::{
     MaxTokensField, OpenAiCompletionsCompat, SessionAffinityFormat, ThinkingFormat,
     ThinkingTokenBudgetField,
 };
+#[cfg(feature = "http")]
 pub use stream::OpenAiCompletionsApi;
 
 /// The api identifier this adapter serves.

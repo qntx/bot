@@ -28,3 +28,24 @@ if (hostLeaks.length > 0) {
   console.error(`no-default-features enables tokio ${hostLeaks.join(", ")}:\n${features}`);
   process.exitCode = 1;
 }
+
+// ovo-agent is transport-agnostic: its normal dependency tree must not pull
+// the HTTP stack or tokio process/fs/net features.
+const agentTree = execSync("cargo tree -p ovo-agent -e normal", { encoding: "utf8" });
+const agentBanned = /\b(reqwest|hyper|rustls|h2)\b/.exec(agentTree);
+if (agentBanned) {
+  console.error(`ovo-agent pulls ${agentBanned[0]}:\n${agentTree}`);
+  process.exitCode = 1;
+} else {
+  console.log("layers: ovo-agent tree is clean");
+}
+const agentFeatures = execSync(
+  "cargo tree -p ovo-agent -e features,no-dev -i tokio --prefix none",
+  { encoding: "utf8" },
+);
+const agentEnabled = [...agentFeatures.matchAll(tokioBlock)].map((m) => m[1] ?? "");
+const agentHostLeaks = agentEnabled.filter((f) => ["process", "fs", "net"].includes(f));
+if (agentHostLeaks.length > 0) {
+  console.error(`ovo-agent enables tokio ${agentHostLeaks.join(", ")}:\n${agentFeatures}`);
+  process.exitCode = 1;
+}

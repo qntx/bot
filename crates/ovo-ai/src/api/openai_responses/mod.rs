@@ -31,6 +31,7 @@ mod convert;
 mod stream;
 
 use convert::{ConvertOptions, ToolOptions, convert_messages, convert_tools, tool_support};
+#[cfg(feature = "http")]
 pub use stream::OpenAiResponsesApi;
 
 /// The api identifier this adapter serves.
