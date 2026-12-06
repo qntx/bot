@@ -1,0 +1,43 @@
+//! Built-in coding tools for the ovo agent harness.
+
+#![forbid(unsafe_code)]
+
+#[cfg(test)]
+use proptest as _;
+#[cfg(test)]
+use tempfile as _;
+#[cfg(test)]
+use tokio as _;
+
+mod async_file;
+mod context;
+mod diff;
+mod edit_diff;
+mod exec;
+mod fs_access;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
+mod image;
+mod jsdiff;
+mod node_error;
+mod output;
+mod path;
+mod queue;
+mod text;
+mod tools;
+mod truncate;
+
+pub use context::{ImageOptions, SessionContext, ToolContext, ToolContextError};
+pub use diff::{DiffString, generate_diff_string, generate_unified_patch};
+pub use exec::{
+    CommandTransport, EnvBase, ExecCommand, ExecEnv, ExecError, ExecEvent, ExecExit, ExecPolicy,
+    ExecRequest, ExecRun, Executor, KillPolicy, LocalExecutor, OutputPolicy, Shell, ShellConfig,
+    ShellError, ShellExit, resolve_shell_config,
+};
+pub use path::{PathError, resolve_read_path, resolve_to_cwd};
+pub use queue::{FileMutationQueue, QueueError};
+pub use tools::{BashOptions, BashTool, EditTool, ReadTool, WriteTool, coding_tools};
+pub use truncate::{
+    DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, GREP_MAX_LINE_LENGTH, TruncatedBy, TruncationOptions,
+    TruncationResult, format_size, truncate_head, truncate_line, truncate_tail,
+};
