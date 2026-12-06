@@ -1229,7 +1229,36 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -1385,7 +1414,36 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -1536,7 +1594,36 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -1682,7 +1769,36 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -1826,7 +1942,38 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read",
+                "arguments": {
+                  "path": "z"
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_end",
@@ -1945,7 +2092,36 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_end",
@@ -2088,11 +2264,85 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 1
+          "contentIndex": 1,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Reading.",
+                "textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+              },
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 2
+          "contentIndex": 2,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "text",
+                "text": "Reading.",
+                "textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+              },
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read",
+                "arguments": {}
+              },
+              {
+                "type": "toolCall",
+                "id": "call_2|fc_2",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -2356,7 +2606,38 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|ctc_1",
+                "name": "patch",
+                "arguments": {
+                  "patch": ""
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -2546,7 +2827,38 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|ctc_1",
+                "name": "patch",
+                "arguments": {
+                  "patch": "ab"
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -2714,7 +3026,38 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|ctc_1",
+                "name": "patch",
+                "arguments": {
+                  "patch": "ab"
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -2889,7 +3232,38 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|ctc_1",
+                "name": "invented",
+                "arguments": {
+                  "input": ""
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -3054,7 +3428,38 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|ctc_1",
+                "name": "patch",
+                "arguments": {
+                  "patch": ""
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",
@@ -3196,7 +3601,38 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|ctc_1",
+                "name": "patch",
+                "arguments": {
+                  "patch": "ab"
+                }
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "error",
@@ -6066,7 +6502,36 @@
         },
         {
           "type": "toolcall_start",
-          "contentIndex": 0
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_1|fc_1",
+                "name": "read",
+                "arguments": {}
+              }
+            ],
+            "api": "openai-responses",
+            "provider": "openai",
+            "model": "m",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
         },
         {
           "type": "toolcall_delta",

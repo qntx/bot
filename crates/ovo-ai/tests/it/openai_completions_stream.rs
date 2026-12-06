@@ -22,13 +22,29 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 /// An event as the generator records it: terminal events keep type and reason.
-fn recorded(event: &AssistantMessageEvent) -> Value {
-    let value: Value = ovo_ai::json::to_string(event)
+fn recorded(
+    event: &AssistantMessageEvent,
+    partial: &ovo_ai::types::message::AssistantMessage,
+) -> Value {
+    let mut value: Value = ovo_ai::json::to_string(event)
         .and_then(|text| ovo_ai::json::from_str(&text))
         .unwrap_or_else(|e| panic!("event: {e}"));
     match event {
         AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
             serde_json::json!({ "type": value["type"], "reason": value["reason"] })
+        }
+        AssistantMessageEvent::ToolcallStart { .. } => {
+            let mut partial: Value =
+                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
+                    .and_then(|text| ovo_ai::json::from_str(&text))
+                    .unwrap_or_else(|e| panic!("partial: {e}"));
+            if let Some(object) = partial.as_object_mut() {
+                object.remove("timestamp");
+            }
+            if let Some(object) = value.as_object_mut() {
+                object.insert(String::from("partial"), partial);
+            }
+            value
         }
         _ => value,
     }
@@ -145,7 +161,7 @@ async fn openai_completions_stream_replays_upstream_events() {
         };
         let mut events = Vec::new();
         while let Some(event) = stream.next().await {
-            events.push(recorded(&event));
+            events.push(recorded(&event, stream.partial()));
         }
         let message = Message::Assistant(Box::new(stream.result().await));
         let mut message: Value = ovo_ai::json::to_string(&message)
