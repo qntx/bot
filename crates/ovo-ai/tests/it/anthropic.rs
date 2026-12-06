@@ -2,7 +2,7 @@
 //!
 //! `AI-API-ANTHROPIC` — `build_request` parity against the upstream
 //! dist `streamAnthropic` (vectors capture the request the SDK sends).
-use crate::support::vector_cases;
+use ovo_testkit::support::vector_cases;
 use serde_json::Value;
 
 /// `payloadPatch`/`payloadUndefined` — the deterministic `onPayload`

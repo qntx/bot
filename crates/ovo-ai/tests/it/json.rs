@@ -7,7 +7,7 @@
     reason = "integration test files are test modules"
 )]
 
-use crate::support::vector;
+use ovo_testkit::support::vector;
 use serde::Deserialize;
 use serde_json::Value;
 

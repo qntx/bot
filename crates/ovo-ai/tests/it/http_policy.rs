@@ -15,7 +15,7 @@ use ovo_ai::http::retry::{
 };
 use serde_json::Value;
 
-use crate::support::{js_value_eq, vector_cases};
+use ovo_testkit::support::{js_value_eq, vector_cases};
 
 fn headers_of(case: &Value) -> HeaderRecord {
     let map = case["headers"].as_object().cloned().unwrap_or_default();

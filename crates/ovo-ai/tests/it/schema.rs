@@ -4,7 +4,7 @@
 /// replays `validateToolArguments`' upstream result.
 use serde_json::Value;
 
-use crate::support::{js_value_eq, vector_cases};
+use ovo_testkit::support::{js_value_eq, vector_cases};
 
 #[test]
 fn schema_coerce() {

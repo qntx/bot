@@ -13,7 +13,6 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
-use crate::support::vector_cases;
 use ovo_ai::auth::config_value::parse_config_value_template;
 use ovo_ai::auth::config_value::{CommandRunner, is_command_config_value};
 use ovo_ai::auth::env::MapEnv;
@@ -21,6 +20,7 @@ use ovo_ai::auth::file::FileCredentialStore;
 use ovo_ai::auth::resolve::{find_env_keys, get_env_api_key};
 use ovo_ai::auth::store::CredentialStore;
 use ovo_ai::auth::types::{ApiKeyCredential, Credential};
+use ovo_testkit::support::vector_cases;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 

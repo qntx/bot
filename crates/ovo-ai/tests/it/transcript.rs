@@ -12,7 +12,7 @@ use ovo_ai::types::message::{AssistantMessage, Message, SystemMessage};
 use ovo_ai::types::model::Model;
 use ovo_ai::types::tool::Tool;
 
-use crate::support::{js_value_eq, vector_cases};
+use ovo_testkit::support::{js_value_eq, vector_cases};
 
 fn json_of<T: ?Sized + serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or_default()

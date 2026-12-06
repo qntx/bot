@@ -16,7 +16,6 @@
 //! - [`auth`] resolves credentials; [`auth::ProcessEnv`] is the ambient
 //!   environment the host injects and the only place the process environment
 //!   is read.
-//! - [`faux`] is a deterministic provider for tests.
 //! - [`json`] is the JSON layer every wire format goes through, so emitted
 //!   bytes match `JSON.stringify` exactly.
 //!
@@ -35,6 +34,8 @@
 struct ReadmeDoctest;
 
 #[cfg(test)]
+use ovo_testkit as _;
+#[cfg(test)]
 use tempfile as _;
 #[cfg(test)]
 use wiremock as _;
@@ -44,7 +45,6 @@ pub mod auth;
 pub mod catalog;
 pub mod cost;
 pub mod estimate;
-pub mod faux;
 pub mod hash;
 pub mod http;
 pub mod identity;

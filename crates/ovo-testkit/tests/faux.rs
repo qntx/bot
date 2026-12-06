@@ -1,21 +1,40 @@
 //! `faux-provider.test.ts` — the scripted provider's queue, usage
 //! estimation, cache simulation, chunked streaming, pacing and aborts.
 
+#![allow(
+    unused_crate_dependencies,
+    reason = "test binaries only use part of the dependency set"
+)]
+#![allow(clippy::panic, reason = "integration tests fail by panicking")]
+#![allow(
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::unnecessary_cast,
+    clippy::option_if_let_else,
+    clippy::excessive_nesting,
+    reason = "scripted fixtures index fixed-shape data"
+)]
+#![allow(
+    clippy::tests_outside_test_module,
+    reason = "integration test files are test modules"
+)]
+
 /// parity: AI-FAUX
 use std::sync::Arc;
 
 use futures::StreamExt;
-use ovo_ai::faux::{
-    FauxMessageOptions, FauxModelDefinition, FauxOptions, FauxProvider, FauxResponseStep,
-    FauxTokenSize, faux_assistant_message, faux_assistant_message_with, faux_provider, faux_text,
-    faux_thinking, faux_tool_call,
-};
 use ovo_ai::models::{CreateModelsOptions, Models, create_models};
 use ovo_ai::options::{CacheRetention, StreamOptions};
 use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
 use ovo_ai::types::content::{AssistantContentBlock, StopReason};
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::AssistantMessage;
+use ovo_testkit::faux::{
+    FauxMessageOptions, FauxModelDefinition, FauxOptions, FauxProvider, FauxResponseStep,
+    FauxTokenSize, faux_assistant_message, faux_assistant_message_with, faux_provider, faux_text,
+    faux_thinking, faux_tool_call,
+};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 

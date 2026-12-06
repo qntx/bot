@@ -1,11 +1,11 @@
 //! `AI-API-OPENAI-RESPONSES`: `build_request` against the requests the
 //! published `openai-responses` adapter sends.
 
-use crate::support::vector_cases;
 use ovo_ai::api::openai_responses::{OpenAiResponsesOptions, build_request};
 use ovo_ai::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
 use ovo_ai::types::context::Context;
 use ovo_ai::types::model::Model;
+use ovo_testkit::support::vector_cases;
 use serde_json::Value;
 
 fn vectors() -> Vec<Value> {

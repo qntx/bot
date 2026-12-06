@@ -1,9 +1,14 @@
-//! Shared helpers for integration tests.
+//! Shared helpers for integration tests: parity vector loaders.
 
 /// Load one vector file as parsed JSON. `path` is a repo-relative
 /// literal (`vectors/ai/sse.json`); the file must carry the `generator`
 /// header every generator writes.
-pub(crate) fn vector(path: &str) -> serde_json::Value {
+///
+/// # Panics
+///
+/// The file is missing, invalid JSON, or lacks the generator header.
+#[must_use]
+pub fn vector(path: &str) -> serde_json::Value {
     let full = format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), path);
     let text = std::fs::read_to_string(&full).unwrap_or_else(|e| panic!("{path}: {e}"));
     let value: serde_json::Value =
@@ -17,7 +22,12 @@ pub(crate) fn vector(path: &str) -> serde_json::Value {
 }
 
 /// The `cases` array of a vector file.
-pub(crate) fn vector_cases(path: &str) -> Vec<serde_json::Value> {
+///
+/// # Panics
+///
+/// The file is missing or has no `cases` array.
+#[must_use]
+pub fn vector_cases(path: &str) -> Vec<serde_json::Value> {
     vector(path)
         .get("cases")
         .and_then(serde_json::Value::as_array)
@@ -27,8 +37,9 @@ pub(crate) fn vector_cases(path: &str) -> Vec<serde_json::Value> {
 
 /// Compare two JSON values with JS semantics: objects order-insensitive,
 /// arrays ordered, numbers equal when their `f64` values are equal.
-pub(crate) fn js_value_eq(left: &serde_json::Value, right: &serde_json::Value) -> bool {
-    use serde_json::Value::*;
+#[must_use]
+pub fn js_value_eq(left: &serde_json::Value, right: &serde_json::Value) -> bool {
+    use serde_json::Value::{Array, Number, Object};
     match (left, right) {
         (Number(a), Number(b)) => a.as_f64() == b.as_f64(),
         (Object(a), Object(b)) => {

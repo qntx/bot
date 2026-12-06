@@ -13,7 +13,7 @@ use ovo_ai::types::model::AnyModel;
 use ovo_ai::types::tool::Tool;
 use ovo_ai::types::usage::Usage;
 
-use crate::support::{js_value_eq, vector};
+use ovo_testkit::support::{js_value_eq, vector};
 
 #[derive(Debug, Deserialize)]
 struct VectorFile {

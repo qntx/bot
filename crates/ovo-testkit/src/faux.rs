@@ -12,24 +12,32 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Wall-clock milliseconds — ovo-ai keeps its own `pub(crate)` copy;
+/// a timestamp for tests needs no shared implementation.
+fn wall_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 use serde_json::{Map, Value};
 
-use crate::auth::resolve::ApiKeyAuth;
-use crate::models_error::ModelsError;
-use crate::options::{SimpleStreamOptions, StreamOptions};
-use crate::provider::{
+use ovo_ai::auth::resolve::ApiKeyAuth;
+use ovo_ai::models_error::ModelsError;
+use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
+use ovo_ai::provider::{
     ApiDispatch, ChatApi, Provider, ProviderAuth, ProviderSpec, create_provider,
 };
-use crate::stream::AssistantStream;
-use crate::transcript::TranscriptContext;
-use crate::types::content::{
+use ovo_ai::stream::AssistantStream;
+use ovo_ai::transcript::TranscriptContext;
+use ovo_ai::types::content::{
     AssistantContentBlock, ImageContent, StopReason, TextContent, ThinkingContent, ToolCall,
     UserContentBlock,
 };
-use crate::types::deferred::DeferredHandle;
-use crate::types::message::{AssistantMessage, Message, ToolResultMessage};
-use crate::types::model::{AnyModel, Model};
-use crate::types::usage::{Usage, UsageCost};
+use ovo_ai::types::deferred::DeferredHandle;
+use ovo_ai::types::message::{AssistantMessage, Message, ToolResultMessage};
+use ovo_ai::types::model::{AnyModel, Model};
+use ovo_ai::types::usage::{Usage, UsageCost};
 
 const DEFAULT_API: &str = "faux";
 const DEFAULT_PROVIDER: &str = "faux";
@@ -280,14 +288,12 @@ pub fn faux_assistant_message_with(
 ) -> AssistantMessage {
     AssistantMessage {
         content,
-        api: crate::types::api::Api::from(DEFAULT_API),
-        provider: crate::types::api::ProviderId::from(DEFAULT_PROVIDER),
+        api: ovo_ai::types::api::Api::from(DEFAULT_API),
+        provider: ovo_ai::types::api::ProviderId::from(DEFAULT_PROVIDER),
         model: String::from(DEFAULT_MODEL_ID),
         usage: default_usage(),
         stop_reason: options.stop_reason.unwrap_or(StopReason::Stop),
-        timestamp: options
-            .timestamp
-            .unwrap_or_else(crate::stream::accumulator::wall_ms),
+        timestamp: options.timestamp.unwrap_or_else(wall_ms),
         provider_thinking_level: None,
         response_id: options.response_id.clone(),
         response_model: None,
@@ -349,24 +355,20 @@ fn next_random() -> u64 {
 
 /// `randomId(prefix)` — `${prefix}:${Date.now()}:${base36 random}`.
 fn random_id(prefix: &str) -> String {
-    format!(
-        "{prefix}:{}:{:x}",
-        crate::stream::accumulator::wall_ms(),
-        next_random()
-    )
+    format!("{prefix}:{}:{:x}", wall_ms(), next_random())
 }
 
 /// `estimateTokens` — `Math.ceil(text.length / 4)`; `.length` is
 /// UTF-16 units.
 fn estimate_tokens(text: &str) -> u64 {
-    crate::text::js_len(text).div_ceil(4) as u64
+    ovo_ai::text::js_len(text).div_ceil(4) as u64
 }
 
 /// `contentToText` — a string or text/image blocks joined by newlines.
-fn content_to_text(content: &crate::types::content::TextOrBlocksWithImages) -> String {
+fn content_to_text(content: &ovo_ai::types::content::TextOrBlocksWithImages) -> String {
     match content {
-        crate::types::content::TextOrBlocksWithImages::Text(text) => text.clone(),
-        crate::types::content::TextOrBlocksWithImages::Blocks(blocks) => blocks
+        ovo_ai::types::content::TextOrBlocksWithImages::Text(text) => text.clone(),
+        ovo_ai::types::content::TextOrBlocksWithImages::Blocks(blocks) => blocks
             .iter()
             .map(content_block_text)
             .collect::<Vec<_>>()
@@ -380,7 +382,7 @@ fn content_block_text(block: &UserContentBlock) -> String {
     match block {
         UserContentBlock::Text(text) => text.text.clone(),
         UserContentBlock::Image(ImageContent { data, mime_type }) => {
-            format!("[image:{}:{}]", mime_type, crate::text::js_len(data))
+            format!("[image:{}:{}]", mime_type, ovo_ai::text::js_len(data))
         }
     }
 }
@@ -394,7 +396,7 @@ fn assistant_content_to_text(content: &[AssistantContentBlock]) -> String {
             AssistantContentBlock::Text(text) => text.text.clone(),
             AssistantContentBlock::Thinking(thinking) => thinking.thinking.clone(),
             AssistantContentBlock::ToolCall(call) => {
-                let arguments = crate::json::to_string(&Value::Object(call.arguments.clone()))
+                let arguments = ovo_ai::json::to_string(&Value::Object(call.arguments.clone()))
                     .unwrap_or_else(|_| String::from("{}"));
                 format!("{}:{}", call.name, arguments)
             }
@@ -416,17 +418,17 @@ fn tool_result_to_text(message: &ToolResultMessage) -> String {
 fn message_to_text(message: &Message) -> String {
     match message {
         Message::System(system) => {
-            let mut parts = vec![crate::text::get_system_message_text(system)];
+            let mut parts = vec![ovo_ai::text::get_system_message_text(system)];
             for tool in system.tools_removed.as_deref().unwrap_or(&[]) {
                 parts.push(format!(
                     "tool-:{}",
-                    crate::json::to_string(tool).unwrap_or_else(|_| String::from("null"))
+                    ovo_ai::json::to_string(tool).unwrap_or_else(|_| String::from("null"))
                 ));
             }
             for tool in system.tools_added.as_deref().unwrap_or(&[]) {
                 parts.push(format!(
                     "tool+:{}",
-                    crate::json::to_string(tool).unwrap_or_else(|_| String::from("null"))
+                    ovo_ai::json::to_string(tool).unwrap_or_else(|_| String::from("null"))
                 ));
             }
             parts.retain(|part| !part.is_empty());
@@ -442,7 +444,7 @@ fn message_to_text(message: &Message) -> String {
 fn joined_length(messages: &[String], count: usize) -> usize {
     let mut length = count.saturating_sub(1) * 2;
     for message in messages.iter().take(count) {
-        length += crate::text::js_len(message);
+        length += ovo_ai::text::js_len(message);
     }
     length
 }
@@ -509,7 +511,7 @@ pub fn with_usage_estimate<S: std::hash::BuildHasher>(
     let mut cache_read = 0;
     let mut cache_write = 0;
     if let Some(session_id) = &options.session_id
-        && options.cache_retention != Some(crate::options::CacheRetention::None)
+        && options.cache_retention != Some(ovo_ai::options::CacheRetention::None)
     {
         let mut cache = prompt_cache
             .lock()
@@ -562,11 +564,11 @@ const fn message_role(message: &Message) -> &'static str {
 fn split_string_by_token_size(text: &str, min_token_size: u32, max_token_size: u32) -> Vec<String> {
     let mut chunks = Vec::new();
     let mut index = 0;
-    while index < crate::text::js_len(text) {
+    while index < ovo_ai::text::js_len(text) {
         let spread = u64::from(max_token_size - min_token_size + 1);
         let token_size = u64::from(min_token_size) + next_random() % spread;
         let char_size = usize::try_from((token_size * 4).max(1)).unwrap_or(usize::MAX);
-        chunks.push(crate::text::js_slice(text, index, index + char_size).to_owned());
+        chunks.push(ovo_ai::text::js_slice(text, index, index + char_size).to_owned());
         index += char_size;
     }
     if chunks.is_empty() {
@@ -584,11 +586,11 @@ fn clone_message(
     model_id: &str,
 ) -> AssistantMessage {
     let mut cloned = message.clone();
-    cloned.api = crate::types::api::Api::from(api.to_owned());
-    cloned.provider = crate::types::api::ProviderId::from(provider.to_owned());
+    cloned.api = ovo_ai::types::api::Api::from(api.to_owned());
+    cloned.provider = ovo_ai::types::api::ProviderId::from(provider.to_owned());
     model_id.clone_into(&mut cloned.model);
     if cloned.timestamp == 0 {
-        cloned.timestamp = crate::stream::accumulator::wall_ms();
+        cloned.timestamp = wall_ms();
     }
     cloned
 }
@@ -601,8 +603,8 @@ fn create_error_message(
     model_id: &str,
 ) -> AssistantMessage {
     let mut message = faux_assistant_message(Vec::new());
-    message.api = crate::types::api::Api::from(api.to_owned());
-    message.provider = crate::types::api::ProviderId::from(provider.to_owned());
+    message.api = ovo_ai::types::api::Api::from(api.to_owned());
+    message.provider = ovo_ai::types::api::ProviderId::from(provider.to_owned());
     model_id.clone_into(&mut message.model);
     message.stop_reason = StopReason::Error;
     message.error_message = Some(error.to_owned());
@@ -629,7 +631,7 @@ fn is_aborted(signal: Option<&tokio_util::sync::CancellationToken>) -> bool {
 /// pacing, abort checks at upstream's two points, and the stop-reason
 /// terminal switch.
 async fn stream_with_deltas(
-    mut sender: crate::stream::AssistantStreamSender,
+    mut sender: ovo_ai::stream::AssistantStreamSender,
     message: &AssistantMessage,
     min_token_size: u32,
     max_token_size: u32,
@@ -706,7 +708,7 @@ async fn stream_with_deltas(
 /// `true` when the signal fired mid-block — the delta after
 /// `scheduleChunk` is upstream's abort checkpoint.
 async fn emit_thinking(
-    sender: &mut crate::stream::AssistantStreamSender,
+    sender: &mut ovo_ai::stream::AssistantStreamSender,
     block: &ThinkingContent,
     min_token_size: u32,
     max_token_size: u32,
@@ -727,7 +729,7 @@ async fn emit_thinking(
 
 /// One text block: `text_start`, paced chunks, `text_end`.
 async fn emit_text(
-    sender: &mut crate::stream::AssistantStreamSender,
+    sender: &mut ovo_ai::stream::AssistantStreamSender,
     block: &TextContent,
     min_token_size: u32,
     max_token_size: u32,
@@ -750,7 +752,7 @@ async fn emit_text(
 /// grows like upstream's `{ ...block, arguments: {} }`), serialized
 /// arguments chunked through `toolcall_delta`, `toolcall_end`.
 async fn emit_tool_call(
-    sender: &mut crate::stream::AssistantStreamSender,
+    sender: &mut ovo_ai::stream::AssistantStreamSender,
     block: &ToolCall,
     min_token_size: u32,
     max_token_size: u32,
@@ -766,7 +768,7 @@ async fn emit_tool_call(
         arguments_error: None,
     };
     let index = sender.toolcall_start(open).await.unwrap_or(usize::MAX);
-    let arguments = crate::json::to_string(&Value::Object(block.arguments.clone()))
+    let arguments = ovo_ai::json::to_string(&Value::Object(block.arguments.clone()))
         .unwrap_or_else(|_| String::from("{}"));
     for chunk in split_string_by_token_size(&arguments, min_token_size, max_token_size) {
         schedule_chunk(&chunk, tokens_per_second).await;
@@ -782,16 +784,16 @@ async fn emit_tool_call(
 /// `createAbortedMessage(partial)` — usage metadata then
 /// `error:aborted` with `"Request was aborted"`.
 async fn abort_stream(
-    mut sender: crate::stream::AssistantStreamSender,
+    mut sender: ovo_ai::stream::AssistantStreamSender,
     message: &AssistantMessage,
 ) {
     sender
-        .metadata(crate::stream::Metadata::Usage(message.usage))
+        .metadata(ovo_ai::stream::Metadata::Usage(message.usage))
         .await
         .ok();
     sender
         .error(
-            crate::stream::event::ErrorReason::Aborted,
+            ovo_ai::stream::event::ErrorReason::Aborted,
             ABORTED_MESSAGE.to_owned(),
         )
         .await
@@ -801,12 +803,12 @@ async fn abort_stream(
 /// The catch-path terminal — `error:error` with no usage metadata
 /// (upstream's `createErrorMessage` carries `DEFAULT_USAGE`).
 async fn send_error_message(
-    sender: crate::stream::AssistantStreamSender,
+    sender: ovo_ai::stream::AssistantStreamSender,
     message: AssistantMessage,
 ) {
     sender
         .error(
-            crate::stream::event::ErrorReason::Error,
+            ovo_ai::stream::event::ErrorReason::Error,
             message.error_message.unwrap_or_default(),
         )
         .await
@@ -847,7 +849,7 @@ impl ChatApi for FauxChatApi {
         &self,
         model: &Model,
         handle: &DeferredHandle,
-        options: crate::options::DeferredFetchOptions,
+        options: ovo_ai::options::DeferredFetchOptions,
     ) -> Option<AssistantStream> {
         self.state
             .lock()
@@ -862,7 +864,7 @@ impl ChatApi for FauxChatApi {
             AssistantStream::spawn(base, 16, move |mut sender| async move {
                 emit_blocks(&mut sender, &message).await;
                 if let Some(on_response) = &options.on_response {
-                    let metadata = crate::options::ResponseMetadata {
+                    let metadata = ovo_ai::options::ResponseMetadata {
                         status: 200,
                         headers: Map::new(),
                     };
@@ -882,8 +884,8 @@ impl ChatApi for FauxChatApi {
         &self,
         model: &Model,
         handle: &DeferredHandle,
-        options: crate::options::DeferredCancelOptions,
-    ) -> Option<crate::provider::BoxFuture<'static, Result<(), ModelsError>>> {
+        options: ovo_ai::options::DeferredCancelOptions,
+    ) -> Option<ovo_ai::provider::BoxFuture<'static, Result<(), ModelsError>>> {
         let deferred = Arc::clone(&self.deferred);
         let state = Arc::clone(&self.state);
         let handle = handle.clone();
@@ -891,7 +893,7 @@ impl ChatApi for FauxChatApi {
         Some(Box::pin(async move {
             let id = handle.id.clone();
             if let Some(on_response) = &options.on_response {
-                let metadata = crate::options::ResponseMetadata {
+                let metadata = ovo_ai::options::ResponseMetadata {
                     status: 200,
                     headers: Map::new(),
                 };
@@ -940,7 +942,7 @@ impl ChatApi for FauxChatApi {
         let fallback = base.clone();
         AssistantStream::spawn(base, 16, move |mut sender| async move {
             if let Some(on_response) = &options.on_response {
-                let metadata = crate::options::ResponseMetadata {
+                let metadata = ovo_ai::options::ResponseMetadata {
                     status: 200,
                     headers: Map::new(),
                 };
@@ -955,7 +957,7 @@ impl ChatApi for FauxChatApi {
                 );
                 message = with_usage_estimate(message, &context, &options, &prompt_cache);
                 sender
-                    .metadata(crate::stream::Metadata::Usage(message.usage))
+                    .metadata(ovo_ai::stream::Metadata::Usage(message.usage))
                     .await
                     .ok();
                 send_error_message(sender, message).await;
@@ -1067,7 +1069,7 @@ pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> 
     // one.
     let Some(first_model) = chat_models.first().cloned() else {
         return Err(ModelsError::new(
-            crate::models_error::ModelsErrorCode::ModelValidation,
+            ovo_ai::models_error::ModelsErrorCode::ModelValidation,
             "faux provider has no models",
         ));
     };
@@ -1099,15 +1101,15 @@ fn faux_model(def: &FauxModelDefinition, api: &str, provider: &str) -> Model {
     Model {
         id: def.id.clone(),
         name: def.name.clone().unwrap_or_else(|| def.id.clone()),
-        api: crate::types::api::Api::from(api.to_owned()),
-        provider: crate::types::api::ProviderId::from(provider.to_owned()),
+        api: ovo_ai::types::api::Api::from(api.to_owned()),
+        provider: ovo_ai::types::api::ProviderId::from(provider.to_owned()),
         base_url: String::from(DEFAULT_BASE_URL),
         input: vec![
-            crate::types::model::ModelInputModality::Text,
-            crate::types::model::ModelInputModality::Image,
+            ovo_ai::types::model::ModelInputModality::Text,
+            ovo_ai::types::model::ModelInputModality::Image,
         ],
         input_limits: None,
-        cost: crate::types::model::ModelCost {
+        cost: ovo_ai::types::model::ModelCost {
             input: 0.0,
             output: 0.0,
             cache_read: 0.0,
@@ -1132,7 +1134,7 @@ fn faux_model(def: &FauxModelDefinition, api: &str, provider: &str) -> Model {
 /// without pacing (upstream replays through `streamWithDeltas`; the
 /// fetch path is a later milestone, kept working here).
 async fn emit_blocks(
-    sender: &mut crate::stream::AssistantStreamSender,
+    sender: &mut ovo_ai::stream::AssistantStreamSender,
     message: &AssistantMessage,
 ) {
     sender.start().await.ok();
@@ -1162,7 +1164,7 @@ async fn emit_blocks(
 /// `fetch_deferred`'s pending-deferred terminal — `done:deferred`
 /// with the handle when `pendingFetches > 0` remain.
 async fn finish_deferred(
-    sender: crate::stream::AssistantStreamSender,
+    sender: ovo_ai::stream::AssistantStreamSender,
     handle: &DeferredHandle,
     model: &Model,
 ) {
@@ -1175,7 +1177,7 @@ async fn finish_deferred(
 /// The stream's base message: empty content, `pending` like upstream's
 /// `partial`, attributed to `model`.
 fn base_message(model: &Model) -> AssistantMessage {
-    AssistantMessage::empty(model, crate::stream::accumulator::wall_ms())
+    AssistantMessage::empty(model, wall_ms())
 }
 
 /// One `fetchDeferred` step: the scripted message and whether more fetches
@@ -1200,25 +1202,25 @@ fn take_fetch(
 /// `streamWithDeltas`'s terminal event — the message's usage and deferred
 /// handle, then `done`/`error` from its `stopReason`.
 async fn finish_message(
-    mut sender: crate::stream::AssistantStreamSender,
+    mut sender: ovo_ai::stream::AssistantStreamSender,
     message: AssistantMessage,
 ) {
     sender
-        .metadata(crate::stream::Metadata::Usage(message.usage))
+        .metadata(ovo_ai::stream::Metadata::Usage(message.usage))
         .await
         .ok();
     if let Some(handle) = message.deferred.clone() {
         sender
-            .metadata(crate::stream::Metadata::Deferred(handle))
+            .metadata(ovo_ai::stream::Metadata::Deferred(handle))
             .await
             .ok();
     }
     match message.stop_reason {
         StopReason::Error | StopReason::Aborted => {
             let reason = if message.stop_reason == StopReason::Aborted {
-                crate::stream::event::ErrorReason::Aborted
+                ovo_ai::stream::event::ErrorReason::Aborted
             } else {
-                crate::stream::event::ErrorReason::Error
+                ovo_ai::stream::event::ErrorReason::Error
             };
             sender
                 .error(reason, message.error_message.clone().unwrap_or_default())
@@ -1227,10 +1229,10 @@ async fn finish_message(
         }
         reason => {
             let done = match reason {
-                StopReason::Length => crate::stream::event::DoneReason::Length,
-                StopReason::ToolUse => crate::stream::event::DoneReason::ToolUse,
-                StopReason::Deferred => crate::stream::event::DoneReason::Deferred,
-                _ => crate::stream::event::DoneReason::Stop,
+                StopReason::Length => ovo_ai::stream::event::DoneReason::Length,
+                StopReason::ToolUse => ovo_ai::stream::event::DoneReason::ToolUse,
+                StopReason::Deferred => ovo_ai::stream::event::DoneReason::Deferred,
+                _ => ovo_ai::stream::event::DoneReason::Stop,
             };
             sender.done(done).await.ok();
         }
@@ -1285,8 +1287,8 @@ fn faux_auth() -> ProviderAuth {
             "Faux",
             Arc::new(|_| {
                 Box::pin(async {
-                    Ok(Some(crate::auth::types::AuthResult {
-                        auth: crate::auth::types::ModelAuth::default(),
+                    Ok(Some(ovo_ai::auth::types::AuthResult {
+                        auth: ovo_ai::auth::types::ModelAuth::default(),
                         env: None,
                         source: Some(String::from("faux")),
                     }))

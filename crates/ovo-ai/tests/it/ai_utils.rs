@@ -16,7 +16,7 @@ use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_ai::types::model::{Model, ModelThinkingLevel, ThinkingLevel};
 use ovo_ai::types::usage::Usage;
 
-use crate::support::{js_value_eq, vector_cases};
+use ovo_testkit::support::{js_value_eq, vector_cases};
 
 fn decode<T: serde::de::DeserializeOwned>(name: &str, value: &Value) -> T {
     match serde_json::from_value(value.clone()) {

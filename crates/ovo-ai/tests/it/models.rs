@@ -12,9 +12,6 @@ use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
 use ovo_ai::auth::types::{ApiKeyCredential, Credential};
 use ovo_ai::auth::types::{AuthError, AuthResult, CredentialInfo, ModelAuth, OAuthCredential};
 use ovo_ai::cost::{clamp_thinking_level, get_supported_thinking_levels};
-use ovo_ai::faux::{
-    FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
-};
 use ovo_ai::models::{
     CreateModelsOptions, InMemoryModelsStore, Models, ModelsRefreshOptions, ModelsStore,
     ProviderOrModel, create_models, has_api, merge_headers, models_are_equal,
@@ -31,6 +28,9 @@ use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::model::ModelThinkingLevel;
 use ovo_ai::types::model::{AnyModel, Model};
+use ovo_testkit::faux::{
+    FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
+};
 use secrecy::ExposeSecret;
 use serde_json::{Map, Value, json};
 
@@ -188,7 +188,7 @@ fn models() -> Arc<Models> {
 /// A provider that implements the trait surface by hand — the
 /// `handwritten` provider from `model-types.test.ts`.
 struct Handwritten {
-    faux: ovo_ai::faux::FauxProvider,
+    faux: ovo_testkit::faux::FauxProvider,
 }
 
 impl Provider for Handwritten {
@@ -1774,7 +1774,7 @@ async fn wraps_api_key_auth_failures_in_models_error() {
 /// parity: AI-FAUX
 // Folded from `models_faux.rs` — ovo-specific registry/stream
 // coverage that has no upstream `it` of its own.
-fn seeded_models() -> (Arc<Models>, ovo_ai::faux::FauxProvider) {
+fn seeded_models() -> (Arc<Models>, ovo_testkit::faux::FauxProvider) {
     let models = create_models(CreateModelsOptions::default());
     let faux =
         faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("faux provider: {e}"));
