@@ -1,0 +1,389 @@
+//! `Models` registry core — providers, stores, queries.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
+
+use tokio_util::sync::CancellationToken;
+
+use crate::auth::env::Env;
+use crate::auth::store::CredentialStore;
+use crate::http::headers::ProviderHeaders;
+use crate::identity::{ClientIdentity, merge_client_identity};
+use crate::models_error::{ModelsError, ModelsErrorCode};
+use crate::provider::{BoxFuture, ModelsStoreEntry, Provider, is_model_type, model_ids};
+use crate::types::model::AnyModel;
+
+use crate::types::model::Model;
+
+/// `ModelsStoreEntry` persistence (`models-store.ts`): keyed by
+/// provider id; `write`/`delete` mutate, `read` returns the last
+/// entry or `None`.
+pub trait ModelsStore: Send + Sync {
+    /// `read(providerId)`.
+    fn read<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>>;
+    /// `write(providerId, entry)`.
+    fn write<'a>(
+        &'a self,
+        provider_id: &'a str,
+        entry: &'a ModelsStoreEntry,
+    ) -> BoxFuture<'a, Result<(), ModelsError>>;
+    /// `delete(providerId)`.
+    fn delete<'a>(&'a self, provider_id: &'a str) -> BoxFuture<'a, Result<(), ModelsError>>;
+}
+/// `InMemoryModelsStore` — the upstream default.
+#[derive(Debug, Default)]
+pub struct InMemoryModelsStore {
+    entries: Mutex<HashMap<String, ModelsStoreEntry>>,
+}
+impl InMemoryModelsStore {
+    /// Empty store.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+impl ModelsStore for InMemoryModelsStore {
+    fn read<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>> {
+        Box::pin(async move {
+            Ok(self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(provider_id)
+                .cloned())
+        })
+    }
+
+    fn write<'a>(
+        &'a self,
+        provider_id: &'a str,
+        entry: &'a ModelsStoreEntry,
+    ) -> BoxFuture<'a, Result<(), ModelsError>> {
+        Box::pin(async move {
+            self.entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(provider_id.to_owned(), entry.clone());
+            Ok(())
+        })
+    }
+
+    fn delete<'a>(&'a self, provider_id: &'a str) -> BoxFuture<'a, Result<(), ModelsError>> {
+        Box::pin(async move {
+            self.entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(provider_id);
+            Ok(())
+        })
+    }
+}
+/// `mergeHeaders` — case-insensitive: `override` keys replace any
+/// `base` key with the same lowercase name, then append.
+#[must_use]
+pub fn merge_headers(
+    base: Option<&ProviderHeaders>,
+    override_headers: Option<&ProviderHeaders>,
+) -> Option<ProviderHeaders> {
+    if base.is_none() && override_headers.is_none() {
+        return None;
+    }
+    let mut merged = base.cloned().unwrap_or_default();
+    for (name, value) in override_headers.cloned().unwrap_or_default() {
+        let lower = name.to_lowercase();
+        let existing: Vec<String> = merged
+            .keys()
+            .filter(|k| k.to_lowercase() == lower)
+            .cloned()
+            .collect();
+        for key in existing {
+            merged.remove(&key);
+        }
+        merged.insert(name, value);
+    }
+    Some(merged)
+}
+/// `hasApi(model, api)` — chat + api-family check.
+#[must_use]
+pub fn has_api(model: &AnyModel, api: &str) -> bool {
+    match model {
+        AnyModel::Chat(m) => m.api.as_str() == api,
+        _ => false,
+    }
+}
+/// `modelsAreEqual(a, b)` — type + id + provider.
+#[must_use]
+pub fn models_are_equal(a: &AnyModel, b: &AnyModel) -> bool {
+    crate::provider::model_type(a) == crate::provider::model_type(b)
+        && model_ids(a).1 == model_ids(b).1
+        && model_ids(a).0 == model_ids(b).0
+}
+/// `CreateModelsOptions` — `credentials`, `modelsStore`, `env`,
+/// `identity`.
+#[derive(Default)]
+pub struct CreateModelsOptions {
+    /// `credentials` — `InMemoryCredentialStore` when omitted.
+    pub credentials: Option<Arc<dyn CredentialStore>>,
+    /// `modelsStore` — `InMemoryModelsStore` when omitted.
+    pub models_store: Option<Arc<dyn ModelsStore>>,
+    /// `env` — ambient env for auth resolution (host injects
+    /// `ProcessEnv` or a snapshot).
+    pub env: Option<Arc<dyn Env>>,
+    /// `identity` — the default identity for every request.
+    pub identity: Option<ClientIdentity>,
+}
+impl std::fmt::Debug for CreateModelsOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CreateModelsOptions")
+            .finish_non_exhaustive()
+    }
+}
+/// `Registry` — the shared state every `Models` handle reads and
+/// mutates; `withClientIdentity` wrappers alias it.
+pub(super) struct Registry {
+    /// `providers` — insertion-ordered like upstream's `Map`.
+    pub(super) providers: RwLock<Vec<Arc<dyn Provider>>>,
+    /// `credentials`.
+    pub(super) credentials: Arc<dyn CredentialStore>,
+    /// `modelsStore`.
+    pub(super) store: Arc<dyn ModelsStore>,
+    /// `env`.
+    pub(super) env: Arc<dyn Env>,
+    /// Per-provider refresh generation — a supersede bumps it.
+    pub(super) refresh_generations: Mutex<HashMap<String, u64>>,
+    /// Per-provider linked `AbortSignal.any` tokens.
+    pub(super) refresh_controllers: Mutex<HashMap<String, CancellationToken>>,
+    /// Per-provider publication serialization chain.
+    pub(super) publication_chains: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+/// `Models` — a handle over a shared `Registry` plus this handle's
+/// default `identity`. Mutations through any handle are visible to
+/// the others, like upstream's shared `ModelsRegistry`.
+pub struct Models {
+    /// The shared registry.
+    pub(super) registry: Arc<Registry>,
+    /// This handle's default request identity.
+    pub(super) identity: Option<ClientIdentity>,
+}
+impl std::fmt::Debug for Registry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Registry").finish_non_exhaustive()
+    }
+}
+impl std::fmt::Debug for Models {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Models").finish_non_exhaustive()
+    }
+}
+/// `createModels(options)`.
+#[must_use]
+pub fn create_models(options: CreateModelsOptions) -> Arc<Models> {
+    Arc::new(Models {
+        registry: Arc::new(Registry {
+            providers: RwLock::new(Vec::new()),
+            credentials: options
+                .credentials
+                .map_or_else(default_credentials, Arc::from),
+            store: options
+                .models_store
+                .map_or_else(default_models_store, Arc::from),
+            env: options.env.map_or_else(default_env, Arc::from),
+            refresh_generations: Mutex::new(HashMap::new()),
+            refresh_controllers: Mutex::new(HashMap::new()),
+            publication_chains: Mutex::new(HashMap::new()),
+        }),
+        identity: options.identity,
+    })
+}
+fn default_credentials() -> Arc<dyn CredentialStore> {
+    Arc::new(crate::auth::store::InMemoryCredentialStore::new())
+}
+fn default_models_store() -> Arc<dyn ModelsStore> {
+    Arc::new(InMemoryModelsStore::new())
+}
+fn default_env() -> Arc<dyn Env> {
+    Arc::new(crate::auth::env::MapEnv::new([]))
+}
+/// `withClientIdentity(models, identity)` — a wrapper sharing the
+/// same `Registry`.
+///
+/// Its `identity` merges over the base handle's for every request,
+/// field by field (base → wrapper → options); mutators on either
+/// handle are visible to the other.
+#[must_use]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "the upstream  signature takes ownership"
+)]
+pub fn with_client_identity(models: &Models, identity: ClientIdentity) -> Arc<Models> {
+    Arc::new(Models {
+        registry: Arc::clone(&models.registry),
+        identity: merge_client_identity(&[models.identity.as_ref(), Some(&identity)]),
+    })
+}
+
+impl Models {
+    /// `setProvider` — upsert/replace by `provider.id`.
+    pub fn set_provider(&self, provider: Arc<dyn Provider>) {
+        self.supersede_provider_refresh(provider.id());
+        // JS `Map.set` keeps the entry's position on replace.
+        let mut providers = self
+            .registry
+            .providers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match providers.iter().position(|p| p.id() == provider.id()) {
+            Some(index) => {
+                if let Some(slot) = providers.get_mut(index) {
+                    *slot = provider;
+                }
+            }
+            None => providers.push(provider),
+        }
+    }
+    /// `deleteProvider`.
+    pub fn delete_provider(&self, id: &str) {
+        self.supersede_provider_refresh(id);
+        self.registry
+            .providers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|p| p.id() != id);
+    }
+    /// `clearProviders`.
+    pub fn clear_providers(&self) {
+        let ids: Vec<String> = {
+            let providers = self
+                .registry
+                .providers
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let controllers = self
+                .registry
+                .refresh_controllers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            providers
+                .iter()
+                .map(|p| p.id().to_owned())
+                .chain(controllers.keys().cloned())
+                .collect::<std::collections::HashSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        for id in ids {
+            self.supersede_provider_refresh(&id);
+        }
+        self.registry
+            .providers
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
+    }
+    /// `getProviders()`.
+    #[must_use]
+    pub fn get_providers(&self) -> Vec<Arc<dyn Provider>> {
+        self.registry
+            .providers
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+    /// `getProvider(id)`.
+    #[must_use]
+    pub fn get_provider(&self, id: &str) -> Option<Arc<dyn Provider>> {
+        self.registry
+            .providers
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|p| p.id() == id)
+            .cloned()
+    }
+    /// `getModels(provider?)` — best-effort (upstream swallows
+    /// throwing providers; ours can't throw, matching that).
+    #[must_use]
+    pub fn get_models(&self, provider: Option<&str>) -> Vec<Model> {
+        // Upstream swallows provider `getModels` failures at listing —
+        // the throwing analogue of a sync method is a panic.
+        provider.map_or_else(
+            || {
+                self.get_providers()
+                    .into_iter()
+                    .flat_map(|p| p.get_models().iter().cloned().collect::<Vec<_>>())
+                    .collect()
+            },
+            |id| {
+                self.get_provider(id)
+                    .map_or_else(Vec::new, |p| p.get_models().to_vec())
+            },
+        )
+    }
+    /// `getAllModels(provider?)`.
+    #[must_use]
+    pub fn get_all_models(&self, provider: Option<&str>) -> Vec<AnyModel> {
+        provider.map_or_else(
+            || {
+                self.get_providers()
+                    .into_iter()
+                    .flat_map(|p| p.get_all_models().iter().cloned().collect::<Vec<_>>())
+                    .collect()
+            },
+            |id| {
+                self.get_provider(id)
+                    .map_or_else(Vec::new, |p| p.get_all_models().to_vec())
+            },
+        )
+    }
+    /// `getModelsOfType(type, provider?)`.
+    #[must_use]
+    pub fn get_models_of_type(
+        &self,
+        kind: crate::provider::ModelType,
+        provider: Option<&str>,
+    ) -> Vec<AnyModel> {
+        self.get_all_models(provider)
+            .into_iter()
+            .filter(|m| is_model_type(m, kind))
+            .collect()
+    }
+    /// `getModel(provider, id)` — chat lookup.
+    #[must_use]
+    pub fn get_model(&self, provider: &str, id: &str) -> Option<Model> {
+        self.get_provider(provider)
+            .and_then(|p| p.get_models().iter().find(|m| m.id == id).cloned())
+    }
+    /// `getModelOfType(type, provider, id)`.
+    #[must_use]
+    pub fn get_model_of_type(
+        &self,
+        kind: crate::provider::ModelType,
+        provider: &str,
+        id: &str,
+    ) -> Option<AnyModel> {
+        self.get_provider(provider).and_then(|p| {
+            p.get_all_models()
+                .iter()
+                .find(|m| is_model_type(m, kind) && model_ids(m).1 == id)
+                .cloned()
+        })
+    }
+    /// `requireProvider` — `ModelsError("provider")` on miss.
+    pub(super) fn require_provider(
+        &self,
+        model: &AnyModel,
+    ) -> Result<Arc<dyn Provider>, ModelsError> {
+        self.get_provider(model_ids(model).0).ok_or_else(|| {
+            ModelsError::new(
+                ModelsErrorCode::Provider,
+                format!("Unknown provider: {}", model_ids(model).0),
+            )
+        })
+    }
+}
