@@ -1,0 +1,631 @@
+//! Storage unit tests over tempdirs: lazy flush, append-only writes,
+//! rollback, initialization, repair, fork, discovery, and listing.
+
+#![expect(clippy::indexing_slicing, reason = "test code asserts freely")]
+use std::fs;
+use std::sync::Arc;
+
+use serde_json::json;
+
+use crate::session::NewEntry;
+use crate::sources::Sources;
+use crate::storage::{CreateOptions, ForkOptions, OpenOptions, SessionStore};
+use crate::test_support::{TestSources, user};
+
+fn store(dir: &std::path::Path) -> (SessionStore, Arc<TestSources>) {
+    let sources = TestSources::start(1_735_689_600_000);
+    let dyn_sources: Arc<dyn Sources> = Arc::<TestSources>::clone(&sources);
+    (SessionStore::new(dir.to_path_buf(), dyn_sources), sources)
+}
+
+fn append_user(manager: &mut crate::storage::SessionManager, text: &str) {
+    manager.append(NewEntry::Message(user(text))).unwrap();
+}
+
+fn read_file(path: &std::path::Path) -> String {
+    fs::read_to_string(path).unwrap()
+}
+
+mod flush {
+    use super::*;
+
+    #[test]
+    fn file_is_written_only_with_conversation() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let mut manager = store
+            .create(
+                "/repo",
+                CreateOptions {
+                    session_dir: Some(temp.path().join("sessions-out")),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let file = manager.session_file().unwrap().to_path_buf();
+        assert!(!file.exists(), "no file before any entry");
+        manager
+            .append(NewEntry::ModelChange {
+                provider: "p".to_owned(),
+                model_id: "m".to_owned(),
+            })
+            .unwrap();
+        assert!(!file.exists(), "setup entries alone do not flush");
+        append_user(&mut manager, "hello");
+        assert!(file.exists(), "user message flushes the file");
+        let text = read_file(&file);
+        assert!(
+            text.contains("\"type\":\"model_change\""),
+            "full history written"
+        );
+        assert!(text.contains("hello"));
+    }
+
+    #[test]
+    fn appends_are_single_lines_after_flush() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let mut manager = store
+            .create(
+                "/repo",
+                CreateOptions {
+                    session_dir: Some(temp.path().join("s")),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let file = manager.session_file().unwrap().to_path_buf();
+        append_user(&mut manager, "one");
+        let size = fs::metadata(&file).unwrap().len();
+        append_user(&mut manager, "two");
+        let text = read_file(&file);
+        assert!(text.ends_with("}\n"));
+        assert!(fs::metadata(&file).unwrap().len() > size);
+        assert_eq!(text.lines().count(), 3);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn failed_write_rolls_back_memory() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let dir = temp.path().join("s");
+        let mut manager = store
+            .create(
+                "/repo",
+                CreateOptions {
+                    session_dir: Some(dir),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let file = manager.session_file().unwrap().to_path_buf();
+        append_user(&mut manager, "one");
+        assert!(file.exists());
+        // Make the file read-only: the next append write fails.
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+        let leaf_before = manager.session().leaf_id().map(str::to_owned);
+        let count_before = manager.session().entry_count();
+        let result = manager.append(NewEntry::Message(user("two")));
+        assert!(result.is_err(), "write must fail on a read-only file");
+        assert_eq!(manager.session().leaf_id(), leaf_before.as_deref());
+        assert_eq!(manager.session().entry_count(), count_before);
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+}
+
+mod open {
+    use super::*;
+
+    #[test]
+    fn empty_file_is_initialized_with_header() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let file = temp.path().join("empty.jsonl");
+        fs::write(&file, "").unwrap();
+        let manager = store
+            .open(
+                &file,
+                OpenOptions {
+                    cwd: Some("/repo".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let text = read_file(&file);
+        assert!(text.starts_with("{\"type\":\"session\""));
+        assert_eq!(manager.session().entry_count(), 0);
+    }
+
+    #[test]
+    fn non_session_file_errors_and_preserves_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let file = temp.path().join("bad.jsonl");
+        fs::write(&file, "this is not a session\n").unwrap();
+        let result = store.open(
+            &file,
+            OpenOptions {
+                cwd: Some("/repo".to_owned()),
+                ..Default::default()
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(read_file(&file), "this is not a session\n");
+    }
+
+    #[test]
+    fn unterminated_file_is_repaired() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let file = temp.path().join("unterminated.jsonl");
+        fs::write(
+            &file,
+            "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"t\",\"cwd\":\"/repo\"}",
+        )
+        .unwrap();
+        store.open(&file, OpenOptions::default()).unwrap();
+        assert!(read_file(&file).ends_with('\n'));
+    }
+
+    #[test]
+    fn unsupported_version_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let file = temp.path().join("v1.jsonl");
+        fs::write(
+            &file,
+            "{\"type\":\"session\",\"id\":\"s\",\"timestamp\":\"t\",\"cwd\":\"/repo\"}\n",
+        )
+        .unwrap();
+        let result = store.open(&file, OpenOptions::default());
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn missing_cwd_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let file = temp.path().join("nocwd.jsonl");
+        fs::write(
+            &file,
+            "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"t\"}\n",
+        )
+        .unwrap();
+        let result = store.open(&file, OpenOptions::default());
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn missing_file_creates_unwritten_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let file = temp.path().join("fresh.jsonl");
+        let manager = store
+            .open(
+                &file,
+                OpenOptions {
+                    cwd: Some("/repo".to_owned()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(!file.exists());
+        assert_eq!(manager.session_file(), Some(file.as_path()));
+    }
+
+    #[test]
+    fn relative_path_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let result = store.open(
+            std::path::Path::new("relative.jsonl"),
+            OpenOptions::default(),
+        );
+        assert!(result.is_err());
+    }
+}
+
+mod fork {
+    use super::*;
+
+    #[test]
+    fn fork_copies_lines_unchanged() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let dir = temp.path().join("s");
+        let mut manager = store
+            .create(
+                "/repo",
+                CreateOptions {
+                    session_dir: Some(dir),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        append_user(&mut manager, "one");
+        append_user(&mut manager, "two");
+        let source = manager.session_file().unwrap().to_path_buf();
+
+        let fork_dir = temp.path().join("forks");
+        let forked = store
+            .fork_from(
+                &source,
+                "/other",
+                ForkOptions {
+                    session_dir: Some(fork_dir),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let fork_file = forked.session_file().unwrap().to_path_buf();
+        assert_ne!(fork_file, source);
+        let source_text = read_file(&source);
+        let source_lines: Vec<&str> = source_text.lines().collect();
+        let fork_lines: Vec<String> = read_file(&fork_file).lines().map(str::to_owned).collect();
+        // Header + same body lines in order.
+        assert_eq!(fork_lines.len(), source_lines.len());
+        assert!(fork_lines[0].contains("\"parentSession\""));
+        assert!(fork_lines[0].contains("\"cwd\":\"/other\""));
+        for (source_line, fork_line) in source_lines.iter().skip(1).zip(fork_lines.iter().skip(1)) {
+            assert_eq!(source_line, fork_line);
+        }
+        assert_eq!(
+            forked.session().entry_count(),
+            manager.session().entry_count()
+        );
+    }
+
+    #[test]
+    fn fork_empty_source_fails() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let source = temp.path().join("empty.jsonl");
+        fs::write(&source, "").unwrap();
+        assert!(
+            store
+                .fork_from(&source, "/other", ForkOptions::default())
+                .is_err()
+        );
+    }
+}
+
+mod discovery {
+    use super::*;
+    use crate::session::NewSessionOptions;
+
+    fn session_with_file(
+        store: &SessionStore,
+        dir: &std::path::Path,
+        cwd: &str,
+    ) -> std::path::PathBuf {
+        let mut manager = store
+            .create(
+                cwd,
+                CreateOptions {
+                    session_dir: Some(dir.to_path_buf()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        append_user(&mut manager, "hello");
+        manager.session_file().unwrap().to_path_buf()
+    }
+
+    #[test]
+    fn find_by_id_and_cwd_filter() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let dir = temp.path().join("s");
+        let file = session_with_file(&store, &dir, "/repo");
+        let id = {
+            let text = read_file(&file);
+            let header: serde_json::Value =
+                ovo_ai::json::from_str(text.lines().next().unwrap()).unwrap();
+            header
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap()
+                .to_owned()
+        };
+        let found = store.find_by_id("/repo", &id, Some(&dir));
+        assert_eq!(found.as_deref(), Some(file.as_path()));
+        // A custom dir applies the cwd filter: another cwd does not match.
+        assert!(store.find_by_id("/other", &id, Some(&dir)).is_none());
+    }
+
+    #[test]
+    fn continue_recent_picks_latest_matching() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let dir = temp.path().join("s");
+        let file = session_with_file(&store, &dir, "/repo");
+        let manager = store.continue_recent("/repo", Some(&dir)).unwrap();
+        assert_eq!(manager.session_file(), Some(file.as_path()));
+    }
+
+    #[test]
+    fn continue_recent_creates_when_empty() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let dir = temp.path().join("s");
+        fs::create_dir_all(&dir).unwrap();
+        let manager = store.continue_recent("/repo", Some(&dir)).unwrap();
+        assert!(!manager.session_file().unwrap().exists());
+    }
+
+    #[test]
+    fn list_returns_session_info() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let dir = temp.path().join("s");
+        session_with_file(&store, &dir, "/repo");
+        let sessions = store.list("/repo", Some(&dir), None).unwrap();
+        assert_eq!(sessions.len(), 1);
+        let info = &sessions[0];
+        assert_eq!(info.cwd, "/repo");
+        assert_eq!(info.message_count, 1);
+        assert_eq!(info.first_message, "hello");
+        assert_eq!(info.all_messages_text, "hello");
+    }
+
+    #[test]
+    fn list_all_spans_directories_and_symlinks() {
+        let temp = tempfile::tempdir().unwrap();
+        let agent_dir = temp.path().join("agent");
+        let (store, _) = store(&agent_dir);
+        // Two encoded-cwd session dirs under agent/sessions.
+        let one = agent_dir.join("sessions").join("--repo--");
+        let two = agent_dir.join("sessions").join("--other--");
+        fs::create_dir_all(&one).unwrap();
+        fs::create_dir_all(&two).unwrap();
+        session_with_file(&store, &one, "/repo");
+        session_with_file(&store, &two, "/other");
+        #[cfg(unix)]
+        {
+            // A symlinked session directory is followed; a broken one is skipped.
+            let target = temp.path().join("elsewhere");
+            fs::create_dir_all(&target).unwrap();
+            session_with_file(&store, &target, "/elsewhere");
+            std::os::unix::fs::symlink(&target, agent_dir.join("sessions").join("--linked--"))
+                .unwrap();
+            std::os::unix::fs::symlink(
+                temp.path().join("missing"),
+                agent_dir.join("sessions").join("--broken--"),
+            )
+            .unwrap();
+        }
+        let sessions = store.list_all(None, None).unwrap();
+        #[cfg(unix)]
+        assert_eq!(sessions.len(), 3);
+        #[cfg(not(unix))]
+        assert_eq!(sessions.len(), 2);
+        // Sorted by modified descending.
+        assert!(
+            sessions
+                .windows(2)
+                .all(|pair| pair[0].modified >= pair[1].modified)
+        );
+    }
+
+    #[test]
+    fn list_progress_cancels() {
+        let temp = tempfile::tempdir().unwrap();
+        let (store, _) = store(temp.path());
+        let dir = temp.path().join("s");
+        for _ in 0..3 {
+            session_with_file(&store, &dir, "/repo");
+        }
+        let mut callback =
+            |_progress: crate::list::ListProgress<'_>| std::ops::ControlFlow::Break(());
+        let mut callback_ref: &mut crate::list::ListProgressFn<'_> = &mut callback;
+        let result = store.list("/repo", Some(&dir), Some(&mut callback_ref));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn new_session_options_builder() {
+        let options = NewSessionOptions::default()
+            .with_id("abc")
+            .with_parent_session("p");
+        assert_eq!(options.id.as_deref(), Some("abc"));
+        assert_eq!(options.parent_session.as_deref(), Some("p"));
+    }
+}
+
+mod info_details {
+    use super::*;
+
+    #[test]
+    fn build_info_extracts_names_and_text() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("s.jsonl");
+        let lines = [
+            json!({"type": "session", "version": 3, "id": "x", "timestamp": "2025-01-01T00:00:00.000Z", "cwd": "/repo"}),
+            json!({"type": "session_info", "id": "i", "parentId": null, "timestamp": "t", "name": "  My session  "}),
+            json!({"type": "message", "id": "m1", "parentId": null, "timestamp": "2025-01-01T00:00:01.000Z",
+                "message": {"role": "user", "content": [{"type": "text", "text": "hello"}, {"type": "text", "text": "world"}], "timestamp": 1_735_689_601_000_i64}}),
+        ];
+        let body: Vec<String> = lines
+            .iter()
+            .map(|l| ovo_ai::json::to_string(l).unwrap())
+            .collect();
+        fs::write(&file, body.join("\n") + "\n").unwrap();
+        let info = crate::list::build_session_info(&file, None).unwrap();
+        assert_eq!(info.name.as_deref(), Some("My session"));
+        assert_eq!(info.first_message, "hello world");
+        assert_eq!(info.modified, 1_735_689_601_000);
+        assert_eq!(info.created, Some(1_735_689_600_000));
+    }
+
+    #[test]
+    fn non_object_first_line_is_not_a_session() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("n.jsonl");
+        fs::write(
+            &file,
+            "5\n{\"type\":\"session\",\"version\":3,\"id\":\"x\",\"timestamp\":\"t\",\"cwd\":\"/repo\"}\n",
+        )
+        .unwrap();
+        assert!(crate::list::build_session_info(&file, None).is_none());
+        assert!(crate::list::read_session_header(&file).is_none());
+    }
+
+    #[test]
+    fn malformed_lines_are_skipped_in_scan() {
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("m.jsonl");
+        fs::write(
+            &file,
+            "\nnot json\n{\"type\":\"session\",\"version\":3,\"id\":\"x\",\"timestamp\":\"t\",\"cwd\":\"/repo\"}\n",
+        )
+        .unwrap();
+        let header = crate::list::read_session_header(&file);
+        assert!(header.is_some());
+    }
+}
+
+// The 1.8.0 session-directory semantics; vectors cannot cover them because
+// the generator package is pinned to 1.7.0. Mirrors `file-operations.test.ts`
+// describe "SessionManager session directory".
+mod session_directory {
+    use crate::session::NewSessionOptions;
+
+    use super::*;
+
+    fn canonical(path: &std::path::Path) -> std::path::PathBuf {
+        path.canonicalize().unwrap()
+    }
+
+    #[test]
+    fn open_with_cwd_override_uses_that_cwds_default_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical(temp.path());
+        let (store, _) = store(&root.join("agent"));
+        let cwd_a = root.join("project-a");
+        let cwd_b = root.join("project-b");
+        fs::create_dir_all(&cwd_a).unwrap();
+        fs::create_dir_all(&cwd_b).unwrap();
+        let cwd_a = cwd_a.to_string_lossy().into_owned();
+        let cwd_b = cwd_b.to_string_lossy().into_owned();
+
+        let mut created = store.create(&cwd_a, CreateOptions::default()).unwrap();
+        append_user(&mut created, "hello from a");
+        let file_a = created.session_file().unwrap().to_path_buf();
+        drop(created);
+
+        let mut manager = store
+            .open(
+                &file_a,
+                OpenOptions {
+                    cwd: Some(cwd_b.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let default_b = store.default_session_dir(&cwd_b).unwrap();
+        assert_eq!(manager.session_dir(), Some(default_b.as_path()));
+        assert!(manager.uses_default_session_dir());
+        assert_eq!(manager.custom_session_dir(), None);
+
+        manager.new_session(NewSessionOptions::default()).unwrap();
+        append_user(&mut manager, "hello from b");
+        let file_b = manager.session_file().unwrap().to_path_buf();
+        assert_eq!(file_b.parent(), Some(default_b.as_path()));
+        assert!(file_b.exists());
+    }
+
+    #[test]
+    fn open_with_custom_session_dir() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical(temp.path());
+        let (store, _) = store(&root.join("agent"));
+        let cwd_a = root.join("project-a");
+        let cwd_b = root.join("project-b");
+        fs::create_dir_all(&cwd_a).unwrap();
+        fs::create_dir_all(&cwd_b).unwrap();
+        let cwd_b = cwd_b.to_string_lossy().into_owned();
+
+        let mut created = store
+            .create(&cwd_a.to_string_lossy(), CreateOptions::default())
+            .unwrap();
+        append_user(&mut created, "hello from a");
+        let file_a = created.session_file().unwrap().to_path_buf();
+        drop(created);
+
+        let custom = root.join("custom-sessions");
+        let manager = store
+            .open(
+                &file_a,
+                OpenOptions {
+                    session_dir: Some(custom.clone()),
+                    cwd: Some(cwd_b),
+                },
+            )
+            .unwrap();
+        assert_eq!(manager.session_dir(), Some(custom.as_path()));
+        assert_eq!(manager.custom_session_dir(), Some(custom.as_path()));
+        assert!(!manager.uses_default_session_dir());
+    }
+
+    #[test]
+    fn create_with_default_dir_explicitly_counts_as_default() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical(temp.path());
+        let (store, _) = store(&root.join("agent"));
+        let cwd = root.join("project");
+        fs::create_dir_all(&cwd).unwrap();
+        let cwd = cwd.to_string_lossy().into_owned();
+        let default = store.default_session_dir(&cwd).unwrap();
+        let manager = store
+            .create(
+                &cwd,
+                CreateOptions {
+                    session_dir: Some(default),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(manager.uses_default_session_dir());
+        assert_eq!(manager.custom_session_dir(), None);
+    }
+
+    #[test]
+    fn directories_are_created_only_on_first_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical(temp.path());
+        let (store, _) = store(&root.join("agent"));
+        let sessions_root = root.join("agent").join("sessions");
+        let cwd = root.join("project");
+        fs::create_dir_all(&cwd).unwrap();
+        let cwd_text = cwd.to_string_lossy().into_owned();
+
+        let manager = store.create(&cwd_text, CreateOptions::default()).unwrap();
+        assert!(
+            !sessions_root.exists() || fs::read_dir(&sessions_root).unwrap().next().is_none(),
+            "create alone makes no session directory"
+        );
+        drop(manager);
+
+        // open of a file whose header cwd points at a missing directory.
+        let missing = root.join("missing-project");
+        let file = root.join("header.jsonl");
+        let header = format!(
+            "{{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-000000000001\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"{missing_text}\"}}\n",
+            missing_text = missing.to_string_lossy()
+        );
+        fs::write(&file, &header).unwrap();
+        let mut opened = store.open(&file, OpenOptions::default()).unwrap();
+        assert!(
+            !sessions_root.exists() || fs::read_dir(&sessions_root).unwrap().next().is_none(),
+            "open alone makes no session directory"
+        );
+
+        opened.new_session(NewSessionOptions::default()).unwrap();
+        append_user(&mut opened, "first write");
+        let written = opened.session_file().unwrap().to_path_buf();
+        assert!(written.exists(), "the file exists after the first write");
+        assert!(written.parent().unwrap().starts_with(&sessions_root));
+    }
+}
