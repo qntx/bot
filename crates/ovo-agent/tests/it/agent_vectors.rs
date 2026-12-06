@@ -230,17 +230,6 @@ async fn agent_vectors() {
             failures.push(format!("{}\n{}", case["name"], diffs.join("\n")));
         }
     }
-    if !failures.is_empty() {
-        let diff_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../lane-work/ovom2a/vector-diffs-round2-agent.md");
-        let mut report = String::from("# Round-2 vector diffs\n\n## agent\n\n");
-        for failure in &failures {
-            report.push_str("```\n");
-            report.push_str(failure);
-            report.push_str("\n```\n\n");
-        }
-        std::fs::write(diff_path, report).expect("write vector diffs");
-    }
     assert!(
         failures.is_empty(),
         "{} failing vector cases:\n{}",
