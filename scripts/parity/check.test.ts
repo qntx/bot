@@ -18,9 +18,16 @@ const CAPABILITY = {
   classes: ["lone-surrogates", "input-limits"],
 };
 
+const VECTOR_PATH = "vectors/ai/js-json.json";
+
 const FILES: Record<string, string> = {
-  "vectors/ai/js-json.json": JSON.stringify({ cases: [{ name: "x", input: "1", expected: "1" }] }),
-  "crates/ovo-ai/tests/it/json.rs": "/// parity: AI-JSON-JS\n#[test] fn t() {}",
+  ".node-version": "26.13.0\n",
+  [VECTOR_PATH]: JSON.stringify({
+    generator: { script: "scripts/parity/generate-js-json.ts", node: "v26.13.0" },
+    cases: [{ name: "x", input: "1", expected: "1" }],
+  }),
+  "scripts/parity/generate-js-json.ts": `write("${VECTOR_PATH}", cases);`,
+  "crates/ovo-ai/tests/it/json.rs": `/// parity: AI-JSON-JS\n#[test] fn t() { vector_cases("${VECTOR_PATH}"); }`,
   "3rdparty/pi/packages/coding-agent/src/core/session-manager.ts": "export {}",
 };
 
@@ -60,7 +67,7 @@ describe("checkParity", () => {
   test("rejects a longer marker sharing the id as a prefix", () => {
     const files = {
       ...FILES,
-      "crates/ovo-ai/tests/it/json.rs": "/// parity: AI-JSON-JS-STREAM\n#[test] fn t() {}",
+      "crates/ovo-ai/tests/it/json.rs": `/// parity: AI-JSON-JS-STREAM\n#[test] fn t() { vector_cases("${VECTOR_PATH}"); }`,
     };
     const errors = checkParity(parity(), fsWith(files));
     expect(errors).toStrictEqual([
@@ -71,8 +78,7 @@ describe("checkParity", () => {
   test("accepts an exact marker next to a longer one", () => {
     const files = {
       ...FILES,
-      "crates/ovo-ai/tests/it/json.rs":
-        "/// parity: AI-JSON-JS-STREAM\n/// parity: AI-JSON-JS\n#[test] fn t() {}",
+      "crates/ovo-ai/tests/it/json.rs": `/// parity: AI-JSON-JS-STREAM\n/// parity: AI-JSON-JS\n#[test] fn t() { vector_cases("${VECTOR_PATH}"); }`,
     };
     expect(checkParity(parity(), fsWith(files))).toStrictEqual([]);
   });
@@ -82,8 +88,12 @@ describe("checkParity", () => {
     delete files["crates/ovo-ai/tests/it/json.rs"];
     expect(checkParity(parity(), fsWith(files))).toStrictEqual([
       "AI-JSON-JS: rust file missing: crates/ovo-ai/tests/it/json.rs",
+      "AI-JSON-JS: vector vectors/ai/js-json.json is not loaded through vector()/vector_cases() in any rust file",
     ]);
-    const noMarker = { ...FILES, "crates/ovo-ai/tests/it/json.rs": "// no marker here" };
+    const noMarker = {
+      ...FILES,
+      "crates/ovo-ai/tests/it/json.rs": `// no marker here\nvector_cases("${VECTOR_PATH}");`,
+    };
     expect(checkParity(parity(), fsWith(noMarker))).toStrictEqual([
       'AI-JSON-JS: rust file lacks "parity: AI-JSON-JS" marker: crates/ovo-ai/tests/it/json.rs',
     ]);
@@ -108,6 +118,7 @@ describe("checkParity", () => {
     const files = {
       ...FILES,
       "vectors/ai/js-json.json": JSON.stringify({
+        generator: { script: "scripts/parity/generate-js-json.ts", node: "v26.13.0" },
         cases: [{ name: "x", input: "1", expected: "1", classes: ["unordered-paths"] }],
       }),
     };
@@ -173,5 +184,127 @@ describe("checkUpstreamTests", () => {
       'upstreamTests entry packages/agent/test/b.test.ts needs "e2e", "excluded" or a "milestone" like "M5"',
       "upstreamTests entry packages/agent/test/c.test.ts takes no other fields",
     ]);
+  });
+});
+
+describe("checkParity vector cross-checks", () => {
+  test("rejects a vector without the generator header", () => {
+    const files = {
+      ...FILES,
+      [VECTOR_PATH]: JSON.stringify({ cases: [] }),
+    };
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "AI-JSON-JS: vector vectors/ai/js-json.json lacks the generator header",
+    );
+  });
+
+  test("rejects a missing generator script file", () => {
+    const files = { ...FILES };
+    delete files["scripts/parity/generate-js-json.ts"];
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "AI-JSON-JS: vector vectors/ai/js-json.json generator script missing: scripts/parity/generate-js-json.ts",
+    );
+  });
+
+  test("rejects a generator script that does not mention the vector path", () => {
+    const files = {
+      ...FILES,
+      "scripts/parity/generate-js-json.ts": 'write("somewhere/else.json", cases);',
+    };
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "AI-JSON-JS: vector vectors/ai/js-json.json generator script does not mention the vector path: scripts/parity/generate-js-json.ts",
+    );
+  });
+
+  test("rejects a generator node version mismatch", () => {
+    const files = {
+      ...FILES,
+      [VECTOR_PATH]: JSON.stringify({
+        generator: { script: "scripts/parity/generate-js-json.ts", node: "v22.0.0" },
+        cases: [],
+      }),
+    };
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "AI-JSON-JS: vector vectors/ai/js-json.json generator node v22.0.0 does not match .node-version (v26.13.0)",
+    );
+  });
+
+  test("rejects a vector without a cases array", () => {
+    const files = {
+      ...FILES,
+      [VECTOR_PATH]: JSON.stringify({
+        generator: { script: "scripts/parity/generate-js-json.ts", node: "v26.13.0" },
+      }),
+    };
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "AI-JSON-JS: vector vectors/ai/js-json.json lacks a cases array",
+    );
+  });
+
+  test("rejects a bare-array vector", () => {
+    const files = { ...FILES, [VECTOR_PATH]: JSON.stringify([]) };
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "AI-JSON-JS: vector vectors/ai/js-json.json is not an object with a generator header",
+    );
+  });
+
+  test("rejects a vector not loaded through the helper in any rust file", () => {
+    const files = {
+      ...FILES,
+      "crates/ovo-ai/tests/it/json.rs": "/// parity: AI-JSON-JS\n#[test] fn t() {}",
+    };
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "AI-JSON-JS: vector vectors/ai/js-json.json is not loaded through vector()/vector_cases() in any rust file",
+    );
+  });
+
+  test("accepts vector() as well as vector_cases()", () => {
+    const files = {
+      ...FILES,
+      "crates/ovo-ai/tests/it/json.rs": `/// parity: AI-JSON-JS\n#[test] fn t() { vector("${VECTOR_PATH}"); }`,
+    };
+    expect(checkParity(parity(), fsWith(files))).toStrictEqual([]);
+  });
+
+  test("rejects vectors/ mentions outside helper calls", () => {
+    const files = {
+      ...FILES,
+      "crates/ovo-ai/tests/it/json.rs": `/// parity: AI-JSON-JS\n#[test] fn t() { vector_cases("${VECTOR_PATH}"); read("vectors/ai/other.json"); }`,
+    };
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "crates/ovo-ai/tests/it/json.rs: mentions vectors/ outside vector()/vector_cases() helper calls",
+    );
+  });
+
+  test("rejects a helper-loaded path no capability lists for that file", () => {
+    const files = {
+      ...FILES,
+      "crates/ovo-ai/tests/it/json.rs": `/// parity: AI-JSON-JS\n#[test] fn t() { vector_cases("vectors/ai/unlisted.json"); }`,
+    };
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "crates/ovo-ai/tests/it/json.rs: loads vectors/ai/unlisted.json but no capability covering this file lists that vector",
+    );
+  });
+
+  test("rejects orphan vector files", () => {
+    const fs: ParityFs = {
+      ...fsWith(FILES),
+      listFiles: () => ["vectors/README.md", "vectors/ai/js-json.json", "vectors/ai/stray.json"],
+    };
+    expect(checkParity(parity(), fs)).toStrictEqual([
+      "orphan vector file not listed by any capability: vectors/ai/stray.json",
+    ]);
+  });
+
+  test("accepts the upstream inventory as a non-orphan", () => {
+    const fs: ParityFs = {
+      ...fsWith(FILES),
+      listFiles: () => [
+        "vectors/README.md",
+        "vectors/ai/js-json.json",
+        "vectors/upstream/tests.json",
+      ],
+    };
+    expect(checkParity(parity(), fs)).toStrictEqual([]);
   });
 });
