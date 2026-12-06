@@ -10,7 +10,7 @@ use ovo_ai::types::content::{TextContent, ThinkingContent, ToolCall};
 use ovo_ai::types::deferred::DeferredHandle;
 use ovo_ai::types::message::AssistantMessage;
 
-use crate::support::{js_value_eq, vector};
+use ovo_testkit::support::{js_value_eq, vector};
 
 fn base_from(message: &Value) -> AssistantMessage {
     // The adapter's output literal minus streamed fields.
@@ -351,11 +351,11 @@ mod spawn_tests {
 // D5: no panic without a Tokio runtime — the error is encoded in-band.
 #[test]
 fn stream_without_runtime_errors_in_band() {
-    use ovo_ai::faux::{
-        FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
-    };
     use ovo_ai::models::create_models;
     use ovo_ai::types::context::Context;
+    use ovo_testkit::faux::{
+        FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
+    };
     use std::sync::Arc;
 
     let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("{e}"));

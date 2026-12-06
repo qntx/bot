@@ -3,9 +3,9 @@
 //! [`build_request`](crate::api::openai_responses::build_request) ports
 //! `buildParams` and `createClient`: the request body in upstream key order
 //! (serialized with `ovo_ai::json`, byte-identical) and the headers in the
-//! `OpenAI` SDK's merge order. [`convert`](crate::api::openai_responses::convert)
+//! `OpenAI` SDK's merge order. The private `convert` module
 //! holds the input and tool conversion other Responses transports share;
-//! [`stream`](crate::api::openai_responses::stream) is the streaming side.
+//! `stream` is the streaming side.
 
 use std::collections::BTreeMap;
 
@@ -26,9 +26,11 @@ use crate::transcript::{
 };
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevel, ThinkingLevelMapValue};
 
-pub mod convert;
+mod convert;
 #[cfg(feature = "http")]
-pub mod stream;
+mod stream;
+
+pub use stream::OpenAiResponsesApi;
 
 use convert::{ConvertOptions, ToolOptions, convert_messages, convert_tools, tool_support};
 
@@ -48,6 +50,7 @@ const CONFIGURATION_UPDATE_REQUEST_EFFORT: &str = "medium";
 /// `reasoning.summary`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ReasoningSummary {
     /// The provider chooses.
     Auto,
@@ -72,6 +75,7 @@ impl ReasoningSummary {
 /// `service_tier`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ServiceTier {
     /// The project's default tier, or `default` when unset.
     Auto,
@@ -107,6 +111,7 @@ impl ServiceTier {
 
 /// `OpenAIResponsesOptions`: the stream options plus Responses controls.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct OpenAiResponsesOptions {
     /// The shared stream options.
     pub base: StreamOptions,
@@ -164,6 +169,7 @@ impl OpenAiResponsesOptions {
 
 /// `promptCacheKeyMode`: whether `prompt_cache_key` is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PromptCacheKeyMode {
     /// `auto` — sent whenever `cacheRetention` is not `none`.
     Auto,
@@ -282,7 +288,7 @@ pub struct OpenAiResponsesRequest {
 /// items (and recorded as the reply's `providerThinkingLevel`), or `None`
 /// when it goes in `reasoning.effort`.
 #[must_use]
-pub fn configuration_update_effort(
+pub(crate) fn configuration_update_effort(
     model: &Model,
     options: &OpenAiResponsesOptions,
 ) -> Option<String> {

@@ -5,14 +5,14 @@
 use std::sync::Arc;
 
 use futures::StreamExt;
-use ovo_ai::faux::{
-    FauxOptions, FauxProvider, FauxResponseStep, FauxTokenSize, faux_assistant_message,
-    faux_provider, faux_text, faux_thinking, faux_tool_call,
-};
 use ovo_ai::models::{CreateModelsOptions, Models, create_models};
 use ovo_ai::stream::AssistantStream;
 use ovo_ai::types::content::AssistantContentBlock;
 use ovo_ai::types::context::Context;
+use ovo_testkit::faux::{
+    FauxOptions, FauxProvider, FauxResponseStep, FauxTokenSize, faux_assistant_message,
+    faux_provider, faux_text, faux_thinking, faux_tool_call,
+};
 use serde_json::json;
 
 fn seeded() -> (Arc<Models>, FauxProvider) {

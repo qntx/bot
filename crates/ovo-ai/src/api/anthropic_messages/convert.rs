@@ -21,7 +21,7 @@ use crate::types::tool::Tool;
 
 /// `normalizeToolCallId` — `[^a-zA-Z0-9_-]` → `_`, 64-char cap.
 #[must_use]
-pub fn normalize_tool_call_id(id: &str) -> String {
+pub(crate) fn normalize_tool_call_id(id: &str) -> String {
     let mut out = String::with_capacity(id.len().min(64));
     for ch in id.chars().take(64) {
         out.push(if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
@@ -56,7 +56,7 @@ const CLAUDE_CODE_TOOLS: &[&str] = &[
 
 /// `toClaudeCodeName` — canonical Claude-Code casing (OAuth only).
 #[must_use]
-pub fn to_claude_code_name(name: &str) -> String {
+pub(crate) fn to_claude_code_name(name: &str) -> String {
     CLAUDE_CODE_TOOLS
         .iter()
         .find(|cc| cc.eq_ignore_ascii_case(name))
@@ -65,7 +65,7 @@ pub fn to_claude_code_name(name: &str) -> String {
 
 /// `fromClaudeCodeName` — prefer the transcript-defined tool spelling.
 #[must_use]
-pub fn from_claude_code_name(name: &str, tools: &[Tool]) -> String {
+pub(crate) fn from_claude_code_name(name: &str, tools: &[Tool]) -> String {
     tools
         .iter()
         .find(|t| t.name.eq_ignore_ascii_case(name))
@@ -84,7 +84,7 @@ fn convert_image_block(image: &crate::types::content::ImageContent) -> Value {
 /// image emits a block array, and a bare image list gets the
 /// `(see attached image)` text placeholder.
 #[must_use]
-pub fn convert_content_blocks(content: &[UserContentBlock]) -> Value {
+pub(crate) fn convert_content_blocks(content: &[UserContentBlock]) -> Value {
     let has_images = content
         .iter()
         .any(|c| matches!(c, UserContentBlock::Image(_)));
@@ -118,7 +118,10 @@ pub fn convert_content_blocks(content: &[UserContentBlock]) -> Value {
 /// `content` overrides `msg.content` when `splitErrorToolResultImages`
 /// moved the images out.
 #[must_use]
-pub fn convert_tool_result(msg: &ToolResultMessage, content: Option<&[UserContentBlock]>) -> Value {
+pub(crate) fn convert_tool_result(
+    msg: &ToolResultMessage,
+    content: Option<&[UserContentBlock]>,
+) -> Value {
     json!({
         "type": "tool_result",
         "tool_use_id": msg.tool_call_id,
@@ -174,7 +177,7 @@ fn strict_unsupported(key: &str, value: &Value) -> bool {
 /// # Errors
 /// Returns upstream's message when a tool requires strict sampling that the
 /// model or its schema cannot provide.
-pub fn convert_tools(
+pub(crate) fn convert_tools(
     tools: &[Tool],
     compat: &super::AnthropicMessagesCompat,
     is_oauth_token: bool,
@@ -249,7 +252,7 @@ pub fn convert_tools(
 /// The converted conversation plus the effort level recorded on each
 /// assistant message the managed-effort provider produced.
 #[derive(Clone, Debug, Default)]
-pub struct ConvertedMessages {
+pub(crate) struct ConvertedMessages {
     /// `MessageParam`s in request order.
     pub messages: Vec<Value>,
     /// Index into `messages` of an assistant message and the effort it used.
@@ -257,7 +260,7 @@ pub struct ConvertedMessages {
 }
 
 /// Converts tool definitions for native `tool_addition` blocks.
-pub type ToolDefinitions<'a> = &'a dyn Fn(&[Tool]) -> Result<Vec<Value>, String>;
+pub(crate) type ToolDefinitions<'a> = &'a dyn Fn(&[Tool]) -> Result<Vec<Value>, String>;
 
 /// `convertMessages`: transcript messages as Anthropic `MessageParam`s.
 ///
@@ -267,7 +270,7 @@ pub type ToolDefinitions<'a> = &'a dyn Fn(&[Tool]) -> Result<Vec<Value>, String>
 ///
 /// # Errors
 /// Returns the error of `tool_definitions` for a native tool change.
-pub fn convert_messages(
+pub(crate) fn convert_messages(
     messages: &[Message],
     is_oauth_token: bool,
     cache_control: Option<&Value>,

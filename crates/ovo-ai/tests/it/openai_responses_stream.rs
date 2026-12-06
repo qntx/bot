@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use futures::StreamExt;
+use ovo_ai::api::openai_responses::OpenAiResponsesApi;
 use ovo_ai::api::openai_responses::OpenAiResponsesOptions;
-use ovo_ai::api::openai_responses::stream::OpenAiResponsesApi;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::ChatApi;
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::{js_value_eq, vector};
+use ovo_testkit::support::{js_value_eq, vector};
 
 /// An event as the generator records it: terminal events keep type and reason.
 fn recorded(event: &AssistantMessageEvent) -> Value {
@@ -77,10 +77,11 @@ fn mask_engine_errors(value: &mut Value) {
 
 /// The options the generator passes: key, no retries, and the abort setup.
 fn stream_options(case: &Value) -> StreamOptions {
-    let mut options = StreamOptions {
-        api_key: Some(secrecy::SecretString::from(String::from("sk-test"))),
-        max_retries: Some(0),
-        ..StreamOptions::default()
+    let mut options = {
+        let mut value = StreamOptions::default();
+        value.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+        value.max_retries = Some(0);
+        value
     };
     let signal = CancellationToken::new();
     match case["abort"].as_str() {
@@ -131,27 +132,29 @@ async fn openai_responses_stream_replays_upstream_events() {
             }));
         }
         let mut stream = if case["simple"].as_bool() == Some(true) {
-            let simple = SimpleStreamOptions {
-                base: options,
-                reasoning: case["options"].get("reasoning").map(|level| {
+            let simple = {
+                let mut value = SimpleStreamOptions::default();
+                value.base = options;
+                value.reasoning = case["options"].get("reasoning").map(|level| {
                     serde_json::from_value(level.clone())
                         .unwrap_or_else(|e| panic!("{name}: reasoning: {e}"))
-                }),
-                ..SimpleStreamOptions::default()
+                });
+                value
             };
             api.stream_simple(&model, context, simple)
         } else {
-            let responses = OpenAiResponsesOptions {
-                base: options,
-                reasoning_effort: case["options"].get("reasoningEffort").map(|level| {
+            let responses = {
+                let mut value = OpenAiResponsesOptions::default();
+                value.base = options;
+                value.reasoning_effort = case["options"].get("reasoningEffort").map(|level| {
                     serde_json::from_value(level.clone())
                         .unwrap_or_else(|e| panic!("{name}: reasoningEffort: {e}"))
-                }),
-                service_tier: case["options"].get("serviceTier").map(|tier| {
+                });
+                value.service_tier = case["options"].get("serviceTier").map(|tier| {
                     serde_json::from_value(tier.clone())
                         .unwrap_or_else(|e| panic!("{name}: serviceTier: {e}"))
-                }),
-                ..OpenAiResponsesOptions::default()
+                });
+                value
             };
             api.stream_with(&model, context, responses)
         };

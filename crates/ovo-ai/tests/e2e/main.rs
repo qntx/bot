@@ -60,9 +60,10 @@ fn live_model(live: &Live, models: &Models) -> Option<Model> {
 fn models() -> Arc<Models> {
     let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
     builtin_models(
-        CreateModelsOptions {
-            env: Some(Arc::new(ProcessEnv)),
-            ..CreateModelsOptions::default()
+        {
+            let mut value = CreateModelsOptions::default();
+            value.env = Some(Arc::new(ProcessEnv));
+            value
         },
         &http,
     )
@@ -218,9 +219,10 @@ macro_rules! suite {
                             messages: vec![user("What is 17 * 23?")],
                             tools: None,
                         },
-                        Some(SimpleStreamOptions {
-                            reasoning: Some(ThinkingLevel::Low),
-                            ..SimpleStreamOptions::default()
+                        Some({
+                            let mut value = SimpleStreamOptions::default();
+                            value.reasoning = Some(ThinkingLevel::Low);
+                            value
                         }),
                     )
                     .await;

@@ -45,7 +45,7 @@ pub(super) const fn tool_support(compat: &OpenAiCompletionsCompat) -> Transcript
 /// allowed characters within 40 (hashed when longer); `openai` truncates
 /// other ids to 40.
 #[must_use]
-pub fn normalize_tool_call_id(id: &str, model: &Model) -> String {
+pub(crate) fn normalize_tool_call_id(id: &str, model: &Model) -> String {
     if let Some((call, item)) = id.split_once('|') {
         let call_id = replace_non_id_chars(call);
         let item_id = replace_non_id_chars(item);
@@ -76,7 +76,7 @@ pub fn normalize_tool_call_id(id: &str, model: &Model) -> String {
 /// # Errors
 /// Returns upstream's message for a grammar or strict tool that cannot be
 /// sent.
-pub fn convert_tools(
+pub(crate) fn convert_tools(
     tools: &[Tool],
     compat: &OpenAiCompletionsCompat,
 ) -> Result<Vec<Value>, String> {
@@ -130,7 +130,7 @@ pub fn convert_tools(
 /// # Errors
 /// Returns upstream's message when a tool cannot be sent or a grammar tool
 /// call has no string input.
-pub fn convert_messages(
+pub(crate) fn convert_messages(
     model: &Model,
     context: &TranscriptContext,
     compat: &OpenAiCompletionsCompat,

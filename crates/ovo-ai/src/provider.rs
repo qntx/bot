@@ -34,6 +34,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 /// upstream reads via `getModelType` (absent means chat).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ModelType {
     /// Chat model.
     Chat,
@@ -324,6 +325,7 @@ pub trait ClassifierApiImpl: Send + Sync + 'static {
 /// `api` dispatch: one implementation for every chat model, or a
 /// map keyed by `model.api` (upstream `api | Partial<Record<Api>>`).
 #[derive(Clone)]
+#[non_exhaustive]
 pub enum ApiDispatch {
     /// `api` as a single `ProviderStreams`.
     Single(Arc<dyn ChatApi>),
@@ -434,6 +436,7 @@ where
 
 /// `ModelsPublication.persist` tri-state.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum PersistAction {
     /// Leave the stored entry unchanged.
     Unchanged,

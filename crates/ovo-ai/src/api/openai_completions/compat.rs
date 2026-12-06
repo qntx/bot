@@ -73,6 +73,7 @@ pub struct OpenAiCompletionsCompat {
 
 /// `thinkingFormat`: how reasoning controls are sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ThinkingFormat {
     /// `reasoning_effort`.
     Openai,
@@ -121,6 +122,7 @@ impl ThinkingFormat {
 
 /// `maxTokensField`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MaxTokensField {
     /// `max_completion_tokens`.
     MaxCompletionTokens,
@@ -130,6 +132,7 @@ pub enum MaxTokensField {
 
 /// `thinkingTokenBudgetField`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum ThinkingTokenBudgetField {
     /// `thinking_token_budget` (vLLM).
     TokenBudget,

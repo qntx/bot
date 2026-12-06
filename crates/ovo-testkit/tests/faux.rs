@@ -1,21 +1,40 @@
 //! `faux-provider.test.ts` — the scripted provider's queue, usage
 //! estimation, cache simulation, chunked streaming, pacing and aborts.
 
+#![allow(
+    unused_crate_dependencies,
+    reason = "test binaries only use part of the dependency set"
+)]
+#![allow(clippy::panic, reason = "integration tests fail by panicking")]
+#![allow(
+    clippy::indexing_slicing,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::unnecessary_cast,
+    clippy::option_if_let_else,
+    clippy::excessive_nesting,
+    reason = "scripted fixtures index fixed-shape data"
+)]
+#![allow(
+    clippy::tests_outside_test_module,
+    reason = "integration test files are test modules"
+)]
+
 /// parity: AI-FAUX
 use std::sync::Arc;
 
 use futures::StreamExt;
-use ovo_ai::faux::{
-    FauxMessageOptions, FauxModelDefinition, FauxOptions, FauxProvider, FauxResponseStep,
-    FauxTokenSize, faux_assistant_message, faux_assistant_message_with, faux_provider, faux_text,
-    faux_thinking, faux_tool_call,
-};
 use ovo_ai::models::{CreateModelsOptions, Models, create_models};
 use ovo_ai::options::{CacheRetention, StreamOptions};
 use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
 use ovo_ai::types::content::{AssistantContentBlock, StopReason};
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::AssistantMessage;
+use ovo_testkit::faux::{
+    FauxMessageOptions, FauxModelDefinition, FauxOptions, FauxProvider, FauxResponseStep,
+    FauxTokenSize, faux_assistant_message, faux_assistant_message_with, faux_provider, faux_text,
+    faux_thinking, faux_tool_call,
+};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -66,6 +85,7 @@ const fn event_type(event: &AssistantMessageEvent) -> &'static str {
         AssistantMessageEvent::ToolcallEnd { .. } => "toolcall_end",
         AssistantMessageEvent::Done { .. } => "done",
         AssistantMessageEvent::Error { .. } => "error",
+        _ => "unknown",
     }
 }
 
@@ -393,7 +413,7 @@ async fn estimates_prompt_and_output_tokens_from_serialized_context() {
         "tools": [tool.clone()],
     }));
     let response = models.complete(faux.get_model(), &ctx, None).await;
-    let tools_json = serde_json::to_string(&json!([tool]))
+    let tools_json = ovo_ai::json::to_string(&json!([tool]))
         .unwrap_or_else(|error| panic!("tools serialize: {error}"));
     let prompt_text = [
         "system:sys",
@@ -423,10 +443,11 @@ async fn does_not_share_cache_across_sessions_or_requests_without_session_id() {
         message_step(vec![faux_text("second")]),
         message_step(vec![faux_text("third")]),
     ]);
-    let short = |session: &str| StreamOptions {
-        session_id: Some(String::from(session)),
-        cache_retention: Some(CacheRetention::Short),
-        ..StreamOptions::default()
+    let short = |session: &str| {
+        let mut value = StreamOptions::default();
+        value.session_id = Some(String::from(session));
+        value.cache_retention = Some(CacheRetention::Short);
+        value
     };
     let mut messages = vec![json!({"role": "user", "content": "hello", "timestamp": 0})];
     let first = models
@@ -462,10 +483,11 @@ async fn simulates_prompt_caching_per_session_id() {
         message_step(vec![faux_text("first")]),
         message_step(vec![faux_text("second")]),
     ]);
-    let options = |()| StreamOptions {
-        session_id: Some(String::from("session-1")),
-        cache_retention: Some(CacheRetention::Short),
-        ..StreamOptions::default()
+    let options = |()| {
+        let mut value = StreamOptions::default();
+        value.session_id = Some(String::from("session-1"));
+        value.cache_retention = Some(CacheRetention::Short);
+        value
     };
     let mut messages = vec![json!({"role": "user", "content": "hello", "timestamp": 0})];
     let first = models
@@ -507,10 +529,11 @@ async fn counts_cached_characters_up_to_the_first_difference_in_the_joined_promp
         message_step(vec![faux_text("b")]),
         message_step(vec![faux_text("c")]),
     ]);
-    let options = |()| StreamOptions {
-        session_id: Some(String::from("session-1")),
-        cache_retention: Some(CacheRetention::Short),
-        ..StreamOptions::default()
+    let options = |()| {
+        let mut value = StreamOptions::default();
+        value.session_id = Some(String::from("session-1"));
+        value.cache_retention = Some(CacheRetention::Short);
+        value
     };
     let user = |content: &str| json!({"role": "user", "content": content, "timestamp": 1});
     // Prompt texts: "user:hello world" (16 characters), then 16 + 2 +
@@ -556,10 +579,11 @@ async fn does_not_simulate_caching_when_cache_retention_is_none() {
         message_step(vec![faux_text("first")]),
         message_step(vec![faux_text("second")]),
     ]);
-    let options = |()| StreamOptions {
-        session_id: Some(String::from("session-1")),
-        cache_retention: Some(CacheRetention::None),
-        ..StreamOptions::default()
+    let options = |()| {
+        let mut value = StreamOptions::default();
+        value.session_id = Some(String::from("session-1"));
+        value.cache_retention = Some(CacheRetention::None);
+        value
     };
     let mut messages = vec![json!({"role": "user", "content": "hello", "timestamp": 0})];
     let _ = models
@@ -810,9 +834,10 @@ async fn supports_aborting_before_the_first_chunk() {
     )])]);
     let signal = CancellationToken::new();
     signal.cancel();
-    let options = StreamOptions {
-        signal: Some(signal),
-        ..StreamOptions::default()
+    let options = {
+        let mut value = StreamOptions::default();
+        value.signal = Some(signal);
+        value
     };
     let stream = models.stream(faux.get_model(), &user_context("hi"), Some(options));
     let events = collect_events(stream).await;
@@ -837,9 +862,10 @@ async fn supports_aborting_mid_text_stream_when_paced() {
         "abcdefghijklmnopqrstuvwxyz",
     )])]);
     let signal = CancellationToken::new();
-    let options = StreamOptions {
-        signal: Some(signal.clone()),
-        ..StreamOptions::default()
+    let options = {
+        let mut value = StreamOptions::default();
+        value.signal = Some(signal.clone());
+        value
     };
     let mut stream = models.stream(faux.get_model(), &user_context("hi"), Some(options));
     let mut types = Vec::new();
@@ -872,9 +898,10 @@ async fn supports_aborting_mid_thinking_stream_when_paced() {
         faux_assistant_message(vec![faux_thinking("abcdefghijklmnopqrstuvwxyz")]),
     ))]);
     let signal = CancellationToken::new();
-    let options = StreamOptions {
-        signal: Some(signal.clone()),
-        ..StreamOptions::default()
+    let options = {
+        let mut value = StreamOptions::default();
+        value.signal = Some(signal.clone());
+        value
     };
     let mut stream = models.stream(faux.get_model(), &user_context("hi"), Some(options));
     let mut types = Vec::new();
@@ -917,9 +944,10 @@ async fn supports_aborting_mid_toolcall_stream_when_paced() {
         ),
     ))]);
     let signal = CancellationToken::new();
-    let options = StreamOptions {
-        signal: Some(signal.clone()),
-        ..StreamOptions::default()
+    let options = {
+        let mut value = StreamOptions::default();
+        value.signal = Some(signal.clone());
+        value
     };
     let mut stream = models.stream(faux.get_model(), &user_context("hi"), Some(options));
     let mut types = Vec::new();

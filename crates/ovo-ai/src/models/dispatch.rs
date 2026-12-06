@@ -1,0 +1,408 @@
+//! `Models` dispatch — stream/complete/fetch entry points.
+
+use std::future::Future;
+use std::sync::Arc;
+
+use crate::models_error::{ModelsError, ModelsErrorCode};
+use crate::options::{
+    ClassifierOptions, DeferredCancelOptions, DeferredFetchOptions, ImagesOptions, RequestOptions,
+    SimpleStreamOptions, StreamOptions, build_base_options,
+};
+use crate::provider::Provider;
+use crate::stream::AssistantStream;
+use crate::transcript::normalize_context;
+use crate::types::classifier::{ClassifierContext, ClassifierResult};
+use crate::types::deferred::DeferredHandle;
+use crate::types::images::{AssistantImages, ImagesContext};
+use crate::types::model::AnyModel;
+use crate::types::model::{ClassifierModel, ImageModel};
+
+use crate::types::context::Context;
+use crate::types::message::AssistantMessage;
+use crate::types::model::Model;
+
+use super::auth::RequestParts;
+use super::registry::Models;
+
+/// `lazyStream` — a synchronous stream that runs async setup behind
+/// it; setup failures terminate with an error event.
+fn lazy_stream(
+    model: &Model,
+    setup: impl Future<Output = Result<AssistantStream, ModelsError>> + Send + 'static,
+) -> AssistantStream {
+    let base = empty_message(model);
+    let fallback = base.clone();
+    AssistantStream::spawn(base, 16, move |mut sender| async move {
+        match setup.await {
+            Ok(stream) => {
+                AssistantStream::forward(stream, &mut sender).await;
+            }
+            Err(error) => {
+                sender
+                    .error(crate::stream::event::ErrorReason::Error, format!("{error}"))
+                    .await
+                    .ok();
+            }
+        }
+    })
+    .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
+}
+/// `lazyStream` for an immediate `ModelsError` — upstream's
+/// `async () => { throw ... }` setup.
+pub(crate) fn lazy_stream_error(model: &Model, message: String) -> AssistantStream {
+    lazy_stream(model, async move {
+        Err(ModelsError::new(ModelsErrorCode::Stream, message))
+    })
+}
+/// An empty `AssistantMessage` skeleton for lazy streams.
+fn empty_message(model: &Model) -> AssistantMessage {
+    AssistantMessage::empty(model, crate::stream::accumulator::wall_ms())
+}
+pub(super) fn model_base_url(model: &AnyModel) -> String {
+    match model {
+        AnyModel::Chat(m) => m.base_url.clone(),
+        AnyModel::Image(m) => m.base_url.clone(),
+        AnyModel::Classifier(m) => m.base_url.clone(),
+    }
+}
+/// `imageErrorResult` — the never-reject image path.
+fn error_images(model: &ImageModel, message: &str) -> AssistantImages {
+    AssistantImages {
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        output: Vec::new(),
+        response_id: None,
+        usage: None,
+        stop_reason: crate::types::images::ImagesStopReason::Error,
+        error_message: Some(message.to_owned()),
+        timestamp: crate::stream::accumulator::wall_ms(),
+    }
+}
+/// `classifierErrorResult` — the never-reject classifier path.
+fn error_classifier(model: &ClassifierModel, message: &str) -> ClassifierResult {
+    ClassifierResult {
+        api: model.api.clone(),
+        provider: model.provider.clone(),
+        model: model.id.clone(),
+        answers: serde_json::Map::new(),
+        usage: None,
+        stop_reason: crate::types::classifier::ClassifierStopReason::Error,
+        error_message: Some(message.to_owned()),
+        timestamp: crate::stream::accumulator::wall_ms(),
+    }
+}
+/// `DeferredHandle → Model` — the upstream `streamDeferred`'s
+/// minimal model for auth + dispatch.
+fn model_from_handle(handle: &DeferredHandle) -> Model {
+    Model {
+        id: handle.model_id.clone(),
+        name: handle.model_id.clone(),
+        api: crate::types::api::Api::from(handle.api.clone()),
+        provider: crate::types::api::ProviderId::from(handle.provider.clone()),
+        base_url: String::new(),
+        input: Vec::new(),
+        input_limits: None,
+        cost: crate::types::model::ModelCost {
+            input: 0.0,
+            output: 0.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+            tiers: None,
+        },
+        headers: None,
+        kind: None,
+        reasoning: false,
+        thinking_level_map: None,
+        prompt_cache: None,
+        context_window: 0,
+        max_tokens: 0,
+        sampling_params: None,
+        sampling_params_by_thinking_level: None,
+        compat: None,
+        extra: serde_json::Map::new(),
+    }
+}
+/// `RequestOptions` view of `StreamOptions` for `apply_auth` — the
+/// shared request-side fields (`apiKey`/`headers`/`env`/`identity`/
+/// `sessionId`/`transformHeaders`).
+fn request_options(options: &StreamOptions) -> RequestOptions {
+    RequestOptions {
+        api_key: options.api_key.clone(),
+        env: options.env.clone(),
+        headers: options.headers.clone(),
+        identity: options.identity.clone(),
+        session_id: options.session_id.clone(),
+        signal: options.signal.clone(),
+        transform_headers: options.transform_headers.clone(),
+        on_response: options.on_response.clone(),
+    }
+}
+
+impl Models {
+    /// Shared `stream`/`streamSimple` scaffold — transcript
+    /// normalization, provider lookup, `applyAuth`, and the lazy
+    /// stream; `call` assembles the per-flavor request options.
+    pub(super) fn stream_chat(
+        self: &Arc<Self>,
+        model: &Model,
+        context: &Context,
+        auth_options: Option<RequestOptions>,
+        call: impl FnOnce(
+            Arc<dyn Provider>,
+            Box<Model>,
+            crate::transcript::TranscriptContext,
+            RequestParts,
+        ) -> AssistantStream
+        + Send
+        + 'static,
+    ) -> AssistantStream {
+        let transcript = normalize_context(context);
+        let model = model.clone();
+        let provider = match self.require_provider(&AnyModel::Chat(Box::new(model.clone()))) {
+            Ok(p) => p,
+            Err(error) => {
+                return lazy_stream_error(&model, error.to_string());
+            }
+        };
+        let models = Arc::clone(self);
+        let request_model = model.clone();
+        lazy_stream(&model, async move {
+            let (applied_model, parts) = models
+                .apply_auth(
+                    &AnyModel::Chat(Box::new(request_model)),
+                    auth_options.as_ref(),
+                )
+                .await?;
+            let AnyModel::Chat(applied) = applied_model else {
+                return Err(ModelsError::new(
+                    ModelsErrorCode::Provider,
+                    "not a chat model",
+                ));
+            };
+            Ok(call(provider, applied, transcript, parts))
+        })
+    }
+    /// `stream` — normalize context, resolve auth, delegate.
+    #[must_use]
+    pub fn stream(
+        self: &Arc<Self>,
+        model: &Model,
+        context: &Context,
+        options: Option<StreamOptions>,
+    ) -> AssistantStream {
+        self.stream_chat(
+            model,
+            context,
+            options.as_ref().map(request_options),
+            move |provider, applied, transcript, parts| {
+                let mut stream_options = options.unwrap_or_default();
+                stream_options.transform_headers = None;
+                stream_options.api_key = parts.api_key;
+                stream_options.headers = parts.headers;
+                stream_options.env = parts.env;
+                stream_options.identity = parts.identity;
+                provider.stream(&applied, transcript, stream_options)
+            },
+        )
+    }
+    /// `complete` — `stream().result()`.
+    pub async fn complete(
+        self: &Arc<Self>,
+        model: &Model,
+        context: &Context,
+        options: Option<StreamOptions>,
+    ) -> AssistantMessage {
+        self.stream(model, context, options).result().await
+    }
+    /// `streamSimple` — simple-options variant of [`Self::stream`]:
+    /// `buildBaseOptions` folds `options` into the wire `StreamOptions`.
+    #[must_use]
+    pub fn stream_simple(
+        self: &Arc<Self>,
+        model: &Model,
+        context: &Context,
+        options: Option<SimpleStreamOptions>,
+    ) -> AssistantStream {
+        let auth_options = options.as_ref().map(|o| request_options(&o.base));
+        self.stream_chat(
+            model,
+            context,
+            auth_options,
+            move |provider, applied, transcript, parts| {
+                let mut base = build_base_options(
+                    &applied,
+                    &transcript,
+                    options.as_ref(),
+                    parts
+                        .api_key
+                        .as_ref()
+                        .map(secrecy::ExposeSecret::expose_secret),
+                );
+                base.headers = parts.headers;
+                base.env = parts.env;
+                base.identity = parts.identity;
+                let mut request_options = options.unwrap_or_default();
+                request_options.base = base;
+                provider.stream_simple(&applied, transcript, request_options)
+            },
+        )
+    }
+    /// `completeSimple` — `streamSimple().result()`.
+    pub async fn complete_simple(
+        self: &Arc<Self>,
+        model: &Model,
+        context: &Context,
+        options: Option<SimpleStreamOptions>,
+    ) -> AssistantMessage {
+        self.stream_simple(model, context, options).result().await
+    }
+    /// `fetchDeferred` — resume a deferred response by handle.
+    #[must_use]
+    pub fn fetch_deferred(
+        self: &Arc<Self>,
+        handle: &DeferredHandle,
+        options: Option<DeferredFetchOptions>,
+    ) -> AssistantStream {
+        let Some(provider) = self.get_provider(&handle.provider) else {
+            let model = model_from_handle(handle);
+            return lazy_stream_error(&model, format!("Unknown provider: {}", handle.provider));
+        };
+        let models = Arc::clone(self);
+        let handle = handle.clone();
+        let base_model = model_from_handle(&handle);
+        let applied_input = model_from_handle(&handle);
+        lazy_stream(&base_model, async move {
+            let (applied_model, parts) = models
+                .apply_auth(&AnyModel::Chat(Box::new(applied_input)), options.as_ref())
+                .await?;
+            let AnyModel::Chat(applied) = applied_model else {
+                return Err(ModelsError::new(
+                    ModelsErrorCode::Provider,
+                    "not a chat model",
+                ));
+            };
+            let mut fetch_options = options.unwrap_or_default();
+            fetch_options.api_key = parts.api_key;
+            fetch_options.headers = parts.headers;
+            fetch_options.env = parts.env;
+            fetch_options.identity = parts.identity;
+            provider
+                .fetch_deferred(&applied, &handle, fetch_options)
+                .ok_or_else(|| {
+                    ModelsError::new(
+                        ModelsErrorCode::Stream,
+                        format!(
+                            "Provider {} does not support deferred responses",
+                            applied.provider
+                        ),
+                    )
+                })
+        })
+    }
+    /// `cancelDeferred` — cancel a deferred response by handle.
+    ///
+    /// # Errors
+    /// [`ModelsError`] when the provider does not support deferred.
+    pub async fn cancel_deferred(
+        self: &Arc<Self>,
+        handle: &DeferredHandle,
+        options: Option<DeferredCancelOptions>,
+    ) -> Result<(), ModelsError> {
+        let Some(provider) = self.get_provider(&handle.provider) else {
+            return Err(ModelsError::new(
+                ModelsErrorCode::Provider,
+                format!("Unknown provider: {}", handle.provider),
+            ));
+        };
+        let model = model_from_handle(handle);
+        provider
+            .cancel_deferred(&model, handle, options.unwrap_or_default())
+            .ok_or_else(|| {
+                ModelsError::new(
+                    ModelsErrorCode::Stream,
+                    format!(
+                        "Provider {} does not support deferred responses",
+                        model.provider
+                    ),
+                )
+            })?
+            .await
+    }
+    /// `generateImages` — image generation through the provider.
+    ///
+    /// # Errors
+    /// Never rejects: upstream resolves `imageErrorResult` on a missing
+    /// provider, unsupported api, or dispatch error.
+    pub async fn generate_images(
+        self: &Arc<Self>,
+        model: &ImageModel,
+        context: &ImagesContext,
+        options: Option<ImagesOptions>,
+    ) -> AssistantImages {
+        let any = AnyModel::Image(model.clone());
+        let parts = self.apply_auth(&any, options.as_ref()).await;
+        let parts = match parts {
+            Ok((_, parts)) => parts,
+            Err(error) => {
+                return error_images(model, &error.to_string());
+            }
+        };
+        let Some(provider) = self.get_provider(model.provider.as_str()) else {
+            return error_images(model, &format!("Unknown provider: {}", model.provider));
+        };
+        let mut image_options = options.unwrap_or_default();
+        image_options.api_key = parts.api_key;
+        image_options.headers = parts.headers;
+        image_options.env = parts.env;
+        image_options.identity = parts.identity;
+        let Some(future) = provider.generate_images(model, context.clone(), image_options) else {
+            return error_images(
+                model,
+                &format!(
+                    "Provider {} has no image API implementation for \"{}\"",
+                    model.provider, model.api
+                ),
+            );
+        };
+        future.await
+    }
+    /// `classify` — structured classification through the provider.
+    ///
+    /// # Errors
+    /// Never rejects: upstream resolves `classifierErrorResult` on a
+    /// missing provider, unsupported api, or dispatch error.
+    pub async fn classify(
+        self: &Arc<Self>,
+        model: &ClassifierModel,
+        context: &ClassifierContext,
+        options: Option<ClassifierOptions>,
+    ) -> ClassifierResult {
+        let any = AnyModel::Classifier(model.clone());
+        let parts = self.apply_auth(&any, options.as_ref()).await;
+        let parts = match parts {
+            Ok((_, parts)) => parts,
+            Err(error) => {
+                return error_classifier(model, &error.to_string());
+            }
+        };
+        let Some(provider) = self.get_provider(model.provider.as_str()) else {
+            return error_classifier(model, &format!("Unknown provider: {}", model.provider));
+        };
+        let mut classifier_options = options.unwrap_or_default();
+        classifier_options.api_key = parts.api_key;
+        classifier_options.headers = parts.headers;
+        classifier_options.env = parts.env;
+        classifier_options.identity = parts.identity;
+        let Some(future) = provider.classify(model, context.clone(), classifier_options) else {
+            return error_classifier(
+                model,
+                &format!(
+                    "Provider {} has no classifier API implementation for \"{}\"",
+                    model.provider, model.api
+                ),
+            );
+        };
+        future.await
+    }
+}

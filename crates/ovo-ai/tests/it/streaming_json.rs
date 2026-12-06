@@ -9,7 +9,7 @@ use serde_json::Value;
 use ovo_ai::json::repair::{parse_json_with_repair, parse_tool_call_arguments, repair_json};
 use ovo_ai::json::streaming::StreamingJsonParser;
 
-use crate::support::{js_value_eq, vector};
+use ovo_testkit::support::{js_value_eq, vector};
 
 #[derive(Debug, Deserialize)]
 struct VectorFile {

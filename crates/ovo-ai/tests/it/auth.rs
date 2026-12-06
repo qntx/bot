@@ -13,7 +13,6 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
-use crate::support::vector_cases;
 use ovo_ai::auth::config_value::parse_config_value_template;
 use ovo_ai::auth::config_value::{CommandRunner, is_command_config_value};
 use ovo_ai::auth::env::MapEnv;
@@ -21,6 +20,7 @@ use ovo_ai::auth::file::FileCredentialStore;
 use ovo_ai::auth::resolve::{find_env_keys, get_env_api_key};
 use ovo_ai::auth::store::CredentialStore;
 use ovo_ai::auth::types::{ApiKeyCredential, Credential};
+use ovo_testkit::support::vector_cases;
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 
@@ -156,7 +156,7 @@ async fn auth_store_vectors() {
         // Write the raw JSON (some cases are intentionally invalid).
         std::fs::write(
             &path,
-            serde_json::to_string_pretty(&case["data"]).unwrap_or_default(),
+            ovo_ai::json::to_string_pretty(&case["data"]).unwrap_or_default(),
         )
         .unwrap_or_else(|e| panic!("write: {e}"));
         let store = store(path);
@@ -338,9 +338,10 @@ async fn command_timeout_kills_the_process_group() {
     use ovo_ai::auth::config_value::CommandRunner;
     use ovo_ai::auth::resolve::ProcessCommandRunner;
     let tmp = std::env::temp_dir().join(format!("ovo-c4-{}", std::process::id()));
-    let runner = ProcessCommandRunner {
-        timeout_ms: 300,
-        ..ProcessCommandRunner::default()
+    let runner = {
+        let mut value = ProcessCommandRunner::default();
+        value.timeout_ms = 300;
+        value
     };
     let command = format!("sleep 30 & echo $! > {}; wait", tmp.display());
     let start = std::time::Instant::now();

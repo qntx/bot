@@ -7,7 +7,7 @@ use ovo_ai::api::constrained_sampling::{
 use ovo_ai::types::tool::Tool;
 use serde_json::{Map, Value};
 
-use crate::support::{js_value_eq, vector_cases};
+use ovo_testkit::support::{js_value_eq, vector_cases};
 
 fn cases() -> Vec<Value> {
     vector_cases("vectors/ai/constrained-sampling.json")

@@ -5,8 +5,7 @@
 //! (serialized with `ovo_ai::json`, byte-identical) and the headers in the
 //! `OpenAI` SDK's merge order.
 //!
-//! The streaming side is
-//! [`stream`](crate::api::openai_completions::stream).
+//! The streaming side is the private `stream` module.
 
 use std::collections::BTreeMap;
 
@@ -30,13 +29,16 @@ use crate::types::content::AssistantContentBlock;
 use crate::types::message::Message;
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevel, ThinkingLevelMapValue};
 
-pub mod compat;
-pub mod convert;
+mod compat;
+mod convert;
 #[cfg(feature = "http")]
-pub mod stream;
+mod stream;
 
-pub use compat::OpenAiCompletionsCompat;
-use compat::{MaxTokensField, SessionAffinityFormat, ThinkingFormat};
+pub use compat::{
+    MaxTokensField, OpenAiCompletionsCompat, SessionAffinityFormat, ThinkingFormat,
+    ThinkingTokenBudgetField,
+};
+pub use stream::OpenAiCompletionsApi;
 
 /// The api identifier this adapter serves.
 pub const API: &str = "openai-completions";
@@ -44,6 +46,7 @@ pub const API: &str = "openai-completions";
 /// `OpenAICompletionsOptions`: the stream options plus Chat Completions
 /// controls.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct OpenAiCompletionsOptions {
     /// The shared stream options.
     pub base: StreamOptions,

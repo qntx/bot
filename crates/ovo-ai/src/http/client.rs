@@ -24,6 +24,7 @@ use crate::http::retry::{RetryDecision, provider_retry_decision};
 
 /// Transport settings shared by every request.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct HttpClientConfig {
     /// Merged `ProviderEnv` snapshot used for proxy selection.
     pub env: Option<Map<String, Value>>,
@@ -45,6 +46,7 @@ impl Default for HttpClientConfig {
 /// Per-request policy: upstream's `timeoutMs`, `maxRetries` and
 /// `maxRetryDelayMs`.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct RequestPolicy {
     /// Time allowed until the response headers arrive (SDK default 10 minutes).
     /// The streamed body is not limited by it.
@@ -94,6 +96,7 @@ impl std::error::Error for HttpError {}
 
 /// The error `post_json` surfaces.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum SendError {
     /// Normalized provider error (status and body rendered).
     #[error("{0}")]

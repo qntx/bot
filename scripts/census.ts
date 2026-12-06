@@ -340,6 +340,11 @@ async function main() {
   const files: Array<{ path: string; source: string }> = [];
   const cratesDir = `${root}/crates`;
   for (const crate of readdirSync(cratesDir)) {
+    // ovo-testkit is test infrastructure, not library code: its helpers
+    // report failures by panicking.
+    if (crate === "ovo-testkit") {
+      continue;
+    }
     const src = `${cratesDir}/${crate}/src`;
     try {
       if (!statSync(src).isDirectory()) {

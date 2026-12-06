@@ -6,8 +6,8 @@
 //! `openai` emits it), the vector carries both expectations; the Rust
 //! decoder follows the `openai` `flush()` semantics by default.
 
-use crate::support::vector_cases;
 use ovo_ai::http::sse::{EndOfStream, LineDecoder, SseDecoder};
+use ovo_testkit::support::vector_cases;
 use serde_json::Value;
 
 #[test]

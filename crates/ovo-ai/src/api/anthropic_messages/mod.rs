@@ -20,9 +20,9 @@ use crate::types::message::Message;
 use crate::types::model::{Model, ThinkingLevel, ThinkingLevelMapValue};
 use crate::types::tool::{Tool, ToolChoice};
 
-pub mod convert;
+mod convert;
 #[cfg(feature = "http")]
-pub mod stream;
+mod stream;
 
 #[cfg(feature = "http")]
 pub use stream::AnthropicMessagesApi;
@@ -41,7 +41,7 @@ const MESSAGE_THREADS_BETA: &str = "message-threads-2026-08-12";
 
 /// `isOAuthToken`: Claude subscription tokens use bearer auth.
 #[must_use]
-pub fn is_oauth_token(api_key: &str) -> bool {
+pub(crate) fn is_oauth_token(api_key: &str) -> bool {
     api_key.contains("sk-ant-oat")
 }
 
@@ -138,6 +138,7 @@ impl AnthropicMessagesCompat {
 
 /// `AnthropicOptions`: the stream options plus Anthropic thinking controls.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct AnthropicOptions {
     /// The shared stream options.
     pub base: StreamOptions,
@@ -253,7 +254,7 @@ fn effort_for_level(model: &Model, level: ThinkingLevel) -> String {
 
 /// `getCacheControl`: the ephemeral breakpoint for the retention, if any.
 #[must_use]
-pub fn get_cache_control(
+pub(crate) fn get_cache_control(
     model: &Model,
     cache_retention: Option<CacheRetention>,
     env: Option<&Map<String, Value>>,
@@ -272,7 +273,7 @@ pub fn get_cache_control(
 /// `getBetaFeatures`: a configured `anthropic-beta` header (last one wins,
 /// `null` disables) replaces the composed list.
 #[must_use]
-pub fn get_beta_features(
+pub(crate) fn get_beta_features(
     model: &Model,
     messages: &[Message],
     is_oauth_token: bool,

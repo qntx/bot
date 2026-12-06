@@ -100,6 +100,7 @@ impl std::fmt::Debug for OAuthCredential {
 /// `Credential`: one type-tagged credential per provider — the
 /// auth.json shape.
 #[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Credential {
     /// `{type: "api_key"}`.
     ApiKey(ApiKeyCredential),
@@ -225,6 +226,7 @@ pub struct AuthResult {
 /// `AuthError`: auth-path failures wrap storage/resolution errors in
 /// `ModelsError` codes like upstream (`"auth"`, `"oauth"`).
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum AuthError {
     /// Store or resolution failure.
     #[error("{0}")]

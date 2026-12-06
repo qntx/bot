@@ -1,0 +1,26 @@
+[package]
+name        = "ovo-testkit"
+description = "Test helpers for the ovo agent harness: the faux provider and vector loaders"
+publish     = false
+
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+homepage.workspace     = true
+authors.workspace      = true
+
+[dependencies]
+ovo-ai = { path = "../ovo-ai", version = "=0.10.0" }
+
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+tokio      = { workspace = true, features = ["sync", "rt", "time", "macros"] }
+tokio-util = { workspace = true, features = ["rt"] }
+
+[dev-dependencies]
+futures.workspace = true
+tokio             = { workspace = true, features = ["test-util", "macros", "rt"] }
+
+[lints]
+workspace = true

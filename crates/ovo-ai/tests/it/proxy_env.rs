@@ -46,9 +46,10 @@ async fn posts_directly_despite_process_proxy_vars() {
         .await;
     // Injected env snapshot carries no proxy — `no_proxy` must keep
     // reqwest from reading the process env anyway.
-    let client = HttpClient::new(HttpClientConfig {
-        env: Some(serde_json::Map::new()),
-        ..HttpClientConfig::default()
+    let client = HttpClient::new({
+        let mut value = HttpClientConfig::default();
+        value.env = Some(serde_json::Map::new());
+        value
     });
     let result = client
         .post_json(

@@ -11,6 +11,7 @@ use crate::types::content::{StopReason, ToolCall};
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
 /// One wire event of an assistant response stream.
+#[non_exhaustive]
 pub enum AssistantMessageEvent {
     /// The response has started.
     #[serde(rename = "start")]
@@ -131,6 +132,7 @@ pub(crate) fn serialize_tool_call<S: serde::Serializer>(
 /// Reasons a response finished normally (`stop`, `length`, `toolUse`,
 /// `deferred`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum DoneReason {
     /// Model finished its turn.
     #[serde(rename = "stop")]
@@ -148,6 +150,7 @@ pub enum DoneReason {
 
 /// Reasons a response failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ErrorReason {
     /// The caller aborted.
     #[serde(rename = "aborted")]

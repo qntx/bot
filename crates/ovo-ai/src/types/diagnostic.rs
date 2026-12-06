@@ -22,6 +22,7 @@ pub struct DiagnosticErrorInfo {
 /// `string | number` diagnostic error code.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum DiagnosticCode {
     /// Numeric error code.
     Number(f64),

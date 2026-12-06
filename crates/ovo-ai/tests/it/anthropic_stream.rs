@@ -19,7 +19,7 @@ use serde_json::Value;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::{js_value_eq, vector};
+use ovo_testkit::support::{js_value_eq, vector};
 
 /// An event as the generator records it: terminal events keep type and reason.
 fn recorded(event: &AssistantMessageEvent) -> Value {
@@ -76,12 +76,13 @@ async fn anthropic_stream_replays_upstream_events() {
                 .unwrap_or_else(|e| panic!("{name}: provider: {e}"));
         }
         let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
-        let mut options = StreamOptions {
-            api_key: Some(secrecy::SecretString::from(String::from(
+        let mut options = {
+            let mut value = StreamOptions::default();
+            value.api_key = Some(secrecy::SecretString::from(String::from(
                 "sk-ant-api03-test",
-            ))),
-            max_retries: Some(0),
-            ..StreamOptions::default()
+            )));
+            value.max_retries = Some(0);
+            value
         };
         if case["abort"].as_str() == Some("before") {
             let signal = tokio_util::sync::CancellationToken::new();

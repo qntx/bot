@@ -675,6 +675,7 @@ impl std::error::Error for SchemaError {}
 /// `validateToolArguments` report — the `Display` text is exactly what
 /// the model receives upstream.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum ToolArgumentsError {
     /// `Tool "<name>" not found`.
     ToolNotFound {

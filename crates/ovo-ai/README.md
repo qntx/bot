@@ -10,7 +10,7 @@ vectors.
 
 | Feature | Default | Effect                                                                                                                                                                                                                            |
 | ------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `http`  | yes     | HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs, faux.                                                            |
+| `http`  | yes     | HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs.                                                                  |
 | `host`  | yes     | Host-side capabilities: `auth::file` (file credential store) and `ProcessCommandRunner` for `!command` config values. Without it there is no default command runner — `!command` values resolve exactly as a failed command does. |
 
 ## Providers and protocols
@@ -38,9 +38,10 @@ use ovo_ai::types::message::{Message, UserMessage};
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
 let models = builtin_models(
-    CreateModelsOptions {
-        env: Some(Arc::new(ProcessEnv)),
-        ..CreateModelsOptions::default()
+    {
+        let mut options = CreateModelsOptions::default();
+        options.env = Some(Arc::new(ProcessEnv));
+        options
     },
     &http,
 )?;

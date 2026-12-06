@@ -11,6 +11,7 @@ use crate::types::tool::ToolChoice;
 
 /// `sessionAffinityFormat`: which headers carry `sessionId`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SessionAffinityFormat {
     /// `session-id` (Responses) or `session_id` (Completions) plus the
     /// request id headers.
@@ -35,7 +36,7 @@ impl SessionAffinityFormat {
 
 /// A simple tool choice as the `tool_choice` request value.
 #[must_use]
-pub fn tool_choice_value(choice: ToolChoice) -> Value {
+pub(crate) fn tool_choice_value(choice: ToolChoice) -> Value {
     Value::from(match choice {
         ToolChoice::Auto => "auto",
         ToolChoice::None => "none",
@@ -47,7 +48,7 @@ pub fn tool_choice_value(choice: ToolChoice) -> Value {
 ///
 /// # Errors
 /// Returns upstream's message when neither is present.
-pub fn client_api_key(provider: &str, options: &StreamOptions) -> Result<String, String> {
+pub(crate) fn client_api_key(provider: &str, options: &StreamOptions) -> Result<String, String> {
     if let Some(key) = options
         .api_key
         .as_ref()
@@ -75,7 +76,7 @@ pub fn client_api_key(provider: &str, options: &StreamOptions) -> Result<String,
 ///
 /// # Errors
 /// Returns `"Invalid URL"` when the joined URL does not parse.
-pub fn endpoint_url(base_url: &str, path: &str) -> Result<String, String> {
+pub(crate) fn endpoint_url(base_url: &str, path: &str) -> Result<String, String> {
     let separator = if base_url.ends_with('/') { "" } else { "/" };
     url::Url::parse(&format!("{base_url}{separator}{path}"))
         .map(String::from)
@@ -90,7 +91,7 @@ pub fn endpoint_url(base_url: &str, path: &str) -> Result<String, String> {
 /// type. Later sources win
 /// case-insensitively and `null` removes a header.
 #[must_use]
-pub fn request_headers(
+pub(crate) fn request_headers(
     model: &Model,
     messages: &[Message],
     options: &StreamOptions,
@@ -133,7 +134,7 @@ pub fn request_headers(
 }
 
 #[cfg(feature = "http")]
-pub use stream::{SdkError, SdkRecord, read_record, status_error};
+pub(crate) use stream::{SdkError, SdkRecord, read_record, status_error};
 
 #[cfg(feature = "http")]
 mod stream {
@@ -147,7 +148,7 @@ mod stream {
     /// An error as the SDK throws it: the `APIError` message with its
     /// `status` and `error` fields, or a plain error's message.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct SdkError {
+    pub(crate) struct SdkError {
         /// `error.message`.
         pub message: String,
         /// `APIError.status`.
@@ -177,7 +178,7 @@ mod stream {
 
         /// `normalizeProviderError` of this error.
         #[must_use]
-        pub fn normalized(&self) -> NormalizedProviderError {
+        pub(crate) fn normalized(&self) -> NormalizedProviderError {
             let fields = serde_json::json!({
                 "status": self.status,
                 "error": self.error.clone().unwrap_or(Value::Null),
@@ -188,7 +189,7 @@ mod stream {
         /// `String(error.error.metadata.raw)` when it is truthy: extra detail
         /// providers behind `OpenRouter` attach.
         #[must_use]
-        pub fn raw_metadata(&self) -> Option<String> {
+        pub(crate) fn raw_metadata(&self) -> Option<String> {
             self.error
                 .as_ref()
                 .and_then(|error| error.get("metadata"))
@@ -202,7 +203,7 @@ mod stream {
     /// the response body, or its connection error when no response arrived
     /// (timeouts are not told apart from it).
     #[must_use]
-    pub fn status_error(error: &HttpError) -> SdkError {
+    pub(crate) fn status_error(error: &HttpError) -> SdkError {
         let Some(status) = error.status.filter(|status| *status != 0) else {
             return SdkError::plain("Connection error.");
         };
@@ -227,7 +228,7 @@ mod stream {
 
     /// One SSE record as the SDK's stream iteration sees it.
     #[derive(Clone, Debug, PartialEq, Eq)]
-    pub enum SdkRecord {
+    pub(crate) enum SdkRecord {
         /// `[DONE]`: the iteration ends.
         Done,
         /// A record the SDK yields as an `{event, data}` envelope, which
@@ -242,7 +243,7 @@ mod stream {
     /// # Errors
     /// Returns the SDK's error for malformed JSON, an `error` event, or a
     /// payload with an `error` field.
-    pub fn read_record(sse: &SseEvent) -> Result<SdkRecord, SdkError> {
+    pub(crate) fn read_record(sse: &SseEvent) -> Result<SdkRecord, SdkError> {
         if sse.data == "[DONE]" {
             return Ok(SdkRecord::Done);
         }

@@ -10,6 +10,7 @@ use crate::types::usage::Usage;
 
 #[derive(Debug)]
 /// A field mutation of the live message (no wire event).
+#[non_exhaustive]
 pub enum Metadata {
     /// Token usage and cost.
     Usage(Usage),

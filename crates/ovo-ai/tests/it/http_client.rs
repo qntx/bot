@@ -14,11 +14,13 @@ fn client() -> HttpClient {
     HttpClient::new(HttpClientConfig::default())
 }
 
-const fn policy(max_retries: u32, cap: Option<f64>) -> RequestPolicy {
-    RequestPolicy {
-        timeout: std::time::Duration::from_secs(5),
-        max_retries,
-        max_retry_delay_ms: cap,
+fn policy(max_retries: u32, cap: Option<f64>) -> RequestPolicy {
+    {
+        let mut value = RequestPolicy::default();
+        value.timeout = std::time::Duration::from_secs(5);
+        value.max_retries = max_retries;
+        value.max_retry_delay_ms = cap;
+        value
     }
 }
 
@@ -268,9 +270,11 @@ async fn idle_timeout_aborts_a_stalled_body() {
         // Stall forever — the read timeout must kill the body read.
         std::future::pending::<()>().await;
     });
-    let client = HttpClient::new(HttpClientConfig {
-        env: None,
-        idle_timeout: Some(std::time::Duration::from_millis(200)),
+    let client = HttpClient::new({
+        let mut value = HttpClientConfig::default();
+        value.env = None;
+        value.idle_timeout = Some(std::time::Duration::from_millis(200));
+        value
     });
     let result = tokio::time::timeout(
         std::time::Duration::from_secs(5),
@@ -404,10 +408,12 @@ async fn headers_timeout_is_a_timeout_error() {
             &format!("{}/v1", server.uri()),
             &json_body(),
             &[],
-            &RequestPolicy {
-                timeout: std::time::Duration::from_millis(50),
-                max_retries: 0,
-                max_retry_delay_ms: None,
+            &{
+                let mut value = RequestPolicy::default();
+                value.timeout = std::time::Duration::from_millis(50);
+                value.max_retries = 0;
+                value.max_retry_delay_ms = None;
+                value
             },
             &CancellationToken::new(),
             &|| 0.5,

@@ -63,6 +63,7 @@ pub struct ToolCall {
 /// Block allowed in system message content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+#[non_exhaustive]
 pub enum SystemContentBlock {
     /// Text block.
     #[serde(rename = "text")]
@@ -72,6 +73,7 @@ pub enum SystemContentBlock {
 /// Block allowed in user and tool-result content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+#[non_exhaustive]
 pub enum UserContentBlock {
     /// Text block.
     #[serde(rename = "text")]
@@ -84,6 +86,7 @@ pub enum UserContentBlock {
 /// Block allowed in assistant content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+#[non_exhaustive]
 pub enum AssistantContentBlock {
     /// Text block.
     #[serde(rename = "text")]
@@ -99,6 +102,7 @@ pub enum AssistantContentBlock {
 /// `string | TextContent[]` (system message content).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum TextOrBlocks {
     /// Plain instruction text.
     Text(String),
@@ -109,6 +113,7 @@ pub enum TextOrBlocks {
 /// `string | (TextContent | ImageContent)[]` (user message content).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum TextOrBlocksWithImages {
     /// Plain user text.
     Text(String),
@@ -118,6 +123,7 @@ pub enum TextOrBlocksWithImages {
 
 /// Why the assistant stream terminated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum StopReason {
     /// Response is still being produced.
     #[serde(rename = "pending")]

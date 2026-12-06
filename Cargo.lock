@@ -2644,6 +2644,7 @@ dependencies = [
  "bytes",
  "futures",
  "jsonschema",
+ "ovo-testkit",
  "proptest",
  "referencing",
  "regex",
@@ -2671,6 +2672,17 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-specta",
+]
+
+[[package]]
+name = "ovo-testkit"
+version = "0.10.0"
+dependencies = [
+ "futures",
+ "ovo-ai",
+ "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]

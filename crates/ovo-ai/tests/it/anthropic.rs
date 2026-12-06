@@ -2,7 +2,7 @@
 //!
 //! `AI-API-ANTHROPIC` — `build_request` parity against the upstream
 //! dist `streamAnthropic` (vectors capture the request the SDK sends).
-use crate::support::vector_cases;
+use ovo_testkit::support::vector_cases;
 use serde_json::Value;
 
 /// `payloadPatch`/`payloadUndefined` — the deterministic `onPayload`
@@ -137,47 +137,51 @@ fn anthropic_request() {
 
 /// The stream option fields the vectors set.
 fn stream_options(options: &Value) -> ovo_ai::options::StreamOptions {
-    ovo_ai::options::StreamOptions {
-        api_key: options["apiKey"]
+    {
+        let mut value = ovo_ai::options::StreamOptions::default();
+        value.api_key = options["apiKey"]
             .as_str()
-            .map(|k| secrecy::SecretString::from(k.to_owned())),
-        temperature: options["temperature"].as_f64(),
-        max_tokens: options["maxTokens"].as_u64(),
-        cache_retention: options["cacheRetention"].as_str().map(|r| match r {
+            .map(|k| secrecy::SecretString::from(k.to_owned()));
+        value.temperature = options["temperature"].as_f64();
+        value.max_tokens = options["maxTokens"].as_u64();
+        value.cache_retention = options["cacheRetention"].as_str().map(|r| match r {
             "long" => ovo_ai::options::CacheRetention::Long,
             "none" => ovo_ai::options::CacheRetention::None,
             _ => ovo_ai::options::CacheRetention::Short,
-        }),
-        session_id: options["sessionId"].as_str().map(str::to_owned),
-        metadata: options["metadata"].as_object().cloned(),
-        headers: options["headers"].as_object().cloned(),
-        ..ovo_ai::options::StreamOptions::default()
+        });
+        value.session_id = options["sessionId"].as_str().map(str::to_owned);
+        value.metadata = options["metadata"].as_object().cloned();
+        value.headers = options["headers"].as_object().cloned();
+        value
     }
 }
 
 /// `AnthropicOptions` from a vector case's options.
 fn anthropic_options(options: &Value) -> ovo_ai::api::anthropic_messages::AnthropicOptions {
-    ovo_ai::api::anthropic_messages::AnthropicOptions {
-        base: stream_options(options),
-        thinking_enabled: options["thinkingEnabled"].as_bool(),
-        thinking_budget_tokens: options["thinkingBudgetTokens"].as_u64(),
-        effort: options["effort"].as_str().map(str::to_owned),
-        thinking_display: options["thinkingDisplay"].as_str().map(str::to_owned),
-        interleaved_thinking: options["interleavedThinking"].as_bool(),
-        tool_choice: options.get("toolChoice").filter(|v| !v.is_null()).cloned(),
+    {
+        let mut value = ovo_ai::api::anthropic_messages::AnthropicOptions::default();
+        value.base = stream_options(options);
+        value.thinking_enabled = options["thinkingEnabled"].as_bool();
+        value.thinking_budget_tokens = options["thinkingBudgetTokens"].as_u64();
+        value.effort = options["effort"].as_str().map(str::to_owned);
+        value.thinking_display = options["thinkingDisplay"].as_str().map(str::to_owned);
+        value.interleaved_thinking = options["interleavedThinking"].as_bool();
+        value.tool_choice = options.get("toolChoice").filter(|v| !v.is_null()).cloned();
+        value
     }
 }
 
 /// `SimpleStreamOptions` from a vector case's options.
 fn simple_options(options: &Value) -> ovo_ai::options::SimpleStreamOptions {
-    ovo_ai::options::SimpleStreamOptions {
-        base: stream_options(options),
-        reasoning: options
+    {
+        let mut value = ovo_ai::options::SimpleStreamOptions::default();
+        value.base = stream_options(options);
+        value.reasoning = options
             .get("reasoning")
-            .and_then(|level| serde_json::from_value(level.clone()).ok()),
-        tool_choice: options
+            .and_then(|level| serde_json::from_value(level.clone()).ok());
+        value.tool_choice = options
             .get("toolChoice")
-            .and_then(|choice| serde_json::from_value(choice.clone()).ok()),
-        ..ovo_ai::options::SimpleStreamOptions::default()
+            .and_then(|choice| serde_json::from_value(choice.clone()).ok());
+        value
     }
 }

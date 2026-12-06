@@ -111,9 +111,10 @@ fn context_and_tool_literals_serialize_to_pi_json() {
 
 #[test]
 fn simple_stream_options_default_constructs() {
-    let options = SimpleStreamOptions {
-        reasoning: Some(ThinkingLevel::High),
-        ..SimpleStreamOptions::default()
+    let options = {
+        let mut value = SimpleStreamOptions::default();
+        value.reasoning = Some(ThinkingLevel::High);
+        value
     };
     assert_eq!(options.reasoning, Some(ThinkingLevel::High));
 }

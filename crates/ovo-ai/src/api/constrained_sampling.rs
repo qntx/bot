@@ -324,6 +324,7 @@ pub struct GrammarConstrainedSampling {
 /// The `OpenAI` grammar syntax of a variant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum GrammarFormat {
     /// Lark grammar.
     Lark,

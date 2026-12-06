@@ -10,8 +10,8 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::api::anthropic_messages::AnthropicMessagesApi;
-use crate::api::openai_completions::stream::OpenAiCompletionsApi;
-use crate::api::openai_responses::stream::OpenAiResponsesApi;
+use crate::api::openai_completions::OpenAiCompletionsApi;
+use crate::api::openai_responses::OpenAiResponsesApi;
 use crate::auth::env::{Env, env_get};
 use crate::auth::resolve::ApiKeyAuth;
 use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth};

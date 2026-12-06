@@ -11,6 +11,6 @@ pub mod openai_completions;
 pub mod openai_prompt_cache;
 /// `openai-responses` — the OpenAI Responses API adapter.
 pub mod openai_responses;
-pub mod openai_sdk;
+pub(crate) mod openai_sdk;
 #[cfg(feature = "http")]
 mod stream_support;

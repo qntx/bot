@@ -11,20 +11,22 @@ fn secrets_are_redacted_in_debug_output() {
     let key = "sk-secret-123";
     let token = "tok-456";
 
-    let stream = StreamOptions {
-        api_key: Some(secrecy::SecretString::from(key.to_owned())),
-        headers: Some(
+    let stream = {
+        let mut value = StreamOptions::default();
+        value.api_key = Some(secrecy::SecretString::from(key.to_owned()));
+        value.headers = Some(
             json!({"authorization": format!("Bearer {token}")})
                 .as_object()
                 .cloned()
                 .unwrap_or_default(),
-        ),
-        ..StreamOptions::default()
+        );
+        value
     };
-    let request = RequestOptions {
-        api_key: stream.api_key.clone(),
-        headers: stream.headers.clone(),
-        ..RequestOptions::default()
+    let request = {
+        let mut value = RequestOptions::default();
+        value.api_key = stream.api_key.clone();
+        value.headers = stream.headers.clone();
+        value
     };
     let auth = AuthResult {
         auth: ModelAuth {
