@@ -1,7 +1,7 @@
 /// <reference types="node" />
 /**
- * `check-catalog.ts` — the embedded model catalog matches the pinned upstream (ADR-006): `PIN`
- * equals the `@earendil-works/pi-ai` version in `package.json` and the installed one, and every
+ * `check-catalog.ts` — the embedded model catalog matches the pinned upstream: `PIN` equals the
+ * `@earendil-works/pi-ai` version in `package.json` and the installed one, and every
  * `crates/ovo-ai/catalog/<id>.json` is byte-identical to the package's
  * `dist/providers/data/<id>.json`. Refresh with `node scripts/sync-catalog.ts`.
  */

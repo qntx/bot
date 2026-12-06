@@ -5,8 +5,9 @@
 //! system messages' tool deltas (`toolsAdded`/`toolsRemoved`) and section
 //! patches.
 
-use serde_json::Map;
 use std::collections::BTreeMap;
+
+use serde_json::Map;
 
 use crate::text::{get_system_message_text, system_content_text};
 use crate::types::context::Context;
@@ -185,9 +186,7 @@ pub fn get_current_system_message(messages: &[Message]) -> Option<SystemMessage>
 /// replaying every system message.
 #[must_use]
 pub fn get_current_system_prompt(messages: &[Message]) -> String {
-    get_current_system_message(messages)
-        .map(|message| get_system_message_text(&message))
-        .unwrap_or_default()
+    get_current_system_message(messages).map_or_default(|message| get_system_message_text(&message))
 }
 
 /// `collapseSystemMessages`: the replayed system message leads, and every

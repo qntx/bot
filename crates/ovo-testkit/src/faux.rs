@@ -20,8 +20,6 @@ fn wall_ms() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
-use serde_json::{Map, Value};
-
 use ovo_ai::auth::resolve::ApiKeyAuth;
 use ovo_ai::models_error::ModelsError;
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
@@ -38,6 +36,7 @@ use ovo_ai::types::deferred::DeferredHandle;
 use ovo_ai::types::message::{AssistantMessage, Message, ToolResultMessage};
 use ovo_ai::types::model::{AnyModel, Model};
 use ovo_ai::types::usage::{Usage, UsageCost};
+use serde_json::{Map, Value};
 
 const DEFAULT_API: &str = "faux";
 const DEFAULT_PROVIDER: &str = "faux";

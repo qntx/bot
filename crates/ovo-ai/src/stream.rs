@@ -13,21 +13,18 @@ pub mod accumulator;
 pub mod event;
 pub mod sender;
 
+use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+pub use accumulator::AssistantMessageAccumulator;
+use accumulator::is_terminal;
+pub use event::{AssistantMessageEvent, DoneReason, ErrorReason};
+use sender::Item;
+pub use sender::{AssistantStreamSender, Metadata, StreamClosed};
 use tokio::sync::mpsc;
 
-pub use accumulator::AssistantMessageAccumulator;
-pub use event::{AssistantMessageEvent, DoneReason, ErrorReason};
-pub use sender::{AssistantStreamSender, Metadata, StreamClosed};
-
 use crate::types::content::StopReason;
-use std::future::Future;
-
-use accumulator::is_terminal;
-use sender::Item;
-
 use crate::types::message::AssistantMessage;
 
 /// `AssistantStream::spawn` without a running Tokio runtime.
@@ -524,26 +521,21 @@ mod prop_tests {
             // signatures, initial args) lead the event-fold, like upstream's
             // live `output`; compare only the event-derived parts.
             let event_derived = |v: &serde_json::Value| -> serde_json::Value {
-                serde_json::Value::Array(
-                    v["content"]
-                        .as_array()
-                        .map(|blocks| {
-                            blocks
-                                .iter()
-                                .map(|block| {
-                                    let mut masked = serde_json::Map::new();
-                                    masked.insert("type".into(), block["type"].clone());
-                                    for key in ["text", "thinking", "arguments"] {
-                                        if let Some(value) = block.get(key) {
-                                            masked.insert(key.into(), value.clone());
-                                        }
-                                    }
-                                    serde_json::Value::Object(masked)
-                                })
-                                .collect()
+                serde_json::Value::Array(v["content"].as_array().map_or_default(|blocks| {
+                    blocks
+                        .iter()
+                        .map(|block| {
+                            let mut masked = serde_json::Map::new();
+                            masked.insert("type".into(), block["type"].clone());
+                            for key in ["text", "thinking", "arguments"] {
+                                if let Some(value) = block.get(key) {
+                                    masked.insert(key.into(), value.clone());
+                                }
+                            }
+                            serde_json::Value::Object(masked)
                         })
-                        .unwrap_or_default(),
-                )
+                        .collect()
+                }))
             };
             assert_eq!(
                 event_derived(&actual),

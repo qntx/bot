@@ -5,13 +5,12 @@ use std::sync::{Arc, Weak};
 
 use tokio_util::sync::CancellationToken;
 
+use super::registry::{Models, Registry};
 use crate::auth::types::{ApiKeyCredential, Credential};
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::provider::{
     BoxFuture, ModelsPublication, ModelsStoreEntry, PersistAction, Provider, RefreshModelsContext,
 };
-
-use super::registry::{Models, Registry};
 
 /// `ModelsRefreshOptions` — `allowNetwork`, `providers`, `force`,
 /// `signal`.

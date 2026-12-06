@@ -14,9 +14,8 @@ use ovo_ai::providers::{builtin_models, builtin_providers};
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
-use serde_json::{Map, Value, json};
-
 use ovo_testkit::support::{js_value_eq, vector_cases};
+use serde_json::{Map, Value, json};
 
 fn vectors() -> Vec<Value> {
     vector_cases("vectors/ai/providers.json")

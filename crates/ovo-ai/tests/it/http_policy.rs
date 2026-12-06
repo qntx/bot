@@ -13,9 +13,8 @@ use ovo_ai::http::proxy::resolve_http_proxy_url_for_target;
 use ovo_ai::http::retry::{
     RetryDecision, anthropic_retry_decision, openai_retry_decision, provider_retry_decision,
 };
-use serde_json::Value;
-
 use ovo_testkit::support::{js_value_eq, vector_cases};
+use serde_json::Value;
 
 fn headers_of(case: &Value) -> HeaderRecord {
     let map = case["headers"].as_object().cloned().unwrap_or_default();
@@ -34,15 +33,12 @@ fn http_retry_provider() {
         let status = case["status"].as_u64().map(|s| s as u32);
         let headers = headers_of(&case);
         let max_retries = case["max_retries"].as_u64().unwrap_or_default() as u32;
-        let no_retry: Vec<u32> = case["no_retry_statuses"]
-            .as_array()
-            .map(|l| {
-                l.iter()
-                    .filter_map(Value::as_u64)
-                    .map(|v| v as u32)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let no_retry: Vec<u32> = case["no_retry_statuses"].as_array().map_or_default(|l| {
+            l.iter()
+                .filter_map(Value::as_u64)
+                .map(|v| v as u32)
+                .collect()
+        });
         let cap = case["max_retry_delay_ms"].as_f64();
         let now_ms = case["now_ms"].as_f64().unwrap_or_default();
         let expected = &case["expected"];

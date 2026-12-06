@@ -1,8 +1,6 @@
 //! Replays the M1-05A vectors: `AI-TRANSCRIPT`, `AI-TRANSFORM-MESSAGES`,
 //! `AI-SANITIZE`, `AI-IDENTITY`.
 
-use serde_json::{Map, Value};
-
 use ovo_ai::identity;
 use ovo_ai::transcript;
 use ovo_ai::transform;
@@ -11,8 +9,8 @@ use ovo_ai::types::context::Context;
 use ovo_ai::types::message::{AssistantMessage, Message, SystemMessage};
 use ovo_ai::types::model::Model;
 use ovo_ai::types::tool::Tool;
-
 use ovo_testkit::support::{js_value_eq, vector_cases};
+use serde_json::{Map, Value};
 
 fn json_of<T: ?Sized + serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or_default()
@@ -327,9 +325,8 @@ fn identity_cases_replay() {
                 "1.5.2",
             )),
             "mergeClientIdentity" => {
-                let decoded: Vec<Option<identity::ClientIdentity>> = args
-                    .as_array()
-                    .map(|items| {
+                let decoded: Vec<Option<identity::ClientIdentity>> =
+                    args.as_array().map_or_default(|items| {
                         items
                             .iter()
                             .map(|item| {
@@ -340,8 +337,7 @@ fn identity_cases_replay() {
                                 }
                             })
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 let refs: Vec<Option<&identity::ClientIdentity>> =
                     decoded.iter().map(Option::as_ref).collect();
                 let merged = identity::merge_client_identity(&refs);

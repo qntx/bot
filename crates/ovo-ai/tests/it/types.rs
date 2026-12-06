@@ -1,9 +1,6 @@
 //! Replays the `AI-TYPES-SERDE` parity vectors: decode each input into the
 //! Rust type named by `kind`, re-encode, and compare by value.
 
-use serde::Deserialize;
-use serde_json::Value;
-
 use ovo_ai::types::classifier::ClassifierResult;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::deferred::DeferredHandle;
@@ -12,8 +9,9 @@ use ovo_ai::types::message::Message;
 use ovo_ai::types::model::AnyModel;
 use ovo_ai::types::tool::Tool;
 use ovo_ai::types::usage::Usage;
-
 use ovo_testkit::support::{js_value_eq, vector};
+use serde::Deserialize;
+use serde_json::Value;
 
 #[derive(Debug, Deserialize)]
 struct VectorFile {

@@ -1,11 +1,11 @@
-# cargo-deny configuration for the ovo workspace.
+# cargo-deny configuration.
 #
-# Run with `cargo deny check` to enforce supply-chain hygiene:
-# - advisories: every transitive dependency must be free of known CVEs
-# - bans:       the workspace ships exactly one version of every crate
-# - licenses:   only permissive licenses are allowed
-# - sources:    only crates.io is trusted
-
+# Hooked into CI via the shared `qntx/workflows/ci-rust.yml` runner and the
+# daily audit.yml workflow. Run locally with:
+#
+#   cargo install cargo-deny --locked
+#   cargo deny check
+#
 [graph]
 all-features        = true
 no-default-features = false
@@ -14,18 +14,25 @@ no-default-features = false
 feature-depth = 1
 
 [advisories]
-db-path = "~/.cargo/advisory-db"
-db-urls = ["https://github.com/rustsec/advisory-db"]
-yanked  = "deny"
-ignore  = [{ id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, not vulnerable; transitive-only via specta-macros / tauri-specta and not removable. Reviewed 2026-12-06" }, { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained, not vulnerable; transitive-only via glib-macros (Linux GTK tree) and not removable. Reviewed 2026-12-06" }]
+db-path      = "$CARGO_HOME/advisory-dbs"
+db-urls      = ["https://github.com/RustSec/advisory-db"]
+yanked       = "deny"
+unmaintained = "all"
+unsound      = "all"
+ignore       = [{ id = "RUSTSEC-2024-0429", reason = "glib VariantStrIter iterator unsoundness (NULL-deref crash with optimizations). Patched only in glib 0.20; the lockfile holds glib 0.18.5 through the Linux GTK tree (wry/webkit2gtk/gtk) that tauri 2 pins, so no upgrade path exists short of a tauri major bump. Reachability: Linux builds of the ovo-desktop shell only (macOS/Windows link no gtk); no workspace crate uses glib directly (grep-verified), so the affected iteration runs only inside GTK itself on local dconf/settings data, never on network input; the worst case is a crash of the desktop shell process. Reviewed 2026-12-06; revisit by 2027-03-06 or when tauri moves to gtk-rs 0.20" }, { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, not vulnerable; transitive-only via specta-macros / tauri-specta and not removable. Reviewed 2026-12-06; revisit by 2027-03-06" }, { id = "RUSTSEC-2024-0370", reason = "proc-macro-error is unmaintained, not vulnerable; transitive-only via glib-macros (Linux GTK tree) and not removable. Reviewed 2026-12-06; revisit by 2027-03-06" }]
 
 [licenses]
 # BSD-2-Clause: Inflector via specta-macros. Apache-2.0 WITH LLVM-exception:
 # target-lexicon via cfg-expr → system-deps (GTK build deps).
-allow                = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CDLA-Permissive-2.0", "MPL-2.0", "Unicode-3.0", "Zlib", "Apache-2.0 WITH LLVM-exception", "ISC"]
-confidence-threshold = 0.93
-# MIT-0 (public-domain-equivalent): borrow-or-share via jsonschema/referencing.
-exceptions = [{ crate = "borrow-or-share", allow = ["MIT-0"] }]
+allow                  = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "CDLA-Permissive-2.0", "MPL-2.0", "Unicode-3.0", "Zlib", "Apache-2.0 WITH LLVM-exception", "ISC"]
+confidence-threshold   = 0.93
+unused-allowed-license = "warn"
+
+# MIT-0 (public-domain-equivalent): borrow-or-share via
+# jsonschema/referencing.
+[[licenses.exceptions]]
+crate = "borrow-or-share"
+allow = ["MIT-0"]
 
 [bans]
 multiple-versions = "warn"

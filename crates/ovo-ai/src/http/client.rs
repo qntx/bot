@@ -409,8 +409,7 @@ fn header_record(headers: &HeaderMap) -> HeaderRecord {
 fn now_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as f64)
-        .unwrap_or_default()
+        .map_or_default(|elapsed| elapsed.as_millis() as f64)
 }
 
 /// `MAX_ERROR_BODY_BYTES`: cap on the bytes read of an error response

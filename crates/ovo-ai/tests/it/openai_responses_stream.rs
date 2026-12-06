@@ -16,12 +16,11 @@ use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::Message;
 use ovo_ai::types::model::Model;
+use ovo_testkit::support::{js_value_eq, vector};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
-
-use ovo_testkit::support::{js_value_eq, vector};
 
 /// An event as the generator records it: terminal events keep type and reason.
 fn recorded(event: &AssistantMessageEvent) -> Value {

@@ -2,8 +2,6 @@
 //! `AI-RETRY-POLICY`, `AI-COST`, `AI-SIMPLE-OPTIONS`, `AI-SHORT-HASH`,
 //! `AI-OPENROUTER-COST`.
 
-use serde_json::{Map, Value};
-
 use ovo_ai::cost;
 use ovo_ai::estimate;
 use ovo_ai::overflow;
@@ -15,8 +13,8 @@ use ovo_ai::types::context::Context;
 use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_ai::types::model::{Model, ModelThinkingLevel, ThinkingLevel};
 use ovo_ai::types::usage::Usage;
-
 use ovo_testkit::support::{js_value_eq, vector_cases};
+use serde_json::{Map, Value};
 
 fn decode<T: serde::de::DeserializeOwned>(name: &str, value: &Value) -> T {
     match serde_json::from_value(value.clone()) {

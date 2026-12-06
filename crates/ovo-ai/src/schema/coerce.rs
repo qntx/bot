@@ -147,8 +147,7 @@ impl<'v> Coercer<'v> {
         let required: Vec<&str> = schema
             .get("required")
             .and_then(Value::as_array)
-            .map(|l| l.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|l| l.iter().filter_map(Value::as_str).collect());
         let mut out = value.as_object().cloned().unwrap_or_default();
         for (key, property) in properties.and_then(Value::as_object).into_iter().flatten() {
             let Some(old) = out.get(key).cloned() else {
@@ -574,14 +573,13 @@ fn item_schema_at(schema: &Value, index: usize) -> Option<&Value> {
 fn pattern_entries(node: &Value) -> Vec<(regex::Regex, &Value)> {
     node.get("patternProperties")
         .and_then(Value::as_object)
-        .map(|map| {
+        .map_or_default(|map| {
             map.iter()
                 .filter_map(|(pattern, schema)| {
                     regex::Regex::new(pattern).ok().map(|re| (re, schema))
                 })
                 .collect()
         })
-        .unwrap_or_default()
 }
 
 // TypeBox's conversions of one value --------------------------------------

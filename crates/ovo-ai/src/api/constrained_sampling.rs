@@ -174,8 +174,7 @@ fn make_object_strict(
     let names: Vec<String> = node
         .get("properties")
         .and_then(Value::as_object)
-        .map(|properties| properties.keys().cloned().collect())
-        .unwrap_or_default();
+        .map_or_default(|properties| properties.keys().cloned().collect());
     if required.iter().any(|key| !names.contains(key)) {
         return Err(UnsupportedStrictSchema::new(
             "required contains an unknown property",

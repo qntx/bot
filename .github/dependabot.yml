@@ -1,6 +1,7 @@
-# Adopted releases must be at least 7 days old (cooldown). Minor and patch
-# updates are grouped per ecosystem so the open-PR limit never fills up;
-# majors stay individual PRs and are merged by hand.
+# Version updates. A release must be at least seven days old before
+# Dependabot proposes it (the repository's supply-chain rule); security
+# updates are not delayed. A maintainer reviews each Dependabot pull
+# request (changelog read) and adds it to the merge queue manually.
 version: 2
 updates:
   - package-ecosystem: "bun"
@@ -9,6 +10,11 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    ignore:
+      # The pi packages are the parity pin (parity.json upstream commit,
+      # vectors generated from them); bumping them is a deliberate change
+      # with regenerated vectors, never a Dependabot update.
+      - dependency-name: "@earendil-works/*"
     groups:
       bun-minor-patch:
         patterns: ["*"]

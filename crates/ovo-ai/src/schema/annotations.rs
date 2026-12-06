@@ -91,8 +91,7 @@ pub(crate) fn annotate<'n, O, R>(
         let declared: HashSet<&str> = node
             .get("properties")
             .and_then(Value::as_object)
-            .map(|m| m.keys().map(String::as_str).collect())
-            .unwrap_or_default();
+            .map_or_default(|m| m.keys().map(String::as_str).collect());
         let patterns = pattern_schemas(node);
         let additional = node.get("additionalProperties");
         for (k, val) in map {
@@ -225,10 +224,9 @@ pub(crate) fn annotate<'n, O, R>(
 fn pattern_schemas(node: &Value) -> Vec<(regex::Regex, &Value)> {
     node.get("patternProperties")
         .and_then(Value::as_object)
-        .map(|m| {
+        .map_or_default(|m| {
             m.iter()
                 .filter_map(|(p, s)| regex::Regex::new(p).ok().map(|re| (re, s)))
                 .collect()
         })
-        .unwrap_or_default()
 }

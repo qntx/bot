@@ -10,10 +10,10 @@
 //! folding, the JS `.`/`\s`/`\S` classes, and the look-arounds as
 //! boundary classes.
 
+use std::future::Future;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use std::future::Future;
 
 use crate::types::content::StopReason;
 use crate::types::message::AssistantMessage;
@@ -237,6 +237,134 @@ pub fn is_retryable_assistant_error(message: &AssistantMessage) -> bool {
         return false;
     }
     matches(&RETRYABLE, error_message)
+}
+
+/// `RetryCallbacks`: emitted around each retry, mirroring upstream.
+#[derive(Default)]
+pub struct RetryCallbacks {
+    /// `onRetryScheduled(attempt, maxAttempts, delayMs, errorMessage)` —
+    /// before the backoff sleep of each retry attempt (1-indexed).
+    pub on_retry_scheduled: Option<RetryScheduledCb>,
+    /// `onRetryAttemptStart` — after the sleep, before the retried call.
+    pub on_retry_attempt_start: Option<Box<dyn FnMut() + Send>>,
+    /// `onRetryFinished(success, attempt, finalError?)` — once, at the end.
+    pub on_retry_finished: Option<RetryFinishedCb>,
+}
+
+/// `onRetryScheduled` callback type.
+pub type RetryScheduledCb = Box<dyn FnMut(u32, u32, f64, &str) + Send>;
+/// `onRetryFinished` callback type.
+pub type RetryFinishedCb = Box<dyn FnMut(bool, u32, Option<&str>) + Send>;
+
+impl std::fmt::Debug for RetryCallbacks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RetryCallbacks")
+            .field("on_retry_scheduled", &self.on_retry_scheduled.is_some())
+            .field(
+                "on_retry_attempt_start",
+                &self.on_retry_attempt_start.is_some(),
+            )
+            .field("on_retry_finished", &self.on_retry_finished.is_some())
+            .finish()
+    }
+}
+
+/// `retryAssistantCall` (`utils/retry.ts`): one assistant-producing
+/// call with bounded retry on transient errors.
+///
+/// Aborts are terminal and never retried; an abort during the backoff
+/// sleep is normalized to an `aborted` [`AssistantMessage`] without
+/// `errorMessage`. `token` stands in for `AbortSignal` (ovo uses
+/// `CancellationToken`). When `policy` is `None` or
+/// disabled the first response returns unchanged.
+pub async fn retry_assistant_call<F, Fut>(
+    mut produce: F,
+    policy: Option<&RetryPolicy>,
+    token: &tokio_util::sync::CancellationToken,
+    callbacks: &mut RetryCallbacks,
+) -> AssistantMessage
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = AssistantMessage>,
+{
+    let max_attempts = if policy.is_some_and(|p| p.enabled) {
+        policy.map_or(0, |p| p.max_retries)
+    } else {
+        0
+    };
+
+    let mut attempt = 0u32;
+    let mut last_retry: Option<(u32, String)> = None;
+    loop {
+        let response = produce().await;
+
+        // Abort: terminal but not successful. Never retry an aborted message.
+        if response.stop_reason == StopReason::Aborted {
+            if let Some((finished, _)) = last_retry
+                && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
+            {
+                cb(false, finished, None);
+            }
+            return response;
+        }
+
+        // Success: non-error, non-abort responses return as-is.
+        if response.stop_reason != StopReason::Error {
+            if let Some((finished, _)) = last_retry
+                && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
+            {
+                cb(true, finished, None);
+            }
+            return response;
+        }
+
+        // Non-retryable, or budget exhausted: return the final error message.
+        if attempt >= max_attempts || !is_retryable_assistant_error(&response) {
+            if let Some((finished, _)) = last_retry
+                && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
+            {
+                cb(false, finished, response.error_message.as_deref());
+            }
+            return response;
+        }
+
+        attempt += 1;
+        let error_message = response
+            .error_message
+            .clone()
+            .unwrap_or_else(|| "Unknown error".to_owned());
+        last_retry = Some((attempt, error_message.clone()));
+        let delay_ms = retry_delay_ms(
+            policy.unwrap_or(&RetryPolicy {
+                enabled: true,
+                max_retries: 0,
+                base_delay_ms: 0.0,
+                max_agent_delay_ms: None,
+            }),
+            attempt,
+        );
+        if let Some(cb) = callbacks.on_retry_scheduled.as_deref_mut() {
+            cb(attempt, max_attempts, delay_ms, &error_message);
+        }
+
+        // `abortableSleep`: the token races the timer; an abort is
+        // normalized to an `aborted` AssistantMessage (no errorMessage).
+        tokio::select! {
+            () = tokio::time::sleep(std::time::Duration::from_secs_f64(delay_ms / 1000.0)) => {},
+            () = token.cancelled() => {
+                if let Some(cb) = callbacks.on_retry_finished.as_deref_mut() {
+                    cb(false, attempt, Some(&error_message));
+                }
+                let mut aborted = response;
+                aborted.stop_reason = StopReason::Aborted;
+                aborted.error_message = None;
+                return aborted;
+            },
+        }
+        if let Some(cb) = callbacks.on_retry_attempt_start.as_deref_mut() {
+            cb();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -689,133 +817,5 @@ mod tests {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
             Some((false, 1))
         );
-    }
-}
-
-/// `RetryCallbacks`: emitted around each retry, mirroring upstream.
-#[derive(Default)]
-pub struct RetryCallbacks {
-    /// `onRetryScheduled(attempt, maxAttempts, delayMs, errorMessage)` —
-    /// before the backoff sleep of each retry attempt (1-indexed).
-    pub on_retry_scheduled: Option<RetryScheduledCb>,
-    /// `onRetryAttemptStart` — after the sleep, before the retried call.
-    pub on_retry_attempt_start: Option<Box<dyn FnMut() + Send>>,
-    /// `onRetryFinished(success, attempt, finalError?)` — once, at the end.
-    pub on_retry_finished: Option<RetryFinishedCb>,
-}
-
-/// `onRetryScheduled` callback type.
-pub type RetryScheduledCb = Box<dyn FnMut(u32, u32, f64, &str) + Send>;
-/// `onRetryFinished` callback type.
-pub type RetryFinishedCb = Box<dyn FnMut(bool, u32, Option<&str>) + Send>;
-
-impl std::fmt::Debug for RetryCallbacks {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RetryCallbacks")
-            .field("on_retry_scheduled", &self.on_retry_scheduled.is_some())
-            .field(
-                "on_retry_attempt_start",
-                &self.on_retry_attempt_start.is_some(),
-            )
-            .field("on_retry_finished", &self.on_retry_finished.is_some())
-            .finish()
-    }
-}
-
-/// `retryAssistantCall` (`utils/retry.ts`): one assistant-producing
-/// call with bounded retry on transient errors.
-///
-/// Aborts are terminal and never retried; an abort during the backoff
-/// sleep is normalized to an `aborted` [`AssistantMessage`] without
-/// `errorMessage`. `token` stands in for `AbortSignal` (ovo uses
-/// `CancellationToken`). When `policy` is `None` or
-/// disabled the first response returns unchanged.
-pub async fn retry_assistant_call<F, Fut>(
-    mut produce: F,
-    policy: Option<&RetryPolicy>,
-    token: &tokio_util::sync::CancellationToken,
-    callbacks: &mut RetryCallbacks,
-) -> AssistantMessage
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = AssistantMessage>,
-{
-    let max_attempts = if policy.is_some_and(|p| p.enabled) {
-        policy.map_or(0, |p| p.max_retries)
-    } else {
-        0
-    };
-
-    let mut attempt = 0u32;
-    let mut last_retry: Option<(u32, String)> = None;
-    loop {
-        let response = produce().await;
-
-        // Abort: terminal but not successful. Never retry an aborted message.
-        if response.stop_reason == StopReason::Aborted {
-            if let Some((finished, _)) = last_retry
-                && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
-            {
-                cb(false, finished, None);
-            }
-            return response;
-        }
-
-        // Success: non-error, non-abort responses return as-is.
-        if response.stop_reason != StopReason::Error {
-            if let Some((finished, _)) = last_retry
-                && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
-            {
-                cb(true, finished, None);
-            }
-            return response;
-        }
-
-        // Non-retryable, or budget exhausted: return the final error message.
-        if attempt >= max_attempts || !is_retryable_assistant_error(&response) {
-            if let Some((finished, _)) = last_retry
-                && let Some(cb) = callbacks.on_retry_finished.as_deref_mut()
-            {
-                cb(false, finished, response.error_message.as_deref());
-            }
-            return response;
-        }
-
-        attempt += 1;
-        let error_message = response
-            .error_message
-            .clone()
-            .unwrap_or_else(|| "Unknown error".to_owned());
-        last_retry = Some((attempt, error_message.clone()));
-        let delay_ms = retry_delay_ms(
-            policy.unwrap_or(&RetryPolicy {
-                enabled: true,
-                max_retries: 0,
-                base_delay_ms: 0.0,
-                max_agent_delay_ms: None,
-            }),
-            attempt,
-        );
-        if let Some(cb) = callbacks.on_retry_scheduled.as_deref_mut() {
-            cb(attempt, max_attempts, delay_ms, &error_message);
-        }
-
-        // `abortableSleep`: the token races the timer; an abort is
-        // normalized to an `aborted` AssistantMessage (no errorMessage).
-        tokio::select! {
-            () = tokio::time::sleep(std::time::Duration::from_secs_f64(delay_ms / 1000.0)) => {},
-            () = token.cancelled() => {
-                if let Some(cb) = callbacks.on_retry_finished.as_deref_mut() {
-                    cb(false, attempt, Some(&error_message));
-                }
-                let mut aborted = response;
-                aborted.stop_reason = StopReason::Aborted;
-                aborted.error_message = None;
-                return aborted;
-            },
-        }
-        if let Some(cb) = callbacks.on_retry_attempt_start.as_deref_mut() {
-            cb();
-        }
     }
 }
