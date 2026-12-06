@@ -101,7 +101,7 @@ async fn models_stream_partial_matches_direct_stream() {
             FauxResponseStep::Message(Box::new(faux_assistant_message(content.clone()))),
             FauxResponseStep::Message(Box::new(faux_assistant_message(content))),
         ]);
-        let model = faux.models[0].clone();
+        let model = faux.models()[0].clone();
         // Direct provider stream.
         let transcript = ovo_ai::transcript::normalize_context(&context());
         let direct = collect(faux.provider.stream(

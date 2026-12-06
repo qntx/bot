@@ -156,8 +156,8 @@ pub struct FauxProvider {
     pub provider: Arc<dyn Provider>,
     /// `api`.
     pub api: String,
-    /// `models`.
-    pub models: Vec<Model>,
+    models: Vec<Model>,
+    first_model: Model,
     /// `state`.
     pub state: Arc<Mutex<FauxState>>,
     /// `responses` queue.
@@ -210,12 +210,17 @@ impl FauxProvider {
             .len()
     }
 
-    /// `getModel()`.
+    /// The scripted chat models; non-empty by construction.
     #[must_use]
-    pub fn get_model(&self) -> &Model {
-        self.models
-            .first()
-            .unwrap_or_else(|| unreachable!("faux models"))
+    pub fn models(&self) -> &[Model] {
+        &self.models
+    }
+
+    /// `getModel()` — the first model; non-empty by construction, never
+    /// panics.
+    #[must_use]
+    pub const fn get_model(&self) -> &Model {
+        &self.first_model
     }
 
     /// `getModel(modelId)`.
@@ -852,10 +857,9 @@ impl ChatApi for FauxChatApi {
         let base = base_message(model);
         let model = model.clone();
         let handle = handle.clone();
-        Some(AssistantStream::spawn(
-            base,
-            16,
-            move |mut sender| async move {
+        let fallback = base.clone();
+        Some(
+            AssistantStream::spawn(base, 16, move |mut sender| async move {
                 emit_blocks(&mut sender, &message).await;
                 if let Some(on_response) = &options.on_response {
                     let metadata = crate::options::ResponseMetadata {
@@ -869,8 +873,9 @@ impl ChatApi for FauxChatApi {
                     return;
                 }
                 finish_message(sender, message).await;
-            },
-        ))
+            })
+            .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string())),
+        )
     }
 
     fn cancel_deferred(
@@ -932,6 +937,7 @@ impl ChatApi for FauxChatApi {
         let max_token_size = self.max_token_size;
         let tokens_per_second = self.tokens_per_second;
         let base = base_message(&model);
+        let fallback = base.clone();
         AssistantStream::spawn(base, 16, move |mut sender| async move {
             if let Some(on_response) = &options.on_response {
                 let metadata = crate::options::ResponseMetadata {
@@ -992,6 +998,7 @@ impl ChatApi for FauxChatApi {
             )
             .await;
         })
+        .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
     }
 }
 
@@ -1055,10 +1062,20 @@ pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> 
     let built = create_provider(spec)?;
     let chat_models = built.get_models().to_vec();
     let provider_arc: Arc<dyn Provider> = Arc::new(built);
+    // `chat_models` is non-empty: `create_provider` requires at least one
+    // model for `getModel()` to be callable, and the spec always supplies
+    // one.
+    let Some(first_model) = chat_models.first().cloned() else {
+        return Err(ModelsError::new(
+            crate::models_error::ModelsErrorCode::ModelValidation,
+            "faux provider has no models",
+        ));
+    };
     Ok(FauxProvider {
         provider: provider_arc,
         api,
         models: chat_models,
+        first_model,
         state,
         responses,
     })

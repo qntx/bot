@@ -182,13 +182,13 @@ async fn supports_multiple_models_with_per_model_reasoning_and_model_aware_facto
     };
     faux.set_responses(vec![factory(), factory()]);
     assert_eq!(
-        faux.models
+        faux.models()
             .iter()
             .map(|model| model.id.as_str())
             .collect::<Vec<_>>(),
         ["faux-fast", "faux-thinker"]
     );
-    assert_eq!(faux.get_model().id, faux.models[0].id);
+    assert_eq!(faux.get_model().id, faux.models()[0].id);
     assert!(
         !faux
             .model_by_id("faux-fast")
@@ -951,4 +951,13 @@ async fn unregisters_the_provider() {
         result.error_message.as_deref(),
         Some("Unknown provider: faux")
     );
+}
+
+// D8: get_model is infallible — the models vec is private and the first
+// model is kept separately.
+#[test]
+fn get_model_is_infallible() {
+    let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    let _model = faux.get_model();
+    assert!(!faux.models().is_empty());
 }
