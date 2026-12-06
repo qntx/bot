@@ -12,7 +12,6 @@ use crate::identity::{ClientIdentity, merge_client_identity};
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::provider::{BoxFuture, ModelsStoreEntry, Provider, is_model_type, model_ids};
 use crate::types::model::AnyModel;
-
 use crate::types::model::Model;
 
 /// `ModelsStoreEntry` persistence (`models-store.ts`): keyed by

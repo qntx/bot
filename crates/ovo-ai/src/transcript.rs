@@ -5,8 +5,9 @@
 //! system messages' tool deltas (`toolsAdded`/`toolsRemoved`) and section
 //! patches.
 
-use serde_json::Map;
 use std::collections::BTreeMap;
+
+use serde_json::Map;
 
 use crate::text::{get_system_message_text, system_content_text};
 use crate::types::context::Context;

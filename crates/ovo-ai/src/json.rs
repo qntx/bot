@@ -22,10 +22,9 @@ mod surrogates;
 use std::io;
 use std::rc::Rc;
 
+use formatter::{JsFormatter, SharedBuffer};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Serializer;
-
-use formatter::{JsFormatter, SharedBuffer};
 
 /// Error from the underlying `serde_json` read or write.
 #[derive(Debug, thiserror::Error)]

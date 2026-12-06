@@ -3,14 +3,12 @@
 //! equal upstream's events (minus `partial`), and `result()` the recorded
 //! final message minus `role`/`durationMs` (`key-order` class).
 
-use serde_json::Value;
-
 use ovo_ai::stream::{AssistantMessageEvent, AssistantStream, DoneReason, ErrorReason, Metadata};
 use ovo_ai::types::content::{TextContent, ThinkingContent, ToolCall};
 use ovo_ai::types::deferred::DeferredHandle;
 use ovo_ai::types::message::AssistantMessage;
-
 use ovo_testkit::support::{js_value_eq, vector};
+use serde_json::Value;
 
 fn base_from(message: &Value) -> AssistantMessage {
     // The adapter's output literal minus streamed fields.
@@ -270,11 +268,11 @@ mod spawn_tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use ovo_ai::stream::AssistantStream;
+    use ovo_ai::types::content::AssistantContentBlock;
     use serde_json::json;
 
     use super::*;
-    use ovo_ai::stream::AssistantStream;
-    use ovo_ai::types::content::AssistantContentBlock;
 
     /// Drop observer for the producer-abort test.
     struct Guard(Arc<AtomicBool>);
@@ -351,12 +349,13 @@ mod spawn_tests {
 // D5: no panic without a Tokio runtime — the error is encoded in-band.
 #[test]
 fn stream_without_runtime_errors_in_band() {
+    use std::sync::Arc;
+
     use ovo_ai::models::create_models;
     use ovo_ai::types::context::Context;
     use ovo_testkit::faux::{
         FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
     };
-    use std::sync::Arc;
 
     let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("{e}"));
     let models = create_models(ovo_ai::models::CreateModelsOptions::default());

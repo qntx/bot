@@ -13,21 +13,18 @@ pub mod accumulator;
 pub mod event;
 pub mod sender;
 
+use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
+pub use accumulator::AssistantMessageAccumulator;
+use accumulator::is_terminal;
+pub use event::{AssistantMessageEvent, DoneReason, ErrorReason};
+use sender::Item;
+pub use sender::{AssistantStreamSender, Metadata, StreamClosed};
 use tokio::sync::mpsc;
 
-pub use accumulator::AssistantMessageAccumulator;
-pub use event::{AssistantMessageEvent, DoneReason, ErrorReason};
-pub use sender::{AssistantStreamSender, Metadata, StreamClosed};
-
 use crate::types::content::StopReason;
-use std::future::Future;
-
-use accumulator::is_terminal;
-use sender::Item;
-
 use crate::types::message::AssistantMessage;
 
 /// `AssistantStream::spawn` without a running Tokio runtime.

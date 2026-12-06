@@ -13,9 +13,8 @@ use ovo_ai::http::proxy::resolve_http_proxy_url_for_target;
 use ovo_ai::http::retry::{
     RetryDecision, anthropic_retry_decision, openai_retry_decision, provider_retry_decision,
 };
-use serde_json::Value;
-
 use ovo_testkit::support::{js_value_eq, vector_cases};
+use serde_json::Value;
 
 fn headers_of(case: &Value) -> HeaderRecord {
     let map = case["headers"].as_object().cloned().unwrap_or_default();

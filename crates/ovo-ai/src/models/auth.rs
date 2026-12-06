@@ -4,6 +4,8 @@ use std::sync::Arc;
 
 use tokio_util::sync::CancellationToken;
 
+use super::dispatch::model_base_url;
+use super::registry::{Models, merge_headers};
 use crate::auth::env::Env;
 use crate::auth::resolve::AuthResolutionOverrides;
 use crate::auth::types::{ApiKeyCredential, AuthResult, Credential};
@@ -13,11 +15,7 @@ use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::options::RequestOptions;
 use crate::provider::{Provider, model_ids};
 use crate::types::model::AnyModel;
-
 use crate::types::model::Model;
-
-use super::dispatch::model_base_url;
-use super::registry::{Models, merge_headers};
 
 /// `AuthType` — `"api_key"` | `"oauth"` like upstream's auth
 /// resolution kind.

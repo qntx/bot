@@ -3,9 +3,8 @@
 use ovo_ai::catalog;
 use ovo_ai::provider::{ModelType, model_ids};
 use ovo_ai::types::model::AnyModel;
-use serde_json::{Map, Value};
-
 use ovo_testkit::support::{js_value_eq, vector_cases};
+use serde_json::{Map, Value};
 
 const CATALOG_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/catalog");
 

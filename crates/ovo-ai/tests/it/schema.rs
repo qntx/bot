@@ -1,10 +1,9 @@
+use ovo_testkit::support::{js_value_eq, vector_cases};
 /// parity: AI-SCHEMA-COERCE — `compile(..., {coerce:true}).coerce(value)`
 /// replays `pi-schema`'s three-pass coercion.
 /// parity: AI-SCHEMA-VALIDATE — `parse` (coerce + check + errors)
 /// replays `validateToolArguments`' upstream result.
 use serde_json::Value;
-
-use ovo_testkit::support::{js_value_eq, vector_cases};
 
 #[test]
 fn schema_coerce() {

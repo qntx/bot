@@ -3,6 +3,8 @@
 use std::future::Future;
 use std::sync::Arc;
 
+use super::auth::RequestParts;
+use super::registry::Models;
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::options::{
     ClassifierOptions, DeferredCancelOptions, DeferredFetchOptions, ImagesOptions, RequestOptions,
@@ -12,17 +14,13 @@ use crate::provider::Provider;
 use crate::stream::AssistantStream;
 use crate::transcript::normalize_context;
 use crate::types::classifier::{ClassifierContext, ClassifierResult};
+use crate::types::context::Context;
 use crate::types::deferred::DeferredHandle;
 use crate::types::images::{AssistantImages, ImagesContext};
-use crate::types::model::AnyModel;
-use crate::types::model::{ClassifierModel, ImageModel};
-
-use crate::types::context::Context;
 use crate::types::message::AssistantMessage;
+use crate::types::model::AnyModel;
 use crate::types::model::Model;
-
-use super::auth::RequestParts;
-use super::registry::Models;
+use crate::types::model::{ClassifierModel, ImageModel};
 
 /// `lazyStream` — a synchronous stream that runs async setup behind
 /// it; setup failures terminate with an error event.

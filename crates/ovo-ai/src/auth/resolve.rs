@@ -4,10 +4,9 @@
 
 use std::future::Future;
 use std::pin::Pin;
-
-use crate::auth::env::{Env, env_get};
 use std::sync::Arc;
 
+use crate::auth::env::{Env, env_get};
 use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth, OAuthCredential};
 
 /// `ProcessCommandRunner` for `!command` values: `sh -c` on unix,

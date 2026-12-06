@@ -10,10 +10,10 @@
 //! folding, the JS `.`/`\s`/`\S` classes, and the look-arounds as
 //! boundary classes.
 
+use std::future::Future;
 use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
-use std::future::Future;
 
 use crate::types::content::StopReason;
 use crate::types::message::AssistantMessage;
