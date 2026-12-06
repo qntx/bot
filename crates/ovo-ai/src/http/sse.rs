@@ -455,10 +455,55 @@ fn finish_decoder(
     Ok(())
 }
 
-fn cap_stream_error<E>(error: SseCapError) -> SseStreamError<E> {
+const fn cap_stream_error<E>(error: SseCapError) -> SseStreamError<E> {
     match error {
         SseCapError::LineTooLong { limit } => SseStreamError::LineTooLong { limit },
         SseCapError::EventTooLarge { limit } => SseStreamError::EventTooLarge { limit },
+    }
+}
+
+/// What one inner poll produced: a terminal item for the outer stream,
+/// or a nudge to continue the loop.
+enum SourcePoll<E> {
+    /// Yield this (error) item now.
+    Item(Poll<Option<Result<SseEvent, SseStreamError<E>>>>),
+    /// Keep polling.
+    Continue,
+}
+
+impl<S, E> SseEventStream<S>
+where
+    S: Stream<Item = Result<bytes::Bytes, E>> + Unpin,
+{
+    /// Poll the byte source once, decoding chunks and flushing at EOF.
+    fn poll_source(&mut self, cx: &mut Context<'_>) -> SourcePoll<E> {
+        match Pin::new(&mut self.inner).poll_next(cx) {
+            Poll::Ready(Some(Ok(chunk))) => {
+                let failed = decode_chunk(&mut self.lines, &mut self.decoder, &mut self.pending, &chunk)
+                    .err();
+                failed.map_or_else(
+                    || SourcePoll::Continue,
+                    |error| {
+                        self.done = true;
+                        SourcePoll::Item(Poll::Ready(Some(Err(cap_stream_error(error)))))
+                    },
+                )
+            }
+            Poll::Ready(Some(Err(e))) => {
+                self.done = true;
+                SourcePoll::Item(Poll::Ready(Some(Err(SseStreamError::Source(e)))))
+            }
+            Poll::Ready(None) => {
+                self.done = true;
+                let failed = finish_decoder(&mut self.lines, &mut self.decoder, &mut self.pending)
+                    .err();
+                failed.map_or_else(
+                    || SourcePoll::Continue,
+                    |error| SourcePoll::Item(Poll::Ready(Some(Err(cap_stream_error(error))))),
+                )
+            }
+            Poll::Pending => SourcePoll::Item(Poll::Pending),
+        }
     }
 }
 
@@ -478,31 +523,9 @@ where
             if this.done {
                 return Poll::Ready(None);
             }
-            match Pin::new(&mut this.inner).poll_next(cx) {
-                Poll::Ready(Some(Ok(chunk))) => {
-                    if let Err(error) = decode_chunk(
-                        &mut this.lines,
-                        &mut this.decoder,
-                        &mut this.pending,
-                        &chunk,
-                    ) {
-                        this.done = true;
-                        return Poll::Ready(Some(Err(cap_stream_error(error))));
-                    }
-                }
-                Poll::Ready(Some(Err(e))) => {
-                    this.done = true;
-                    return Poll::Ready(Some(Err(SseStreamError::Source(e))));
-                }
-                Poll::Ready(None) => {
-                    this.done = true;
-                    if let Err(error) =
-                        finish_decoder(&mut this.lines, &mut this.decoder, &mut this.pending)
-                    {
-                        return Poll::Ready(Some(Err(cap_stream_error(error))));
-                    }
-                }
-                Poll::Pending => return Poll::Pending,
+            match this.poll_source(cx) {
+                SourcePoll::Item(item) => return item,
+                SourcePoll::Continue => {}
             }
         }
     }
@@ -522,7 +545,7 @@ mod tests {
         let chunks = 256; // 1 MiB total
         for _ in 0..chunks {
             let out = lines.decode(&chunk).unwrap_or_else(|e| panic!("{e}"));
-            assert!(out.is_empty());
+            assert_eq!(out.len(), 0);
         }
         let out = lines.decode(b"\n").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(out.len(), 1);
@@ -539,7 +562,7 @@ mod tests {
     fn line_cap_overflows_and_latches() {
         let mut lines = LineDecoder::with_limit(8);
         let out = lines.decode(b"aaaa").unwrap_or_else(|e| panic!("{e}"));
-        assert!(out.is_empty());
+        assert_eq!(out.len(), 0);
         let err = lines.decode(b"aaaaa");
         assert_eq!(
             err,
@@ -564,8 +587,8 @@ mod tests {
         let mut lines = LineDecoder::with_limit(8);
         let out = lines.decode(b"ab\rcd").unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(out, vec!["ab".to_owned()]);
-        let out = lines.decode(b"\nef\n").unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(out, vec!["cd".to_owned(), "ef".to_owned()]);
+        let tail = lines.decode(b"\nef\n").unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(tail, vec!["cd".to_owned(), "ef".to_owned()]);
     }
 
     #[test]
@@ -611,7 +634,8 @@ mod tests {
         use futures::StreamExt;
         let big_line = format!("data: {}\n\n", "x".repeat(32));
         let bytes = big_line.into_bytes();
-        let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(bytes::Bytes::from(bytes))]);
+        let stream =
+            futures::stream::iter(vec![Ok::<_, std::io::Error>(bytes::Bytes::from(bytes))]);
         let mut events = SseEventStream::new(stream, EndOfStream::Flush);
         events.lines.max_line_bytes = 8;
         let mut saw = Vec::new();
@@ -622,7 +646,10 @@ mod tests {
         });
         assert_eq!(saw.len(), 1, "one error then the stream ends");
         assert!(
-            matches!(saw.first(), Some(Err(SseStreamError::LineTooLong { limit: 8 }))),
+            matches!(
+                saw.first(),
+                Some(Err(SseStreamError::LineTooLong { limit: 8 }))
+            ),
             "{saw:?}"
         );
     }

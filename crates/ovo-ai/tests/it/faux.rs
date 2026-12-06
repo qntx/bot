@@ -959,5 +959,5 @@ async fn unregisters_the_provider() {
 fn get_model_is_infallible() {
     let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("{e}"));
     let _model = faux.get_model();
-    assert!(!faux.models().is_empty());
+    assert_eq!(faux.models().len(), 1);
 }

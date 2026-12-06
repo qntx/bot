@@ -170,6 +170,5 @@ fn simple_options(options: &Value) -> SimpleStreamOptions {
             serde_json::from_value(budgets.clone())
                 .unwrap_or_else(|e| panic!("thinkingBudgets: {e}"))
         }),
-        ..SimpleStreamOptions::default()
     }
 }

@@ -11,7 +11,9 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
+use reqwest::header::{
+    CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue,
+};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -227,20 +229,7 @@ impl HttpClient {
                 rand,
             );
             match outcome {
-                Outcome::Error => {
-                    if response.is_none() {
-                        match sent.failure {
-                            Some(AttemptFailure::Timeout(source)) => {
-                                return Err(SendError::Timeout { source });
-                            }
-                            Some(AttemptFailure::Connect(source)) => {
-                                return Err(SendError::Connect(source));
-                            }
-                            None => {}
-                        }
-                    }
-                    return Err(SendError::Provider(finish_error(response).await));
-                }
+                Outcome::Error => return Err(give_up(response, sent.failure).await),
                 Outcome::Wait(delay_ms) => {
                     drop(response);
                     retries_remaining = retries_remaining.saturating_sub(1);
@@ -268,12 +257,11 @@ impl HttpClient {
             builder = builder.read_timeout(timeout);
         }
         if let Some(proxy) = &proxy {
-            let built = reqwest::Proxy::all(proxy.as_str()).map_err(|source| {
-                SendError::InvalidProxy {
+            let built =
+                reqwest::Proxy::all(proxy.as_str()).map_err(|source| SendError::InvalidProxy {
                     url: proxy.clone(),
                     source,
-                }
-            })?;
+                })?;
             builder = builder.proxy(built);
         } else {
             // reqwest 0.13 otherwise installs `ProxyMatcher::system()`
@@ -423,10 +411,11 @@ fn now_ms() -> f64 {
 }
 
 /// `MAX_ERROR_BODY_BYTES`: cap on the bytes read of an error response
-/// body — the normalized message keeps only
-/// `MAX_PROVIDER_ERROR_BODY_CHARS` = 4000 chars anyway and upstream MCP
-/// caps error bodies at 8 KiB; 64 KiB keeps enough for the JSON error
-/// object to parse.
+/// body.
+///
+/// The normalized message keeps only `MAX_PROVIDER_ERROR_BODY_CHARS` =
+/// 4000 chars anyway and upstream MCP caps error bodies at 8 KiB; 64 KiB
+/// keeps enough for the JSON error object to parse.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// Read at most `cap` bytes of the response body, lossy-decoded.
@@ -439,13 +428,33 @@ async fn read_capped_body(response: &mut reqwest::Response, cap: usize) -> Strin
         match response.chunk().await {
             Ok(Some(chunk)) => {
                 let remaining = cap - out.len();
-                let take = chunk.len().min(remaining);
-                out.extend_from_slice(&chunk[..take]);
+                out.extend(chunk.iter().copied().take(remaining));
             }
             Ok(None) | Err(_) => break,
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The typed transport error for a response-less attempt, when one was
+/// recorded.
+fn transport_failure(failure: Option<AttemptFailure>) -> Option<SendError> {
+    match failure {
+        Some(AttemptFailure::Timeout(source)) => Some(SendError::Timeout { source }),
+        Some(AttemptFailure::Connect(source)) => Some(SendError::Connect(source)),
+        None => None,
+    }
+}
+
+/// Give up after a failed attempt: the typed transport error when no
+/// response arrived, else the normalized provider error.
+async fn give_up(response: Option<reqwest::Response>, failure: Option<AttemptFailure>) -> SendError {
+    if response.is_none()
+        && let Some(error) = transport_failure(failure)
+    {
+        return error;
+    }
+    SendError::Provider(finish_error(response).await)
 }
 
 /// Normalize the final error response like upstream `error-body.ts`, or a

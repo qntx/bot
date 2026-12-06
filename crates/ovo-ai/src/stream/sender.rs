@@ -120,8 +120,9 @@ impl AssistantStreamSender {
     /// Non-async send for pre-filled channels (`AssistantStream::failed`):
     /// the fresh channel always has capacity, so a failure is impossible
     /// in practice and simply drops the item.
-    pub(crate) fn try_send_item(&mut self, item: Item) {
-        let _ = self.sender.try_send(item);
+    pub(crate) fn try_send_item(&self, item: Item) {
+        let sent = self.sender.try_send(item);
+        debug_assert!(sent.is_ok(), "a fresh channel has capacity");
     }
 
     /// The one channel send path: terminated errs, a pending violation is

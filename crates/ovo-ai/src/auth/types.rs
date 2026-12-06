@@ -237,7 +237,9 @@ pub enum AuthError {
     InvalidData(String),
     /// The file store performs IO on the blocking pool and needs a
     /// running Tokio runtime.
-    #[error("no Tokio runtime is running: FileCredentialStore performs file IO on the blocking pool")]
+    #[error(
+        "no Tokio runtime is running: FileCredentialStore performs file IO on the blocking pool"
+    )]
     NoRuntime,
 }
 

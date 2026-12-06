@@ -65,8 +65,7 @@ impl std::fmt::Debug for FileCredentialStore {
 async fn spawn_blocking<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, AuthError> + Send + 'static,
 ) -> Result<T, AuthError> {
-    let handle =
-        tokio::runtime::Handle::try_current().map_err(|_| AuthError::NoRuntime)?;
+    let handle = tokio::runtime::Handle::try_current().map_err(|_| AuthError::NoRuntime)?;
     match handle.spawn_blocking(f).await {
         Ok(result) => result,
         Err(join) => Err(AuthError::Io(std::io::Error::other(format!(
@@ -383,7 +382,8 @@ mod tests {
         write_all_sync(&path, &data).unwrap_or_else(|e| panic!("write: {e}"));
         let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("read: {e}"));
         assert!(
-            text.find("zeta").is_some_and(|z| text.find("alpha").is_some_and(|a| z < a)),
+            text.find("zeta")
+                .is_some_and(|z| text.find("alpha").is_some_and(|a| z < a)),
             "key order not preserved: {text}"
         );
         assert!(

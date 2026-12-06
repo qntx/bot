@@ -201,7 +201,10 @@ async fn openai_completions_stream_replays_upstream_events() {
 #[tokio::test]
 async fn connect_failure_message_carries_the_cause() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    let port = listener.local_addr().unwrap_or_else(|e| panic!("{e}")).port();
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("{e}"))
+        .port();
     drop(listener);
     let api = OpenAiCompletionsApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
     let mut model: Model = serde_json::from_value(serde_json::json!({
@@ -213,7 +216,7 @@ async fn connect_failure_message_carries_the_cause() {
         "headers": null,
         "input": ["text"],
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
-        "contextWindow": 128000,
+        "contextWindow": 128_000,
         "maxTokens": 8192,
         "reasoning": false
     }))

@@ -146,7 +146,7 @@ mod stream {
 
     /// An error as the SDK throws it: the `APIError` message with its
     /// `status` and `error` fields, or a plain error's message.
-    #[derive(Clone, Debug, PartialEq)]
+    #[derive(Clone, Debug, PartialEq, Eq)]
     pub struct SdkError {
         /// `error.message`.
         pub message: String,

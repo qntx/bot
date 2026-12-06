@@ -90,7 +90,7 @@ impl AssistantStream {
     /// upstream encodes into the stream instead of throwing.
     #[must_use]
     pub fn failed(base: AssistantMessage, error_message: impl Into<String>) -> Self {
-        let (mut sender, stream) = Self::channel(base, 16);
+        let (sender, stream) = Self::channel(base, 16);
         sender.try_send_item(Item::Event(AssistantMessageEvent::Error {
             reason: ErrorReason::Error,
             error_message: error_message.into(),
