@@ -1,16 +1,119 @@
 [
   {
     "name": "modify-roundtrip",
+    "seed": null,
+    "ops": [
+      {
+        "op": "modify",
+        "provider": "anthropic",
+        "credential": {
+          "type": "api_key",
+          "key": "sk-ant"
+        }
+      },
+      {
+        "op": "read",
+        "provider": "anthropic"
+      }
+    ],
     "expected": {
-      "written": {
-        "type": "api_key",
-        "key": "sk-ant"
-      },
-      "readBack": {
-        "type": "api_key",
-        "key": "sk-ant"
-      },
+      "results": [
+        {
+          "type": "api_key",
+          "key": "sk-ant"
+        },
+        {
+          "type": "api_key",
+          "key": "sk-ant"
+        }
+      ],
       "file": "{\n  \"anthropic\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-ant\"\n  }\n}"
+    }
+  },
+  {
+    "name": "write-order",
+    "seed": "{\n  \"zeta\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-z\"\n  },\n  \"alpha\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-a\"\n  },\n  \"midi\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-m\"\n  },\n  \"beta\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-b\"\n  },\n  \"omega\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-o\"\n  }\n}\n",
+    "ops": [
+      {
+        "op": "modify",
+        "provider": "midi",
+        "credential": {
+          "type": "api_key",
+          "key": "sk-m2"
+        }
+      },
+      {
+        "op": "modify",
+        "provider": "kappa",
+        "credential": {
+          "type": "api_key",
+          "key": "sk-k"
+        }
+      }
+    ],
+    "expected": {
+      "results": [
+        {
+          "type": "api_key",
+          "key": "sk-m2"
+        },
+        {
+          "type": "api_key",
+          "key": "sk-k"
+        }
+      ],
+      "file": "{\n  \"zeta\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-z\"\n  },\n  \"alpha\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-a\"\n  },\n  \"midi\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-m2\"\n  },\n  \"beta\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-b\"\n  },\n  \"omega\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-o\"\n  },\n  \"kappa\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-k\"\n  }\n}"
+    }
+  },
+  {
+    "name": "write-oauth-expires",
+    "seed": null,
+    "ops": [
+      {
+        "op": "modify",
+        "provider": "anthropic",
+        "credential": {
+          "type": "oauth",
+          "access": "a",
+          "refresh": "r",
+          "expires": 1700000000000
+        }
+      }
+    ],
+    "expected": {
+      "results": [
+        {
+          "type": "oauth",
+          "access": "a",
+          "refresh": "r",
+          "expires": 1700000000000
+        }
+      ],
+      "file": "{\n  \"anthropic\": {\n    \"type\": \"oauth\",\n    \"access\": \"a\",\n    \"refresh\": \"r\",\n    \"expires\": 1700000000000\n  }\n}"
+    }
+  },
+  {
+    "name": "write-delete",
+    "seed": "{\n  \"first\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-1\"\n  },\n  \"second\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-2\"\n  }\n}\n",
+    "ops": [
+      {
+        "op": "delete",
+        "provider": "first"
+      },
+      {
+        "op": "read",
+        "provider": "second"
+      }
+    ],
+    "expected": {
+      "results": [
+        null,
+        {
+          "type": "api_key",
+          "key": "sk-2"
+        }
+      ],
+      "file": "{\n  \"second\": {\n    \"type\": \"api_key\",\n    \"key\": \"sk-2\"\n  }\n}"
     }
   }
 ]

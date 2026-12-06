@@ -235,6 +235,10 @@ pub enum AuthError {
     /// auth.json failed validation.
     #[error("invalid auth.json: {0}")]
     InvalidData(String),
+    /// The file store performs IO on the blocking pool and needs a
+    /// running Tokio runtime.
+    #[error("no Tokio runtime is running: FileCredentialStore performs file IO on the blocking pool")]
+    NoRuntime,
 }
 
 impl AuthError {

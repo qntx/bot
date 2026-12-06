@@ -173,28 +173,100 @@ for (const [name, data] of authDocs) {
   rmSync(dir, { recursive: true, force: true });
 }
 
-// upstream modify() expects a Promise-returning callback.
-const setAnthropic = async (): Promise<unknown> => {
-  await Promise.resolve();
-  return { type: "api_key", key: "sk-ant" };
-};
-
-// File-backend round-trip: the real FileAuthStorageBackend + AuthStorage
-// writes `{}`, reads back credentials, and deletes to `{}`.
+// File-backend write cases: the real FileAuthStorageBackend +
+// AuthStorage. Every case carries the seed file text (null = missing
+// file), the operations the replay performs in order, and the expected
+// per-op results plus the exact final file bytes.
+type WriteOp =
+  | { op: "modify"; provider: string; credential: Record<string, unknown> }
+  | { op: "delete"; provider: string }
+  | { op: "read"; provider: string };
 const writeCases: unknown[] = [];
-{
+const runWriteCase = async (
+  name: string,
+  seed: string | undefined,
+  ops: WriteOp[],
+): Promise<void> => {
   const dir = mkdtempSync(join(tmpdir(), "ovo-auth-write-"));
   const authPath = join(dir, "auth.json");
+  if (seed !== undefined) {
+    writeFileSync(authPath, seed, { encoding: "utf8", mode: 0o600 });
+  }
   const storage = AuthStorage.create(authPath);
-  const written = await storage.modify("anthropic", setAnthropic);
-  const readBack = await storage.read("anthropic");
-  const fileText = readFileSync(authPath, "utf8");
+  const results: unknown[] = [];
+  for (const op of ops) {
+    if (op.op === "modify") {
+      const { credential } = op;
+      const set = async (): Promise<unknown> => {
+        await Promise.resolve();
+        return credential;
+      };
+      // oxlint-disable-next-line no-await-in-loop -- ops run in order
+      results.push(await storage.modify(op.provider, set));
+    } else if (op.op === "delete") {
+      // oxlint-disable-next-line no-await-in-loop -- ops run in order
+      await storage.delete(op.provider);
+      results.push(null);
+    } else {
+      // oxlint-disable-next-line no-await-in-loop -- ops run in order
+      results.push((await storage.read(op.provider)) ?? null);
+    }
+  }
   writeCases.push({
-    name: "modify-roundtrip",
-    expected: { written, readBack, file: fileText },
+    name,
+    seed,
+    ops,
+    expected: { results, file: readFileSync(authPath, "utf8") },
   });
   rmSync(dir, { recursive: true, force: true });
-}
+};
+await runWriteCase("modify-roundtrip", undefined, [
+  { op: "modify", provider: "anthropic", credential: { type: "api_key", key: "sk-ant" } },
+  { op: "read", provider: "anthropic" },
+]);
+// Key order: existing keys keep file order, a new key is appended.
+await runWriteCase(
+  "write-order",
+  `${JSON.stringify(
+    {
+      zeta: { type: "api_key", key: "sk-z" },
+      alpha: { type: "api_key", key: "sk-a" },
+      midi: { type: "api_key", key: "sk-m" },
+      beta: { type: "api_key", key: "sk-b" },
+      omega: { type: "api_key", key: "sk-o" },
+    },
+    null,
+    2,
+  )}\n`,
+  [
+    { op: "modify", provider: "midi", credential: { type: "api_key", key: "sk-m2" } },
+    { op: "modify", provider: "kappa", credential: { type: "api_key", key: "sk-k" } },
+  ],
+);
+// OAuth expiry is a millisecond integer: JS prints it without ".0".
+await runWriteCase("write-oauth-expires", undefined, [
+  {
+    op: "modify",
+    provider: "anthropic",
+    credential: { type: "oauth", access: "a", refresh: "r", expires: 1_700_000_000_000 },
+  },
+]);
+// Delete keeps the remaining key in place.
+await runWriteCase(
+  "write-delete",
+  `${JSON.stringify(
+    {
+      first: { type: "api_key", key: "sk-1" },
+      second: { type: "api_key", key: "sk-2" },
+    },
+    null,
+    2,
+  )}\n`,
+  [
+    { op: "delete", provider: "first" },
+    { op: "read", provider: "second" },
+  ],
+);
 
 writeFileSync("vectors/ai/auth-apikey.json", `${JSON.stringify(apiKeyCases, null, 2)}\n`);
 writeFileSync("vectors/ai/auth-config.json", `${JSON.stringify(configCases, null, 2)}\n`);
