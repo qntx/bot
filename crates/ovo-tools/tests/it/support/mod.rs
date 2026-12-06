@@ -215,6 +215,12 @@ pub(crate) fn setup_files(root: &Path, setup: &[Value]) {
         } else if let Some(target) = entry.get("symlink").and_then(Value::as_str) {
             #[cfg(unix)]
             std::os::unix::fs::symlink(target, &path).expect("setup symlink");
+        } else if let Some(text) = entry.get("utf16le").and_then(Value::as_str) {
+            let bytes = text
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>();
+            std::fs::write(&path, bytes).expect("setup utf16le");
         } else {
             std::fs::write(&path, spec_bytes(entry)).expect("setup file");
         }
@@ -419,6 +425,15 @@ pub(crate) fn make_context(
             images.auto_resize = auto;
         }
         context = context.with_images(images);
+    }
+    if let Some(env) = input.get("env").and_then(Value::as_object) {
+        let mut entries = std::env::vars_os().collect::<Vec<_>>();
+        for (key, value) in env {
+            let key = std::ffi::OsString::from(key);
+            entries.retain(|(existing, _)| existing != &key);
+            entries.push((key, std::ffi::OsString::from(value.as_str().unwrap_or(""))));
+        }
+        context = context.with_env_base(ovo_tools::EnvBase::Explicit(entries));
     }
     if let Some(ctx) = input.get("ctx") {
         let expanded = expand_root(ctx, &root.root_string());
@@ -687,15 +702,6 @@ pub(crate) async fn run_tool_case(case: &Value, tool_name: &str) -> (Value, Case
                 .and_then(Value::as_bool)
             {
                 options.expose_session_environment = value;
-            }
-            if let Some(env) = input.get("env").and_then(Value::as_object) {
-                let mut entries = std::env::vars_os().collect::<Vec<_>>();
-                for (key, value) in env {
-                    let key = std::ffi::OsString::from(key);
-                    entries.retain(|(existing, _)| existing != &key);
-                    entries.push((key, std::ffi::OsString::from(value.as_str().unwrap_or(""))));
-                }
-                options.env_base = ovo_tools::EnvBase::Explicit(entries);
             }
             Arc::new(ovo_tools::BashTool::new(&context, options))
         }
