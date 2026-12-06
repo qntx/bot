@@ -92,11 +92,9 @@ const RETRYABLE_FRAGMENTS: &[&str] = &[
 
 /// The JS `\s` class as a Rust regex class: JS includes U+FEFF and
 /// excludes U+0085, unlike the Rust Unicode `\s`.
-const JS_SPACE_CLASS: &str =
-    r"[\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
+const JS_SPACE_CLASS: &str = r"[\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
 /// The JS `\S` class (negation of [`JS_SPACE_CLASS`]).
-const JS_NON_SPACE_CLASS: &str =
-    r"[^\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
+const JS_NON_SPACE_CLASS: &str = r"[^\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
 /// The JS `.` as a Rust class: JS excludes the line terminators
 /// `\n\r\u{2028}\u{2029}` and matches one UTF-16 unit, so a whole astral
 /// character is never one `.`; Rust strings carry no lone surrogates, so
@@ -387,10 +385,7 @@ mod tests {
 
     #[test]
     fn every_fragment_translates() {
-        for fragment in NON_RETRYABLE_FRAGMENTS
-            .iter()
-            .chain(RETRYABLE_FRAGMENTS)
-        {
+        for fragment in NON_RETRYABLE_FRAGMENTS.iter().chain(RETRYABLE_FRAGMENTS) {
             assert!(
                 js_fragment_to_rust(fragment).is_some(),
                 "fragment does not translate: {fragment}"
@@ -400,9 +395,7 @@ mod tests {
 
     #[test]
     fn translation_boundaries() {
-        let retryable = |text: &str| {
-            !matches(&NON_RETRYABLE, text) && matches(&RETRYABLE, text)
-        };
+        let retryable = |text: &str| !matches(&NON_RETRYABLE, text) && matches(&RETRYABLE, text);
         assert!(!retryable("status 429x"), "a letter must end the code");
         assert!(!retryable("HTTP 500ms"));
         assert!(retryable("HTTP 500 error"));
@@ -410,10 +403,11 @@ mod tests {
         assert!(!retryable("rate\rlimit"));
         assert!(retryable("rate limit"));
         assert!(!retryable("rate\u{1f600}limit"));
-        assert!(!retryable("so\u{212a}et hang up"), "JS does not fold U+212A");
-        assert!(retryable(
-            "cut short after the reply had begun"
-        ));
+        assert!(
+            !retryable("so\u{212a}et hang up"),
+            "JS does not fold U+212A"
+        );
+        assert!(retryable("cut short after the reply had begun"));
         assert!(matches(&NON_RETRYABLE, "429 {\"code\":\u{feff}1308}"));
         assert!(!matches(&NON_RETRYABLE, "{\"code\":\"13080\"}"));
     }

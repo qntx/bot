@@ -25,8 +25,8 @@ use crate::http::headers::ProviderHeaders;
 use crate::identity::{ClientIdentity, merge_client_identity};
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::options::{
-    ClassifierOptions, DeferredCancelOptions, DeferredFetchOptions, ImagesOptions,
-    RequestOptions, SimpleStreamOptions, StreamOptions, build_base_options,
+    ClassifierOptions, DeferredCancelOptions, DeferredFetchOptions, ImagesOptions, RequestOptions,
+    SimpleStreamOptions, StreamOptions, build_base_options,
 };
 use crate::provider::{
     BoxFuture, ModelsPublication, ModelsStoreEntry, PersistAction, Provider, RefreshModelsContext,

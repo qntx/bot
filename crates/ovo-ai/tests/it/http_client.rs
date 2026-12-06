@@ -357,7 +357,10 @@ async fn small_json_error_body_is_unchanged() {
 #[tokio::test]
 async fn connect_failure_is_a_connect_error() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
-    let port = listener.local_addr().unwrap_or_else(|e| panic!("{e}")).port();
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("{e}"))
+        .port();
     drop(listener);
     let client = client();
     let err = client

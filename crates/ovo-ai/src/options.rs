@@ -98,7 +98,6 @@ pub struct StreamOptions {
     pub on_provider_stream_event: Option<OnProviderStreamEvent>,
 }
 
-
 /// `resolveCacheRetention`: the option, else `PI_CACHE_RETENTION=long`,
 /// else short.
 #[must_use]
@@ -144,7 +143,6 @@ pub struct SimpleStreamOptions {
     /// `thinkingBudgets`.
     pub thinking_budgets: Option<crate::simple_options::ThinkingBudgets>,
 }
-
 
 /// `buildBaseOptions(model, context, options?, apiKey?)`.
 ///

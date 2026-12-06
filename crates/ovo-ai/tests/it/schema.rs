@@ -117,7 +117,10 @@ fn validation_message_uses_js_json_formatting() {
         .err()
         .unwrap_or_else(|| panic!("must fail validation"));
     let text = err.to_string();
-    let received = text.split("Received arguments:\n").nth(1).unwrap_or_default();
+    let received = text
+        .split("Received arguments:\n")
+        .nth(1)
+        .unwrap_or_default();
     assert!(
         received.contains("\"1\": 2"),
         "integer-like key first: {received}"

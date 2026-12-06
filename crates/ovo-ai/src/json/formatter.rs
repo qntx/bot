@@ -93,7 +93,6 @@ impl JsFormatter<PrettyFormatter<'_>> {
 }
 
 impl<F> JsFormatter<F> {
-
     fn buffer_len(&self) -> usize {
         self.buffer.borrow().len()
     }

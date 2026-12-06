@@ -72,17 +72,19 @@ async fn auth_write_vectors() {
                 "modify" => {
                     let credential: Credential = serde_json::from_value(op["credential"].clone())
                         .unwrap_or_else(|e| panic!("{name}: credential: {e}"));
-                    let modify =
-                        move |_: Option<Credential>| -> Pin<
-                            Box<dyn Future<Output = Option<Credential>> + Send>,
-                        > { Box::pin(async move { Some(credential) }) };
+                    let modify = move |_: Option<Credential>| -> Pin<
+                        Box<dyn Future<Output = Option<Credential>> + Send>,
+                    > {
+                        Box::pin(async move { Some(credential) })
+                    };
                     let written = store
                         .modify(&provider, Box::new(modify))
                         .await
                         .unwrap_or_else(|e| panic!("{name}: modify {provider}: {e}"));
-                    results.push(written.map_or(Value::Null, |c| {
-                        serde_json::to_value(c).unwrap_or_default()
-                    }));
+                    results.push(
+                        written
+                            .map_or(Value::Null, |c| serde_json::to_value(c).unwrap_or_default()),
+                    );
                 }
                 "delete" => {
                     store
@@ -96,9 +98,9 @@ async fn auth_write_vectors() {
                         .read(&provider)
                         .await
                         .unwrap_or_else(|e| panic!("{name}: read {provider}: {e}"));
-                    results.push(read.map_or(Value::Null, |c| {
-                        serde_json::to_value(c).unwrap_or_default()
-                    }));
+                    results.push(
+                        read.map_or(Value::Null, |c| serde_json::to_value(c).unwrap_or_default()),
+                    );
                 }
                 other => panic!("{name}: unknown op {other}"),
             }
@@ -109,7 +111,10 @@ async fn auth_write_vectors() {
             .zip(expected["results"].as_array().cloned().unwrap_or_default())
             .enumerate()
         {
-            assert!(js_value_eq(got, &want), "{name}: result {index}: {got} != {want}");
+            assert!(
+                js_value_eq(got, &want),
+                "{name}: result {index}: {got} != {want}"
+            );
         }
         let file = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{name}: file: {e}"));
         assert_eq!(
@@ -129,11 +134,12 @@ async fn leftover_temp_file_does_not_break_modify() {
         .join(format!(".auth.json.tmp-{}", std::process::id()));
     std::fs::write(&leftover, b"junk").unwrap_or_else(|e| panic!("leftover: {e}"));
     let store = store(path.clone());
-    let modify = |_: Option<Credential>| -> Pin<Box<dyn Future<Output = Option<Credential>> + Send>> {
-        Box::pin(async {
-            serde_json::from_value(serde_json::json!({"type": "api_key", "key": "sk"})).ok()
-        })
-    };
+    let modify =
+        |_: Option<Credential>| -> Pin<Box<dyn Future<Output = Option<Credential>> + Send>> {
+            Box::pin(async {
+                serde_json::from_value(serde_json::json!({"type": "api_key", "key": "sk"})).ok()
+            })
+        };
     store
         .modify("anthropic", Box::new(modify))
         .await
@@ -162,11 +168,12 @@ async fn failed_write_leaves_no_temp_files() {
     let path = dir.path().join("auth.json");
     std::fs::create_dir(&path).unwrap_or_else(|e| panic!("mkdir: {e}"));
     let store = store(path);
-    let modify = |_: Option<Credential>| -> Pin<Box<dyn Future<Output = Option<Credential>> + Send>> {
-        Box::pin(async {
-            serde_json::from_value(serde_json::json!({"type": "api_key", "key": "sk"})).ok()
-        })
-    };
+    let modify =
+        |_: Option<Credential>| -> Pin<Box<dyn Future<Output = Option<Credential>> + Send>> {
+            Box::pin(async {
+                serde_json::from_value(serde_json::json!({"type": "api_key", "key": "sk"})).ok()
+            })
+        };
     let result = store.modify("anthropic", Box::new(modify)).await;
     assert!(result.is_err(), "modify onto a directory must fail");
     assert!(
