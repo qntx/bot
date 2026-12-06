@@ -104,19 +104,3 @@ pub struct ThinkingBudgets {
     pub high: Option<u64>,
 }
 
-/// Transport for providers that support multiple transports.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Transport {
-    /// Server-sent events.
-    #[serde(rename = "sse")]
-    Sse,
-    /// WebSocket streaming.
-    #[serde(rename = "websocket")]
-    Websocket,
-    /// WebSocket with cached connection.
-    #[serde(rename = "websocket-cached")]
-    WebsocketCached,
-    /// Provider chooses the transport.
-    #[serde(rename = "auto")]
-    Auto,
-}
