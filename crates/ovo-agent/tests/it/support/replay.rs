@@ -86,71 +86,24 @@ fn short(value: &impl serde::Serialize) -> String {
 pub(crate) fn mask(value: Value) -> Value {
     match value {
         Value::Array(items) => Value::Array(items.into_iter().map(mask).collect()),
-        Value::Object(mut map) => {
-            // faux-message-metadata: pi's faux copies scripted usage and
-            // errorMessage onto partials from start; ovo-ai sends them only
-            // with the terminal event. Mask exactly those fields on assistant
-            // partials carried by message events. The same incomplete metadata copy keeps the scripted wall-clock timestamp out of the accumulator, so assistant-message durationMs presence is masked as wall-clock data.
-            // toolcall-start-partial: ovo-ai emits toolcall_start before the
-            // call id/name reach the partial, so mask exactly those fields in
-            // the content block at assistantMessageEvent.contentIndex.
-            if matches!(
-                map.get("type").and_then(Value::as_str),
-                Some("message_start" | "message_update")
-            ) && let Some(message) = map.get_mut("message").and_then(Value::as_object_mut)
-                && message.get("role").and_then(Value::as_str) == Some("assistant")
-                && message.get("stopReason").and_then(Value::as_str) == Some("pending")
-            {
-                message.insert(String::from("usage"), Value::Null);
-                message.insert(String::from("errorMessage"), Value::Null);
-            }
-            if map.get("type").and_then(Value::as_str) == Some("message_update")
-                && map
-                    .get("assistantMessageEvent")
-                    .and_then(|event| event.get("type"))
-                    .and_then(Value::as_str)
-                    == Some("toolcall_start")
-                && let Some(content_index) = map
-                    .get("assistantMessageEvent")
-                    .and_then(|event| event.get("contentIndex"))
-                    .and_then(Value::as_u64)
-                && let Some(block) = map
-                    .get_mut("message")
-                    .and_then(Value::as_object_mut)
-                    .and_then(|message| message.get_mut("content"))
-                    .and_then(Value::as_array_mut)
-                    .and_then(|content| content.get_mut(content_index as usize))
-                && let Some(block) = block.as_object_mut()
-            {
-                block.insert(String::from("id"), Value::Null);
-                block.insert(String::from("name"), Value::Null);
-            }
-            if map.get("role").and_then(Value::as_str) == Some("assistant") {
-                // The scripted wall-clock timestamp never reaches ovo-ai's
-                // stream accumulator, so its terminal duration is absent
-                // while upstream's is present. Duration values are already
-                // wall-clock data; mask presence for assistant messages too.
-                map.insert(String::from("durationMs"), Value::Null);
-            }
-            Value::Object(
-                map.into_iter()
-                    .map(|(key, child)| {
-                        let child = if key == "durationMs" && child.is_number() {
-                            json!(0)
-                        } else if key == "timestamp"
-                            && child
-                                .as_i64()
-                                .is_some_and(|timestamp| timestamp >= 1_000_000_000_000)
-                        {
-                            json!(0)
-                        } else {
-                            mask(child)
-                        };
-                        (key, child)
-                    })
-                    .collect(),
-            )
-        }
+        Value::Object(mut map) => Value::Object(
+            map.into_iter()
+                .map(|(key, child)| {
+                    let child = if key == "durationMs" && child.is_number() {
+                        json!(0)
+                    } else if key == "timestamp"
+                        && child
+                            .as_i64()
+                            .is_some_and(|timestamp| timestamp >= 1_000_000_000_000)
+                    {
+                        json!(0)
+                    } else {
+                        mask(child)
+                    };
+                    (key, child)
+                })
+                .collect(),
+        ),
         scalar => scalar,
     }
 }

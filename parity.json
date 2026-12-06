@@ -300,20 +300,14 @@
       "upstream": ["packages/agent/src/agent-loop.ts", "packages/agent/src/types.ts"],
       "vectors": ["vectors/agent/loop.json"],
       "rust": ["crates/ovo-agent/tests/it/loop_vectors.rs"],
-      "classes": [
-        "wall-clock",
-        "key-order",
-        "upstream-1.8.0",
-        "faux-message-metadata",
-        "toolcall-start-partial"
-      ]
+      "classes": ["wall-clock", "key-order", "upstream-1.8.0"]
     },
     {
       "id": "AGENT-STATE",
       "upstream": ["packages/agent/src/agent.ts"],
       "vectors": ["vectors/agent/agent.json"],
       "rust": ["crates/ovo-agent/tests/it/agent_vectors.rs"],
-      "classes": ["wall-clock", "key-order", "faux-message-metadata", "toolcall-start-partial"]
+      "classes": ["wall-clock", "key-order"]
     },
     {
       "id": "AGENT-TYPES-SERDE",
@@ -331,9 +325,7 @@
     "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared.",
     "schema-formats": "Format checks use the jsonschema crate's implementations; the decision may differ from TypeBox on edge cases, messages match.",
     "sdk-headers": "Headers the upstream SDK injects (x-stainless-*) and the client identity User-Agent are not compared; only headers pi sets explicitly are.",
-    "upstream-1.8.0": "Rust implements pi 1.8.0 semantics where the pinned generator package (1.5.2) differs; the replay removes the 1.8.0-only entries listed in the case input and asserts them separately.",
-    "faux-message-metadata": "pi's faux provider initialises every partial from the scripted message; ovo-ai's faux starts from a default base and sends usage/errorMessage only as terminal metadata, so usage and errorMessage of assistant partials in message_start/message_update events are masked. The scripted wall-clock timestamp likewise does not reach ovo-ai's accumulator, leaving terminal durationMs absent; assistant-message durationMs presence is masked as wall-clock data.",
-    "toolcall-start-partial": "ovo-ai's AssistantStreamSender::toolcall_start emits toolcall_start before the call's id and name reach the partial (crates/ovo-ai/src/stream/sender.rs); in the message_update carrying toolcall_start, `id` and `name` of `message.content[contentIndex]` are masked on both sides."
+    "upstream-1.8.0": "Rust implements pi 1.8.0 semantics where the pinned generator package (1.5.2) differs; the replay removes the 1.8.0-only entries listed in the case input and asserts them separately."
   },
   "upstreamTests": {
     "packages/ai/test/abort.test.ts": {
