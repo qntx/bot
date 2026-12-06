@@ -248,7 +248,7 @@ async fn timeout_reports_shell_exit_when_background_writer_remains() {
     let executor = LocalExecutor::new();
     let token = CancellationToken::new();
     let run = executor.exec(request(
-        "(while true; do echo tick; sleep 0.05; done) & exit 0",
+        "(while true; do echo tick; sleep 0.01; done) & exit 0",
         std::env::temp_dir(),
         token,
         Some(Duration::from_millis(300)),
@@ -290,8 +290,10 @@ async fn timeout_reports_shell_exit_when_background_writer_remains() {
 async fn descendant_output_extends_idle_grace_but_quiet_descendant_releases() {
     // Upstream: suite/regressions/5303.
     let executor = LocalExecutor::new();
+    // The descendant writes every 10 ms, well inside the 100 ms grace, so load on the test host
+    // cannot open a gap that ends the run early.
     let run = executor.exec(request(
-        "(sleep 0.05; echo late1; sleep 0.05; echo late2) & echo early",
+        "(i=0; while [ $i -lt 20 ]; do echo late-$i; i=$((i+1)); sleep 0.01; done) & echo early",
         std::env::temp_dir(),
         CancellationToken::new(),
         None,
@@ -310,8 +312,8 @@ async fn descendant_output_extends_idle_grace_but_quiet_descendant_releases() {
     }
     let text = String::from_utf8_lossy(&output);
     assert!(text.contains("early"));
-    assert!(text.contains("late1"));
-    assert!(text.contains("late2"));
+    assert!(text.contains("late-0\n"), "{text}");
+    assert!(text.contains("late-19\n"), "{text}");
 
     let start = Instant::now();
     let run = executor.exec(request(

@@ -40,6 +40,7 @@ async fn same_file_operations_are_serialized() {
     let queue = FileMutationQueue::new();
     let order = Arc::new(Mutex::new(Vec::new()));
     let path = std::env::temp_dir().join(format!("ovo-queue-same-{}", std::process::id()));
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let first = {
         let queue = queue.clone();
         let order = Arc::clone(&order);
@@ -48,6 +49,7 @@ async fn same_file_operations_are_serialized() {
             queue
                 .run(&path, async move {
                     order.lock().expect("order").push("first:start");
+                    started_tx.send(()).expect("signal start");
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     order.lock().expect("order").push("first:end");
                 })
@@ -55,7 +57,8 @@ async fn same_file_operations_are_serialized() {
                 .expect("first queue");
         })
     };
-    tokio::task::yield_now().await;
+    // The second operation registers only once the first holds the queue.
+    started_rx.await.expect("first started");
     let second = {
         let queue = queue.clone();
         let order = Arc::clone(&order);
@@ -125,6 +128,7 @@ async fn symlink_aliases_share_a_queue() {
     std::os::unix::fs::symlink(&target, &alias).expect("symlink");
     let queue = FileMutationQueue::new();
     let order = Arc::new(Mutex::new(Vec::new()));
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     let first = {
         let queue = queue.clone();
         let order = Arc::clone(&order);
@@ -133,6 +137,7 @@ async fn symlink_aliases_share_a_queue() {
             queue
                 .run(&target, async move {
                     order.lock().expect("order").push("target:start");
+                    started_tx.send(()).expect("signal start");
                     tokio::time::sleep(Duration::from_millis(30)).await;
                     order.lock().expect("order").push("target:end");
                 })
@@ -140,7 +145,8 @@ async fn symlink_aliases_share_a_queue() {
                 .expect("target queue");
         })
     };
-    tokio::task::yield_now().await;
+    // The second operation registers only once the first holds the queue.
+    started_rx.await.expect("first started");
     let second = {
         let queue = queue.clone();
         let order = Arc::clone(&order);
