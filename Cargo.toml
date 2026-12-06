@@ -9,7 +9,6 @@ edition      = "2024"
 rust-version = "1.99"
 license      = "MIT OR Apache-2.0"
 repository   = "https://github.com/qntx/bot"
-homepage     = "https://github.com/qntx/bot"
 authors      = ["QNTX <https://qntx.org>"]
 
 [workspace.dependencies]

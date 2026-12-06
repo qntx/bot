@@ -412,8 +412,7 @@ impl<'v> Explainer<'v> {
             _ => (
                 node.get("prefixItems")
                     .and_then(Value::as_array)
-                    .map(|l| l.iter().collect())
-                    .unwrap_or_default(),
+                    .map_or_default(|l| l.iter().collect()),
                 node.get("items"),
             ),
         };
@@ -773,10 +772,9 @@ fn unique(items: &[Value]) -> bool {
 fn pattern_entries(node: &Value) -> Vec<(regex::Regex, &Value)> {
     node.get("patternProperties")
         .and_then(Value::as_object)
-        .map(|map| {
+        .map_or_default(|map| {
             map.iter()
                 .filter_map(|(p, s)| regex::Regex::new(p).ok().map(|re| (re, s)))
                 .collect()
         })
-        .unwrap_or_default()
 }

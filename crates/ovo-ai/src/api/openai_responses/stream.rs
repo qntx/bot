@@ -607,14 +607,13 @@ impl<'a> ResponsesState<'a> {
         let joined = |name: &str| {
             item.get(name)
                 .and_then(Value::as_array)
-                .map(|parts| {
+                .map_or_default(|parts| {
                     parts
                         .iter()
                         .map(|part| part.get("text").and_then(Value::as_str).unwrap_or_default())
                         .collect::<Vec<_>>()
                         .join("\n\n")
                 })
-                .unwrap_or_default()
         };
         let summary = joined("summary");
         let content = joined("content");
@@ -661,8 +660,7 @@ impl<'a> ResponsesState<'a> {
         let mut usage = response
             .get("usage")
             .filter(|usage| is_truthy(usage))
-            .map(parse_usage)
-            .unwrap_or_default();
+            .map_or_default(parse_usage);
         calculate_cost(self.model, &mut usage);
         let tier = response
             .get("service_tier")
@@ -882,7 +880,7 @@ fn tool_call(item: &Value, arguments: Map<String, Value>) -> ToolCall {
 fn message_text(item: &Value) -> String {
     item.get("content")
         .and_then(Value::as_array)
-        .map(|parts| {
+        .map_or_default(|parts| {
             parts
                 .iter()
                 .map(|part| {
@@ -895,7 +893,6 @@ fn message_text(item: &Value) -> String {
                 })
                 .collect::<String>()
         })
-        .unwrap_or_default()
 }
 
 /// `encodeTextSignatureV1`: the item id and phase.

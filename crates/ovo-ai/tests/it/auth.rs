@@ -25,14 +25,11 @@ use secrecy::{ExposeSecret, SecretString};
 use serde_json::Value;
 
 fn env_of(case: &Value) -> MapEnv {
-    let map: HashMap<String, String> = case["env"]
-        .as_object()
-        .map(|o| {
-            o.iter()
-                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
-                .collect()
-        })
-        .unwrap_or_default();
+    let map: HashMap<String, String> = case["env"].as_object().map_or_default(|o| {
+        o.iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_owned())))
+            .collect()
+    });
     MapEnv::new(map)
 }
 
@@ -45,15 +42,12 @@ fn auth_apikey_vectors() {
         let found = find_env_keys(provider, &env);
         let key = get_env_api_key(provider, &env);
         let expected = &case["expected"];
-        let expected_found: Vec<String> = expected["found"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let expected_found: Vec<String> = expected["found"].as_array().map_or_default(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
         assert_eq!(found, expected_found, "{name}: found");
         assert_eq!(
             key,
@@ -81,27 +75,22 @@ fn auth_config_vectors() {
             "{name}: env_var_name"
         );
         let names = ovo_ai::auth::config_value::get_config_value_env_var_names(config);
-        let expected_names: Vec<String> = expected["env_var_names"]
-            .as_array()
-            .map(|a| {
+        let expected_names: Vec<String> =
+            expected["env_var_names"].as_array().map_or_default(|a| {
                 a.iter()
                     .filter_map(Value::as_str)
                     .map(str::to_owned)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         assert_eq!(names, expected_names, "{name}: env_var_names");
         let missing =
             ovo_ai::auth::config_value::get_missing_config_value_env_var_names(config, &env);
-        let expected_missing: Vec<String> = expected["missing"]
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let expected_missing: Vec<String> = expected["missing"].as_array().map_or_default(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        });
         assert_eq!(missing, expected_missing, "{name}: missing");
         assert_eq!(
             ovo_ai::auth::config_value::is_config_value_configured(config, &env),
@@ -141,18 +130,15 @@ async fn auth_store_vectors() {
         let name = case["name"].as_str().unwrap_or_default();
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let path = dir.path().join("auth.json");
-        let _data: HashMap<String, Credential> = case["data"]
-            .as_object()
-            .map(|o| {
-                o.iter()
-                    .filter_map(|(k, v)| {
-                        serde_json::from_value(v.clone())
-                            .ok()
-                            .map(|c| (k.clone(), c))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let _data: HashMap<String, Credential> = case["data"].as_object().map_or_default(|o| {
+            o.iter()
+                .filter_map(|(k, v)| {
+                    serde_json::from_value(v.clone())
+                        .ok()
+                        .map(|c| (k.clone(), c))
+                })
+                .collect()
+        });
         // Write the raw JSON (some cases are intentionally invalid).
         std::fs::write(
             &path,

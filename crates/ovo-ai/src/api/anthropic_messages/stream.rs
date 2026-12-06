@@ -128,8 +128,7 @@ async fn run(
     let oauth = is_oauth_token(
         base.api_key
             .as_ref()
-            .map(ExposeSecret::expose_secret)
-            .unwrap_or_default(),
+            .map_or_default(ExposeSecret::expose_secret),
     );
     let mut disable_preferred_strict_tools = false;
     let response = loop {

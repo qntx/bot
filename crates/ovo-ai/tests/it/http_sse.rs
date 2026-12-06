@@ -22,15 +22,12 @@ fn sse_vectors() {
             .chunks(2)
             .map(|h| u8::from_str_radix(std::str::from_utf8(h).unwrap_or(""), 16).unwrap_or(0))
             .collect();
-        let splits: Vec<usize> = case["splits"]
-            .as_array()
-            .map(|l| {
-                l.iter()
-                    .filter_map(Value::as_u64)
-                    .map(|v| v as usize)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let splits: Vec<usize> = case["splits"].as_array().map_or_default(|l| {
+            l.iter()
+                .filter_map(Value::as_u64)
+                .map(|v| v as usize)
+                .collect()
+        });
         let mut lines = LineDecoder::default();
         let (expected, policy) = if let Some(e) = case.get("expected_anthropic") {
             (e.clone(), EndOfStream::Discard)

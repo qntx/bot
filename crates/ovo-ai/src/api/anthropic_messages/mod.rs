@@ -101,14 +101,13 @@ impl AnthropicMessagesCompat {
         let allowed_fallback_models = compat
             .and_then(|c| c.get("allowedFallbackModels"))
             .and_then(Value::as_array)
-            .map(|fallbacks| {
+            .map_or_default(|fallbacks| {
                 fallbacks
                     .iter()
                     .filter_map(|fallback| fallback.get("model").and_then(Value::as_str))
                     .map(str::to_owned)
                     .collect()
-            })
-            .unwrap_or_default();
+            });
         Self {
             supports_eager_tool_input_streaming: flag("supportsEagerToolInputStreaming", true),
             supports_long_cache_retention: flag("supportsLongCacheRetention", true),
@@ -384,8 +383,7 @@ fn request_prelude(model: &Model, base: &StreamOptions) -> (AnthropicMessagesCom
     let oauth = is_oauth_token(
         base.api_key
             .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret)
-            .unwrap_or_default(),
+            .map_or_default(secrecy::ExposeSecret::expose_secret),
     );
     (AnthropicMessagesCompat::of(model), oauth)
 }
@@ -419,9 +417,7 @@ pub fn build_request(
         Some(&|id, _model, _assistant| convert::normalize_tool_call_id(id)),
     );
     let initial_system = get_initial_system_message(messages);
-    let initial_system_text = initial_system
-        .map(crate::text::get_system_message_text)
-        .unwrap_or_default();
+    let initial_system_text = initial_system.map_or_default(crate::text::get_system_message_text);
     let conversation = if initial_system.is_some() {
         transformed.get(1..).unwrap_or_default()
     } else {
@@ -749,8 +745,7 @@ fn request_headers(
     let api_key = base
         .api_key
         .as_ref()
-        .map(secrecy::ExposeSecret::expose_secret)
-        .unwrap_or_default();
+        .map_or_default(secrecy::ExposeSecret::expose_secret);
     let oauth = is_oauth_token(api_key);
     let mut sdk = Map::new();
     sdk.insert("content-type".into(), Value::from("application/json"));

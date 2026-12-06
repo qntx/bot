@@ -524,26 +524,21 @@ mod prop_tests {
             // signatures, initial args) lead the event-fold, like upstream's
             // live `output`; compare only the event-derived parts.
             let event_derived = |v: &serde_json::Value| -> serde_json::Value {
-                serde_json::Value::Array(
-                    v["content"]
-                        .as_array()
-                        .map(|blocks| {
-                            blocks
-                                .iter()
-                                .map(|block| {
-                                    let mut masked = serde_json::Map::new();
-                                    masked.insert("type".into(), block["type"].clone());
-                                    for key in ["text", "thinking", "arguments"] {
-                                        if let Some(value) = block.get(key) {
-                                            masked.insert(key.into(), value.clone());
-                                        }
-                                    }
-                                    serde_json::Value::Object(masked)
-                                })
-                                .collect()
+                serde_json::Value::Array(v["content"].as_array().map_or_default(|blocks| {
+                    blocks
+                        .iter()
+                        .map(|block| {
+                            let mut masked = serde_json::Map::new();
+                            masked.insert("type".into(), block["type"].clone());
+                            for key in ["text", "thinking", "arguments"] {
+                                if let Some(value) = block.get(key) {
+                                    masked.insert(key.into(), value.clone());
+                                }
+                            }
+                            serde_json::Value::Object(masked)
                         })
-                        .unwrap_or_default(),
-                )
+                        .collect()
+                }))
             };
             assert_eq!(
                 event_derived(&actual),

@@ -327,9 +327,8 @@ fn identity_cases_replay() {
                 "1.5.2",
             )),
             "mergeClientIdentity" => {
-                let decoded: Vec<Option<identity::ClientIdentity>> = args
-                    .as_array()
-                    .map(|items| {
+                let decoded: Vec<Option<identity::ClientIdentity>> =
+                    args.as_array().map_or_default(|items| {
                         items
                             .iter()
                             .map(|item| {
@@ -340,8 +339,7 @@ fn identity_cases_replay() {
                                 }
                             })
                             .collect()
-                    })
-                    .unwrap_or_default();
+                    });
                 let refs: Vec<Option<&identity::ClientIdentity>> =
                     decoded.iter().map(Option::as_ref).collect();
                 let merged = identity::merge_client_identity(&refs);

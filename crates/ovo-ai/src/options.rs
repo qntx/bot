@@ -173,7 +173,7 @@ pub fn build_base_options(
             .and_then(|o| o.base.max_tokens)
             .unwrap_or(model.max_tokens),
     );
-    let base = options.map(|o| o.base.clone()).unwrap_or_default();
+    let base = options.map_or_default(|o| o.base.clone());
     StreamOptions {
         api_key: api_key
             .filter(|key| !key.is_empty())

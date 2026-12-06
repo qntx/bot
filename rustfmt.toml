@@ -7,8 +7,7 @@ use_small_heuristics = "Default"
 # Import organization
 reorder_imports = true
 reorder_modules = true
-# group_imports = "StdExternalCrate" is nightly-only on rustfmt 1.99.
-# Enforce manually: std → external → crate.
+group_imports   = "StdExternalCrate" # nightly-only; enforced by the nightly-lint CI job
 
 # Code style
 newline_style            = "Auto"

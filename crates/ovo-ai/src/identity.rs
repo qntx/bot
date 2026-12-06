@@ -258,11 +258,9 @@ pub fn get_attribution_headers(
     }
     if is_nvidia_nim(target) {
         // NVIDIA expects a capitalized origin, such as `Pi`.
-        let capitalized = name
-            .chars()
-            .next()
-            .map(|first| first.to_uppercase().collect::<String>() + &name[first.len_utf8()..])
-            .unwrap_or_default();
+        let capitalized = name.chars().next().map_or_default(|first| {
+            first.to_uppercase().collect::<String>() + &name[first.len_utf8()..]
+        });
         return vec![("X-BILLING-INVOKE-ORIGIN".to_owned(), capitalized)];
     }
     if is_opencode(target) {
