@@ -413,7 +413,7 @@ async fn estimates_prompt_and_output_tokens_from_serialized_context() {
         "tools": [tool.clone()],
     }));
     let response = models.complete(faux.get_model(), &ctx, None).await;
-    let tools_json = serde_json::to_string(&json!([tool]))
+    let tools_json = ovo_ai::json::to_string(&json!([tool]))
         .unwrap_or_else(|error| panic!("tools serialize: {error}"));
     let prompt_text = [
         "system:sys",

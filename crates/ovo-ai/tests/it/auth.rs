@@ -156,7 +156,7 @@ async fn auth_store_vectors() {
         // Write the raw JSON (some cases are intentionally invalid).
         std::fs::write(
             &path,
-            serde_json::to_string_pretty(&case["data"]).unwrap_or_default(),
+            ovo_ai::json::to_string_pretty(&case["data"]).unwrap_or_default(),
         )
         .unwrap_or_else(|e| panic!("write: {e}"));
         let store = store(path);
