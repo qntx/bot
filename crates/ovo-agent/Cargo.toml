@@ -1,0 +1,31 @@
+[package]
+name        = "ovo-agent"
+description = "Stateful agent loop and lifecycle runtime for the ovo agent harness"
+
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+readme = "README.md"
+
+[dependencies]
+ovo-ai     = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
+futures    = { workspace = true }
+tokio-util = { workspace = true }
+serde      = { workspace = true }
+serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+thiserror  = { workspace = true }
+secrecy    = "0.10.3"
+tracing    = { workspace = true }
+
+
+[dev-dependencies]
+tokio        = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "test-util"] }
+proptest     = { workspace = true }
+ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+
+[lints]
+workspace = true
