@@ -5,8 +5,7 @@
 //! (serialized with `ovo_ai::json`, byte-identical) and the headers in the
 //! `OpenAI` SDK's merge order.
 //!
-//! The streaming side is
-//! [`stream`](crate::api::openai_completions::stream).
+//! The streaming side is the private `stream` module.
 
 use std::collections::BTreeMap;
 

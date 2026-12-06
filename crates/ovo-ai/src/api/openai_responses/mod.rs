@@ -3,9 +3,9 @@
 //! [`build_request`](crate::api::openai_responses::build_request) ports
 //! `buildParams` and `createClient`: the request body in upstream key order
 //! (serialized with `ovo_ai::json`, byte-identical) and the headers in the
-//! `OpenAI` SDK's merge order. [`convert`](crate::api::openai_responses::convert)
+//! `OpenAI` SDK's merge order. The private `convert` module
 //! holds the input and tool conversion other Responses transports share;
-//! [`stream`](crate::api::openai_responses::stream) is the streaming side.
+//! `stream` is the streaming side.
 
 use std::collections::BTreeMap;
 
