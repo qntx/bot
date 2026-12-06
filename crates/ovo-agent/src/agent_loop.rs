@@ -1,4 +1,14 @@
 //! The low-level tool-calling agent loop.
+//!
+//! Rendezvous between the loop future and [`AgentEventStream`]:
+//! `Emitter::emit` completes only after `poll_next` has handed that event to
+//! the consumer, and the loop future is polled only from `poll_next`, so the
+//! loop never runs past an event the consumer has not taken. This is
+//! upstream's `await emit(event)` on awaited listeners, and it is what makes
+//! hook calls and steering/follow-up polling happen in upstream's order
+//! relative to the events. The channel is unbounded only nominally: each
+//! emitting task has at most one event in flight because it waits for that
+//! event to be taken.
 
 use std::fmt;
 use std::pin::Pin;
@@ -44,14 +54,7 @@ pub enum ContinueError {
     LastMessageIsAssistant,
 }
 
-// Rendezvous between the loop future and `AgentEventStream`: `Emitter::emit`
-// completes only after `poll_next` has handed that event to the consumer, and
-// the loop future is polled only from `poll_next`, so the loop never runs past
-// an event the consumer has not taken. This is upstream's `await emit(event)`
-// on awaited listeners, and it is what makes hook calls and steering/follow-up
-// polling happen in upstream's order relative to the events. The channel is
-// unbounded only nominally: each emitting task has at most one event in flight
-// because it waits for that event to be taken.
+/// An event and the signal that the consumer took it.
 type EventRendezvous = (AgentEvent, oneshot::Sender<()>);
 
 #[derive(Clone)]
@@ -1127,7 +1130,7 @@ mod tests {
         let mut first_task = tokio::spawn(async move { first.emit(AgentEvent::AgentStart).await });
         let mut second_task = tokio::spawn(async move { second.emit(AgentEvent::TurnStart).await });
         tokio::task::yield_now().await;
-        assert!(!first_task.is_finished() || !second_task.is_finished());
+        assert!(!first_task.is_finished() && !second_task.is_finished());
 
         let (first_event, first_taken) = receiver.next().await.expect("first emitted event");
         first_taken.send(()).unwrap_or(());
