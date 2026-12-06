@@ -15,11 +15,10 @@ Changes are tracked in [CHANGELOG.md](CHANGELOG.md); contributor invariants and 
   helpers.
 - **`packages/ovo`** — `@qntx/ovo`, the platform-neutral TypeScript SDK;
   currently strict JSONL framing (`JsonlDecoder`, `JsonlError`,
-  `encodeJsonl`) for the ovo RPC stream.
+  `encodeJsonl`).
 - **`apps/desktop`** — the Tauri 2 desktop shell: a React frontend talking to
   the `ovo-desktop` bin crate over typed tauri-specta commands (today the
-  shell wires up the window and reports app name/version; the harness lands
-  per milestone).
+  shell wires up the window and reports app name/version).
 
 ## Repository layout
 

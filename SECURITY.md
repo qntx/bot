@@ -48,7 +48,8 @@ The crate handles provider credentials and untrusted provider responses:
 - **Untrusted provider responses**: SSE streams cap one pending line and one
   event at 16 MiB each (a malicious or broken provider cannot grow memory
   without bound), error-response bodies are read with a 64 KiB byte cap and
-  rendered truncated, and all provider JSON is parsed strictly.
+  rendered truncated, and provider JSON is parsed through `ovo_ai::json`
+  (tool-call arguments with upstream's partial-JSON repair rules).
 
 ### Desktop shell
 
