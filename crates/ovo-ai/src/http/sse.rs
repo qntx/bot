@@ -387,7 +387,7 @@ impl<E: std::error::Error + 'static> std::fmt::Display for SseStreamError<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Source(source) => write!(f, "SSE byte stream failed: {source}"),
-            Self::Limit(error) => write!(f, "{error}")
+            Self::Limit(error) => write!(f, "{error}"),
         }
     }
 }
@@ -637,7 +637,9 @@ mod tests {
         assert!(
             matches!(
                 saw.first(),
-                Some(Err(SseStreamError::Limit(SseCapError::LineTooLong { limit: 8 })))
+                Some(Err(SseStreamError::Limit(SseCapError::LineTooLong {
+                    limit: 8
+                })))
             ),
             "{saw:?}"
         );
