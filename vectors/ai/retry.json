@@ -6,6 +6,209 @@
   },
   "cases": [
     {
+      "name": "boundary-status-429x",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "status 429x"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-http-500ms",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "HTTP 500ms"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-long-s-socket",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "ſocket hang up"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-rate-cr-limit",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "rate\rlimit"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-zai-1308-feff",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "429 {\"code\":﻿1308}"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-cut-short",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "Claude Code's stream from Anthropic was cut short after the reply had begun"
+      },
+      "result": true
+    },
+    {
+      "name": "boundary-rate-astral-limit",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "rate😀limit"
+      },
+      "result": false
+    },
+    {
       "name": "retryable-openai-explicit",
       "kind": "isRetryableAssistantError",
       "args": {

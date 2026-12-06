@@ -514,6 +514,27 @@ const notRetryable: Array<[string, string]> = [
   ["img-bytes", "400 image exceeds 5 MB maximum: 5316784 bytes > 5242880 bytes"],
   ["zai-1308-longer", '{"code":"13080","message":"x"}'],
 ];
+// JS-regex boundary semantics the Rust translation must reproduce
+// byte-for-byte; the upstream classifier decides each expectation.
+const boundary: Array<[string, string]> = [
+  ["status-429x", "status 429x"],
+  ["http-500ms", "HTTP 500ms"],
+  ["long-s-socket", "\u017Focket hang up"],
+  ["rate-cr-limit", "rate\rlimit"],
+  ["zai-1308-feff", '429 {"code":\uFEFF1308}'],
+  ["cut-short", "Claude Code's stream from Anthropic was cut short after the reply had begun"],
+  ["rate-astral-limit", "rate\uD83D\uDE00limit"],
+];
+for (const [name, errorMessage] of boundary) {
+  const msg = errMsg(errorMessage);
+  push(
+    retryCases,
+    `boundary-${name}`,
+    "isRetryableAssistantError",
+    msg,
+    isRetryableAssistantError(msg),
+  );
+}
 for (const [name, errorMessage] of retryable) {
   const msg = errMsg(errorMessage);
   push(
