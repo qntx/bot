@@ -85,6 +85,7 @@ const fn event_type(event: &AssistantMessageEvent) -> &'static str {
         AssistantMessageEvent::ToolcallEnd { .. } => "toolcall_end",
         AssistantMessageEvent::Done { .. } => "done",
         AssistantMessageEvent::Error { .. } => "error",
+        _ => "unknown",
     }
 }
 
@@ -442,10 +443,11 @@ async fn does_not_share_cache_across_sessions_or_requests_without_session_id() {
         message_step(vec![faux_text("second")]),
         message_step(vec![faux_text("third")]),
     ]);
-    let short = |session: &str| StreamOptions {
-        session_id: Some(String::from(session)),
-        cache_retention: Some(CacheRetention::Short),
-        ..StreamOptions::default()
+    let short = |session: &str| {
+        let mut value = StreamOptions::default();
+        value.session_id = Some(String::from(session));
+        value.cache_retention = Some(CacheRetention::Short);
+        value
     };
     let mut messages = vec![json!({"role": "user", "content": "hello", "timestamp": 0})];
     let first = models
@@ -481,10 +483,11 @@ async fn simulates_prompt_caching_per_session_id() {
         message_step(vec![faux_text("first")]),
         message_step(vec![faux_text("second")]),
     ]);
-    let options = |()| StreamOptions {
-        session_id: Some(String::from("session-1")),
-        cache_retention: Some(CacheRetention::Short),
-        ..StreamOptions::default()
+    let options = |()| {
+        let mut value = StreamOptions::default();
+        value.session_id = Some(String::from("session-1"));
+        value.cache_retention = Some(CacheRetention::Short);
+        value
     };
     let mut messages = vec![json!({"role": "user", "content": "hello", "timestamp": 0})];
     let first = models
@@ -526,10 +529,11 @@ async fn counts_cached_characters_up_to_the_first_difference_in_the_joined_promp
         message_step(vec![faux_text("b")]),
         message_step(vec![faux_text("c")]),
     ]);
-    let options = |()| StreamOptions {
-        session_id: Some(String::from("session-1")),
-        cache_retention: Some(CacheRetention::Short),
-        ..StreamOptions::default()
+    let options = |()| {
+        let mut value = StreamOptions::default();
+        value.session_id = Some(String::from("session-1"));
+        value.cache_retention = Some(CacheRetention::Short);
+        value
     };
     let user = |content: &str| json!({"role": "user", "content": content, "timestamp": 1});
     // Prompt texts: "user:hello world" (16 characters), then 16 + 2 +
@@ -575,10 +579,11 @@ async fn does_not_simulate_caching_when_cache_retention_is_none() {
         message_step(vec![faux_text("first")]),
         message_step(vec![faux_text("second")]),
     ]);
-    let options = |()| StreamOptions {
-        session_id: Some(String::from("session-1")),
-        cache_retention: Some(CacheRetention::None),
-        ..StreamOptions::default()
+    let options = |()| {
+        let mut value = StreamOptions::default();
+        value.session_id = Some(String::from("session-1"));
+        value.cache_retention = Some(CacheRetention::None);
+        value
     };
     let mut messages = vec![json!({"role": "user", "content": "hello", "timestamp": 0})];
     let _ = models
@@ -829,9 +834,10 @@ async fn supports_aborting_before_the_first_chunk() {
     )])]);
     let signal = CancellationToken::new();
     signal.cancel();
-    let options = StreamOptions {
-        signal: Some(signal),
-        ..StreamOptions::default()
+    let options = {
+        let mut value = StreamOptions::default();
+        value.signal = Some(signal);
+        value
     };
     let stream = models.stream(faux.get_model(), &user_context("hi"), Some(options));
     let events = collect_events(stream).await;
@@ -856,9 +862,10 @@ async fn supports_aborting_mid_text_stream_when_paced() {
         "abcdefghijklmnopqrstuvwxyz",
     )])]);
     let signal = CancellationToken::new();
-    let options = StreamOptions {
-        signal: Some(signal.clone()),
-        ..StreamOptions::default()
+    let options = {
+        let mut value = StreamOptions::default();
+        value.signal = Some(signal.clone());
+        value
     };
     let mut stream = models.stream(faux.get_model(), &user_context("hi"), Some(options));
     let mut types = Vec::new();
@@ -891,9 +898,10 @@ async fn supports_aborting_mid_thinking_stream_when_paced() {
         faux_assistant_message(vec![faux_thinking("abcdefghijklmnopqrstuvwxyz")]),
     ))]);
     let signal = CancellationToken::new();
-    let options = StreamOptions {
-        signal: Some(signal.clone()),
-        ..StreamOptions::default()
+    let options = {
+        let mut value = StreamOptions::default();
+        value.signal = Some(signal.clone());
+        value
     };
     let mut stream = models.stream(faux.get_model(), &user_context("hi"), Some(options));
     let mut types = Vec::new();
@@ -936,9 +944,10 @@ async fn supports_aborting_mid_toolcall_stream_when_paced() {
         ),
     ))]);
     let signal = CancellationToken::new();
-    let options = StreamOptions {
-        signal: Some(signal.clone()),
-        ..StreamOptions::default()
+    let options = {
+        let mut value = StreamOptions::default();
+        value.signal = Some(signal.clone());
+        value
     };
     let mut stream = models.stream(faux.get_model(), &user_context("hi"), Some(options));
     let mut types = Vec::new();

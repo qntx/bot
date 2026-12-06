@@ -11,6 +11,7 @@ use crate::types::tool::ToolChoice;
 
 /// `sessionAffinityFormat`: which headers carry `sessionId`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SessionAffinityFormat {
     /// `session-id` (Responses) or `session_id` (Completions) plus the
     /// request id headers.

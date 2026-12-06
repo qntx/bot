@@ -138,6 +138,7 @@ impl AnthropicMessagesCompat {
 
 /// `AnthropicOptions`: the stream options plus Anthropic thinking controls.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct AnthropicOptions {
     /// The shared stream options.
     pub base: StreamOptions,

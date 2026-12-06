@@ -48,6 +48,7 @@ pub struct ClassifierBoolCriteria {
 /// One classifier question.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+#[non_exhaustive]
 pub enum ClassifierQuestion {
     /// Pick one named option.
     #[serde(rename = "choice")]
@@ -102,6 +103,7 @@ pub struct ClassifierBoolAnswer {
 /// One classifier answer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+#[non_exhaustive]
 pub enum ClassifierAnswer {
     /// Chosen label with probabilities.
     #[serde(rename = "choice")]
@@ -116,6 +118,7 @@ pub enum ClassifierAnswer {
 
 /// Why a classify call terminated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ClassifierStopReason {
     /// Natural stop.
     #[serde(rename = "stop")]

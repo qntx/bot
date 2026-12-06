@@ -18,6 +18,7 @@ use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth, OAuthCredentia
 /// failed command does.
 #[cfg(feature = "host")]
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ProcessCommandRunner {
     /// Shell program (`getShellConfig` is host-owned upstream; the
     /// host injects its choice here).

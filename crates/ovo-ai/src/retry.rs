@@ -181,8 +181,9 @@ fn matches(pattern: &LazyLock<Option<regex::Regex>>, text: &str) -> bool {
 
 /// `RetryPolicy`: bounded attempts with exponential backoff
 /// (`baseDelayMs * 2^(attempt-1)`); `maxAgentDelayMs` caps each delay.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct RetryPolicy {
     /// Whether retries are enabled.
     #[serde(default)]

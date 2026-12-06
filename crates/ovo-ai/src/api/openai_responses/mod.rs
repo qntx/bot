@@ -50,6 +50,7 @@ const CONFIGURATION_UPDATE_REQUEST_EFFORT: &str = "medium";
 /// `reasoning.summary`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ReasoningSummary {
     /// The provider chooses.
     Auto,
@@ -74,6 +75,7 @@ impl ReasoningSummary {
 /// `service_tier`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum ServiceTier {
     /// The project's default tier, or `default` when unset.
     Auto,
@@ -109,6 +111,7 @@ impl ServiceTier {
 
 /// `OpenAIResponsesOptions`: the stream options plus Responses controls.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct OpenAiResponsesOptions {
     /// The shared stream options.
     pub base: StreamOptions,
@@ -166,6 +169,7 @@ impl OpenAiResponsesOptions {
 
 /// `promptCacheKeyMode`: whether `prompt_cache_key` is sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum PromptCacheKeyMode {
     /// `auto` — sent whenever `cacheRetention` is not `none`.
     Auto,

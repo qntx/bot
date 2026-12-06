@@ -31,6 +31,7 @@ pub const MAX_SSE_EVENT_BYTES: usize = 16 * 1024 * 1024;
 
 /// A decoder cap overflow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum SseCapError {
     /// The pending line grew past the byte limit.
     LineTooLong {
@@ -223,6 +224,7 @@ pub struct SseEvent {
 /// stream ends without a trailing blank line — a real difference
 /// between the two vendored SDKs, observable on truncated streams.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum EndOfStream {
     /// `flush()` emits the pending record — `openai@7.19` (and pi's
     /// non-SDK adapters that drive `openai`'s `_iterSSEMessages`).
@@ -376,6 +378,7 @@ where
 
 /// A decoder-level stream error.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SseStreamError<E> {
     /// The underlying byte stream failed.
     Source(E),

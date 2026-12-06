@@ -16,6 +16,7 @@ use super::registry::{Models, Registry};
 /// `ModelsRefreshOptions` — `allowNetwork`, `providers`, `force`,
 /// `signal`.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct ModelsRefreshOptions {
     /// `allowNetwork` (default true).
     pub allow_network: Option<bool>,

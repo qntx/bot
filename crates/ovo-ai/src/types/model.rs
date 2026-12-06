@@ -7,6 +7,7 @@ use super::api::{Api, ClassifierApi, ImageApi, ProviderId};
 
 /// Pi thinking level (`THINKING_LEVELS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ThinkingLevel {
     /// Minimal thinking.
     #[serde(rename = "minimal")]
@@ -30,6 +31,7 @@ pub enum ThinkingLevel {
 
 /// Thinking level including `"off"` (`MODEL_THINKING_LEVELS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ModelThinkingLevel {
     /// Thinking disabled.
     #[serde(rename = "off")]
@@ -101,6 +103,7 @@ impl ModelThinkingLevel {
 /// Provider value for a thinking level; `null` marks it unsupported.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum ThinkingLevelMapValue {
     /// Provider-native level string.
     Value(String),
@@ -195,6 +198,7 @@ where
 
 /// Input modality of a model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ModelInputModality {
     /// Text input.
     #[serde(rename = "text")]
@@ -206,6 +210,7 @@ pub enum ModelInputModality {
 
 /// Prompt cache retention preference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CacheRetention {
     /// No caching.
     #[serde(rename = "none")]
@@ -323,6 +328,7 @@ pub struct ModelInputLimits {
 
 /// The literal `"chat"` type tag (present or absent).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ChatType {
     /// Chat model.
     #[serde(rename = "chat")]
@@ -385,6 +391,7 @@ pub struct Model {
 
 /// The literal `"image"` type tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ImageModelType {
     /// Image model.
     #[serde(rename = "image")]
@@ -393,6 +400,7 @@ pub enum ImageModelType {
 
 /// Output modality of an image model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ImageModelOutput {
     /// Text output.
     #[serde(rename = "text")]
@@ -438,6 +446,7 @@ pub struct ImageModel {
 
 /// The literal `"classifier"` type tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ClassifierModelType {
     /// Classifier model.
     #[serde(rename = "classifier")]
@@ -484,6 +493,7 @@ pub struct ClassifierModel {
 /// Any catalog entry; `type` absent or `"chat"` means chat model.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum AnyModel {
     /// Chat model (`type` absent or `"chat"`).
     Chat(Box<Model>),

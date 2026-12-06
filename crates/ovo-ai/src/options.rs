@@ -58,6 +58,7 @@ pub type ProviderEnv = Map<String, Value>;
 
 /// `StreamOptions` — every data field upstream carries.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct StreamOptions {
     /// `temperature`.
     pub temperature: Option<f64>,
@@ -121,6 +122,7 @@ pub fn resolve_cache_retention(
 /// `CacheRetention`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[non_exhaustive]
 pub enum CacheRetention {
     /// `none`.
     None,
@@ -133,6 +135,7 @@ pub enum CacheRetention {
 /// `SimpleStreamOptions`: `StreamOptions` plus the simple-request
 /// fields.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct SimpleStreamOptions {
     /// The underlying `StreamOptions`.
     pub base: StreamOptions,
@@ -204,6 +207,7 @@ pub fn build_base_options(
 /// type aliases keep the API surface distinct without duplicating
 /// the struct.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct RequestOptions {
     /// `apiKey` — explicit per-request key; `Debug` redacts it.
     pub api_key: Option<secrecy::SecretString>,

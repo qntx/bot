@@ -114,30 +114,32 @@ fn openai_responses_request() {
 
 /// The stream option fields the vectors set.
 fn stream_options(options: &Value) -> StreamOptions {
-    StreamOptions {
-        api_key: options["apiKey"]
+    {
+        let mut value = StreamOptions::default();
+        value.api_key = options["apiKey"]
             .as_str()
-            .map(|k| secrecy::SecretString::from(k.to_owned())),
-        temperature: options["temperature"].as_f64(),
-        max_tokens: options["maxTokens"].as_u64(),
-        max_retries: options["maxRetries"]
+            .map(|k| secrecy::SecretString::from(k.to_owned()));
+        value.temperature = options["temperature"].as_f64();
+        value.max_tokens = options["maxTokens"].as_u64();
+        value.max_retries = options["maxRetries"]
             .as_u64()
-            .and_then(|n| u32::try_from(n).ok()),
-        cache_retention: options["cacheRetention"]
-            .as_str()
-            .map(|retention| match retention {
-                "long" => CacheRetention::Long,
-                "none" => CacheRetention::None,
-                _ => CacheRetention::Short,
-            }),
-        session_id: options["sessionId"].as_str().map(str::to_owned),
-        env: options["env"].as_object().cloned(),
-        headers: options["headers"].as_object().cloned(),
-        sampling_params: options["samplingParams"].as_object().cloned(),
-        identity: options.get("identity").map(|identity| {
+            .and_then(|n| u32::try_from(n).ok());
+        value.cache_retention =
+            options["cacheRetention"]
+                .as_str()
+                .map(|retention| match retention {
+                    "long" => CacheRetention::Long,
+                    "none" => CacheRetention::None,
+                    _ => CacheRetention::Short,
+                });
+        value.session_id = options["sessionId"].as_str().map(str::to_owned);
+        value.env = options["env"].as_object().cloned();
+        value.headers = options["headers"].as_object().cloned();
+        value.sampling_params = options["samplingParams"].as_object().cloned();
+        value.identity = options.get("identity").map(|identity| {
             serde_json::from_value(identity.clone()).unwrap_or_else(|e| panic!("identity: {e}"))
-        }),
-        ..StreamOptions::default()
+        });
+        value
     }
 }
 
@@ -149,20 +151,23 @@ fn decoded<T: serde::de::DeserializeOwned>(options: &Value, key: &str) -> Option
 }
 
 fn responses_options(options: &Value) -> OpenAiResponsesOptions {
-    OpenAiResponsesOptions {
-        base: stream_options(options),
-        reasoning_effort: decoded(options, "reasoningEffort"),
-        reasoning_summary: decoded(options, "reasoningSummary"),
-        service_tier: decoded(options, "serviceTier"),
-        tool_choice: options.get("toolChoice").cloned(),
+    {
+        let mut value = OpenAiResponsesOptions::default();
+        value.base = stream_options(options);
+        value.reasoning_effort = decoded(options, "reasoningEffort");
+        value.reasoning_summary = decoded(options, "reasoningSummary");
+        value.service_tier = decoded(options, "serviceTier");
+        value.tool_choice = options.get("toolChoice").cloned();
+        value
     }
 }
 
 fn simple_options(options: &Value) -> SimpleStreamOptions {
-    SimpleStreamOptions {
-        base: stream_options(options),
-        reasoning: decoded(options, "reasoning"),
-        tool_choice: decoded(options, "toolChoice"),
-        ..SimpleStreamOptions::default()
+    {
+        let mut value = SimpleStreamOptions::default();
+        value.base = stream_options(options);
+        value.reasoning = decoded(options, "reasoning");
+        value.tool_choice = decoded(options, "toolChoice");
+        value
     }
 }

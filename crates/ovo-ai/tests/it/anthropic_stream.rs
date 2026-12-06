@@ -76,12 +76,13 @@ async fn anthropic_stream_replays_upstream_events() {
                 .unwrap_or_else(|e| panic!("{name}: provider: {e}"));
         }
         let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
-        let mut options = StreamOptions {
-            api_key: Some(secrecy::SecretString::from(String::from(
+        let mut options = {
+            let mut value = StreamOptions::default();
+            value.api_key = Some(secrecy::SecretString::from(String::from(
                 "sk-ant-api03-test",
-            ))),
-            max_retries: Some(0),
-            ..StreamOptions::default()
+            )));
+            value.max_retries = Some(0);
+            value
         };
         if case["abort"].as_str() == Some("before") {
             let signal = tokio_util::sync::CancellationToken::new();

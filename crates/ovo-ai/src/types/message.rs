@@ -154,6 +154,7 @@ pub struct NestedToolCallRecord {
 
 /// Completion status of a nested tool call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum NestedToolCallStatus {
     /// The call completed successfully.
     #[serde(rename = "ok")]
@@ -206,6 +207,7 @@ pub struct ToolResultMessage {
 /// Any transcript message.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "role")]
+#[non_exhaustive]
 pub enum Message {
     /// System instructions and tool declarations.
     #[serde(rename = "system")]

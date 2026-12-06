@@ -38,9 +38,10 @@ use ovo_ai::types::message::{Message, UserMessage};
 # async fn run() -> Result<(), Box<dyn std::error::Error>> {
 let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
 let models = builtin_models(
-    CreateModelsOptions {
-        env: Some(Arc::new(ProcessEnv)),
-        ..CreateModelsOptions::default()
+    {
+        let mut options = CreateModelsOptions::default();
+        options.env = Some(Arc::new(ProcessEnv));
+        options
     },
     &http,
 )?;

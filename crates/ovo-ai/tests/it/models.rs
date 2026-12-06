@@ -526,9 +526,10 @@ async fn restricts_refresh_work_to_selected_providers() {
         models.set_provider(Arc::new(provider));
     }
     let result = models
-        .refresh(ModelsRefreshOptions {
-            providers: Some(vec![String::from("two"), String::from("unknown")]),
-            ..ModelsRefreshOptions::default()
+        .refresh({
+            let mut value = ModelsRefreshOptions::default();
+            value.providers = Some(vec![String::from("two"), String::from("unknown")]);
+            value
         })
         .await;
     assert!(result.errors.is_empty());
@@ -543,9 +544,10 @@ async fn restricts_refresh_work_to_selected_providers() {
 #[tokio::test]
 async fn persists_dynamic_catalogs_and_restores_them_without_network_access() {
     let store: Arc<dyn ModelsStore> = Arc::new(InMemoryModelsStore::new());
-    let models = create_models(CreateModelsOptions {
-        models_store: Some(Arc::clone(&store)),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.models_store = Some(Arc::clone(&store));
+        value
     });
     let mut provider = TestProvider::new("dynamic");
     provider.refresh = Some(Arc::new(|context| {
@@ -644,9 +646,10 @@ async fn returns_aborted_state_without_reporting_cancellation_as_a_provider_erro
     }));
     models.set_provider(Arc::new(provider));
     let result = models
-        .refresh(ModelsRefreshOptions {
-            signal: Some(controller),
-            ..ModelsRefreshOptions::default()
+        .refresh({
+            let mut value = ModelsRefreshOptions::default();
+            value.signal = Some(controller);
+            value
         })
         .await;
     assert!(result.aborted);
@@ -1002,9 +1005,10 @@ async fn restores_cached_models_before_waiting_for_network_auth() {
     .unwrap_or_else(|error| panic!("seed store: {error}"));
     let (auth_started_tx, auth_started) = tokio::sync::oneshot::channel::<()>();
     let (finish_auth_tx, _finish_auth) = tokio::sync::oneshot::channel::<()>();
-    let models = create_models(CreateModelsOptions {
-        models_store: Some(Arc::clone(&store)),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.models_store = Some(Arc::clone(&store));
+        value
     });
     let provider_models = Arc::new(Mutex::new(Vec::<Model>::new()));
     let mut provider = TestProvider::new("dynamic");
@@ -1076,10 +1080,11 @@ async fn restores_cached_models_before_waiting_for_network_auth() {
     let controller2 = controller.clone();
     let pending = tokio::spawn(async move {
         models2
-            .refresh(ModelsRefreshOptions {
-                providers: Some(vec![String::from("dynamic")]),
-                signal: Some(controller2),
-                ..ModelsRefreshOptions::default()
+            .refresh({
+                let mut value = ModelsRefreshOptions::default();
+                value.providers = Some(vec![String::from("dynamic")]);
+                value.signal = Some(controller2);
+                value
             })
             .await
     });
@@ -1104,9 +1109,10 @@ async fn lets_providers_choose_persistent_deletion_and_ephemeral_publication() {
         entry: Arc::clone(&entry),
     });
     let state = Arc::new(Mutex::new(String::from("initial")));
-    let models = create_models(CreateModelsOptions {
-        models_store: Some(Arc::clone(&store)),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.models_store = Some(Arc::clone(&store));
+        value
     });
     let mut provider = TestProvider::new("dynamic");
     let state2 = Arc::clone(&state);
@@ -1163,9 +1169,10 @@ async fn lets_providers_choose_persistent_deletion_and_ephemeral_publication() {
     }));
     models.set_provider(Arc::new(provider));
     let result = models
-        .refresh(ModelsRefreshOptions {
-            allow_network: Some(false),
-            ..ModelsRefreshOptions::default()
+        .refresh({
+            let mut value = ModelsRefreshOptions::default();
+            value.allow_network = Some(false);
+            value
         })
         .await;
     assert!(result.errors.is_empty(), "{:?}", result.errors);
@@ -1191,9 +1198,10 @@ async fn rejects_late_publication_from_a_superseded_provider() {
     let calls = Arc::new(Mutex::new(0usize));
     let (first_started_tx, first_started) = tokio::sync::oneshot::channel::<()>();
     let (finish_first_tx, finish_first) = tokio::sync::oneshot::channel::<()>();
-    let models = create_models(CreateModelsOptions {
-        models_store: Some(Arc::clone(&store)),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.models_store = Some(Arc::clone(&store));
+        value
     });
     let mut provider = TestProvider::new("dynamic");
     {
@@ -1250,17 +1258,19 @@ async fn rejects_late_publication_from_a_superseded_provider() {
     models.set_provider(Arc::new(provider));
     let m2 = Arc::clone(&models);
     let first = tokio::spawn(async move {
-        m2.refresh(ModelsRefreshOptions {
-            providers: Some(vec![String::from("dynamic")]),
-            ..ModelsRefreshOptions::default()
+        m2.refresh({
+            let mut value = ModelsRefreshOptions::default();
+            value.providers = Some(vec![String::from("dynamic")]);
+            value
         })
         .await
     });
     first_started.await.unwrap_or_else(|e| panic!("first: {e}"));
     let second = models
-        .refresh(ModelsRefreshOptions {
-            providers: Some(vec![String::from("dynamic")]),
-            ..ModelsRefreshOptions::default()
+        .refresh({
+            let mut value = ModelsRefreshOptions::default();
+            value.providers = Some(vec![String::from("dynamic")]);
+            value
         })
         .await;
     let _joined = first.await;
@@ -1324,9 +1334,10 @@ async fn stops_waiting_on_abort_when_a_provider_ignores_its_signal() {
     let m2 = Arc::clone(&models);
     let c2 = controller.clone();
     let pending = tokio::spawn(async move {
-        m2.refresh(ModelsRefreshOptions {
-            signal: Some(c2),
-            ..ModelsRefreshOptions::default()
+        m2.refresh({
+            let mut value = ModelsRefreshOptions::default();
+            value.signal = Some(c2);
+            value
         })
         .await
     });
@@ -1392,9 +1403,10 @@ async fn passes_effective_api_key_credentials_and_refresh_options() {
     }
     models.set_provider(Arc::new(missing));
     models
-        .refresh(ModelsRefreshOptions {
-            force: Some(true),
-            ..ModelsRefreshOptions::default()
+        .refresh({
+            let mut value = ModelsRefreshOptions::default();
+            value.force = Some(true);
+            value
         })
         .await;
     let credential = effective
@@ -1430,9 +1442,10 @@ async fn passes_effective_api_key_credentials_and_refresh_options() {
 #[tokio::test]
 async fn resolves_auth_stored_credential_owns_the_provider() {
     let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
-    let models = create_models(CreateModelsOptions {
-        credentials: Some(Arc::clone(&credentials)),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.credentials = Some(Arc::clone(&credentials));
+        value
     });
     let mut provider = TestProvider::new("p1");
     provider.auth = ProviderAuth {
@@ -1507,9 +1520,10 @@ async fn resolves_auth_stored_credential_owns_the_provider() {
 #[tokio::test]
 async fn checks_provider_auth_without_oauth_and_filters_available_models() {
     let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
-    let models = create_models(CreateModelsOptions {
-        credentials: Some(Arc::clone(&credentials)),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.credentials = Some(Arc::clone(&credentials));
+        value
     });
     let mut ambient = TestProvider::new("ambient");
     ambient.auth = ProviderAuth {
@@ -1605,9 +1619,10 @@ async fn checks_provider_auth_without_oauth_and_filters_available_models() {
 #[tokio::test]
 async fn runs_provider_login_and_logout_through_the_credential_store() {
     let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
-    let models = create_models(CreateModelsOptions {
-        credentials: Some(Arc::clone(&credentials)),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.credentials = Some(Arc::clone(&credentials));
+        value
     });
     let mut provider = TestProvider::new("p1");
     provider.auth = ProviderAuth {
@@ -1655,9 +1670,10 @@ async fn runs_provider_login_and_logout_through_the_credential_store() {
 #[tokio::test]
 async fn a_stored_credential_without_a_matching_handler_blocks_ambient_fallback() {
     let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
-    let models = create_models(CreateModelsOptions {
-        credentials: Some(Arc::clone(&credentials)),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.credentials = Some(Arc::clone(&credentials));
+        value
     });
     let mut provider = TestProvider::new("p1");
     provider.auth = ProviderAuth {
@@ -1727,9 +1743,10 @@ impl CredentialStore for FailingStore {
 
 #[tokio::test]
 async fn wraps_credential_store_failures_in_models_error() {
-    let models = create_models(CreateModelsOptions {
-        credentials: Some(Arc::new(FailingStore)),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.credentials = Some(Arc::new(FailingStore));
+        value
     });
     let mut provider = TestProvider::new("p1");
     provider.auth = ProviderAuth {
@@ -1915,8 +1932,9 @@ async fn stream_invokes_on_response() {
         .get_model("faux", "faux-1")
         .unwrap_or_else(|| panic!("model"));
     let calls2 = Arc::clone(&calls);
-    let options = StreamOptions {
-        on_response: Some(Arc::new(move |meta, _model| {
+    let options = {
+        let mut value = StreamOptions::default();
+        value.on_response = Some(Arc::new(move |meta, _model| {
             let recorded = Arc::clone(&calls2);
             let status = meta.status;
             Box::pin(async move {
@@ -1925,8 +1943,8 @@ async fn stream_invokes_on_response() {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(status);
             })
-        })),
-        ..StreamOptions::default()
+        }));
+        value
     };
     let stream = models.stream(&model, &text_context("x"), Some(options));
     let _ = stream.result().await;
@@ -1961,9 +1979,10 @@ async fn get_auth_resolves_env_key() {
         faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("faux provider: {e}"));
     let mut env = std::collections::HashMap::new();
     env.insert(String::from("FAUX_API_KEY"), String::from("k-1"));
-    let models = create_models(CreateModelsOptions {
-        env: Some(Arc::new(ovo_ai::auth::env::MapEnv::new(env))),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.env = Some(Arc::new(ovo_ai::auth::env::MapEnv::new(env)));
+        value
     });
     models.set_provider(Arc::clone(&faux.provider));
     let auth = models
@@ -2007,9 +2026,10 @@ async fn wrapper_identity_merges_three_levels() {
             categories: None,
         })),
     };
-    let models = create_models(CreateModelsOptions {
-        identity: Some(base),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.identity = Some(base);
+        value
     });
     models.set_provider(provider);
     let wrapped = ovo_ai::models::with_client_identity(
@@ -2025,16 +2045,17 @@ async fn wrapper_identity_merges_three_levels() {
         },
     );
     let model = test_model("p1", "model-a");
-    let options = StreamOptions {
-        identity: Some(ClientIdentity {
+    let options = {
+        let mut value = StreamOptions::default();
+        value.identity = Some(ClientIdentity {
             attribution: Some(Some(ovo_ai::identity::ClientAttribution {
                 name: String::from("c-options"),
                 url: String::from("https://options.test"),
                 categories: None,
             })),
             ..ClientIdentity::default()
-        }),
-        ..StreamOptions::default()
+        });
+        value
     };
     let mut stream = wrapped.stream(&model, &context(), Some(options));
     while stream.next().await.is_some() {}
@@ -2283,9 +2304,10 @@ async fn static_provider_skips_store_read() {
         inner: InMemoryModelsStore::new(),
         reads: Arc::clone(&reads),
     });
-    let models = create_models(CreateModelsOptions {
-        models_store: Some(store),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.models_store = Some(store);
+        value
     });
     // `TestProvider::new` leaves `refresh` unset — static.
     models.set_provider(Arc::new(TestProvider::new("static-only")));
@@ -2395,9 +2417,10 @@ async fn store_failures_surface_in_refresh_errors() {
                 fail: action,
             })
         };
-        let models = create_models(CreateModelsOptions {
-            models_store: Some(store),
-            ..CreateModelsOptions::default()
+        let models = create_models({
+            let mut value = CreateModelsOptions::default();
+            value.models_store = Some(store);
+            value
         });
         let mut provider = TestProvider::new("failer");
         let fail_action: &'static str = action;
@@ -2493,9 +2516,10 @@ async fn credential_read_failure_surfaces_in_check_auth() {
             Box::pin(async { Ok(()) })
         }
     }
-    let models = create_models(CreateModelsOptions {
-        credentials: Some(Arc::new(FailingStore)),
-        ..CreateModelsOptions::default()
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.credentials = Some(Arc::new(FailingStore));
+        value
     });
     models.set_provider(Arc::new(TestProvider::new("p1")));
     let error = models
@@ -2557,9 +2581,10 @@ async fn cancelled_refresh_leaves_no_controller_or_errors() {
         let caller = caller.clone();
         tokio::spawn(async move {
             models
-                .refresh(ModelsRefreshOptions {
-                    signal: Some(caller),
-                    ..ModelsRefreshOptions::default()
+                .refresh({
+                    let mut value = ModelsRefreshOptions::default();
+                    value.signal = Some(caller);
+                    value
                 })
                 .await
         })

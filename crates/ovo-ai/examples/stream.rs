@@ -88,9 +88,10 @@ async fn pump(mut stream: AssistantStream) -> AssistantMessage {
 async fn run(provider: &str, model_id: &str, prompt: &str) -> Result<(), String> {
     let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
     let models = builtin_models(
-        CreateModelsOptions {
-            env: Some(Arc::new(ProcessEnv)),
-            ..CreateModelsOptions::default()
+        {
+            let mut value = CreateModelsOptions::default();
+            value.env = Some(Arc::new(ProcessEnv));
+            value
         },
         &http,
     )

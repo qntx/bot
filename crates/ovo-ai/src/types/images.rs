@@ -15,6 +15,7 @@ pub struct ImagesContext {
 
 /// Why an image generation terminated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ImagesStopReason {
     /// Natural stop.
     #[serde(rename = "stop")]

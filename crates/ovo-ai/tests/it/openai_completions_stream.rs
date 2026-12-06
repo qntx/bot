@@ -76,10 +76,11 @@ fn mask_engine_errors(value: &mut Value) {
 
 /// The options the generator passes: key, no retries, and the abort setup.
 fn stream_options(case: &Value) -> StreamOptions {
-    let mut options = StreamOptions {
-        api_key: Some(secrecy::SecretString::from(String::from("sk-test"))),
-        max_retries: Some(0),
-        ..StreamOptions::default()
+    let mut options = {
+        let mut value = StreamOptions::default();
+        value.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+        value.max_retries = Some(0);
+        value
     };
     let signal = CancellationToken::new();
     match case["abort"].as_str() {
@@ -130,13 +131,14 @@ async fn openai_completions_stream_replays_upstream_events() {
             }));
         }
         let mut stream = if case["simple"].as_bool() == Some(true) {
-            let simple = SimpleStreamOptions {
-                base: options,
-                reasoning: case["options"].get("reasoning").map(|level| {
+            let simple = {
+                let mut value = SimpleStreamOptions::default();
+                value.base = options;
+                value.reasoning = case["options"].get("reasoning").map(|level| {
                     serde_json::from_value(level.clone())
                         .unwrap_or_else(|e| panic!("{name}: reasoning: {e}"))
-                }),
-                ..SimpleStreamOptions::default()
+                });
+                value
             };
             api.stream_simple(&model, context, simple)
         } else {
@@ -219,10 +221,11 @@ async fn connect_failure_message_carries_the_cause() {
     }))
     .unwrap_or_else(|e| panic!("context: {e}"));
     let context = normalize_context(&context);
-    let options = StreamOptions {
-        max_retries: Some(0),
-        api_key: Some(secrecy::SecretString::from(String::from("sk-test"))),
-        ..StreamOptions::default()
+    let options = {
+        let mut value = StreamOptions::default();
+        value.max_retries = Some(0);
+        value.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+        value
     };
     let stream = api.stream(&model, context, options);
     let message = stream.result().await;

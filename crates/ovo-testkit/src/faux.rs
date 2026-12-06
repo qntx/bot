@@ -373,6 +373,7 @@ fn content_to_text(content: &ovo_ai::types::content::TextOrBlocksWithImages) -> 
             .map(content_block_text)
             .collect::<Vec<_>>()
             .join("\n"),
+        _ => String::new(),
     }
 }
 
@@ -384,6 +385,7 @@ fn content_block_text(block: &UserContentBlock) -> String {
         UserContentBlock::Image(ImageContent { data, mime_type }) => {
             format!("[image:{}:{}]", mime_type, ovo_ai::text::js_len(data))
         }
+        _ => String::new(),
     }
 }
 
@@ -400,6 +402,7 @@ fn assistant_content_to_text(content: &[AssistantContentBlock]) -> String {
                     .unwrap_or_else(|_| String::from("{}"));
                 format!("{}:{}", call.name, arguments)
             }
+            _ => String::new(),
         })
         .collect::<Vec<_>>()
         .join("\n")
@@ -437,6 +440,7 @@ fn message_to_text(message: &Message) -> String {
         Message::User(user) => content_to_text(&user.content),
         Message::Assistant(assistant) => assistant_content_to_text(&assistant.content),
         Message::ToolResult(result) => tool_result_to_text(result),
+        _ => String::new(),
     }
 }
 
@@ -556,6 +560,7 @@ const fn message_role(message: &Message) -> &'static str {
         Message::User(_) => "user",
         Message::Assistant(_) => "assistant",
         Message::ToolResult(_) => "toolResult",
+        _ => "unknown",
     }
 }
 
@@ -682,6 +687,7 @@ async fn stream_with_deltas(
                 )
                 .await
             }
+            _ => false,
         };
         if aborted {
             abort_stream(sender, message).await;
@@ -1157,6 +1163,7 @@ async fn emit_blocks(
                     .unwrap_or(usize::MAX);
                 sender.toolcall_end(index).await.ok();
             }
+            _ => {}
         }
     }
 }
@@ -1251,16 +1258,9 @@ async fn resolve_step(
     match step {
         FauxResponseStep::Message(m) => Ok(m.as_ref().clone()),
         FauxResponseStep::Factory(f) => {
-            f(
-                context,
-                &SimpleStreamOptions {
-                    base: options.clone(),
-                    ..SimpleStreamOptions::default()
-                },
-                state,
-                model,
-            )
-            .await
+            let mut simple = SimpleStreamOptions::default();
+            simple.base = options.clone();
+            f(context, &simple, state, model).await
         }
         FauxResponseStep::Deferred { id, then } => {
             let mut message = then.as_ref().clone();

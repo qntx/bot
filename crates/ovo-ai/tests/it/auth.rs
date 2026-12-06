@@ -338,9 +338,10 @@ async fn command_timeout_kills_the_process_group() {
     use ovo_ai::auth::config_value::CommandRunner;
     use ovo_ai::auth::resolve::ProcessCommandRunner;
     let tmp = std::env::temp_dir().join(format!("ovo-c4-{}", std::process::id()));
-    let runner = ProcessCommandRunner {
-        timeout_ms: 300,
-        ..ProcessCommandRunner::default()
+    let runner = {
+        let mut value = ProcessCommandRunner::default();
+        value.timeout_ms = 300;
+        value
     };
     let command = format!("sleep 30 & echo $! > {}; wait", tmp.display());
     let start = std::time::Instant::now();

@@ -22,6 +22,7 @@ use super::registry::{Models, merge_headers};
 /// `AuthType` — `"api_key"` | `"oauth"` like upstream's auth
 /// resolution kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum AuthType {
     /// API key auth.
     ApiKey,
@@ -48,6 +49,7 @@ pub struct AuthCheck {
 }
 /// `ProviderOrModel` — `getAuth` accepts either.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum ProviderOrModel<'a> {
     /// Provider id.
     Id(&'a str),

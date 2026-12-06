@@ -110,59 +110,65 @@ fn openai_completions_request() {
 
 /// The stream option fields the vectors set.
 fn stream_options(options: &Value) -> StreamOptions {
-    StreamOptions {
-        api_key: options["apiKey"]
+    {
+        let mut value = StreamOptions::default();
+        value.api_key = options["apiKey"]
             .as_str()
-            .map(|k| secrecy::SecretString::from(k.to_owned())),
-        temperature: options["temperature"].as_f64(),
-        max_tokens: options["maxTokens"].as_u64(),
-        max_retries: options["maxRetries"]
+            .map(|k| secrecy::SecretString::from(k.to_owned()));
+        value.temperature = options["temperature"].as_f64();
+        value.max_tokens = options["maxTokens"].as_u64();
+        value.max_retries = options["maxRetries"]
             .as_u64()
-            .and_then(|n| u32::try_from(n).ok()),
-        cache_retention: options["cacheRetention"]
-            .as_str()
-            .map(|retention| match retention {
-                "long" => CacheRetention::Long,
-                "none" => CacheRetention::None,
-                _ => CacheRetention::Short,
-            }),
-        session_id: options["sessionId"].as_str().map(str::to_owned),
-        env: options["env"].as_object().cloned(),
-        headers: options["headers"].as_object().cloned(),
-        sampling_params: options["samplingParams"].as_object().cloned(),
-        identity: options.get("identity").map(|identity| {
+            .and_then(|n| u32::try_from(n).ok());
+        value.cache_retention =
+            options["cacheRetention"]
+                .as_str()
+                .map(|retention| match retention {
+                    "long" => CacheRetention::Long,
+                    "none" => CacheRetention::None,
+                    _ => CacheRetention::Short,
+                });
+        value.session_id = options["sessionId"].as_str().map(str::to_owned);
+        value.env = options["env"].as_object().cloned();
+        value.headers = options["headers"].as_object().cloned();
+        value.sampling_params = options["samplingParams"].as_object().cloned();
+        value.identity = options.get("identity").map(|identity| {
             serde_json::from_value(identity.clone()).unwrap_or_else(|e| panic!("identity: {e}"))
-        }),
-        ..StreamOptions::default()
+        });
+        value
     }
 }
 
 fn completions_options(options: &Value) -> OpenAiCompletionsOptions {
-    OpenAiCompletionsOptions {
-        base: stream_options(options),
-        tool_choice: options.get("toolChoice").cloned(),
-        reasoning_effort: options.get("reasoningEffort").map(|level| {
+    {
+        let mut value = OpenAiCompletionsOptions::default();
+        value.base = stream_options(options);
+        value.tool_choice = options.get("toolChoice").cloned();
+        value.reasoning_effort = options.get("reasoningEffort").map(|level| {
             serde_json::from_value(level.clone()).unwrap_or_else(|e| panic!("reasoningEffort: {e}"))
-        }),
-        thinking_budgets: options.get("thinkingBudgets").map(|budgets| {
+        });
+        value.thinking_budgets = options.get("thinkingBudgets").map(|budgets| {
             serde_json::from_value(budgets.clone())
                 .unwrap_or_else(|e| panic!("thinkingBudgets: {e}"))
-        }),
+        });
+        value
     }
 }
 
 fn simple_options(options: &Value) -> SimpleStreamOptions {
-    SimpleStreamOptions {
-        base: stream_options(options),
-        reasoning: options.get("reasoning").map(|level| {
+    {
+        let mut value = SimpleStreamOptions::default();
+        value.base = stream_options(options);
+        value.reasoning = options.get("reasoning").map(|level| {
             serde_json::from_value(level.clone()).unwrap_or_else(|e| panic!("reasoning: {e}"))
-        }),
-        tool_choice: options.get("toolChoice").map(|choice| {
+        });
+        value.tool_choice = options.get("toolChoice").map(|choice| {
             serde_json::from_value(choice.clone()).unwrap_or_else(|e| panic!("toolChoice: {e}"))
-        }),
-        thinking_budgets: options.get("thinkingBudgets").map(|budgets| {
+        });
+        value.thinking_budgets = options.get("thinkingBudgets").map(|budgets| {
             serde_json::from_value(budgets.clone())
                 .unwrap_or_else(|e| panic!("thinkingBudgets: {e}"))
-        }),
+        });
+        value
     }
 }

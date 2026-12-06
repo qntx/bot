@@ -22,6 +22,7 @@ pub struct Tool {
 /// `false | ConstrainedSamplingConfig` — explicit disable or a config.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[non_exhaustive]
 pub enum ConstrainedSampling {
     /// Explicit `false`.
     Disabled(bool),
@@ -32,6 +33,7 @@ pub enum ConstrainedSampling {
 /// Provider-side constrained sampling config.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type")]
+#[non_exhaustive]
 pub enum ConstrainedSamplingConfig {
     /// JSON-Schema constrained sampling.
     #[serde(rename = "json_schema")]
@@ -49,6 +51,7 @@ pub enum ConstrainedSamplingConfig {
 
 /// JSON-schema strictness.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum StrictMode {
     /// Prefer schema adherence.
     #[serde(rename = "prefer")]
@@ -78,6 +81,7 @@ pub struct ToolReference {
 
 /// Provider-neutral tool selection for simple requests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum ToolChoice {
     /// The provider decides when to call tools.
     #[serde(rename = "auto")]

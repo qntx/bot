@@ -47,6 +47,7 @@ pub const API: &str = "openai-completions";
 /// `OpenAICompletionsOptions`: the stream options plus Chat Completions
 /// controls.
 #[derive(Clone, Default)]
+#[non_exhaustive]
 pub struct OpenAiCompletionsOptions {
     /// The shared stream options.
     pub base: StreamOptions,

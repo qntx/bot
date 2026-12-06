@@ -127,6 +127,7 @@ pub fn models_are_equal(a: &AnyModel, b: &AnyModel) -> bool {
 /// `CreateModelsOptions` — `credentials`, `modelsStore`, `env`,
 /// `identity`.
 #[derive(Default)]
+#[non_exhaustive]
 pub struct CreateModelsOptions {
     /// `credentials` — `InMemoryCredentialStore` when omitted.
     pub credentials: Option<Arc<dyn CredentialStore>>,
