@@ -133,3 +133,32 @@ pub fn truncate_error_text(text: &str, max_chars: usize) -> String {
         js_len(text) - max_chars
     )
 }
+
+/// Port of upstream `withCauseDetail` (error-body.ts): connection-level
+/// failures carry no status or body and SDKs replace the reason with a
+/// generic message (`openai`: `"Connection error."`); the real reason sits
+/// in the `source` chain. Returns the top `Display` with
+/// `": <deepest source Display>"` appended, walking at most 5 sources,
+/// unless the detail is empty or already contained.
+pub fn with_cause_detail(error: &dyn std::error::Error) -> String {
+    let top = error.to_string();
+    let mut deepest: Option<String> = None;
+    let mut current = error.source();
+    let mut depth = 0;
+    while let Some(source) = current {
+        if depth >= 5 {
+            break;
+        }
+        deepest = Some(source.to_string());
+        current = source.source();
+        depth += 1;
+    }
+    let Some(detail) = deepest else {
+        return top;
+    };
+    let detail = detail.trim();
+    if detail.is_empty() || top.contains(detail) {
+        return top;
+    }
+    format!("{top}: {detail}")
+}

@@ -195,3 +195,53 @@ async fn openai_completions_stream_replays_upstream_events() {
         );
     }
 }
+
+// D9: a connect failure reaches the model-visible message with the
+// SDK-style message and the deepest cause appended (`withCauseDetail`).
+#[tokio::test]
+async fn connect_failure_message_carries_the_cause() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap_or_else(|e| panic!("{e}"));
+    let port = listener.local_addr().unwrap_or_else(|e| panic!("{e}")).port();
+    drop(listener);
+    let api = OpenAiCompletionsApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let mut model: Model = serde_json::from_value(serde_json::json!({
+        "id": "m",
+        "name": "m",
+        "api": "openai-completions",
+        "provider": "openai",
+        "baseUrl": "http://127.0.0.1:1",
+        "headers": null,
+        "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "contextWindow": 128000,
+        "maxTokens": 8192,
+        "reasoning": false
+    }))
+    .unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = format!("http://127.0.0.1:{port}");
+    let context: Context = serde_json::from_value(serde_json::json!({
+        "messages": [{"role": "user", "content": "hi", "timestamp": 0}],
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let context = normalize_context(&context);
+    let options = StreamOptions {
+        max_retries: Some(0),
+        api_key: Some(secrecy::SecretString::from(String::from("sk-test"))),
+        ..StreamOptions::default()
+    };
+    let stream = api.stream(&model, context, options);
+    let message = stream.result().await;
+    assert_eq!(
+        message.stop_reason,
+        ovo_ai::types::content::StopReason::Error
+    );
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Connection error."),
+        "SDK message present: {error}"
+    );
+    assert!(
+        error.len() > "Connection error.".len() + 2,
+        "cause detail appended: {error}"
+    );
+}

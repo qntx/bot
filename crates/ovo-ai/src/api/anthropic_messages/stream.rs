@@ -181,8 +181,8 @@ async fn run(
                 .await?;
             }
             Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
-            Err(SendError::Transport(message)) => return Err(message),
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
+            Err(error) => return Err(transport_message(&error)),
         }
     };
     notify_response(base, &response, model).await;
@@ -271,7 +271,7 @@ fn is_strict_tool_limit_rejection(error: &HttpError) -> bool {
             .and_then(Value::as_str)
             .map(str::to_owned)
     });
-    error.status == Some(400.0)
+    error.status == Some(400)
         && kind.as_deref() == Some("invalid_request_error")
         && is_strict_tool_limit_error_message(&sdk_error_message(error))
 }
@@ -741,4 +741,10 @@ fn string_field(value: &Value, name: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+/// `withCauseDetail` of a non-provider send failure: the top message
+/// with the deepest source appended (`error-body.ts`).
+fn transport_message(error: &SendError) -> String {
+    crate::http::error_body::with_cause_detail(error)
 }

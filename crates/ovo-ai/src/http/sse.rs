@@ -388,13 +388,28 @@ pub enum SseStreamError<E> {
     },
 }
 
-impl<E: std::fmt::Debug> std::fmt::Display for SseStreamError<E> {
+impl<E: std::error::Error + 'static> std::fmt::Display for SseStreamError<E> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{self:?}")
+        match self {
+            Self::Source(source) => write!(f, "SSE byte stream failed: {source}"),
+            Self::LineTooLong { limit } => {
+                write!(f, "SSE line exceeded the {limit}-byte limit")
+            }
+            Self::EventTooLarge { limit } => {
+                write!(f, "SSE event exceeded the {limit}-byte limit")
+            }
+        }
     }
 }
 
-impl<E: std::fmt::Debug> std::error::Error for SseStreamError<E> {}
+impl<E: std::error::Error + 'static> std::error::Error for SseStreamError<E> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Source(source) => Some(source),
+            Self::LineTooLong { .. } | Self::EventTooLarge { .. } => None,
+        }
+    }
+}
 
 /// Feed one decoded line through the `SseDecoder`, queueing any
 /// dispatched record.

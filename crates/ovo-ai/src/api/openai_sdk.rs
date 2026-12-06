@@ -151,7 +151,7 @@ mod stream {
         /// `error.message`.
         pub message: String,
         /// `APIError.status`.
-        pub status: Option<f64>,
+        pub status: Option<u16>,
         /// `APIError.error`: the provider's error object.
         pub error: Option<Value>,
     }
@@ -166,7 +166,7 @@ mod stream {
         }
 
         /// `new APIError(status, error, message)`.
-        fn api(status: Option<f64>, error: Option<&Value>, message: Option<&str>) -> Self {
+        fn api(status: Option<u16>, error: Option<&Value>, message: Option<&str>) -> Self {
             let error = error.filter(|error| is_truthy(error));
             Self {
                 message: api_error_message(status, error, message),
@@ -203,7 +203,7 @@ mod stream {
     /// (timeouts are not told apart from it).
     #[must_use]
     pub fn status_error(error: &HttpError) -> SdkError {
-        let Some(status) = error.status.filter(|status| *status != 0.0) else {
+        let Some(status) = error.status.filter(|status| *status != 0) else {
             return SdkError::plain("Connection error.");
         };
         let text = error.body.as_deref().unwrap_or_default();
@@ -268,7 +268,7 @@ mod stream {
 
     /// `APIError.makeMessage`.
     fn api_error_message(
-        status: Option<f64>,
+        status: Option<u16>,
         error: Option<&Value>,
         message: Option<&str>,
     ) -> String {

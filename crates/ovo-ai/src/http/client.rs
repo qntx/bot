@@ -11,7 +11,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
-use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use reqwest::header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -77,7 +77,7 @@ pub struct HttpError {
     /// The model-facing message (`formatProviderError` output).
     pub message: String,
     /// HTTP status when a response arrived.
-    pub status: Option<f64>,
+    pub status: Option<u16>,
     /// The raw response body, for SDK-family specific error rendering.
     pub body: Option<String>,
 }
@@ -96,12 +96,78 @@ pub enum SendError {
     /// Normalized provider error (status and body rendered).
     #[error("{0}")]
     Provider(HttpError),
-    /// Transport failure before a response.
-    #[error("{0}")]
-    Transport(String),
+    /// No response headers within the request timeout — the openai SDK's
+    /// `APIConnectionTimeoutError` text, which the retry classifier
+    /// matches.
+    #[error("Request timed out.")]
+    Timeout {
+        /// The reqwest timeout, when it was the transport's.
+        #[source]
+        source: Option<reqwest::Error>,
+    },
+    /// The connection could not be established — the openai SDK's
+    /// `APIConnectionError` text.
+    #[error("Connection error.")]
+    Connect(#[source] reqwest::Error),
+    /// A reqwest failure that is neither a timeout nor a connect failure.
+    #[error("request failed: {0}")]
+    Request(#[source] reqwest::Error),
+    /// A caller header name is not a valid header name.
+    #[error("invalid request header name {name:?}")]
+    InvalidHeaderName {
+        /// The offending name.
+        name: String,
+        /// The header parsing error.
+        #[source]
+        source: InvalidHeaderName,
+    },
+    /// A caller header value is not a valid header value.
+    #[error("invalid request header value for {name}")]
+    InvalidHeaderValue {
+        /// The header name.
+        name: String,
+        /// The header parsing error.
+        #[source]
+        source: InvalidHeaderValue,
+    },
+    /// The configured proxy URL is invalid.
+    #[error("invalid proxy url {url:?}")]
+    InvalidProxy {
+        /// The offending URL.
+        url: String,
+        /// The reqwest error.
+        #[source]
+        source: reqwest::Error,
+    },
+    /// Proxy resolution against the process environment failed.
+    #[error("proxy resolution failed")]
+    ProxyResolution(#[source] crate::http::proxy::ProxyError),
+    /// The pooled reqwest client failed to build.
+    #[error("failed to build the HTTP client")]
+    ClientBuild(#[source] reqwest::Error),
     /// The `CancellationToken` fired (in flight or during backoff).
     #[error("aborted")]
     Aborted,
+}
+
+/// Why an attempt produced no response: the retry decision treats both
+/// as status-less (retryable), but the final error keeps the cause.
+enum AttemptFailure {
+    /// `tokio::time::timeout` elapsed (`None`) or reqwest reported a
+    /// timeout (`Some`).
+    Timeout(Option<reqwest::Error>),
+    /// reqwest reported a connect failure.
+    Connect(reqwest::Error),
+}
+
+/// One attempt's result for the retry decision: status (`None` for a
+/// timeout or connect failure), headers, the response itself, and the
+/// transport failure when no response arrived.
+struct Attempt {
+    status: Option<u32>,
+    headers: HeaderRecord,
+    response: Option<reqwest::Response>,
+    failure: Option<AttemptFailure>,
 }
 
 /// What the retry loop does after a failed attempt.
@@ -111,10 +177,6 @@ enum Outcome {
     /// Sleep this many milliseconds, then send the next attempt.
     Wait(f64),
 }
-
-/// One attempt's result for the retry decision: status (`None` for a
-/// timeout or connect failure), headers, and the response itself.
-type Attempt = (Option<u32>, HeaderRecord, Option<reqwest::Response>);
 
 impl HttpClient {
     /// A client pool using `config` for every request.
@@ -136,8 +198,8 @@ impl HttpClient {
     ///
     /// # Errors
     /// [`SendError::Provider`] for a normalized error response,
-    /// [`SendError::Transport`] for a transport failure, and
-    /// [`SendError::Aborted`] on cancellation.
+    /// [`SendError::Timeout`]/[`SendError::Connect`]/[`SendError::Request`]
+    /// for a transport failure, and [`SendError::Aborted`] on cancellation.
     pub async fn post_json(
         &self,
         url: &str,
@@ -151,22 +213,34 @@ impl HttpClient {
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
-            let (status, response_headers, response) =
-                send_once(&client, url, body, headers, policy, token).await?;
-            let response = match response {
+            let sent = send_once(&client, url, body, headers, policy, token).await?;
+            let response = match sent.response {
                 Some(response) if response.status().is_success() => return Ok(response),
                 response => response,
             };
             let outcome = decide(
-                status,
-                &response_headers,
+                sent.status,
+                &sent.headers,
                 attempt,
                 retries_remaining,
                 policy,
                 rand,
             );
             match outcome {
-                Outcome::Error => return Err(SendError::Provider(finish_error(response).await)),
+                Outcome::Error => {
+                    if response.is_none() {
+                        match sent.failure {
+                            Some(AttemptFailure::Timeout(source)) => {
+                                return Err(SendError::Timeout { source });
+                            }
+                            Some(AttemptFailure::Connect(source)) => {
+                                return Err(SendError::Connect(source));
+                            }
+                            None => {}
+                        }
+                    }
+                    return Err(SendError::Provider(finish_error(response).await));
+                }
                 Outcome::Wait(delay_ms) => {
                     drop(response);
                     retries_remaining = retries_remaining.saturating_sub(1);
@@ -181,7 +255,7 @@ impl HttpClient {
     fn client_for(&self, url: &str) -> Result<reqwest::Client, SendError> {
         let proxy = match &self.config.env {
             Some(env) => resolve_http_proxy_url_for_target(url, env)
-                .map_err(|error| SendError::Transport(error.message))?
+                .map_err(SendError::ProxyResolution)?
                 .map(|proxy| proxy.to_string()),
             None => None,
         };
@@ -194,17 +268,19 @@ impl HttpClient {
             builder = builder.read_timeout(timeout);
         }
         if let Some(proxy) = &proxy {
-            let proxy = reqwest::Proxy::all(proxy.as_str())
-                .map_err(|error| SendError::Transport(error.to_string()))?;
-            builder = builder.proxy(proxy);
+            let built = reqwest::Proxy::all(proxy.as_str()).map_err(|source| {
+                SendError::InvalidProxy {
+                    url: proxy.clone(),
+                    source,
+                }
+            })?;
+            builder = builder.proxy(built);
         } else {
             // reqwest 0.13 otherwise installs `ProxyMatcher::system()`
             // and honors process env / platform proxy settings.
             builder = builder.no_proxy();
         }
-        let client = builder
-            .build()
-            .map_err(|error| SendError::Transport(error.to_string()))?;
+        let client = builder.build().map_err(SendError::ClientBuild)?;
         clients.insert(proxy, client.clone());
         drop(clients);
         Ok(client)
@@ -253,16 +329,31 @@ async fn send_once(
         () = token.cancelled() => return Err(SendError::Aborted),
     };
     match outcome {
-        Ok(Ok(response)) => Ok((
-            Some(u32::from(response.status().as_u16())),
-            header_record(response.headers()),
-            Some(response),
-        )),
-        Err(_elapsed) => Ok((None, HeaderRecord::default(), None)),
-        Ok(Err(error)) if error.is_timeout() || error.is_connect() => {
-            Ok((None, HeaderRecord::default(), None))
-        }
-        Ok(Err(error)) => Err(SendError::Transport(error.to_string())),
+        Ok(Ok(response)) => Ok(Attempt {
+            status: Some(u32::from(response.status().as_u16())),
+            headers: header_record(response.headers()),
+            response: Some(response),
+            failure: None,
+        }),
+        Err(_elapsed) => Ok(Attempt {
+            status: None,
+            headers: HeaderRecord::default(),
+            response: None,
+            failure: Some(AttemptFailure::Timeout(None)),
+        }),
+        Ok(Err(error)) if error.is_timeout() => Ok(Attempt {
+            status: None,
+            headers: HeaderRecord::default(),
+            response: None,
+            failure: Some(AttemptFailure::Timeout(Some(error))),
+        }),
+        Ok(Err(error)) if error.is_connect() => Ok(Attempt {
+            status: None,
+            headers: HeaderRecord::default(),
+            response: None,
+            failure: Some(AttemptFailure::Connect(error)),
+        }),
+        Ok(Err(error)) => Err(SendError::Request(error)),
     }
 }
 
@@ -288,10 +379,17 @@ fn request(
 ) -> Result<reqwest::RequestBuilder, SendError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
-        let header_name = HeaderName::from_bytes(name.as_bytes())
-            .map_err(|_| SendError::Transport(format!("Invalid request header: {name:?}")))?;
-        let header_value = HeaderValue::from_str(value)
-            .map_err(|_| SendError::Transport(format!("Invalid request header: {name}")))?;
+        let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|source| {
+            SendError::InvalidHeaderName {
+                name: (*name).to_owned(),
+                source,
+            }
+        })?;
+        let header_value =
+            HeaderValue::from_str(value).map_err(|source| SendError::InvalidHeaderValue {
+                name: (*name).to_owned(),
+                source,
+            })?;
         map.insert(header_name, header_value);
     }
     if !map.contains_key(CONTENT_TYPE) {
@@ -366,7 +464,7 @@ async fn finish_error(response: Option<reqwest::Response>) -> HttpError {
     let normalized = normalize_provider_error("", Some(&fields));
     HttpError {
         message: format_provider_error(&normalized, None),
-        status: Some(f64::from(status)),
+        status: Some(status),
         body: Some(body),
     }
 }
