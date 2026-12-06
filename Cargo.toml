@@ -25,8 +25,8 @@ regex             = "1"
 reqwest           = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] }
 bytes             = "1"
 url               = "2"
-jsonschema        = { version = "=0.61.2", default-features = false }
-referencing       = "=0.61.2"
+jsonschema        = { version = "=0.63.2", default-features = false }
+referencing       = "=0.63.2"
 ryu-js            = "1"
 tokio             = { version = "1.54", features = [] }
 tokio-util        = "0.7"
