@@ -10,6 +10,13 @@ function fsWith(files: Record<string, string>): ParityFs {
   };
 }
 
+function fsWithDirs(files: Record<string, string>, listings: Record<string, string[]>): ParityFs {
+  return {
+    ...fsWith(files),
+    listFiles: (dir) => listings[dir] ?? [],
+  };
+}
+
 const CAPABILITY = {
   id: "AI-JSON-JS",
   upstream: ["packages/coding-agent/src/core/session-manager.ts"],
@@ -27,6 +34,12 @@ const FILES: Record<string, string> = {
     cases: [{ name: "x", input: "1", expected: "1" }],
   }),
   "scripts/parity/generate-js-json.ts": `write("${VECTOR_PATH}", cases);`,
+  "vectors/upstream/tests.json": JSON.stringify({
+    generator: { script: "scripts/parity/list-upstream-tests.ts", node: "v26.13.0" },
+    commit: "abc",
+    files: {},
+  }),
+  "scripts/parity/list-upstream-tests.ts": 'const TARGET = "vectors/upstream/tests.json";',
   "crates/ovo-ai/tests/it/json.rs": `/// parity: AI-JSON-JS\n#[test] fn t() { vector_cases("${VECTOR_PATH}"); }`,
   "3rdparty/pi/packages/coding-agent/src/core/session-manager.ts": "export {}",
 };
@@ -294,6 +307,51 @@ describe("checkParity vector cross-checks", () => {
     expect(checkParity(parity(), fs)).toStrictEqual([
       "orphan vector file not listed by any capability: vectors/ai/stray.json",
     ]);
+  });
+
+  test("scans every crate's src and tests for vector reads", () => {
+    const fs = fsWithDirs(
+      {
+        ...FILES,
+        "crates/ovo-testkit/src/helper.rs": 'fn t() { vector_cases("vectors/ai/js-json.json"); }',
+      },
+      { crates: ["crates/ovo-testkit/src/helper.rs"] },
+    );
+    // the ovo-testkit src file loads the vector behind no capability's back
+    expect(checkParity(parity(), fs)).toContain(
+      "crates/ovo-testkit/src/helper.rs: loads vectors/ai/js-json.json but no capability covering this file lists that vector",
+    );
+  });
+
+  test("rejects a vector mention in a crate src file outside helper calls", () => {
+    const fs = fsWithDirs(
+      {
+        ...FILES,
+        "crates/ovo-testkit/src/sneaky.rs": 'fn x() { read("vectors/ai/js-json.json"); }',
+      },
+      { crates: ["crates/ovo-testkit/src/sneaky.rs"] },
+    );
+    expect(checkParity(parity(), fs)).toContain(
+      "crates/ovo-testkit/src/sneaky.rs: mentions vectors/ outside vector()/vector_cases() helper calls",
+    );
+  });
+
+  test("validates the upstream inventory header although unlisted", () => {
+    const files = {
+      ...FILES,
+      "vectors/upstream/tests.json": JSON.stringify({ commit: "abc", files: {} }),
+    };
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "UPSTREAM-TESTS: vector vectors/upstream/tests.json lacks the generator header",
+    );
+  });
+
+  test("rejects a missing upstream inventory", () => {
+    const files = { ...FILES };
+    delete files["vectors/upstream/tests.json"];
+    expect(checkParity(parity(), fsWith(files))).toContain(
+      "vector file missing: vectors/upstream/tests.json",
+    );
   });
 
   test("accepts the upstream inventory as a non-orphan", () => {

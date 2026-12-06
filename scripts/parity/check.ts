@@ -57,6 +57,54 @@ function withoutHelperCalls(text: string): string {
   return text.replaceAll(HELPER_CALL, "");
 }
 
+/** Validate one vector file's generator header, cases/files shape and node pin. */
+function validateVectorHeader(
+  fs: ParityFs,
+  id: string,
+  path: string,
+  expectedNode: string | undefined,
+  errors: string[],
+): void {
+  const text = fs.fileText(path) ?? "";
+  let document: unknown;
+  try {
+    document = JSON.parse(text);
+  } catch {
+    errors.push(`${id}: vector ${path} is not valid JSON`);
+    return;
+  }
+  if (!isRecord(document)) {
+    errors.push(`${id}: vector ${path} is not an object with a generator header`);
+    return;
+  }
+  const { generator } = document;
+  if (isRecord(generator)) {
+    const { script } = generator;
+    const { node } = generator;
+    if (typeof script !== "string" || !fs.fileExists(script)) {
+      errors.push(`${id}: vector ${path} generator script missing: ${String(script)}`);
+    } else if (!(fs.fileText(script) ?? "").includes(path)) {
+      errors.push(
+        `${id}: vector ${path} generator script does not mention the vector path: ${script}`,
+      );
+    }
+    if (expectedNode !== undefined && node !== expectedNode) {
+      errors.push(
+        `${id}: vector ${path} generator node ${String(node)} does not match .node-version (${expectedNode})`,
+      );
+    }
+  } else {
+    errors.push(`${id}: vector ${path} lacks the generator header`);
+  }
+  if (path === "vectors/upstream/tests.json") {
+    if (!isRecord(document["files"])) {
+      errors.push(`${id}: vector ${path} lacks a files object`);
+    }
+  } else if (!Array.isArray(document["cases"])) {
+    errors.push(`${id}: vector ${path} lacks a cases array`);
+  }
+}
+
 const ID_PATTERN = /^[A-Z]+(-[A-Z0-9]+)+$/;
 
 /** Validate a parsed parity.json; returns one error string per violation. */
@@ -154,48 +202,17 @@ export function checkParity(parity: unknown, fs: ParityFs, upstream = false): st
     });
     for (const path of asStringArray(entry["vectors"])) {
       vectorPaths.add(path);
-      if (!fs.fileExists(path)) {
-        continue;
-      }
-      const text = fs.fileText(path) ?? "";
-      let document: unknown;
-      try {
-        document = JSON.parse(text);
-      } catch {
-        errors.push(`${id}: vector ${path} is not valid JSON`);
-        continue;
-      }
-      if (!isRecord(document)) {
-        errors.push(`${id}: vector ${path} is not an object with a generator header`);
-        continue;
-      }
-      const { generator } = document;
-      if (isRecord(generator)) {
-        const { script } = generator;
-        const { node } = generator;
-        if (typeof script !== "string" || !fs.fileExists(script)) {
-          errors.push(`${id}: vector ${path} generator script missing: ${String(script)}`);
-        } else if (!(fs.fileText(script) ?? "").includes(path)) {
-          errors.push(
-            `${id}: vector ${path} generator script does not mention the vector path: ${script}`,
-          );
-        }
-        if (expectedNode !== undefined && node !== expectedNode) {
-          errors.push(
-            `${id}: vector ${path} generator node ${String(node)} does not match .node-version (${expectedNode})`,
-          );
-        }
-      } else {
-        errors.push(`${id}: vector ${path} lacks the generator header`);
-      }
-      if (path === "vectors/upstream/tests.json") {
-        if (!isRecord(document["files"])) {
-          errors.push(`${id}: vector ${path} lacks a files object`);
-        }
-      } else if (!Array.isArray(document["cases"])) {
-        errors.push(`${id}: vector ${path} lacks a cases array`);
+      if (fs.fileExists(path)) {
+        validateVectorHeader(fs, id, path, expectedNode, errors);
       }
     }
+  }
+  // The upstream inventory is not listed by any capability but carries the
+  // same generator header.
+  if (fs.fileExists("vectors/upstream/tests.json")) {
+    validateVectorHeader(fs, "UPSTREAM-TESTS", "vectors/upstream/tests.json", expectedNode, errors);
+  } else {
+    errors.push("vector file missing: vectors/upstream/tests.json");
   }
 
   // (2) Each vector of a capability is loaded through vector()/vector_cases()
@@ -224,8 +241,9 @@ export function checkParity(parity: unknown, fs: ParityFs, upstream = false): st
     }
   }
 
-  // (3)/(4) scan rust files: every file named by a capability plus every test
-  // file, except the helper modules themselves (they define `fn vector(`).
+  // (3)/(4) scan rust files: every file named by a capability plus every
+  // source and test file of every crate, except the helper modules
+  // themselves (they define `fn vector(`).
   const rustPaths = new Set<string>();
   for (const capability of capabilities) {
     const entry = isRecord(capability) ? capability : {};
@@ -233,8 +251,9 @@ export function checkParity(parity: unknown, fs: ParityFs, upstream = false): st
       rustPaths.add(path);
     }
   }
-  for (const path of fs.listFiles?.("crates/ovo-ai/tests") ?? []) {
-    if (path.endsWith(".rs")) {
+  const crateFile = /^crates\/[^/]+\/(?:tests|src)\/.*\.rs$/;
+  for (const path of fs.listFiles?.("crates") ?? []) {
+    if (crateFile.test(path)) {
       rustPaths.add(path);
     }
   }
