@@ -13,6 +13,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 
+use crate::support::vector_cases;
 use ovo_ai::auth::config_value::parse_config_value_template;
 use ovo_ai::auth::config_value::{CommandRunner, is_command_config_value};
 use ovo_ai::auth::env::MapEnv;
@@ -35,18 +36,9 @@ fn env_of(case: &Value) -> MapEnv {
     MapEnv::new(map)
 }
 
-fn cases(path: &str) -> Vec<Value> {
-    let text = std::fs::read_to_string(format!(
-        "{}/../../vectors/{path}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap_or_else(|e| panic!("read {path}: {e}"));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}"))
-}
-
 #[test]
 fn auth_apikey_vectors() {
-    for case in cases("ai/auth-apikey.json") {
+    for case in vector_cases("vectors/ai/auth-apikey.json") {
         let name = case["name"].as_str().unwrap_or_default();
         let provider = case["provider"].as_str().unwrap_or_default();
         let env = env_of(&case);
@@ -73,7 +65,7 @@ fn auth_apikey_vectors() {
 
 #[test]
 fn auth_config_vectors() {
-    for case in cases("ai/auth-config.json") {
+    for case in vector_cases("vectors/ai/auth-config.json") {
         let name = case["name"].as_str().unwrap_or_default();
         let config = case["config"].as_str().unwrap_or_default();
         let env = env_of(&case);
@@ -145,7 +137,7 @@ fn store(path: PathBuf) -> FileCredentialStore {
 
 #[tokio::test]
 async fn auth_store_vectors() {
-    for case in cases("ai/auth-store.json") {
+    for case in vector_cases("vectors/ai/auth-store.json") {
         let name = case["name"].as_str().unwrap_or_default();
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let path = dir.path().join("auth.json");

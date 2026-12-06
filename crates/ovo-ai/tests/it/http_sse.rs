@@ -6,17 +6,13 @@
 //! `openai` emits it), the vector carries both expectations; the Rust
 //! decoder follows the `openai` `flush()` semantics by default.
 
+use crate::support::vector_cases;
 use ovo_ai::http::sse::{EndOfStream, LineDecoder, SseDecoder};
 use serde_json::Value;
 
 #[test]
 fn sse_vectors() {
-    let text = std::fs::read_to_string(format!(
-        "{}/../../vectors/ai/sse.json",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap_or_else(|e| panic!("read sse.json: {e}"));
-    let cases: Vec<Value> = serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse: {e}"));
+    let cases = vector_cases("vectors/ai/sse.json");
     for case in cases {
         let name = case["name"].as_str().unwrap_or_default();
         let bytes: Vec<u8> = case["bytes_hex"]

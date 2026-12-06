@@ -14,7 +14,7 @@ use ovo_ai::auth::store::CredentialStore;
 use ovo_ai::auth::types::Credential;
 use serde_json::Value;
 
-use crate::support::js_value_eq;
+use crate::support::{js_value_eq, vector_cases};
 
 struct FakeRunner;
 
@@ -29,22 +29,6 @@ fn store(path: PathBuf) -> FileCredentialStore {
     FileCredentialStore::new(path, Box::new(MapEnv::new([])), Box::new(FakeRunner))
 }
 
-fn cases(path: &str) -> Vec<Value> {
-    let text = std::fs::read_to_string(format!(
-        "{}/../../vectors/{path}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap_or_else(|e| panic!("read {path}: {e}"));
-    let file: Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}"));
-    match file {
-        Value::Array(cases) => cases,
-        object => object["cases"]
-            .as_array()
-            .cloned()
-            .unwrap_or_else(|| panic!("{path}: no cases")),
-    }
-}
-
 fn temp_files(dir: &std::path::Path) -> Vec<String> {
     std::fs::read_dir(dir)
         .unwrap_or_else(|e| panic!("read_dir: {e}"))
@@ -56,7 +40,7 @@ fn temp_files(dir: &std::path::Path) -> Vec<String> {
 
 #[tokio::test]
 async fn auth_write_vectors() {
-    for case in cases("ai/auth-write.json") {
+    for case in vector_cases("vectors/ai/auth-write.json") {
         let name = case["name"].as_str().unwrap_or_default();
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let path = dir.path().join("auth.json");

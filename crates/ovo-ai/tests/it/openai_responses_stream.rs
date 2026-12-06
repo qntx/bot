@@ -21,15 +21,7 @@ use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::js_value_eq;
-
-fn vectors() -> Value {
-    let text = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/openai-responses-stream.json"
-    ));
-    serde_json::from_str(text).unwrap_or_else(|e| panic!("vector file: {e}"))
-}
+use crate::support::{js_value_eq, vector};
 
 /// An event as the generator records it: terminal events keep type and reason.
 fn recorded(event: &AssistantMessageEvent) -> Value {
@@ -109,7 +101,7 @@ fn stream_options(case: &Value) -> StreamOptions {
 /// parity: AI-API-OPENAI-RESPONSES
 #[tokio::test]
 async fn openai_responses_stream_replays_upstream_events() {
-    let vectors = vectors();
+    let vectors = vector("vectors/ai/openai-responses-stream.json");
     let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
     assert!(!cases.is_empty(), "no cases");
     let api = OpenAiResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));

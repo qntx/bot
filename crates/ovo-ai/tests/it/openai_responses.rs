@@ -1,6 +1,7 @@
 //! `AI-API-OPENAI-RESPONSES`: `build_request` against the requests the
 //! published `openai-responses` adapter sends.
 
+use crate::support::vector_cases;
 use ovo_ai::api::openai_responses::{OpenAiResponsesOptions, build_request};
 use ovo_ai::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
 use ovo_ai::types::context::Context;
@@ -8,14 +9,7 @@ use ovo_ai::types::model::Model;
 use serde_json::Value;
 
 fn vectors() -> Vec<Value> {
-    let path = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/openai-responses-request.json"
-    );
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let cases: Vec<Value> = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{path}: {e}"));
-    assert!(!cases.is_empty(), "no cases");
-    cases
+    vector_cases("vectors/ai/openai-responses-request.json")
 }
 
 /// Cases whose expected error text comes from V8's `JSON.parse`

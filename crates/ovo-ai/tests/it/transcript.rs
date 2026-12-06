@@ -12,20 +12,7 @@ use ovo_ai::types::message::{AssistantMessage, Message, SystemMessage};
 use ovo_ai::types::model::Model;
 use ovo_ai::types::tool::Tool;
 
-use crate::support::js_value_eq;
-
-fn cases(path: &str) -> Vec<Value> {
-    let text = std::fs::read_to_string(format!("{}/../../{}", env!("CARGO_MANIFEST_DIR"), path))
-        .unwrap_or_else(|error| panic!("{path}: {error}"));
-    let file: Value = match ovo_ai::json::from_str(&text) {
-        Ok(value) => value,
-        Err(error) => panic!("{path}: invalid vector file: {error}"),
-    };
-    file.get("cases")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default()
-}
+use crate::support::{js_value_eq, vector_cases};
 
 fn json_of<T: ?Sized + serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or_default()
@@ -82,7 +69,7 @@ fn compare_masked(name: &str, actual: &Value, expected: &Value) {
 /// parity: AI-TRANSCRIPT
 #[test]
 fn transcript_cases_replay() {
-    for case in cases("vectors/ai/transcript.json") {
+    for case in vector_cases("vectors/ai/transcript.json") {
         let name = case["name"].as_str().unwrap_or("?");
         let kind = case["kind"].as_str().unwrap_or("?");
         let args = &case["args"];
@@ -192,7 +179,7 @@ fn transcript_cases_replay() {
 /// parity: AI-SANITIZE
 #[test]
 fn text_cases_replay() {
-    for case in cases("vectors/ai/text.json") {
+    for case in vector_cases("vectors/ai/text.json") {
         let name = case["name"].as_str().unwrap_or("?");
         let kind = case["kind"].as_str().unwrap_or("?");
         let args = &case["args"];
@@ -259,7 +246,7 @@ fn text_cases_replay() {
 /// parity: AI-TRANSFORM-MESSAGES
 #[test]
 fn transform_cases_replay() {
-    for case in cases("vectors/ai/transform.json") {
+    for case in vector_cases("vectors/ai/transform.json") {
         let name = case["name"].as_str().unwrap_or("?");
         let kind = case["kind"].as_str().unwrap_or("?");
         let args = &case["args"];
@@ -315,7 +302,7 @@ fn headers_object(headers: &[(String, String)]) -> Value {
 /// parity: AI-IDENTITY
 #[test]
 fn identity_cases_replay() {
-    for case in cases("vectors/ai/identity.json") {
+    for case in vector_cases("vectors/ai/identity.json") {
         let name = case["name"].as_str().unwrap_or("?");
         let kind = case["kind"].as_str().unwrap_or("?");
         let args = &case["args"];

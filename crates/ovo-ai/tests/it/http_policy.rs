@@ -5,6 +5,7 @@
 //! the real SDK clients' `shouldRetry`/`retryRequest` (recorded sleeps).
 //! parity: AI-ERROR-BODY — `normalizeProviderError`/`formatProviderError`.
 //! parity: AI-HTTP-PROXY — `resolveHttpProxyUrlForTarget` decisions.
+//! parity: AI-HTTP-HEADERS — `mergeHeaders` provider-header merging.
 //! parity: AI-RETRY-POLICY — `retry_assistant_call` unit tests in retry.rs.
 
 use ovo_ai::http::headers::{HeaderRecord, provider_headers_to_record};
@@ -14,16 +15,7 @@ use ovo_ai::http::retry::{
 };
 use serde_json::Value;
 
-use crate::support::js_value_eq;
-
-fn cases(path: &str) -> Vec<Value> {
-    let text = std::fs::read_to_string(format!(
-        "{}/../../vectors/{path}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap_or_else(|e| panic!("read {path}: {e}"));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}"))
-}
+use crate::support::{js_value_eq, vector_cases};
 
 fn headers_of(case: &Value) -> HeaderRecord {
     let map = case["headers"].as_object().cloned().unwrap_or_default();
@@ -34,7 +26,7 @@ fn headers_of(case: &Value) -> HeaderRecord {
 fn http_retry_provider() {
     // One recorded run of the upstream loop: `delays` are the sleeps it
     // actually took, `outcome` how the loop ended.
-    for case in cases("ai/http-retry.json") {
+    for case in vector_cases("vectors/ai/http-retry.json") {
         if case.get("family").is_some() {
             continue;
         }
@@ -107,7 +99,7 @@ fn http_retry_provider() {
 
 #[test]
 fn http_retry_sdks() {
-    for case in cases("ai/http-retry.json") {
+    for case in vector_cases("vectors/ai/http-retry.json") {
         let Some(family) = case.get("family").and_then(Value::as_str) else {
             continue;
         };
@@ -162,7 +154,7 @@ fn http_retry_sdks() {
 #[test]
 fn http_error_body() {
     use ovo_ai::http::error_body::{format_provider_error, normalize_provider_error};
-    for case in cases("ai/http-error-body.json") {
+    for case in vector_cases("vectors/ai/http-error-body.json") {
         let name = case["name"].as_str().unwrap_or_default();
         let norm = normalize_provider_error(
             case["message"].as_str().unwrap_or_default(),
@@ -197,7 +189,7 @@ fn http_error_body() {
 
 #[test]
 fn http_headers() {
-    for case in cases("ai/http-headers.json") {
+    for case in vector_cases("vectors/ai/http-headers.json") {
         let name = case["name"].as_str().unwrap_or_default();
         let sources_value = case["sources"].as_array().cloned().unwrap_or_default();
         let sources: Vec<Option<&serde_json::Map<String, Value>>> =
@@ -213,7 +205,7 @@ fn http_headers() {
 
 #[test]
 fn http_proxy() {
-    for case in cases("ai/http-proxy.json") {
+    for case in vector_cases("vectors/ai/http-proxy.json") {
         let name = case["name"].as_str().unwrap_or_default();
         let env = case["env"].as_object().cloned().unwrap_or_default();
         match resolve_http_proxy_url_for_target(case["target"].as_str().unwrap_or_default(), &env) {

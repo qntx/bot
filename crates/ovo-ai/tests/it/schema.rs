@@ -4,16 +4,7 @@
 /// replays `validateToolArguments`' upstream result.
 use serde_json::Value;
 
-use crate::support::js_value_eq;
-
-fn read_vectors<T: serde::de::DeserializeOwned>(path: &str) -> Vec<T> {
-    let text = std::fs::read_to_string(format!(
-        "{}/../../vectors/{path}",
-        env!("CARGO_MANIFEST_DIR")
-    ))
-    .unwrap_or_else(|e| panic!("read {path}: {e}"));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse {path}: {e}"))
-}
+use crate::support::{js_value_eq, vector_cases};
 
 #[test]
 fn schema_coerce() {
@@ -24,7 +15,10 @@ fn schema_coerce() {
         input: Value,
         expected: Value,
     }
-    let cases: Vec<Case> = read_vectors("ai/schema-coerce.json");
+    let cases: Vec<Case> = vector_cases("vectors/ai/schema-coerce.json")
+        .into_iter()
+        .map(|case| serde_json::from_value(case).unwrap_or_else(|e| panic!("parse: {e}")))
+        .collect();
     for case in cases {
         let validator = ovo_ai::schema::ToolSchemaValidator::compile(&case.schema)
             .unwrap_or_else(|e| panic!("{name}: compile: {e}", name = case.name));
@@ -48,7 +42,10 @@ fn schema_validate() {
         arguments: serde_json::Map<String, Value>,
         expected: Value,
     }
-    let cases: Vec<Case> = read_vectors("ai/schema-validate.json");
+    let cases: Vec<Case> = vector_cases("vectors/ai/schema-validate.json")
+        .into_iter()
+        .map(|case| serde_json::from_value(case).unwrap_or_else(|e| panic!("parse: {e}")))
+        .collect();
     for case in cases {
         let validator = ovo_ai::schema::ToolSchemaValidator::compile(&case.schema)
             .unwrap_or_else(|e| panic!("{name}: compile: {e}", name = case.name));

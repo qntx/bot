@@ -10,7 +10,7 @@ use ovo_ai::types::content::{TextContent, ThinkingContent, ToolCall};
 use ovo_ai::types::deferred::DeferredHandle;
 use ovo_ai::types::message::AssistantMessage;
 
-use crate::support::js_value_eq;
+use crate::support::{js_value_eq, vector};
 
 fn base_from(message: &Value) -> AssistantMessage {
     // The adapter's output literal minus streamed fields.
@@ -221,14 +221,7 @@ async fn send_error(sender: &mut Option<ovo_ai::stream::AssistantStreamSender>, 
 /// parity: AI-STREAM-PROTOCOL
 #[test]
 fn stream_cases_replay() {
-    let text = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/stream.json"
-    ));
-    let file: Value = match ovo_ai::json::from_str(text) {
-        Ok(value) => value,
-        Err(error) => panic!("invalid vector file: {error}"),
-    };
+    let file = vector("vectors/ai/stream.json");
     let Some(cases) = file.get("cases").and_then(Value::as_array) else {
         panic!("vector file has no cases");
     };

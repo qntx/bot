@@ -16,15 +16,10 @@ use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
 use serde_json::{Map, Value, json};
 
-use crate::support::js_value_eq;
+use crate::support::{js_value_eq, vector_cases};
 
 fn vectors() -> Vec<Value> {
-    let text = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/providers.json"
-    ));
-    let document: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("vector file: {e}"));
-    document["cases"].as_array().cloned().unwrap_or_default()
+    vector_cases("vectors/ai/providers.json")
 }
 
 fn http() -> Arc<HttpClient> {

@@ -7,15 +7,10 @@ use ovo_ai::api::constrained_sampling::{
 use ovo_ai::types::tool::Tool;
 use serde_json::{Map, Value};
 
-use crate::support::js_value_eq;
+use crate::support::{js_value_eq, vector_cases};
 
 fn cases() -> Vec<Value> {
-    let text = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../vectors/ai/constrained-sampling.json"
-    ));
-    let document: Value = serde_json::from_str(text).unwrap_or_else(|e| panic!("vector file: {e}"));
-    document["cases"].as_array().cloned().unwrap_or_default()
+    vector_cases("vectors/ai/constrained-sampling.json")
 }
 
 /// The vector's `{result}` or `{error}` for an outcome.
