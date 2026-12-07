@@ -141,3 +141,52 @@ fn validation_message_uses_js_json_formatting() {
         "integer-like keys sort before string keys: {received}"
     );
 }
+
+#[test]
+fn validation_errors_expose_typebox_params() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+            "name": {"type": "string", "minLength": 2},
+            "age": {"type": "number", "exclusiveMinimum": 0, "maximum": 10},
+            "tag": {"type": "string", "pattern": "^[a-z]+$"}
+        }
+    });
+    let validator = ovo_schema::ToolSchemaValidator::compile(&schema)
+        .unwrap_or_else(|e| panic!("compile: {e}"));
+    let errors = validator.errors(&serde_json::json!({"age": 0, "tag": "BAD"}));
+    let by_keyword = |keyword: &str| {
+        errors
+            .iter()
+            .find(|error| error.keyword == keyword)
+            .unwrap_or_else(|| panic!("missing {keyword}: {errors:?}"))
+    };
+    assert_eq!(
+        by_keyword("required").params["requiredProperties"],
+        serde_json::json!(["name"])
+    );
+    assert_eq!(
+        by_keyword("exclusiveMinimum").params,
+        serde_json::json!({"limit": 0, "comparison": ">"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+    );
+    assert_eq!(
+        by_keyword("pattern").params,
+        serde_json::json!({"pattern": "^[a-z]+$"})
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+    );
+
+    let type_schema = serde_json::json!({"type": ["string", "null"]});
+    let type_validator = ovo_schema::ToolSchemaValidator::compile(&type_schema)
+        .unwrap_or_else(|e| panic!("compile type: {e}"));
+    let type_errors = type_validator.errors(&serde_json::json!(1));
+    assert_eq!(
+        type_errors[0].params["type"],
+        serde_json::json!(["string", "null"])
+    );
+}
