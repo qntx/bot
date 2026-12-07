@@ -39,6 +39,20 @@ cargo deny check
 bun run dev       # the desktop app (Tauri dev mode)
 ```
 
+Run the live pi/ovo configuration interop locally with the pinned Node
+package present:
+
+```bash
+OVO_REQUIRE_NODE=1 cargo test -p ovo-config --all-features
+```
+
+Refresh the ovo-written interop fixtures before regenerating vectors:
+
+```bash
+OVO_UPDATE_FIXTURES=1 cargo test -p ovo-config --test it interop
+node scripts/parity/generate-config.ts
+```
+
 Fuzz one target locally (needs the nightly toolchain pinned in
 `.github/nightly-toolchain` and cargo-fuzz):
 
