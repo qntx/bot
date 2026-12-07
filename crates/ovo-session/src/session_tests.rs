@@ -421,7 +421,7 @@ mod load_entries {
     #[test]
     fn missing_version_is_v1_message() {
         let mut header = header();
-        header.as_object_mut().unwrap().remove("version");
+        header.as_object_mut().unwrap().shift_remove("version");
         let result = Session::from_records(
             "/repo",
             NewSessionOptions::default(),

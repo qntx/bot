@@ -35,7 +35,7 @@ fn context_from_messages(messages: Vec<Message>) -> Context {
 fn strip_field(value: &mut Value, key: &str) {
     match value {
         Value::Object(object) => {
-            object.remove(key);
+            object.shift_remove(key);
             for nested in object.values_mut() {
                 strip_field(nested, key);
             }
@@ -62,6 +62,23 @@ fn compare_masked(name: &str, actual: &Value, expected: &Value) {
         js_value_eq(&actual, &expected),
         "{name}: differs\n{actual}\n{expected}"
     );
+    // The vector file keeps `JSON.stringify`'s key order: compare bytes too.
+    assert_eq!(
+        ovo_ai::json::to_string(&actual).ok(),
+        ovo_ai::json::to_string(&expected).ok(),
+        "{name}: key order differs"
+    );
+}
+
+/// `getCurrentSystemMessage` on the raw message objects of `args`.
+fn current_system_message_raw(args: &Value) -> Value {
+    let messages: Vec<&Map<String, Value>> = args
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .collect();
+    transcript::get_current_system_message_raw(messages).map_or(Value::Null, Value::Object)
 }
 
 /// parity: AI-TRANSCRIPT
@@ -94,11 +111,16 @@ fn transcript_cases_replay() {
                 }
             }
             "getCurrentTools" => json_of(&transcript::get_current_tools(&messages(args))),
+            "getCurrentSystemMessage" if case["raw"].as_bool() == Some(true) => {
+                current_system_message_raw(args)
+            }
             "getCurrentSystemMessage" => {
-                match transcript::get_current_system_message(&messages(args)) {
+                let typed = match transcript::get_current_system_message(&messages(args)) {
                     Some(message) => json_of(&Message::System(message)),
                     None => Value::Null,
-                }
+                };
+                compare_masked(name, &current_system_message_raw(args), &typed);
+                typed
             }
             "getCurrentSystemPrompt" => {
                 Value::from(transcript::get_current_system_prompt(&messages(args)))

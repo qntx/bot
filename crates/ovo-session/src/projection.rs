@@ -269,28 +269,6 @@ pub fn build_context_entries<'a>(entries: &[&'a Entry], leaf: LeafSelector<'_>) 
     context
 }
 
-/// `contentText` on a raw content value: a string is itself, an array joins
-/// the `text` of its `type === "text"` blocks by `separator`, anything else
-/// reads as empty.
-pub(crate) fn content_text(content: &Value, separator: &str) -> String {
-    match content {
-        Value::String(text) => text.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
-            .map(|block| {
-                block
-                    .get("text")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned()
-            })
-            .collect::<Vec<_>>()
-            .join(separator),
-        _ => String::new(),
-    }
-}
-
 fn timestamp_number(entry: &Entry) -> Value {
     entry
         .as_map()

@@ -163,7 +163,7 @@ pub(crate) fn snapshot_event(event: &ovo_agent::AgentEvent) -> Value {
                 partial.as_ref() == message.as_ref(),
                 "message_update partial must equal message"
             );
-            stream_event.remove("partial");
+            stream_event.shift_remove("partial");
         }
     }
     mask(value)

@@ -112,8 +112,8 @@ impl AgentTool for EditTool {
             .cloned()
             .unwrap_or_default();
         edits.push(json!({"oldText": old_text, "newText": new_text}));
-        arguments.remove("oldText");
-        arguments.remove("newText");
+        arguments.shift_remove("oldText");
+        arguments.shift_remove("newText");
         arguments.insert(String::from("edits"), Value::Array(edits));
         arguments
     }

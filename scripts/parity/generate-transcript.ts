@@ -52,7 +52,14 @@ import {
 
 type AssistantBlock = TextContent | ThinkingContent | ToolCall;
 
-type Case = { name: string; kind: string; args: unknown; result: unknown; normalize?: boolean };
+type Case = {
+  name: string;
+  kind: string;
+  args: unknown;
+  result: unknown;
+  normalize?: boolean;
+  raw?: boolean;
+};
 
 const tool = (name: string, description = `${name} tool`): Tool => ({
   name,
@@ -194,6 +201,73 @@ push(
   deltaMessages,
   getCurrentSystemMessage(deltaMessages),
 );
+// Section order: a removed name shifts the rest down (Map.delete), a patched
+// name keeps its place, a re-added one moves last, and array-index names
+// lead once Object.fromEntries builds the result.
+const sectionOrderMessages: Message[] = [
+  sys({ content: "base", sections: { a: "A", b: "B", c: "C" }, timestamp: 0 }),
+  sys({ sections: { a: null }, timestamp: 1 }),
+  sys({ sections: { d: "D", b: "B2" }, timestamp: 2 }),
+  sys({ sections: { a: "A2", "7": "seven" }, timestamp: 3 }),
+];
+push(
+  transcriptCases,
+  "current-system-message-section-order",
+  "getCurrentSystemMessage",
+  sectionOrderMessages,
+  getCurrentSystemMessage(sectionOrderMessages),
+);
+push(
+  transcriptCases,
+  "current-system-prompt-section-order",
+  "getCurrentSystemPrompt",
+  sectionOrderMessages,
+  getCurrentSystemPrompt(sectionOrderMessages),
+);
+push(
+  transcriptCases,
+  "collapse-section-order",
+  "collapseSystemMessages",
+  sectionOrderMessages,
+  collapseSystemMessages(normalizeContext({ messages: sectionOrderMessages })),
+);
+// Raw transcripts (session files): custom roles are skipped, tool objects
+// and section values are kept whole, the first non-null timestamp wins.
+const rawMessages: Array<{ role: string; [key: string]: unknown }> = [
+  { role: "custom", content: "ignored", timestamp: 5 },
+  { role: "system", content: [text("one"), image(), text("two")], timestamp: null, extra: true },
+  {
+    role: "system",
+    content: "three",
+    sections: { s: { nested: 1 }, t: "T", u: 5 },
+    toolsAdded: [
+      { name: "x", description: "x tool", outputSchema: { type: "string" }, parameters: {} },
+      { name: "y", description: "y tool", parameters: {}, label: "Y" },
+    ],
+    timestamp: "2025-01-01T00:00:00.000Z",
+  },
+  {
+    role: "system",
+    content: "",
+    sections: { s: null },
+    toolsRemoved: [{ name: "x" }],
+    timestamp: 9,
+  },
+  {
+    role: "system",
+    content: "",
+    toolsAdded: [
+      { name: "x", description: "x2", parameters: {}, outputSchema: { type: "number" } },
+    ],
+  },
+];
+transcriptCases.push({
+  name: "current-system-message-raw-fields",
+  kind: "getCurrentSystemMessage",
+  args: rawMessages,
+  raw: true,
+  result: getCurrentSystemMessage(rawMessages),
+});
 push(
   transcriptCases,
   "current-system-prompt",

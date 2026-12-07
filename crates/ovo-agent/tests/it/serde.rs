@@ -14,7 +14,7 @@ fn strip_partial(mut value: Value) -> Value {
             .get_mut("assistantMessageEvent")
             .and_then(Value::as_object_mut)
     {
-        event.remove("partial");
+        event.shift_remove("partial");
     }
     value
 }

@@ -52,8 +52,8 @@ fn normalize_event(mut event: Value) -> Value {
     let Some(object) = event.as_object_mut() else {
         return event;
     };
-    object.remove("message");
-    let text = object.remove("error").and_then(|e| {
+    object.shift_remove("message");
+    let text = object.shift_remove("error").and_then(|e| {
         e.get("errorMessage")
             .and_then(Value::as_str)
             .map(str::to_owned)
@@ -254,7 +254,7 @@ fn stream_cases_replay() {
         // Compare final message: `role` is the tag, `durationMs` is stripped.
         let mut expected_message = case["message"].clone();
         if let Some(object) = expected_message.as_object_mut() {
-            object.remove("role");
+            object.shift_remove("role");
         }
         let actual = serde_json::to_value(&message).unwrap_or_default();
         assert!(

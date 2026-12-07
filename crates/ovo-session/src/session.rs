@@ -23,6 +23,7 @@ use std::sync::Arc;
 use ovo_agent::AgentMessage;
 use ovo_ai::json::{self, JsonError};
 use ovo_ai::text::js_trim;
+use ovo_ai::transcript::get_current_system_message_raw;
 use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::usage::Usage;
 use serde_json::{Map, Value};
@@ -32,11 +33,10 @@ use crate::js;
 use crate::lines::is_header;
 use crate::paths;
 use crate::projection::{
-    LeafSelector, SessionContext, SessionProjection, build_context_entries,
+    ContextMessage, LeafSelector, SessionContext, SessionProjection, build_context_entries,
     build_session_projection,
 };
 use crate::sources::Sources;
-use crate::system_state::current_system_message;
 use crate::tree::SessionTree;
 
 /// Insertion-ordered string map with JS `Map` semantics: `set` on an
@@ -890,7 +890,7 @@ impl Session {
         let system_message = {
             let entries: Vec<&Entry> = self.entries().collect();
             let projection = build_session_projection(&entries, self.selector());
-            current_system_message(&projection.messages)
+            get_current_system_message_raw(projection.messages.iter().map(ContextMessage::as_map))
         };
         let id = self.mint_id();
         let mut map = Map::new();

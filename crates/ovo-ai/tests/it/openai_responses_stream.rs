@@ -40,7 +40,7 @@ fn recorded(
                     .and_then(|text| ovo_ai::json::from_str(&text))
                     .unwrap_or_else(|e| panic!("partial: {e}"));
             if let Some(object) = partial.as_object_mut() {
-                object.remove("timestamp");
+                object.shift_remove("timestamp");
             }
             if let Some(object) = value.as_object_mut() {
                 object.insert(String::from("partial"), partial);
@@ -182,8 +182,8 @@ async fn openai_responses_stream_replays_upstream_events() {
             .and_then(|text| ovo_ai::json::from_str(&text))
             .unwrap_or_else(|e| panic!("message: {e}"));
         if let Some(object) = message.as_object_mut() {
-            object.remove("timestamp");
-            object.remove("durationMs");
+            object.shift_remove("timestamp");
+            object.shift_remove("durationMs");
         }
         let mut events = Value::Array(events);
         let mut want_events = case["events"].clone();

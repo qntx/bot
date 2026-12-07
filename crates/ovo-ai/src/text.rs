@@ -195,7 +195,7 @@ pub fn system_content_text(content: &crate::types::content::TextOrBlocks) -> Str
 pub fn get_system_message_text(message: &SystemMessage) -> String {
     let mut parts = vec![system_content_text(&message.content)];
     if let Some(sections) = &message.sections {
-        for text in sections.values() {
+        for (_, text) in crate::json::js_entries(sections) {
             if let Some(text) = text.as_str() {
                 parts.push(text.to_owned());
             }
@@ -215,7 +215,7 @@ pub fn render_system_message_update(message: &SystemMessage) -> String {
         parts.push(text);
     }
     if let Some(sections) = &message.sections {
-        for (name, value) in sections {
+        for (name, value) in crate::json::js_entries(sections) {
             if let Some(value) = value.as_str() {
                 parts.push(format!(
                     "Updated system prompt section \"{name}\":\n\n{value}"

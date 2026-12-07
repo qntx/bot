@@ -28,7 +28,6 @@ mod projection;
 mod session;
 mod sources;
 mod storage;
-mod system_state;
 mod tree;
 
 #[cfg(test)]

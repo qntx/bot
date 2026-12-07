@@ -102,7 +102,7 @@ pub fn merge_headers(
             .cloned()
             .collect();
         for key in existing {
-            merged.remove(&key);
+            merged.shift_remove(&key);
         }
         merged.insert(name, value);
     }

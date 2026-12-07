@@ -10,5 +10,11 @@ async fn edit_vectors() {
         let name = case["name"].as_str().expect("case name").to_owned();
         let (actual, _root) = run_tool_case(&case, "edit").await;
         assert_json_eq(&name, "result", &actual, &case["expected"]);
+        // `prepareArguments` rebuilds the object: its key order is upstream's.
+        assert_eq!(
+            ovo_ai::json::to_string(&actual["prepared"]).ok(),
+            ovo_ai::json::to_string(&case["expected"]["prepared"]).ok(),
+            "{name}: prepared key order"
+        );
     }
 }

@@ -159,7 +159,7 @@ impl<'v> Coercer<'v> {
                 && !is_ref
                 && self.passes(property, &b, &Value::Null) == Some(false)
             {
-                out.remove(key);
+                out.shift_remove(key);
                 continue;
             }
             let next = self.drop_optional_nulls(&old, property, &b);

@@ -613,8 +613,8 @@ impl<'v> Explainer<'v> {
         // compiled annotating check).
         let mut rest = node.clone();
         if let Value::Object(m) = &mut rest {
-            m.remove("unevaluatedProperties");
-            m.remove("unevaluatedItems");
+            m.shift_remove("unevaluatedProperties");
+            m.shift_remove("unevaluatedItems");
         }
         let mut ann = annotations::Annotations::default();
         self.annotate(&rest, b, v, &mut ann);
