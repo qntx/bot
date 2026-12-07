@@ -47,7 +47,6 @@ use wiremock as _;
 
 #[cfg(feature = "runtime")]
 pub mod api;
-#[cfg(feature = "runtime")]
 pub mod auth;
 #[cfg(feature = "runtime")]
 pub mod catalog;

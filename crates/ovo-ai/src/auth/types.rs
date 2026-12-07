@@ -252,3 +252,32 @@ impl AuthError {
         Self::Models(ModelsError::new(code, message.into()))
     }
 }
+
+#[cfg(test)]
+#[expect(
+    clippy::panic,
+    reason = "test assertions fail by panicking"
+)]
+mod tests {
+    use secrecy::ExposeSecret;
+
+    use super::*;
+
+    #[test]
+    fn credential_api_key_round_trips_auth_json_shape() {
+        let mut env = Map::new();
+        env.insert(String::from("TOKEN"), Value::from("env-value"));
+        let credential = Credential::ApiKey(ApiKeyCredential {
+            key: Some(SecretString::from("secret".to_owned())),
+            env: Some(env),
+        });
+
+        let text = crate::json::to_string(&credential).unwrap();
+        assert_eq!(text, r#"{"type":"api_key","key":"secret","env":{"TOKEN":"env-value"}}"#);
+        let decoded: Credential = crate::json::from_str(&text).unwrap();
+        let Credential::ApiKey(api_key) = decoded else {
+            panic!("expected api key credential");
+        };
+        assert_eq!(api_key.key.as_ref().map(ExposeSecret::expose_secret), Some("secret"));
+    }
+}
