@@ -209,11 +209,7 @@ impl Settled {
     }
 
     async fn wait(self) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the receiver resolves on settle or cancellation; both outcomes are expected and have no recovery path"
-        )]
-        let _ = self.0.await;
+        self.0.await.unwrap_or_default();
     }
 }
 
@@ -227,11 +223,7 @@ enum EntryKind {
     Other,
 }
 
-#[expect(
-    clippy::missing_const_for_fn,
-    reason = "matching on str in const fn is not yet stable"
-)]
-fn entry_kind(message: &AgentMessage) -> EntryKind {
+const fn entry_kind(message: &AgentMessage) -> EntryKind {
     match message {
         AgentMessage::System(_) => EntryKind::System,
         AgentMessage::User(_) => EntryKind::User,
@@ -312,77 +304,85 @@ impl Listener {
     }
 }
 
-impl AgentListener for Listener {
-    #[expect(
-        clippy::excessive_nesting,
-        clippy::significant_drop_tightening,
-        reason = "AgentListener returns BoxFuture, so the whole body lives inside Box::pin(async move { … }) and pays one nesting level everywhere; the Mutex guard is scoped to its block"
-    )]
-    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
-        Box::pin(async move {
-            if let AgentEvent::AgentEnd { messages } = event {
-                let (attempt, aborted) = {
-                    let state = self.shared.lock();
-                    (state.retry_attempt, state.abort_requested)
-                };
-                // The retry predicate needs the model context window. The
-                // current agent message metadata is enough for ordinary
-                // provider errors; when the model differs the post-run loop
-                // remains authoritative.
-                let will_retry = Self::retryable_assistant(
-                    messages,
-                    self.shared.context_window,
-                    attempt,
-                    aborted,
-                );
+impl Listener {
+    fn record_appended_entries(
+        &self,
+        kind: EntryKind,
+        appended: &[serde_json::Map<String, Value>],
+    ) {
+        for entry in appended {
+            if let Some(id) = entry.get("id").and_then(Value::as_str) {
+                self.shared.lock().entries.push((kind, id.to_owned()));
+            }
+        }
+    }
+
+    fn complete_retry(&self, assistant: &AssistantMessage) -> Option<u32> {
+        let mut state = self.shared.lock();
+        state.last_assistant = Some(assistant.clone());
+        let retry_success = if assistant.stop_reason != StopReason::Error && state.retry_attempt > 0
+        {
+            let attempt = state.retry_attempt;
+            state.retry_attempt = 0;
+            Some(attempt)
+        } else {
+            None
+        };
+        drop(state);
+        retry_success
+    }
+
+    async fn handle_event(&self, event: &AgentEvent) {
+        if let AgentEvent::AgentEnd { messages } = event {
+            let (attempt, aborted) = {
+                let state = self.shared.lock();
+                (state.retry_attempt, state.abort_requested)
+            };
+            // The retry predicate needs the model context window. The
+            // current agent message metadata is enough for ordinary
+            // provider errors; when the model differs the post-run loop
+            // remains authoritative.
+            let will_retry =
+                Self::retryable_assistant(messages, self.shared.context_window, attempt, aborted);
+            self.shared
+                .emit(SessionEvent::AgentEnd {
+                    messages: messages.clone(),
+                    will_retry,
+                })
+                .await;
+        } else if let Some(forwarded) = SessionEvent::from_agent(event) {
+            self.shared.emit(forwarded).await;
+        }
+
+        let AgentEvent::MessageEnd { message } = event else {
+            return;
+        };
+        let kind = entry_kind(message);
+        if matches!(kind, EntryKind::Other) {
+            return;
+        }
+        let result = self.shared.append(message_entry(message)).await;
+        if let Ok(appended) = result {
+            self.record_appended_entries(kind, &appended);
+        }
+        if let AgentMessage::Assistant(assistant) = message {
+            let retry_success = self.complete_retry(assistant);
+            if let Some(attempt) = retry_success {
                 self.shared
-                    .emit(SessionEvent::AgentEnd {
-                        messages: messages.clone(),
-                        will_retry,
+                    .emit(SessionEvent::AutoRetryEnd {
+                        success: true,
+                        attempt,
+                        final_error: None,
                     })
                     .await;
-            } else if let Some(forwarded) = SessionEvent::from_agent(event) {
-                self.shared.emit(forwarded).await;
             }
+        }
+    }
+}
 
-            let AgentEvent::MessageEnd { message } = event else {
-                return;
-            };
-            let kind = entry_kind(message);
-            if matches!(kind, EntryKind::Other) {
-                return;
-            }
-            let result = self.shared.append(message_entry(message)).await;
-            if let Ok(appended) = result {
-                for entry in &appended {
-                    if let Some(id) = entry.get("id").and_then(Value::as_str) {
-                        self.shared.lock().entries.push((kind, id.to_owned()));
-                    }
-                }
-            }
-            if let AgentMessage::Assistant(assistant) = message {
-                let retry_success = {
-                    let mut state = self.shared.lock();
-                    state.last_assistant = Some(assistant.as_ref().clone());
-                    if assistant.stop_reason != StopReason::Error && state.retry_attempt > 0 {
-                        let attempt = state.retry_attempt;
-                        state.retry_attempt = 0;
-                        Some(attempt)
-                    } else {
-                        None
-                    }
-                };
-                if let Some(attempt) = retry_success {
-                    self.shared
-                        .emit(SessionEvent::AutoRetryEnd {
-                            success: true,
-                            attempt,
-                            final_error: None,
-                        })
-                        .await;
-                }
-            }
-        })
+impl AgentListener for Listener {
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
+        Box::pin(self.handle_event(event))
     }
 }
 
@@ -451,7 +451,7 @@ fn thinking_from_wire(level: &str) -> ModelThinkingLevel {
 
 #[expect(
     clippy::match_same_arms,
-    reason = "ModelThinkingLevel is #[non_exhaustive], so the wildcard must repeat the Off wire value"
+    reason = "ovo_ai::ModelThinkingLevel is #[non_exhaustive] across the crate boundary, so the wildcard must repeat the Off wire value"
 )]
 const fn thinking_wire(level: ModelThinkingLevel) -> &'static str {
     match level {
@@ -1075,42 +1075,43 @@ fn retry_delay(attempt: u32) -> u64 {
         .min(MAX_AGENT_DELAY_MS)
 }
 
-#[expect(
-    clippy::excessive_nesting,
-    reason = "the recovery-omit walk scans the entry list once for the assistant id then the trailing tool results"
-)]
-async fn omit_recovery_attempt(shared: &Arc<Shared>) {
-    let ids = {
-        let state = shared.lock();
-        let mut ids = Vec::new();
-        if let Some(position) = state
-            .entries
-            .iter()
-            .rposition(|(kind, _)| *kind == EntryKind::Assistant)
-        {
-            if let Some((_, id)) = state.entries.get(position) {
+fn recovery_omit_ids(state: &MutableState) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(position) = state
+        .entries
+        .iter()
+        .rposition(|(kind, _)| *kind == EntryKind::Assistant)
+    {
+        if let Some((_, id)) = state.entries.get(position) {
+            ids.push(id.clone());
+        }
+        for (kind, id) in state.entries.iter().skip(position + 1) {
+            if *kind == EntryKind::ToolResult {
                 ids.push(id.clone());
             }
-            for (kind, id) in state.entries.iter().skip(position + 1) {
-                if *kind == EntryKind::ToolResult {
-                    ids.push(id.clone());
-                }
-            }
         }
-        ids
-    };
+    }
+    ids
+}
+
+async fn omit_entry(shared: &Arc<Shared>, target_id: String) {
+    if let Ok(appended) = shared
+        .append(NewEntry::ContextEdit {
+            target_id,
+            replacement: None,
+        })
+        .await
+    {
+        for entry in appended {
+            shared.emit(SessionEvent::EntryAppended { entry }).await;
+        }
+    }
+}
+
+async fn omit_recovery_attempt(shared: &Arc<Shared>) {
+    let ids = recovery_omit_ids(&shared.lock());
     for target_id in ids {
-        if let Ok(appended) = shared
-            .append(NewEntry::ContextEdit {
-                target_id,
-                replacement: None,
-            })
-            .await
-        {
-            for entry in appended {
-                shared.emit(SessionEvent::EntryAppended { entry }).await;
-            }
-        }
+        omit_entry(shared, target_id).await;
     }
 }
 
@@ -1132,11 +1133,6 @@ async fn post_run_loop(
 /// run should continue with `continue_run`, or `None` when the loop should
 /// stop (abort, non-retryable error, retry limit reached, cancellation, or
 /// `continue_run` rejection).
-#[expect(
-    clippy::significant_drop_tightening,
-    clippy::shadow_unrelated,
-    reason = "the Mutex guard is scoped to its block; `attempt` is rebound per retry iteration as upstream's _prepareRetry does"
-)]
 async fn post_run_step(
     agent: &Arc<Agent>,
     shared: &Arc<Shared>,
@@ -1146,17 +1142,18 @@ async fn post_run_step(
     handle.await;
     let aborted = shared.lock().abort_requested;
     if aborted {
-        let attempt = {
+        let cancelled_attempt = {
             let mut state = shared.lock();
-            let attempt = state.retry_attempt;
+            let cancelled_attempt = state.retry_attempt;
             state.retry_attempt = 0;
-            attempt
+            drop(state);
+            cancelled_attempt
         };
-        if attempt > 0 {
+        if cancelled_attempt > 0 {
             shared
                 .emit(SessionEvent::AutoRetryEnd {
                     success: false,
-                    attempt,
+                    attempt: cancelled_attempt,
                     final_error: Some("Retry cancelled".to_owned()),
                 })
                 .await;
@@ -1171,30 +1168,32 @@ async fn post_run_step(
             && is_retryable_assistant_error(assistant)
     });
     if !retryable {
-        let (attempt, final_error) = {
+        let (failed_attempt, final_error) = {
             let mut state = shared.lock();
-            let attempt = state.retry_attempt;
+            let failed_attempt = state.retry_attempt;
             if assistant
                 .as_ref()
                 .is_some_and(|assistant| assistant.stop_reason == StopReason::Error)
-                && attempt > 0
+                && failed_attempt > 0
             {
                 state.retry_attempt = 0;
-                (
-                    attempt,
+                let result = (
+                    failed_attempt,
                     assistant
                         .as_ref()
                         .and_then(|assistant| assistant.error_message.clone()),
-                )
+                );
+                drop(state);
+                result
             } else {
                 (0, None)
             }
         };
-        if attempt > 0 {
+        if failed_attempt > 0 {
             shared
                 .emit(SessionEvent::AutoRetryEnd {
                     success: false,
-                    attempt,
+                    attempt: failed_attempt,
                     final_error,
                 })
                 .await;
@@ -1202,44 +1201,48 @@ async fn post_run_step(
         return None;
     }
 
-    let (attempt, error_message) = {
+    let (retry_attempt, error_message) = {
         let mut state = shared.lock();
         state.retry_attempt += 1;
-        let attempt = state.retry_attempt;
+        let retry_attempt = state.retry_attempt;
         let error = assistant
             .as_ref()
             .and_then(|assistant| assistant.error_message.clone())
             .unwrap_or_else(|| "Unknown error".to_owned());
-        (attempt, error)
+        let result = (retry_attempt, error);
+        drop(state);
+        result
     };
-    if attempt > MAX_RETRIES {
+    if retry_attempt > MAX_RETRIES {
         // `_prepareRetry` returns false here and the post-run path emits
         // the final failure with the completed attempt count
         // (agent-session.ts, `message.stopReason === "error" &&
         // this._retryAttempt > 0`).
-        let (attempt, final_error) = {
+        let (completed_attempt, final_error) = {
             let mut state = shared.lock();
             state.retry_attempt = state.retry_attempt.saturating_sub(1);
-            (
+            let result = (
                 state.retry_attempt,
                 assistant
                     .as_ref()
                     .and_then(|assistant| assistant.error_message.clone()),
-            )
+            );
+            drop(state);
+            result
         };
         shared
             .emit(SessionEvent::AutoRetryEnd {
                 success: false,
-                attempt,
+                attempt: completed_attempt,
                 final_error,
             })
             .await;
         return None;
     }
-    let delay_ms = retry_delay(attempt);
+    let delay_ms = retry_delay(retry_attempt);
     shared
         .emit(SessionEvent::AutoRetryStart {
-            attempt,
+            attempt: retry_attempt,
             max_attempts: MAX_RETRIES,
             delay_ms,
             error_message,
@@ -1249,7 +1252,7 @@ async fn post_run_step(
     if let Some(projected) = shared.writer.projection_messages().await {
         agent.replace_messages(projected);
     }
-    if retry_backoff(shared, attempt).await {
+    if retry_backoff(shared, retry_attempt).await {
         return None;
     }
     agent.continue_run().ok()

@@ -155,7 +155,7 @@ impl SessionEvent {
     #[must_use]
     #[expect(
         clippy::match_same_arms,
-        reason = "AgentEvent is #[non_exhaustive]; the wildcard must repeat the AgentEnd return None"
+        reason = "ovo_agent::AgentEvent is #[non_exhaustive] across the crate boundary, so the wildcard must repeat the AgentEnd return None"
     )]
     pub(crate) fn from_agent(event: &AgentEvent) -> Option<Self> {
         Some(match event.clone() {

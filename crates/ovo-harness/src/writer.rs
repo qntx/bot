@@ -33,7 +33,7 @@ impl From<AppendError> for WriteError {
 /// Commands owned by the writer thread. Entry order is channel order.
 #[expect(
     clippy::large_enum_variant,
-    reason = "the command is sent once per append and held only by the mpsc channel; boxing would add an allocation per entry"
+    reason = "Append carries a full NewEntry while the other commands carry only reply senders, so the size imbalance is inherent to the queue"
 )]
 pub(crate) enum WriterCommand {
     Append {
@@ -78,7 +78,7 @@ impl SessionWriter {
         let (sender, receiver) = std_mpsc::channel::<WriterCommand>();
         let join = std::thread::Builder::new()
             .name("ovo-session-writer".to_owned())
-            .spawn(move || writer_thread(session, receiver))?;
+            .spawn(move || writer_thread(session, &receiver))?;
         Ok(Self {
             sender,
             join: std::sync::Mutex::new(Some(join)),
@@ -164,18 +164,21 @@ impl Drop for SessionWriter {
     }
 }
 
-#[expect(
-    clippy::needless_pass_by_value,
-    clippy::let_underscore_must_use,
-    reason = "the writer thread owns the session manager for its whole lifetime; the oneshot reply fails only when the awaiting caller was dropped and the writer must keep serving the queue"
-)]
-fn writer_thread(mut session: SessionManager, receiver: std_mpsc::Receiver<WriterCommand>) {
+fn respond<T>(reply: oneshot::Sender<T>, value: T) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the waiting caller may have been dropped; the writer must keep serving later commands"
+    )]
+    let _ = reply.send(value);
+}
+
+fn writer_thread(mut session: SessionManager, receiver: &std_mpsc::Receiver<WriterCommand>) {
     let mut poisoned: Option<WriteError> = None;
     while let Ok(command) = receiver.recv() {
         match command {
             WriterCommand::Append { entry, reply } => {
                 let result = append_entry(&mut session, &mut poisoned, entry);
-                let _ = reply.send(result);
+                respond(reply, result);
             }
             WriterCommand::BranchEntries { reply } => {
                 let entries = session
@@ -184,7 +187,7 @@ fn writer_thread(mut session: SessionManager, receiver: std_mpsc::Receiver<Write
                     .iter()
                     .map(|entry| entry.as_map().clone())
                     .collect();
-                let _ = reply.send(entries);
+                respond(reply, entries);
             }
             WriterCommand::ProjectionMessages { reply } => {
                 let context = session.session().build_session_context();
@@ -193,10 +196,10 @@ fn writer_thread(mut session: SessionManager, receiver: std_mpsc::Receiver<Write
                     .iter()
                     .filter_map(|message| message.to_agent_message().ok())
                     .collect();
-                let _ = reply.send(messages);
+                respond(reply, messages);
             }
             WriterCommand::Shutdown { reply } => {
-                let _ = reply.send(());
+                respond(reply, ());
                 return;
             }
         }
@@ -311,9 +314,9 @@ mod tests {
 
         let mut chain = vec![display];
         let mut source = std::error::Error::source(&error);
-        while let Some(error) = source {
-            chain.push(error.to_string());
-            source = error.source();
+        while let Some(source_error) = source {
+            chain.push(source_error.to_string());
+            source = source_error.source();
         }
         let chain = chain.join(": ");
         assert!(
@@ -401,21 +404,24 @@ mod tests {
             found.pop().expect("one file")
         }
 
-        #[expect(
-            clippy::excessive_nesting,
-            reason = "the directory walk is one scripted pass over the agent tree"
-        )]
+        fn collect_session_entry(
+            path: PathBuf,
+            stack: &mut Vec<PathBuf>,
+            found: &mut Vec<PathBuf>,
+        ) {
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "jsonl") {
+                found.push(path);
+            }
+        }
+
         fn collect_session_files(dir: &Path, stack: &mut Vec<PathBuf>, found: &mut Vec<PathBuf>) {
             let Ok(read) = std::fs::read_dir(dir) else {
                 return;
             };
             for entry in read.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.extension().is_some_and(|e| e == "jsonl") {
-                    found.push(path);
-                }
+                collect_session_entry(entry.path(), stack, found);
             }
         }
 

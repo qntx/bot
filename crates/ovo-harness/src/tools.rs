@@ -357,41 +357,51 @@ impl ToolRegistry {
     /// at their input positions — pattern strings never resolve — and
     /// pattern-matched tools follow in registry order.
     #[must_use]
-    #[expect(
-        clippy::excessive_nesting,
-        reason = "_applyToolLoadout nests the exact/pattern/wildcard passes in registry order"
-    )]
     pub fn apply_tool_loadout(
         &self,
         current: &[String],
         requested: &[String],
     ) -> Vec<Arc<dyn AgentTool>> {
-        let mut names = Vec::new();
-        for name in current {
-            if requested.iter().any(|entry| entry == name) && !names.contains(name) {
-                names.push(name.clone());
-            }
-        }
+        let mut names = retained_exact_names(current, requested);
+        self.append_exact_names(requested, &mut names);
+        self.append_wildcard_matches(requested, &mut names);
+        names.iter().filter_map(|name| self.get(name)).collect()
+    }
+
+    fn append_exact_names(&self, requested: &[String], names: &mut Vec<String>) {
         for entry in requested {
             if !entry.contains('*') && self.get(entry).is_some() && !names.contains(entry) {
                 names.push(entry.clone());
             }
         }
+    }
+
+    fn append_wildcard_matches(&self, requested: &[String], names: &mut Vec<String>) {
         let patterns: Vec<String> = requested
             .iter()
             .filter(|entry| entry.contains('*'))
             .cloned()
             .collect();
-        if !patterns.is_empty() {
-            let matcher = create_tool_name_matcher(&patterns);
-            for registered in self.names() {
-                if matcher(&registered) && !names.contains(&registered) {
-                    names.push(registered);
-                }
+        if patterns.is_empty() {
+            return;
+        }
+        let matcher = create_tool_name_matcher(&patterns);
+        for registered in self.names() {
+            if matcher(&registered) && !names.contains(&registered) {
+                names.push(registered);
             }
         }
-        names.iter().filter_map(|name| self.get(name)).collect()
     }
+}
+
+fn retained_exact_names(current: &[String], requested: &[String]) -> Vec<String> {
+    let mut names = Vec::new();
+    for name in current {
+        if requested.iter().any(|entry| entry == name) && !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
 }
 
 /// Names restored from all system messages of a branch, with default-tool

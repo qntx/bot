@@ -131,10 +131,10 @@ fn fatal(message: impl Into<String>) -> RunError {
 fn write_error_detail(error: &ovo_harness::WriteError) -> String {
     let mut detail = error.to_string();
     let mut source = std::error::Error::source(error);
-    while let Some(error) = source {
+    while let Some(source_error) = source {
         detail.push_str(": ");
-        detail.push_str(&error.to_string());
-        source = error.source();
+        detail.push_str(&source_error.to_string());
+        source = source_error.source();
     }
     detail
 }
@@ -704,11 +704,7 @@ fn spawn_signal_handlers(
 }
 
 #[cfg(test)]
-#[allow(
-    clippy::expect_used,
-    clippy::indexing_slicing,
-    reason = "unit tests assert fixed shapes"
-)]
+#[expect(clippy::indexing_slicing, reason = "unit tests assert fixed shapes")]
 mod tests {
     use serde_json::json;
 

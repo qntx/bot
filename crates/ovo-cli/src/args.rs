@@ -333,16 +333,13 @@ fn parse_fallback(
 }
 
 #[cfg(test)]
-#[allow(
+#[expect(
     clippy::shadow_unrelated,
     reason = "independent parser assertions reuse the binding name across cases"
 )]
 #[allow(
-    clippy::panic,
-    clippy::expect_used,
-    clippy::unwrap_used,
     clippy::indexing_slicing,
-    reason = "vector replay asserts fixed shapes"
+    reason = "vector replay helpers index fixed shapes; the lint fires only with the test-faux feature"
 )]
 mod tests {
     use super::*;
@@ -689,33 +686,31 @@ mod tests {
             ]
         }
 
-        #[expect(
-            clippy::excessive_nesting,
-            reason = "the vector replay flattens every segment kind in one scripted pass"
-        )]
+        fn flatten_segment(segment: &Segment, argv: &mut Vec<String>, unknowns: &mut Vec<String>) {
+            match segment {
+                Segment::Value(flag, value) => {
+                    argv.push((*flag).to_owned());
+                    argv.push(value.clone());
+                }
+                Segment::Bool(flag) => argv.push((*flag).to_owned()),
+                Segment::Print(message) => {
+                    argv.push("--print".to_owned());
+                    argv.extend(message.iter().cloned());
+                }
+                Segment::Message(text) => argv.push(text.clone()),
+                Segment::File(name) => argv.push(format!("@{name}")),
+                Segment::UnknownLong(token) | Segment::UnknownShort(token) => {
+                    argv.push(token.clone());
+                    unknowns.push(token.clone());
+                }
+            }
+        }
+
         fn flatten(segments: &[Segment]) -> (Vec<String>, Vec<String>) {
             let mut argv = Vec::new();
             let mut unknowns = Vec::new();
             for segment in segments {
-                match segment {
-                    Segment::Value(flag, value) => {
-                        argv.push((*flag).to_owned());
-                        argv.push(value.clone());
-                    }
-                    Segment::Bool(flag) => argv.push((*flag).to_owned()),
-                    Segment::Print(message) => {
-                        argv.push("--print".to_owned());
-                        if let Some(message) = message {
-                            argv.push(message.clone());
-                        }
-                    }
-                    Segment::Message(text) => argv.push(text.clone()),
-                    Segment::File(name) => argv.push(format!("@{name}")),
-                    Segment::UnknownLong(token) | Segment::UnknownShort(token) => {
-                        argv.push(token.clone());
-                        unknowns.push(token.clone());
-                    }
-                }
+                flatten_segment(segment, &mut argv, &mut unknowns);
             }
             (argv, unknowns)
         }

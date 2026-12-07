@@ -31,30 +31,27 @@ const fn user(content: Vec<UserContentBlock>, timestamp: i64) -> Message {
 
 /// Convert a bash execution to its exact model-facing text.
 #[must_use]
-#[expect(
-    clippy::format_push_string,
-    reason = "write! into a String would add an infallible Result to discard"
-)]
 pub fn bash_execution_to_text(message: &ovo_session::BashExecutionMessage) -> String {
-    let mut text = format!("Ran `{}`\n", message.command);
-    if message.output.is_empty() {
-        text.push_str("(no output)");
+    let output = if message.output.is_empty() {
+        "(no output)".to_owned()
     } else {
-        text.push_str("```\n");
-        text.push_str(&message.output);
-        text.push_str("\n```");
-    }
-    if message.cancelled {
-        text.push_str("\n\n(command cancelled)");
+        format!("```\n{}\n```", message.output)
+    };
+    let status = if message.cancelled {
+        "\n\n(command cancelled)".to_owned()
     } else if let Some(code) = message.exit_code
         && code != 0
     {
-        text.push_str(&format!("\n\nCommand exited with code {code}"));
-    }
-    if message.truncated {
-        text.push_str(&format!("\n\n[{}]", bash_truncation_note(message)));
-    }
-    text
+        format!("\n\nCommand exited with code {code}")
+    } else {
+        String::new()
+    };
+    let truncation = if message.truncated {
+        format!("\n\n[{}]", bash_truncation_note(message))
+    } else {
+        String::new()
+    };
+    format!("Ran `{}`\n{output}{status}{truncation}", message.command)
 }
 
 /// What a truncated bash execution says about its full output.

@@ -209,7 +209,7 @@ fn best_fuzzy_match(matches: &[Model]) -> Option<Model> {
 
 #[expect(
     clippy::large_enum_variant,
-    reason = "Resolved carries a Model; the enum is constructed once per resolution and never stored long-term"
+    reason = "Resolved carries a full Model while the other variants carry only ids and lists, so the size imbalance is inherent to the resolution result"
 )]
 enum ReferenceResult {
     Resolved {
@@ -235,11 +235,6 @@ struct ReferenceTarget {
     thinking_level: Option<ThinkingLevel>,
 }
 
-#[expect(
-    clippy::useless_let_if_seq,
-    clippy::indexing_slicing,
-    reason = "select_reference mirrors core/model-resolver.ts: the let-then-if is the named-match fallback path and the index is the post-filter max_by winner"
-)]
 fn select_reference(
     text: &str,
     pool: &[Model],
@@ -253,15 +248,14 @@ fn select_reference(
         .cloned()
         .collect::<Vec<_>>();
     let split = split_provider_prefix(text, pool);
-    let mut named = None;
-    if let Some((provider, model_text)) = split {
+    let named = if let Some((provider, model_text)) = split {
         let provider_models = pool
             .iter()
             .filter(|model| model.provider.as_str() == provider)
             .cloned()
             .collect::<Vec<_>>();
         let lower_model_text = model_text.to_lowercase();
-        named = provider_models
+        provider_models
             .iter()
             .find(|model| model.id.to_lowercase() == lower_model_text)
             .cloned()
@@ -274,8 +268,10 @@ fn select_reference(
                 fuzzy
                     .then(|| best_fuzzy_match(&fuzzy_matches(&model_text, &provider_models)))
                     .flatten()
-            });
-    }
+            })
+    } else {
+        None
+    };
     let others = raw
         .iter()
         .filter(|model| named.as_ref().is_none_or(|named| !same_model(model, named)))
@@ -320,11 +316,14 @@ fn select_reference(
         .cloned()
         .collect::<Vec<_>>();
     if usable_others.len() == 1 {
-        return Some(ReferenceResult::Resolved {
-            model: usable_others[0].clone(),
-            thinking_level: None,
-            warning: None,
-        });
+        return usable_others
+            .into_iter()
+            .next()
+            .map(|model| ReferenceResult::Resolved {
+                model,
+                thinking_level: None,
+                warning: None,
+            });
     }
     if usable_others.is_empty()
         && let Some(named_model) = named
@@ -396,10 +395,6 @@ fn select_fuzzy(matches: Vec<Model>, usable: &dyn Fn(&str) -> bool) -> Option<Re
     })
 }
 
-#[expect(
-    clippy::match_wildcard_for_single_variants,
-    reason = "ReferenceResult is #[non_exhaustive]; the wildcard must repeat the Resolved/Ambiguous field rewrites"
-)]
 fn resolve_text(
     text: &str,
     strict_suffix: bool,
@@ -434,7 +429,7 @@ fn resolve_text(
                 usable_count,
                 warning,
             },
-            not_found => not_found,
+            not_found @ ReferenceResult::NotFound { .. } => not_found,
         };
     }
     if strict_suffix {
@@ -470,15 +465,10 @@ fn resolve_text(
                 "Invalid thinking level \"{suffix}\" in pattern \"{text}\". Using default instead."
             )),
         },
-        not_found => not_found,
+        not_found @ ReferenceResult::NotFound { .. } => not_found,
     }
 }
 
-#[expect(
-    clippy::shadow_unrelated,
-    clippy::or_fun_call,
-    reason = "resolve_reference mirrors core/model-resolver.ts: `provider` is rebound per branch and `model_text.clone()` is the fallback for the suffix base"
-)]
 fn resolve_reference(
     text: &str,
     provider: Option<&str>,
@@ -508,15 +498,15 @@ fn resolve_reference(
     let anchor = if constraint.is_some() {
         pool.first()
     } else {
-        split.as_ref().and_then(|(provider, _)| {
+        split.as_ref().and_then(|(provider_name, _)| {
             pool.iter()
-                .find(|model| model.provider.as_str() == *provider)
+                .find(|model| model.provider.as_str() == *provider_name)
         })
     };
     let Some(anchor) = anchor else {
         return result;
     };
-    let model_text = split.map_or_else(|| text.to_owned(), |(_, text)| text);
+    let model_text = split.map_or_else(|| text.to_owned(), |(_, model_pattern)| model_pattern);
     let suffix = split_thinking_suffix(&model_text);
     let provider_models = std::iter::once(anchor.clone())
         .chain(
@@ -531,17 +521,13 @@ fn resolve_reference(
             provider_models,
             model_id: suffix
                 .as_ref()
-                .map_or(model_text.clone(), |(base, _)| base.clone()),
+                .map_or_else(|| model_text.clone(), |(base, _)| base.clone()),
             model_text,
             thinking_level: suffix.map(|(_, level)| level),
         }),
     }
 }
 
-#[expect(
-    clippy::assigning_clones,
-    reason = "build_fallback_model mirrors core/model-resolver.ts: the fallback id/name are to_owned from the input model_id"
-)]
 fn build_fallback_model(provider_models: &[Model], model_id: &str) -> Model {
     let first = provider_models.first().cloned().unwrap_or_else(|| Model {
         id: model_id.to_owned(),
@@ -577,8 +563,8 @@ fn build_fallback_model(provider_models: &[Model], model_id: &str) -> Model {
     let mut model = default_id
         .and_then(|id| provider_models.iter().find(|model| model.id == id).cloned())
         .unwrap_or(first);
-    model.id = model_id.to_owned();
-    model.name = model_id.to_owned();
+    model.id.clone_from(&model_id.to_owned());
+    model.name.clone_from(&model_id.to_owned());
     model
 }
 
@@ -589,9 +575,8 @@ fn build_fallback_model(provider_models: &[Model], model_id: &str) -> Model {
 /// Returns a typed resolution error with upstream's display text, or
 /// [`ModelError::Auth`] when credential lookup fails.
 #[expect(
-    clippy::shadow_unrelated,
     clippy::needless_collect,
-    reason = "resolve_cli_model mirrors core/model-resolver.ts: `provider` is rebound per branch and the BTreeSet collects provider ids for the auth loop"
+    reason = "the BTreeSet dedupes provider ids and fixes the authentication loop order before repeated async credential lookups"
 )]
 pub async fn resolve_cli_model(
     models: &Models,
@@ -604,8 +589,8 @@ pub async fn resolve_cli_model(
     if all.is_empty() {
         return Err(ModelError::NoModels);
     }
-    let provider = if let Some(requested) = provider {
-        let Some(provider) = all
+    let resolved_provider = if let Some(requested) = provider {
+        let Some(canonical) = all
             .iter()
             .find(|model| model.provider.as_str().to_lowercase() == requested.to_lowercase())
             .map(|model| model.provider.to_string())
@@ -614,7 +599,7 @@ pub async fn resolve_cli_model(
                 provider: requested.to_owned(),
             });
         };
-        Some(provider)
+        Some(canonical)
     } else {
         None
     };
@@ -629,15 +614,15 @@ pub async fn resolve_cli_model(
             if models
                 .check_auth(&provider_id)
                 .await
-                .map_err(|error| ModelError::Auth(error))?
+                .map_err(ModelError::Auth)?
                 .is_some()
             {
                 authenticated.insert(provider_id);
             }
         }
     }
-    let usable = |provider: &str| !inline_api_key && authenticated.contains(provider);
-    let result = resolve_reference(pattern, provider.as_deref(), &all, &usable);
+    let usable = |provider_id: &str| !inline_api_key && authenticated.contains(provider_id);
+    let result = resolve_reference(pattern, resolved_provider.as_deref(), &all, &usable);
     match result {
         ReferenceResult::Resolved {
             model,
@@ -710,10 +695,7 @@ pub async fn resolve_cli_model(
 /// # Errors
 /// Returns [`ModelError::Auth`] when availability resolution fails.
 pub async fn find_initial_model(models: &Models) -> Result<Option<Model>, ModelError> {
-    let available = models
-        .get_available(None)
-        .await
-        .map_err(|error| ModelError::Auth(error))?;
+    let available = models.get_available(None).await.map_err(ModelError::Auth)?;
     for (provider, id) in DEFAULT_MODEL_PER_PROVIDER {
         if let Some(model) = available
             .iter()
@@ -804,11 +786,6 @@ fn branch_model_selection(
     None
 }
 
-#[expect(
-    clippy::useless_let_if_seq,
-    clippy::format_push_string,
-    reason = "initial_model_runtime mirrors core/model-resolver.ts: the let-then-if is the restore-vs-fallback branch; write! into a String would add an infallible Result to discard"
-)]
 pub(crate) async fn initial_model_runtime(
     models: &Models,
     branch_entries: &[serde_json::Map<String, serde_json::Value>],
@@ -816,8 +793,9 @@ pub(crate) async fn initial_model_runtime(
     package_dir: &std::path::Path,
 ) -> Result<(Option<Model>, Option<String>), ModelError> {
     let registered = models.get_models(None);
-    let mut fallback_message = None;
-    if has_existing && let Some((provider, model_id)) = branch_model_selection(branch_entries) {
+    let fallback_message = if has_existing
+        && let Some((provider, model_id)) = branch_model_selection(branch_entries)
+    {
         let restored = registered
             .iter()
             .find(|model| model.provider.as_str() == provider && model.id == model_id)
@@ -826,17 +804,21 @@ pub(crate) async fn initial_model_runtime(
             && models
                 .check_auth(&provider)
                 .await
-                .map_err(|error| ModelError::Auth(error))?
+                .map_err(ModelError::Auth)?
                 .is_some();
         if let Some(model) = restored.filter(|_| authed) {
             return Ok((Some(model), None));
         }
-        fallback_message = Some(format!("Could not restore model {provider}/{model_id}"));
-    }
+        Some(format!("Could not restore model {provider}/{model_id}"))
+    } else {
+        None
+    };
     if let Some(model) = find_initial_model(models).await? {
-        if let Some(mut message) = fallback_message {
-            message.push_str(&format!(". Using {}/{}", model.provider, model.id));
-            return Ok((Some(model), Some(message)));
+        if let Some(message) = fallback_message {
+            return Ok((
+                Some(model.clone()),
+                Some(format!("{message}. Using {}/{}", model.provider, model.id)),
+            ));
         }
         return Ok((Some(model), None));
     }
