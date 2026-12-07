@@ -620,4 +620,147 @@ mod tests {
             "{name}"
         );
     }
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::super::{DiagnosticKind, parse_args};
+
+        fn parse_owned(argv: &[String]) -> super::super::Args {
+            parse_args(argv)
+        }
+
+        const VALUE_FLAGS: [&str; 8] = [
+            "--provider",
+            "--model",
+            "--api-key",
+            "--session",
+            "--session-dir",
+            "--thinking",
+            "--tools",
+            "-t",
+        ];
+        const BOOL_FLAGS: [&str; 9] = [
+            "--help",
+            "-h",
+            "--version",
+            "-v",
+            "--continue",
+            "-c",
+            "--no-session",
+            "--no-tools",
+            "-nt",
+        ];
+
+        /// One structured segment whose own consumption is fully determined,
+        /// so unknown-flag tokens can never be swallowed as flag values.
+        #[derive(Clone, Debug)]
+        enum Segment {
+            Value(&'static str, String),
+            Bool(&'static str),
+            Print(Option<String>),
+            Message(String),
+            File(String),
+            UnknownLong(String),
+            UnknownShort(String),
+        }
+
+        fn safe_text() -> impl Strategy<Value = String> {
+            "[a-z0-9 ,.]{0,12}".prop_filter("no leading dash or @", |text| {
+                !text.starts_with('-') && !text.starts_with('@')
+            })
+        }
+
+        fn unknown_long() -> impl Strategy<Value = String> {
+            "[a-z]{2,6}".prop_map(|tail| format!("--zz{tail}"))
+        }
+
+        fn unknown_short() -> impl Strategy<Value = String> {
+            "[b-j]{1,2}".prop_map(|tail| format!("-z{tail}"))
+        }
+
+        fn segment() -> impl Strategy<Value = Segment> {
+            prop_oneof![
+                (prop::sample::select(&VALUE_FLAGS[..]), safe_text())
+                    .prop_map(|(flag, value)| Segment::Value(flag, value)),
+                prop::sample::select(&BOOL_FLAGS[..]).prop_map(Segment::Bool),
+                prop::option::of(safe_text()).prop_map(Segment::Print),
+                safe_text().prop_map(Segment::Message),
+                safe_text().prop_map(Segment::File),
+                unknown_long().prop_map(Segment::UnknownLong),
+                unknown_short().prop_map(Segment::UnknownShort),
+            ]
+        }
+
+        fn flatten(segments: &[Segment]) -> (Vec<String>, Vec<String>) {
+            let mut argv = Vec::new();
+            let mut unknowns = Vec::new();
+            for segment in segments {
+                match segment {
+                    Segment::Value(flag, value) => {
+                        argv.push((*flag).to_owned());
+                        argv.push(value.clone());
+                    }
+                    Segment::Bool(flag) => argv.push((*flag).to_owned()),
+                    Segment::Print(message) => {
+                        argv.push("--print".to_owned());
+                        if let Some(message) = message {
+                            argv.push(message.clone());
+                        }
+                    }
+                    Segment::Message(text) => argv.push(text.clone()),
+                    Segment::File(name) => argv.push(format!("@{name}")),
+                    Segment::UnknownLong(token) | Segment::UnknownShort(token) => {
+                        argv.push(token.clone());
+                        unknowns.push(token.clone());
+                    }
+                }
+            }
+            (argv, unknowns)
+        }
+
+        fn chaos_token() -> impl Strategy<Value = String> {
+            prop_oneof![
+                prop::sample::select(&VALUE_FLAGS[..]).prop_map(str::to_owned),
+                prop::sample::select(&BOOL_FLAGS[..]).prop_map(str::to_owned),
+                unknown_long(),
+                unknown_short(),
+                safe_text(),
+                "[a-z=]{0,8}".prop_map(|text| format!("--{text}")),
+                "(?s).{0,6}",
+                Just(String::new()),
+                Just("--".to_owned()),
+                Just("@".to_owned()),
+                "[a-z]{0,4}".prop_map(|text| format!("@{text}")),
+            ]
+        }
+
+        proptest! {
+            /// Arbitrary argv never panics.
+            #[test]
+            fn arbitrary_argv_never_panics(argv in prop::collection::vec(chaos_token(), 0..12)) {
+                let _ = parse_owned(&argv);
+            }
+
+            /// Every unknown flag token yields an error diagnostic naming it.
+            #[test]
+            fn unknown_tokens_yield_error_diagnostics(
+                segments in prop::collection::vec(segment(), 0..8)
+            ) {
+                let (argv, unknowns) = flatten(&segments);
+                let args = parse_owned(&argv);
+                for token in &unknowns {
+                    let errors: Vec<&str> = args
+                        .diagnostics
+                        .iter()
+                        .filter(|diagnostic| diagnostic.kind == DiagnosticKind::Error)
+                        .map(|diagnostic| diagnostic.message.as_str())
+                        .collect();
+                    prop_assert!(
+                        errors.iter().any(|message| message.contains(token.as_str())),
+                        "no error diagnostic names {token}: {errors:?}"
+                    );
+                }
+            }
+        }
+    }
 }

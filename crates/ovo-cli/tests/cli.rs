@@ -53,7 +53,8 @@ fn script(text: &str) -> String {
 }
 
 struct Root {
-    temp: tempfile::TempDir,
+    // Held for its drop; the padded root inside it is what tests use.
+    _temp: tempfile::TempDir,
     root: PathBuf,
 }
 
@@ -68,7 +69,7 @@ impl Root {
         for dir in ["work", "home", "tmp", "agent"] {
             std::fs::create_dir_all(root.join(dir)).expect("mkdir");
         }
-        Self { temp, root }
+        Self { _temp: temp, root }
     }
 
     fn path(&self) -> &Path {

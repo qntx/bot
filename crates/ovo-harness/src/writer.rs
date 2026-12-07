@@ -273,4 +273,274 @@ mod tests {
                 .is_err()
         );
     }
+
+    mod properties {
+        #![allow(
+            clippy::expect_used,
+            clippy::panic,
+            clippy::indexing_slicing,
+            reason = "property tests use fixed inputs"
+        )]
+        use std::sync::atomic::{AtomicI64, Ordering};
+
+        use proptest::prelude::*;
+        use proptest::test_runner::TestCaseError;
+
+        use super::super::*;
+
+        /// Deterministic clock and id sources; each instance reproduces the
+        /// same sequence, so two independent sessions persist identical bytes.
+        #[derive(Debug)]
+        struct PropSources {
+            counter: AtomicI64,
+        }
+
+        impl PropSources {
+            fn start() -> Arc<Self> {
+                Arc::new(Self {
+                    counter: AtomicI64::new(0),
+                })
+            }
+        }
+
+        impl ovo_session::Sources for PropSources {
+            fn now_ms(&self) -> i64 {
+                1_000 + self.counter.fetch_add(1, Ordering::Relaxed)
+            }
+
+            fn random_uuid(&self) -> String {
+                format!(
+                    "00000000-0000-4000-8000-{:012}",
+                    self.counter.fetch_add(1, Ordering::Relaxed)
+                )
+            }
+
+            fn uuid_v7(&self) -> String {
+                format!(
+                    "00000000-0000-7000-8000-{:012}",
+                    self.counter.fetch_add(1, Ordering::Relaxed)
+                )
+            }
+        }
+
+        fn writer_in(root: &Path, sources: Arc<PropSources>) -> (SessionWriter, PathBuf) {
+            std::fs::create_dir_all(root.join("agent")).expect("agent dir");
+            let store = ovo_session::SessionStore::new(root.join("agent"), sources);
+            let session = store
+                .create(
+                    &root.join("work").to_string_lossy(),
+                    ovo_session::CreateOptions::default(),
+                )
+                .expect("session");
+            (
+                SessionWriter::spawn(session).expect("writer"),
+                root.join("agent"),
+            )
+        }
+
+        fn only_session_file(agent: &Path) -> PathBuf {
+            let mut found = Vec::new();
+            let mut stack = vec![agent.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                let Ok(read) = std::fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in read.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.extension().is_some_and(|e| e == "jsonl") {
+                        found.push(path);
+                    }
+                }
+            }
+            assert_eq!(found.len(), 1, "exactly one session file");
+            found.pop().expect("one file")
+        }
+
+        use std::path::{Path, PathBuf};
+
+        // Entries must carry user messages: the manager does not write the
+        // file until the session holds a user or assistant message.
+        fn user_message(task: usize, seq: usize) -> NewEntry {
+            NewEntry::Message(AgentMessage::User(ovo_ai::types::message::UserMessage {
+                content: ovo_ai::types::content::TextOrBlocksWithImages::Text(format!(
+                    "t{task}s{seq}"
+                )),
+                timestamp: 0,
+            }))
+        }
+
+        fn message_tag(line: &Value) -> Option<(usize, usize)> {
+            if line["type"].as_str() != Some("message")
+                || line["message"]["role"].as_str() != Some("user")
+            {
+                return None;
+            }
+            let text = line["message"]["content"].as_str()?;
+            let rest = text.strip_prefix('t')?;
+            let (task, seq) = rest.split_once('s')?;
+            Some((task.parse().ok()?, seq.parse().ok()?))
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(32))]
+
+            /// Concurrent appends: every task's entries appear in the file in
+            /// that task's issue order, and the file order is exactly the
+            /// writer's acknowledgement order (entry ids are assigned by the
+            /// writer in write order, so the ack carries the file position).
+            #[test]
+            fn concurrent_appends_preserve_per_task_order(
+                tasks in prop::collection::vec(1..5usize, 2..4)
+            ) {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                runtime.block_on(async {
+                    let temp = tempfile::tempdir().expect("tempdir");
+                    std::fs::create_dir_all(temp.path().join("work")).expect("work");
+                    let (writer, agent) = writer_in(temp.path(), PropSources::start());
+                    let writer = Arc::new(writer);
+                    let mut handles = Vec::new();
+                    for (task, count) in tasks.iter().enumerate() {
+                        let writer = Arc::clone(&writer);
+                        let count = *count;
+                        handles.push(tokio::spawn(async move {
+                            let mut acked = Vec::new();
+                            for seq in 0..count {
+                                let entries = writer
+                                    .append(user_message(task, seq))
+                                    .await
+                                    .expect("append");
+                                prop_assert_eq!(entries.len(), 1, "one entry per append");
+                                acked.push(entries[0]["id"].as_str().expect("id").to_owned());
+                            }
+                            Result::<Vec<String>, TestCaseError>::Ok(acked)
+                        }));
+                    }
+                    let mut per_task = Vec::new();
+                    for handle in handles {
+                        per_task.push(handle.await.expect("join")?);
+                    }
+                    writer.close().await;
+
+                    let file = only_session_file(&agent);
+                    let lines: Vec<Value> = std::fs::read_to_string(&file)
+                        .expect("file")
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(|line| serde_json::from_str(line).expect("line json"))
+                        .collect();
+                    let positions: std::collections::HashMap<String, usize> = lines
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(position, line)| {
+                            line["id"].as_str().map(|id| (id.to_owned(), position))
+                        })
+                        .collect();
+                    // Every acked id is persisted exactly once.
+                    let total: usize = tasks.iter().sum();
+                    let acked_count: usize = per_task.iter().map(Vec::len).sum();
+                    prop_assert_eq!(acked_count, total);
+                    for acked in per_task.iter().flatten() {
+                        prop_assert!(
+                            positions.contains_key(acked),
+                            "acked id {acked} missing from the file"
+                        );
+                    }
+                    // The file's user-message order is the writer's
+                    // acknowledgement order: sorted by id (assigned by the
+                    // writer in write order) it reproduces the file exactly.
+                    let message_entries: Vec<(usize, &str)> = lines
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, line)| message_tag(line).is_some())
+                        .map(|(position, line)| {
+                            (position, line["id"].as_str().expect("id"))
+                        })
+                        .collect();
+                    let mut by_id = message_entries.clone();
+                    by_id.sort_by_key(|(_, id)| (*id).to_owned());
+                    prop_assert_eq!(
+                        message_entries.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
+                        by_id.iter().map(|(_, id)| *id).collect::<Vec<_>>(),
+                        "file order is the writer's acknowledgement order"
+                    );
+                    // Per-task issue order is a subsequence of the file order.
+                    let file_tags: Vec<(usize, usize)> =
+                        lines.iter().filter_map(message_tag).collect();
+                    for (task, acked) in per_task.iter().enumerate() {
+                        let seqs: Vec<usize> = file_tags
+                            .iter()
+                            .filter(|(t, _)| *t == task)
+                            .map(|(_, seq)| *seq)
+                            .collect();
+                        let expected: Vec<usize> = (0..acked.len()).collect();
+                        prop_assert_eq!(seqs, expected, "task entries missing or out of order");
+                    }
+                    Ok(())
+                })?;
+            }
+
+            /// A sequential append stream equals the in-memory reference
+            /// model byte for byte.
+            #[test]
+            fn sequential_appends_equal_reference_model(
+                counts in prop::collection::vec(0..3usize, 0..6)
+            ) {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("runtime");
+                runtime.block_on(async {
+                    let entries: Vec<NewEntry> = counts
+                        .iter()
+                        .enumerate()
+                        .flat_map(|(task, count)| {
+                            (0..*count).map(move |seq| user_message(task, seq))
+                        })
+                        .collect();
+                    // The manager writes the file only once the session holds
+                    // a user or assistant message.
+                    prop_assume!(!entries.is_empty());
+                    let temp = tempfile::tempdir().expect("tempdir");
+                    std::fs::create_dir_all(temp.path().join("work")).expect("work");
+                    let cwd = temp.path().join("work").to_string_lossy().into_owned();
+
+                    let (writer, agent) = writer_in(temp.path(), PropSources::start());
+                    for entry in &entries {
+                        writer
+                            .append(clone_entry(entry))
+                            .await
+                            .expect("append");
+                    }
+                    writer.close().await;
+                    let actual = std::fs::read_to_string(only_session_file(&agent)).expect("file");
+
+                    let mut reference = ovo_session::Session::new(
+                        &cwd,
+                        ovo_session::NewSessionOptions::default(),
+                        PropSources::start(),
+                    )
+                    .expect("reference session");
+                    for entry in entries {
+                        reference.append(entry).expect("reference append");
+                    }
+                    let expected = reference.to_jsonl().expect("reference jsonl");
+                    prop_assert_eq!(actual, expected);
+                    Ok(())
+                })?;
+            }
+        }
+
+        fn clone_entry(entry: &NewEntry) -> NewEntry {
+            match entry {
+                NewEntry::Message(message) => NewEntry::Message(message.clone()),
+                _ => unreachable!("property tests generate messages only"),
+            }
+        }
+    }
 }

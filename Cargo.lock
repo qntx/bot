@@ -2740,6 +2740,7 @@ dependencies = [
  "ovo-session",
  "ovo-testkit",
  "ovo-tools",
+ "proptest",
  "secrecy",
  "serde",
  "serde_json",
