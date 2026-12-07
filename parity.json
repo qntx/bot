@@ -486,6 +486,17 @@
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
+      "id": "TOOLS-GREP",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/grep.ts",
+        "packages/coding-agent/src/utils/tools-manager.ts"
+      ],
+      "vectors": ["vectors/tools/grep.json"],
+      "rust": ["crates/ovo-tools/tests/it/grep_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
       "id": "TOOLS-FIND",
       "upstream": [
         "packages/coding-agent/src/core/tools/find.ts",
@@ -501,6 +512,17 @@
       "upstream": ["packages/coding-agent/src/core/tools/ls.ts"],
       "vectors": ["vectors/tools/ls.json"],
       "rust": ["crates/ovo-tools/tests/it/ls_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-POWERSHELL",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/powershell.ts",
+        "packages/coding-agent/src/utils/shell.ts"
+      ],
+      "vectors": ["vectors/tools/powershell.json"],
+      "rust": ["crates/ovo-tools/tests/it/powershell_vectors.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },

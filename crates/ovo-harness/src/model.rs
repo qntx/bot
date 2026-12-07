@@ -817,15 +817,12 @@ pub(crate) async fn initial_model_runtime(
             .iter()
             .find(|model| model.provider.as_str() == provider && model.id == model_id)
             .cloned();
-        let authed = if restored.is_some() {
-            models
+        let authed = restored.is_some()
+            && models
                 .check_auth(&provider)
                 .await
                 .map_err(|error| ModelError::Auth(error.to_string()))?
-                .is_some()
-        } else {
-            false
-        };
+                .is_some();
         if let Some(model) = restored.filter(|_| authed) {
             return Ok((Some(model), None));
         }
