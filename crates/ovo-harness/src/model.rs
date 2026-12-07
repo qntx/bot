@@ -11,13 +11,12 @@
     clippy::needless_collect,
     clippy::too_long_first_doc_paragraph,
     clippy::format_push_string,
-    clippy::collapsible_if,
     reason = "the resolver mirrors upstream branching, ordering, and user-visible string construction"
 )]
 use std::sync::Arc;
 
 use ovo_ai::models::Models;
-use ovo_ai::types::model::{Model, ModelInputModality, ThinkingLevel};
+use ovo_ai::types::model::{Model, ThinkingLevel};
 use ovo_session::NewEntry;
 
 /// Default chat model ids in upstream's provider-map order.
@@ -767,33 +766,77 @@ pub fn model_change_entry(model: &Model) -> NewEntry {
 /// A registry reference used by runtime wiring.
 pub type SharedModels = Arc<Models>;
 
+fn branch_model_selection(
+    branch_entries: &[serde_json::Map<String, serde_json::Value>],
+) -> Option<(String, String)> {
+    for entry in branch_entries.iter().rev() {
+        let (provider, id) =
+            if entry.get("type").and_then(serde_json::Value::as_str) == Some("model_change") {
+                (
+                    entry.get("provider").and_then(serde_json::Value::as_str),
+                    entry.get("modelId").and_then(serde_json::Value::as_str),
+                )
+            } else if entry.get("type").and_then(serde_json::Value::as_str) == Some("message") {
+                let message = entry.get("message");
+                if message
+                    .and_then(|message| message.get("role"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("assistant")
+                {
+                    (
+                        message
+                            .and_then(|message| message.get("provider"))
+                            .and_then(serde_json::Value::as_str),
+                        message
+                            .and_then(|message| message.get("model"))
+                            .and_then(serde_json::Value::as_str),
+                    )
+                } else {
+                    (None, None)
+                }
+            } else {
+                (None, None)
+            };
+        if let (Some(provider), Some(id)) = (provider, id) {
+            return Some((provider.to_owned(), id.to_owned()));
+        }
+    }
+    None
+}
+
 pub(crate) async fn initial_model_runtime(
     models: &Models,
     branch_entries: &[serde_json::Map<String, serde_json::Value>],
-    want_images: bool,
+    has_existing: bool,
     package_dir: &std::path::Path,
 ) -> Result<(Option<Model>, Option<String>), ModelError> {
     let registered = models.get_models(None);
-    if let Some(model) = get_branch_selection(branch_entries, &registered) {
-        let authed = models
-            .check_auth(model.provider.as_str())
-            .await
-            .map_err(|error| ModelError::Auth(error.to_string()))?
-            .is_some();
-        if authed {
+    let mut fallback_message = None;
+    if has_existing && let Some((provider, model_id)) = branch_model_selection(branch_entries) {
+        let restored = registered
+            .iter()
+            .find(|model| model.provider.as_str() == provider && model.id == model_id)
+            .cloned();
+        let authed = if restored.is_some() {
+            models
+                .check_auth(&provider)
+                .await
+                .map_err(|error| ModelError::Auth(error.to_string()))?
+                .is_some()
+        } else {
+            false
+        };
+        if let Some(model) = restored.filter(|_| authed) {
             return Ok((Some(model), None));
         }
-        let mut message = format!("Could not restore model {}/{}", model.provider, model.id);
-        if let Some(fallback) = find_initial_model(models).await? {
-            message.push_str(&format!(". Using {}/{}", fallback.provider, fallback.id));
-            return Ok((Some(fallback), Some(message)));
-        }
-        return Ok((None, Some(message)));
+        fallback_message = Some(format!("Could not restore model {provider}/{model_id}"));
     }
     if let Some(model) = find_initial_model(models).await? {
-        if !want_images || model.input.contains(&ModelInputModality::Image) {
-            return Ok((Some(model), None));
+        if let Some(mut message) = fallback_message {
+            message.push_str(&format!(". Using {}/{}", model.provider, model.id));
+            return Ok((Some(model), Some(message)));
         }
+        return Ok((Some(model), None));
     }
     Ok((None, Some(format_no_models_available_message(package_dir))))
 }

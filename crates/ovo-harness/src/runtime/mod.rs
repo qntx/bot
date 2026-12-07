@@ -316,11 +316,6 @@ impl AgentListener for Listener {
             let result = self.shared.append(message_entry(message)).await;
             if let Ok(appended) = result {
                 for entry in &appended {
-                    self.shared
-                        .emit(SessionEvent::EntryAppended {
-                            entry: entry.clone(),
-                        })
-                        .await;
                     if let Some(id) = entry.get("id").and_then(Value::as_str) {
                         self.shared.lock().entries.push((kind, id.to_owned()));
                     }
@@ -510,7 +505,7 @@ impl SessionRuntime {
             crate::model::initial_model_runtime(
                 &options.models,
                 &branch_entries,
-                true,
+                has_existing,
                 &options.package_dir,
             )
             .await?
@@ -518,7 +513,7 @@ impl SessionRuntime {
 
         let mut thinking = options.thinking_level.map_or_else(
             || {
-                if has_existing {
+                if has_existing && has_thinking_entry {
                     thinking_from_wire(&existing_context.thinking_level)
                 } else {
                     ModelThinkingLevel::Medium
@@ -762,19 +757,12 @@ impl SessionRuntime {
             return;
         }
         self.agent.set_thinking_level(clamped);
-        if let Ok(appended) = self
+        let _ = self
             .shared
             .append(NewEntry::ThinkingLevelChange {
                 thinking_level: thinking_wire(clamped).to_owned(),
             })
-            .await
-        {
-            for entry in appended {
-                self.shared
-                    .emit(SessionEvent::EntryAppended { entry })
-                    .await;
-            }
-        }
+            .await;
     }
 
     /// Start one prompt and return its back-pressured event stream.
@@ -902,18 +890,14 @@ impl SessionRuntime {
             return;
         }
         self.agent.set_thinking_level(level);
-        if let Ok(appended) = self
+        if self
             .shared
             .append(NewEntry::ThinkingLevelChange {
                 thinking_level: thinking_wire(level).to_owned(),
             })
             .await
+            .is_ok()
         {
-            for entry in appended {
-                self.shared
-                    .emit(SessionEvent::EntryAppended { entry })
-                    .await;
-            }
             self.shared
                 .emit(SessionEvent::ThinkingLevelChanged {
                     level: thinking_wire(level).to_owned(),

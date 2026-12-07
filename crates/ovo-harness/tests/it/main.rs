@@ -145,8 +145,7 @@ async fn runtime_plain_answer_persists_and_settles() {
     }
     assert!(kinds.iter().any(|kind| kind == "agent_end"));
     assert_eq!(kinds.last().map(String::as_str), Some("agent_settled"));
-    assert!(kinds.iter().any(|kind| kind == "entry:user"));
-    assert!(kinds.iter().any(|kind| kind == "entry:assistant"));
+    assert!(!kinds.iter().any(|kind| kind.starts_with("entry:")));
     let last = runtime.messages().last().expect("assistant").clone();
     let json = serde_json::to_value(last).expect("json");
     assert_eq!(json["role"], "assistant");
@@ -198,7 +197,7 @@ async fn runtime_real_tools_complete_multi_turn() {
         event,
         SessionEvent::ToolExecutionEnd { tool_name, is_error: false, .. } if tool_name == "edit"
     )));
-    assert!(events.iter().any(|event| matches!(
+    assert!(!events.iter().any(|event| matches!(
         event,
         SessionEvent::EntryAppended { entry } if entry_kind(entry) == "toolResult"
     )));
