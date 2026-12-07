@@ -19,8 +19,8 @@ use ovo_ai::models::{
 use ovo_ai::models_error::{ModelsError, ModelsErrorCode};
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::{
-    BoxFuture, ModelType, ModelsPublication, ModelsStoreEntry, PersistAction, Provider,
-    ProviderAuth, RefreshModelsContext, is_model_type,
+    BoxFuture, ModelOverlay, ModelType, ModelsPublication, ModelsStoreEntry, PersistAction,
+    Provider, ProviderAuth, RefreshModelsContext, is_model_type, overlay_models,
 };
 use ovo_ai::stream::{AssistantStream, DoneReason};
 use ovo_ai::transcript::TranscriptContext;
@@ -2707,4 +2707,50 @@ async fn catalog_snapshots_are_shared_until_publication() {
         }),
         "new model must appear after publish"
     );
+}
+
+#[tokio::test]
+async fn overlay_provider_replaces_the_catalog_and_delegates_requests() {
+    let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|error| panic!("{error}"));
+    let mut chat = faux.models()[0].clone();
+    chat.id = String::from("overridden");
+    chat.name = String::from("Overridden model");
+    let image: AnyModel = serde_json::from_value(json!({
+        "id": "image-1",
+        "name": "Image model",
+        "api": "openrouter-images",
+        "provider": "faux",
+        "baseUrl": "https://example.test/v1",
+        "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "type": "image",
+        "output": ["image"]
+    }))
+    .unwrap_or_else(|error| panic!("image model: {error}"));
+    let mut overlay = ModelOverlay::new(vec![AnyModel::Chat(Box::new(chat)), image]);
+    overlay.name = Some(String::from("Overlay provider"));
+    overlay.base_url = Some(String::from("https://overlay.example.test"));
+    let provider = overlay_models(Arc::clone(&faux.provider), overlay);
+
+    assert_eq!(provider.id(), "faux");
+    assert_eq!(provider.name(), "Overlay provider");
+    assert_eq!(provider.base_url(), Some("https://overlay.example.test"));
+    assert_eq!(provider.get_models().len(), 1);
+    assert_eq!(provider.get_all_models().len(), 2);
+
+    let models = models();
+    models.set_provider(provider);
+    let model = models
+        .get_model("faux", "overridden")
+        .unwrap_or_else(|| panic!("overridden model"));
+    assert_eq!(model.name, "Overridden model");
+    assert_eq!(models.get_models(Some("faux")).len(), 1);
+    assert_eq!(models.get_all_models(Some("faux")).len(), 2);
+
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text("through the base")]),
+    ))]);
+    let stream = models.stream(&model, &context(), None);
+    let result = stream.result().await;
+    assert_eq!(result.stop_reason, StopReason::Stop);
 }

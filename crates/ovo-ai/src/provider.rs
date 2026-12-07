@@ -259,6 +259,164 @@ pub trait Provider: Send + Sync + 'static {
     }
 }
 
+/// Static model overlay applied over a base provider.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct ModelOverlay {
+    /// Replacement display name; absent keeps the base provider name.
+    pub name: Option<String>,
+    /// Replacement provider base URL; absent keeps the base provider URL.
+    pub base_url: Option<String>,
+    /// Complete replacement catalog, in catalog order.
+    pub models: Vec<AnyModel>,
+}
+
+impl ModelOverlay {
+    /// An overlay with only its replacement catalog set.
+    #[must_use]
+    pub const fn new(models: Vec<AnyModel>) -> Self {
+        Self {
+            name: None,
+            base_url: None,
+            models,
+        }
+    }
+}
+
+struct OverlayProvider {
+    base: Arc<dyn Provider>,
+    overlay: ModelOverlay,
+    models: Arc<[Model]>,
+    all_models: Arc<[AnyModel]>,
+}
+
+/// Wrap `base` with a static replacement model catalog.
+///
+/// Metadata falls back to the base provider when the overlay leaves it
+/// absent. Request behavior, authentication, filtering, deferred
+/// operations, image generation, and classification remain the base
+/// provider's.
+#[must_use]
+pub fn overlay_models(base: Arc<dyn Provider>, overlay: ModelOverlay) -> Arc<dyn Provider> {
+    let models: Arc<[Model]> = overlay
+        .models
+        .iter()
+        .filter_map(|model| match model {
+            AnyModel::Chat(model) => Some((**model).clone()),
+            AnyModel::Image(_) | AnyModel::Classifier(_) => None,
+        })
+        .collect();
+    let all_models: Arc<[AnyModel]> = overlay.models.clone().into();
+    Arc::new(OverlayProvider {
+        base,
+        overlay,
+        models,
+        all_models,
+    })
+}
+
+impl Provider for OverlayProvider {
+    fn id(&self) -> &str {
+        self.base.id()
+    }
+
+    fn name(&self) -> &str {
+        self.overlay
+            .name
+            .as_deref()
+            .unwrap_or_else(|| self.base.name())
+    }
+
+    fn base_url(&self) -> Option<&str> {
+        self.overlay
+            .base_url
+            .as_deref()
+            .or_else(|| self.base.base_url())
+    }
+
+    fn headers(&self) -> Option<&serde_json::Map<String, serde_json::Value>> {
+        self.base.headers()
+    }
+
+    fn auth(&self) -> &ProviderAuth {
+        self.base.auth()
+    }
+
+    fn get_models(&self) -> Arc<[Model]> {
+        Arc::clone(&self.models)
+    }
+
+    fn get_all_models(&self) -> Arc<[AnyModel]> {
+        Arc::clone(&self.all_models)
+    }
+
+    fn filter_models(&self, models: &[Model], credential: Option<&Credential>) -> Vec<Model> {
+        self.base.filter_models(models, credential)
+    }
+
+    fn filter_all_models(
+        &self,
+        models: &[AnyModel],
+        credential: Option<&Credential>,
+    ) -> Vec<AnyModel> {
+        self.base.filter_all_models(models, credential)
+    }
+
+    fn stream(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: StreamOptions,
+    ) -> AssistantStream {
+        self.base.stream(model, context, options)
+    }
+
+    fn stream_simple(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: SimpleStreamOptions,
+    ) -> AssistantStream {
+        self.base.stream_simple(model, context, options)
+    }
+
+    fn fetch_deferred(
+        &self,
+        model: &Model,
+        handle: &DeferredHandle,
+        options: DeferredFetchOptions,
+    ) -> Option<AssistantStream> {
+        self.base.fetch_deferred(model, handle, options)
+    }
+
+    fn cancel_deferred(
+        &self,
+        model: &Model,
+        handle: &DeferredHandle,
+        options: DeferredCancelOptions,
+    ) -> Option<BoxFuture<'static, Result<(), ModelsError>>> {
+        self.base.cancel_deferred(model, handle, options)
+    }
+
+    fn generate_images(
+        &self,
+        model: &crate::types::model::ImageModel,
+        context: ImagesContext,
+        options: ImagesOptions,
+    ) -> Option<BoxFuture<'static, AssistantImages>> {
+        self.base.generate_images(model, context, options)
+    }
+
+    fn classify(
+        &self,
+        model: &crate::types::model::ClassifierModel,
+        context: ClassifierContext,
+        options: ClassifierOptions,
+    ) -> Option<BoxFuture<'static, ClassifierResult>> {
+        self.base.classify(model, context, options)
+    }
+}
+
 /// `ChatApi` (`ProviderStreams`): one wire-protocol implementation.
 pub trait ChatApi: Send + Sync + 'static {
     /// `stream(model, context, options)`.
