@@ -32,6 +32,9 @@ const STRUCTURED_OUTPUT_MAX_BYTES: u64 = 1024 * 1024;
 pub struct PowerShellTool {
     context: ToolContext,
     declaration: Tool,
+    // Upstream's `createShellToolDefinition` declares `bashOutputSchema` for
+    // both `bash` and `powershell`, so the bytes are shared rather than copied.
+    output_schema: Map<String, Value>,
     guidelines: Vec<String>,
 }
 
@@ -50,6 +53,7 @@ impl PowerShellTool {
         Self {
             context: context.clone(),
             declaration: super::tool_declaration("powershell", DESCRIPTION, SCHEMA),
+            output_schema: super::schema_map(super::bash::OUTPUT_SCHEMA),
             guidelines: vec![GUIDELINE.to_owned()],
         }
     }
@@ -265,6 +269,10 @@ fn session_env(context: &ToolContext, expose: bool) -> Vec<(String, String)> {
 impl AgentTool for PowerShellTool {
     fn tool(&self) -> &Tool {
         &self.declaration
+    }
+
+    fn output_schema(&self) -> Option<&Map<String, Value>> {
+        Some(&self.output_schema)
     }
 
     fn label(&self) -> &'static str {
