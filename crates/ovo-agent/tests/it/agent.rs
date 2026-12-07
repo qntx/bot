@@ -608,3 +608,153 @@ async fn run_tool_call_passes_caller_signal_to_tool() {
             .is_cancelled()
     );
 }
+
+struct GatedListener {
+    gate_tool: Arc<Notify>,
+    gate_end: Arc<Notify>,
+    end_started: Arc<AtomicUsize>,
+    seen_tool_gate: Arc<AtomicUsize>,
+    events: Arc<Mutex<Vec<String>>>,
+}
+
+impl ovo_agent::AgentListener for GatedListener {
+    fn on_event<'a>(&'a self, event: &'a ovo_agent::AgentEvent) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let name = match event {
+                ovo_agent::AgentEvent::AgentStart => "agent_start",
+                ovo_agent::AgentEvent::TurnStart => "turn_start",
+                ovo_agent::AgentEvent::TurnEnd { .. } => "turn_end",
+                ovo_agent::AgentEvent::AgentEnd { .. } => "agent_end",
+                ovo_agent::AgentEvent::MessageStart { .. } => "message_start",
+                ovo_agent::AgentEvent::MessageUpdate { .. } => "message_update",
+                ovo_agent::AgentEvent::MessageEnd { message } => match message {
+                    AgentMessage::Assistant(assistant)
+                        if assistant.content.iter().any(|block| {
+                            matches!(
+                                block,
+                                ovo_ai::types::content::AssistantContentBlock::ToolCall(_)
+                            )
+                        }) =>
+                    {
+                        self.seen_tool_gate.fetch_add(1, Ordering::SeqCst);
+                        self.events
+                            .lock()
+                            .expect("events")
+                            .push("message_end_tool".to_owned());
+                        self.gate_tool.notified().await;
+                        "message_end_tool_after"
+                    }
+                    AgentMessage::Assistant(_) => "message_end_assistant",
+                    AgentMessage::User(_) => "message_end_user",
+                    AgentMessage::ToolResult(_) => "message_end_tool_result",
+                    _ => "message_end_other",
+                },
+                ovo_agent::AgentEvent::ToolExecutionStart { .. } => "tool_execution_start",
+                ovo_agent::AgentEvent::ToolExecutionUpdate { .. } => "tool_execution_update",
+                ovo_agent::AgentEvent::ToolExecutionEnd { .. } => "tool_execution_end",
+                _ => "other",
+            };
+            self.events.lock().expect("events").push(name.to_owned());
+            if matches!(event, ovo_agent::AgentEvent::AgentEnd { .. }) {
+                self.end_started.fetch_add(1, Ordering::SeqCst);
+                self.gate_end.notified().await;
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn awaited_listener_backpressures_loop_and_idle() {
+    let model = model();
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_clone = Arc::clone(&calls);
+    let model_clone = model.clone();
+    let stream_fn = Arc::new(
+        move |_model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            let call = calls_clone.fetch_add(1, Ordering::SeqCst);
+            if call == 0 {
+                tool_call_stream(&model_clone, tool_call("call-1", "noop"))
+            } else {
+                text_stream(&model_clone, "done")
+            }
+        },
+    );
+    let tool = Arc::new(FnTool {
+        declaration: text_tool("noop", "noop"),
+        run: Arc::new(|_call| {
+            stream::once(async { ToolRunEvent::Finished(Ok(AgentToolResult::text("ok"))) }).boxed()
+        }),
+    });
+    let mut options = AgentOptions::new(stream_fn);
+    options.initial_state.model = Some(model);
+    options.initial_state.tools = vec![tool];
+    let gate_tool = Arc::new(Notify::new());
+    let gate_end = Arc::new(Notify::new());
+    let end_started = Arc::new(AtomicUsize::new(0));
+    let seen_tool_gate = Arc::new(AtomicUsize::new(0));
+    let events = Arc::new(Mutex::new(Vec::new()));
+    options.listener = Some(Arc::new(GatedListener {
+        gate_tool: Arc::clone(&gate_tool),
+        gate_end: Arc::clone(&gate_end),
+        end_started: Arc::clone(&end_started),
+        seen_tool_gate: Arc::clone(&seen_tool_gate),
+        events: Arc::clone(&events),
+    }));
+    let agent = Agent::new(
+        options,
+        Arc::new(|task| {
+            tokio::spawn(task);
+        }),
+    );
+    let handle = agent.prompt(vec![user_text("start")]).expect("prompt");
+    for _ in 0..100 {
+        if seen_tool_gate.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(seen_tool_gate.load(Ordering::SeqCst), 1);
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+    gate_tool.notify_one();
+    for _ in 0..100 {
+        if end_started.load(Ordering::SeqCst) == 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(end_started.load(Ordering::SeqCst), 1);
+    let idle = agent.wait_for_idle();
+    futures::pin_mut!(idle);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(20), &mut idle)
+            .await
+            .is_err()
+    );
+    gate_end.notify_one();
+    tokio::time::timeout(Duration::from_secs(2), handle)
+        .await
+        .expect("run completion");
+
+    let events = events.lock().expect("events").clone();
+    let first_tool_end = events
+        .iter()
+        .position(|event| event == "message_end_tool")
+        .expect("tool message end");
+    let second_start = events
+        .iter()
+        .enumerate()
+        .skip(first_tool_end + 1)
+        .find_map(|(index, event)| (event == "message_start").then_some(index))
+        .expect("later message start");
+    assert!(first_tool_end < second_start);
+    assert!(
+        events
+            .iter()
+            .any(|event| event == "message_end_tool_result")
+    );
+    assert_eq!(events.last().map(String::as_str), Some("agent_end"));
+}

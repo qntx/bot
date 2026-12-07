@@ -38,6 +38,13 @@ pub use crate::subscribe::{Lagged, Subscription};
 use crate::subscribe::{SubscriberState, push_event};
 use crate::tool::{AgentTool, ToolExecutionMode};
 
+/// An awaited run observer (upstream `Agent.subscribe` listener): the run does not advance
+/// past an event until `on_event` for it has completed.
+pub trait AgentListener: Send + Sync {
+    /// Observe one event before the loop continues.
+    fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()>;
+}
+
 /// Runtime-spawn injection used by [`Agent`].
 pub trait Spawn: Send + Sync {
     /// Spawn a driver task. The agent never requires tokio directly.
@@ -108,6 +115,8 @@ pub struct AgentOptions {
     pub follow_up_mode: QueueMode,
     /// Tool execution strategy.
     pub tool_execution: ToolExecutionMode,
+    /// Awaited run observer.
+    pub listener: Option<Arc<dyn AgentListener>>,
 }
 
 impl std::fmt::Debug for AgentOptions {
@@ -119,6 +128,7 @@ impl std::fmt::Debug for AgentOptions {
             .field("steering_mode", &self.steering_mode)
             .field("follow_up_mode", &self.follow_up_mode)
             .field("tool_execution", &self.tool_execution)
+            .field("listener", &self.listener.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -135,6 +145,7 @@ impl AgentOptions {
             steering_mode: QueueMode::OneAtATime,
             follow_up_mode: QueueMode::OneAtATime,
             tool_execution: ToolExecutionMode::Parallel,
+            listener: None,
         }
     }
 }
@@ -438,6 +449,7 @@ pub struct Agent {
     hooks: Arc<dyn AgentHooks>,
     stream_options: SimpleStreamOptions,
     spawner: Arc<dyn Spawn>,
+    listener: Option<Arc<dyn AgentListener>>,
 }
 
 impl std::fmt::Debug for Agent {
@@ -487,6 +499,7 @@ impl Agent {
             hooks: options.hooks,
             stream_options: options.stream_options,
             spawner,
+            listener: options.listener,
         }
     }
 
@@ -976,10 +989,14 @@ impl Agent {
         let subscribers = Arc::clone(&self.subscribers);
         let completion = Arc::clone(&prepared.completion);
         let driver_inner = Arc::clone(&inner);
+        let listener = self.listener.clone();
         let driver = async move {
             let mut stream = stream;
             while let Some(event) = stream.next().await {
                 reduce_event(&driver_inner, &event);
+                if let Some(listener) = &listener {
+                    listener.on_event(&event).await;
+                }
                 fanout(&subscribers, &event);
             }
         };
