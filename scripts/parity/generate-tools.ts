@@ -1733,6 +1733,15 @@ function editScenarios(): Scenario[] {
       prepare: true,
     },
     {
+      // `{ ...rest, edits }`: the kept keys stay in order, `edits` keeps its slot.
+      name: "prepare-legacy-key-order",
+      upstream: [],
+      tool: "edit",
+      setup: [{ path: "work/f.txt", text: "hello world\n" }],
+      params: { oldText: "hello", newText: "goodbye", path: "f.txt", edits: [] },
+      prepare: true,
+    },
+    {
       name: "prepare-valid-unchanged",
       upstream: ["edit-tool-legacy-input.test.ts: passes through valid input unchanged"],
       tool: "edit",

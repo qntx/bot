@@ -3951,6 +3951,72 @@
       }
     },
     {
+      "name": "prepare-legacy-key-order",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "hello world\n"
+          }
+        ],
+        "params": {
+          "oldText": "hello",
+          "newText": "goodbye",
+          "path": "f.txt",
+          "edits": []
+        },
+        "prepare": true
+      },
+      "expected": {
+        "prepared": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "hello",
+              "newText": "goodbye"
+            }
+          ]
+        },
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 hello world\n+1 goodbye world",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-hello world\n+goodbye world\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Z29vZGJ5ZSB3b3JsZAo="
+          }
+        ]
+      }
+    },
+    {
       "name": "prepare-valid-unchanged",
       "input": {
         "upstreamTests": [
