@@ -365,6 +365,9 @@ impl ToolRegistry {
         current: &[String],
         requested: &[String],
     ) -> Vec<Arc<dyn AgentTool>> {
+        // Upstream order (`_refreshToolRegistry` + `_applyToolLoadout`): exact
+        // entries resolve at their input positions — pattern strings never
+        // resolve — and pattern-matched tools follow in registry order.
         let mut names = Vec::new();
         for name in current {
             if requested.iter().any(|entry| entry == name) && !names.contains(name) {
@@ -372,15 +375,21 @@ impl ToolRegistry {
             }
         }
         for entry in requested {
-            if entry.contains('*') {
-                let matcher = create_tool_name_matcher(std::slice::from_ref(entry));
-                for registered in self.names() {
-                    if matcher(&registered) && !names.contains(&registered) {
-                        names.push(registered);
-                    }
-                }
-            } else if self.get(entry).is_some() && !names.contains(entry) {
+            if !entry.contains('*') && self.get(entry).is_some() && !names.contains(entry) {
                 names.push(entry.clone());
+            }
+        }
+        let patterns: Vec<String> = requested
+            .iter()
+            .filter(|entry| entry.contains('*'))
+            .cloned()
+            .collect();
+        if !patterns.is_empty() {
+            let matcher = create_tool_name_matcher(&patterns);
+            for registered in self.names() {
+                if matcher(&registered) && !names.contains(&registered) {
+                    names.push(registered);
+                }
             }
         }
         names.iter().filter_map(|name| self.get(name)).collect()

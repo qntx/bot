@@ -23,6 +23,7 @@ pub enum SessionEvent {
         /// Messages produced by this run.
         messages: Vec<AgentMessage>,
         /// Whether the runtime will automatically retry it.
+        #[serde(rename = "willRetry")]
         will_retry: bool,
     },
     /// A turn started.
@@ -34,7 +35,7 @@ pub enum SessionEvent {
         /// The assistant message that ended the turn.
         message: AgentMessage,
         /// Tool results emitted for the turn.
-        #[serde(rename = "toolResults")]
+        #[serde(rename = "toolResults", serialize_with = "serialize_tool_results")]
         tool_results: Vec<ToolResultMessage>,
     },
     /// A message entered the transcript or stream.
@@ -209,4 +210,19 @@ impl SessionEvent {
             _ => return None,
         })
     }
+}
+
+/// Standalone `ToolResultMessage` serializes without a `role`; upstream's
+/// object always carries `role: "toolResult"`. Wrapping each result in the
+/// `Message` enum injects the tag.
+fn serialize_tool_results<S: serde::Serializer>(
+    results: &[ToolResultMessage],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(results.len()))?;
+    for result in results {
+        seq.serialize_element(&ovo_ai::types::message::Message::ToolResult(result.clone()))?;
+    }
+    seq.end()
 }

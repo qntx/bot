@@ -530,13 +530,19 @@ impl SessionRuntime {
         let tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
         let registry = Arc::new(ToolRegistry::new(&tool_context));
         let selected = selected_tool_names(&options.tools)?;
-        let selected = if uses_default_tools(&options.tools) && has_existing {
-            restored_tool_names(&branch_entries, &default_tool_modifiers(&options.tools))
-                .unwrap_or(selected)
+        // Upstream activates the `--tools` selection first and only then
+        // restores the transcript loadout (`_restoreToolsFromTranscript` —
+        // agent-session.ts): tools the restore keeps retain the initial
+        // selection's positions through `_applyToolLoadout`'s `kept`.
+        let (current, requested) = if uses_default_tools(&options.tools) && has_existing {
+            match restored_tool_names(&branch_entries, &default_tool_modifiers(&options.tools)) {
+                Some(restored) => (selected.clone(), restored),
+                None => (Vec::new(), selected),
+            }
         } else {
-            selected
+            (Vec::new(), selected)
         };
-        let active_tools_vec = registry.apply_tool_loadout(&[], &selected);
+        let active_tools_vec = registry.apply_tool_loadout(&current, &requested);
         let active_names = active_tools_vec
             .iter()
             .map(|tool| tool.tool().name.clone())
@@ -1042,10 +1048,27 @@ async fn post_run_loop(
             (attempt, error)
         };
         if attempt > MAX_RETRIES {
-            {
+            // `_prepareRetry` returns false here and the post-run path emits
+            // the final failure with the completed attempt count
+            // (agent-session.ts, `message.stopReason === "error" &&
+            // this._retryAttempt > 0`).
+            let (attempt, final_error) = {
                 let mut state = shared.lock();
                 state.retry_attempt = state.retry_attempt.saturating_sub(1);
-            }
+                (
+                    state.retry_attempt,
+                    assistant
+                        .as_ref()
+                        .and_then(|assistant| assistant.error_message.clone()),
+                )
+            };
+            shared
+                .emit(SessionEvent::AutoRetryEnd {
+                    success: false,
+                    attempt,
+                    final_error,
+                })
+                .await;
             break;
         }
         let delay_ms = retry_delay(attempt);
