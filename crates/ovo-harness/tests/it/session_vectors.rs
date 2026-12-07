@@ -38,9 +38,11 @@ impl ovo_session::Sources for VectorSources {
     }
 
     fn random_uuid(&self) -> String {
-        let mut counter = self.counter.lock().expect("counter");
-        *counter += 1;
-        let n = *counter;
+        let n = {
+            let mut counter = self.counter.lock().expect("counter");
+            *counter += 1;
+            *counter
+        };
         format!("{n:08x}-0000-4000-8000-{n:012x}")
     }
 
@@ -158,7 +160,8 @@ fn json_diff_path(left: &Value, right: &Value, path: &str) -> Option<String> {
     }
     match (left, right) {
         (Value::Object(a), Value::Object(b)) => {
-            for key in a.keys().chain(b.keys()).collect::<std::collections::BTreeSet<_>>() {
+            let keys = a.keys().chain(b.keys()).collect::<std::collections::BTreeSet<_>>();
+            for key in keys {
                 if let Some(found) = json_diff_path(
                     a.get(key).unwrap_or(&Value::Null),
                     b.get(key).unwrap_or(&Value::Null),
@@ -225,13 +228,13 @@ fn record_event(event: &SessionEvent) -> Option<Value> {
         return None;
     }
     let mut value = serde_json::to_value(event).expect("event json");
-    if matches!(event, SessionEvent::MessageUpdate { .. }) {
-        if let Some(object) = value.as_object_mut() {
+    if matches!(event, SessionEvent::MessageUpdate { .. })
+        && let Some(object) = value.as_object_mut()
+    {
             object.remove("message");
             if let Some(update) = object.get_mut("assistantMessageEvent").and_then(Value::as_object_mut) {
                 update.remove("partial");
             }
-        }
     }
     Some(value)
 }
@@ -311,14 +314,14 @@ fn faux_for(input: &Value) -> FauxProvider {
 
 fn request_recorder(
     responses: &[Value],
-    requests: Arc<Mutex<Vec<Value>>>,
+    requests: &Arc<Mutex<Vec<Value>>>,
 ) -> Vec<FauxResponseStep> {
     responses
         .iter()
         .map(|scripted| {
             let message: AssistantMessage =
                 serde_json::from_value(scripted.clone()).expect("scripted assistant");
-            let requests = Arc::clone(&requests);
+            let requests = Arc::clone(requests);
             FauxResponseStep::Factory(Box::new(move |context, options, _state, _model| {
                 let mut object = Map::new();
                 if let Some(reasoning) = options.reasoning {
@@ -360,7 +363,7 @@ fn sorted_session_files(dir: &Path) -> Vec<String> {
         .expect("sessions dir")
         .filter_map(Result::ok)
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.ends_with(".jsonl"))
+        .filter(|name| name.len() > 6 && name[name.len() - 6..].eq_ignore_ascii_case(".jsonl"))
         .collect::<Vec<_>>();
     files.sort();
     files
@@ -567,18 +570,17 @@ async fn run_case(case: &Value) -> usize {
                     .get("responses")
                     .and_then(Value::as_array)
                     .expect("responses"),
-                Arc::clone(&requests),
+                &requests,
             ));
             let images = prompt_input
                 .get("images")
                 .and_then(Value::as_array)
-                .map(|images| {
+                .map_or_else(Vec::new, |images| {
                     images
                         .iter()
                         .map(|image| serde_json::from_value::<ImageContent>(image.clone()).expect("image"))
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             let prompt_result = runtime
                 .prompt(
                     prompt_input.get("text").and_then(Value::as_str).expect("text").to_owned(),

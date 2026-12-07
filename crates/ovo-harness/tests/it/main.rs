@@ -15,6 +15,15 @@
     clippy::shadow_unrelated,
     reason = "integration tests orchestrate fixed-shape scripted providers"
 )]
+#![allow(
+    clippy::cognitive_complexity,
+    clippy::too_many_lines,
+    reason = "the vector replay walks the frozen schema in one scripted pass"
+)]
+#![allow(
+    clippy::print_stdout,
+    reason = "the replay prints the per-case byte-check table for the report"
+)]
 
 mod session_vectors;
 
