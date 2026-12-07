@@ -13,12 +13,14 @@ use ovo_agent::AgentTool;
 use ovo_ai::transcript::get_current_tools;
 use ovo_ai::types::message::Message;
 use ovo_session::NewEntry;
-use ovo_tools::{BashOptions, BashTool, EditTool, ReadTool, ToolContext, WriteTool};
+use ovo_tools::{
+    BashOptions, BashTool, EditTool, FindTool, GrepTool, LsTool, PowerShellTool, ReadTool,
+    ToolContext, WriteTool,
+};
 use serde_json::Value;
 
 /// Pi's default coding-tool names.
 pub const DEFAULT_TOOL_NAMES: [&str; 4] = ["read", "bash", "edit", "write"];
-const UNAVAILABLE: [&str; 4] = ["grep", "find", "ls", "powershell"];
 
 /// Tool selection option (`--tools` / `--no-tools`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,12 +61,6 @@ pub enum ToolsError {
     /// The list syntax is invalid.
     #[error("{0}")]
     List(#[from] ToolListError),
-    /// pi knows this tool but this slice does not ship it.
-    #[error("Tool \"{name}\" is not available in ovo yet")]
-    NotAvailable {
-        /// Requested tool name.
-        name: String,
-    },
 }
 
 /// Whether an entry is a `+name` or `-name` modifier.
@@ -179,35 +175,21 @@ pub fn create_tool_name_matcher(entries: &[String]) -> impl Fn(&str) -> bool + S
     }
 }
 
-fn check_unavailable(entries: &[String]) -> Result<(), ToolsError> {
-    for entry in entries {
-        let exact = entry.strip_prefix(['+', '-']).unwrap_or(entry);
-        if !exact.contains('*') && UNAVAILABLE.contains(&exact) {
-            return Err(ToolsError::NotAvailable {
-                name: exact.to_owned(),
-            });
-        }
-    }
-    Ok(())
-}
-
 /// Initial selected names for a tools option. Patterns are preserved here;
 /// the loadout resolves them against registered tools.
 ///
 /// # Errors
-/// Returns [`ToolsError`] for invalid lists or unavailable pi built-ins.
+/// Returns [`ToolsError`] for invalid lists.
 pub fn selected_tool_names(option: &ToolsOption) -> Result<Vec<String>, ToolsError> {
     match option {
         ToolsOption::Default => Ok(DEFAULT_TOOL_NAMES.map(str::to_owned).to_vec()),
         ToolsOption::None => Ok(Vec::new()),
         ToolsOption::Allow(entries) => {
             validate_tool_list(entries)?;
-            check_unavailable(entries)?;
             Ok(entries.clone())
         }
         ToolsOption::Modify(entries) => {
             validate_tool_list(entries)?;
-            check_unavailable(entries)?;
             Ok(apply_tool_modifiers(
                 &DEFAULT_TOOL_NAMES.map(str::to_owned),
                 entries,
@@ -232,7 +214,9 @@ pub fn default_tool_modifiers(option: &ToolsOption) -> Vec<String> {
     }
 }
 
-/// Registry of the four built-in tools in upstream order.
+/// Registry of the eight built-in tools in upstream order
+/// (`createAllToolDefinitions`: read, bash, powershell, edit, write, grep,
+/// find, ls).
 pub struct ToolRegistry {
     tools: Vec<Arc<dyn AgentTool>>,
     snippets: Vec<(String, String)>,
@@ -277,8 +261,12 @@ impl ToolRegistry {
     pub fn new(context: &ToolContext) -> Self {
         let read = ReadTool::new(context);
         let bash = BashTool::new(context, BashOptions::default());
+        let powershell = PowerShellTool::new(context);
         let edit = EditTool::new(context);
         let write = WriteTool::new(context);
+        let grep = GrepTool::new(context);
+        let find = FindTool::new(context);
+        let ls = LsTool::new(context);
         let concrete: Vec<(&str, &str, Vec<String>)> = vec![
             (
                 "read",
@@ -291,6 +279,11 @@ impl ToolRegistry {
                 bash.prompt_guidelines().to_vec(),
             ),
             (
+                "powershell",
+                powershell.prompt_snippet(),
+                powershell.prompt_guidelines().to_vec(),
+            ),
+            (
                 "edit",
                 edit.prompt_snippet(),
                 edit.prompt_guidelines().to_vec(),
@@ -300,6 +293,17 @@ impl ToolRegistry {
                 write.prompt_snippet(),
                 write.prompt_guidelines().to_vec(),
             ),
+            (
+                "grep",
+                grep.prompt_snippet(),
+                grep.prompt_guidelines().to_vec(),
+            ),
+            (
+                "find",
+                find.prompt_snippet(),
+                find.prompt_guidelines().to_vec(),
+            ),
+            ("ls", ls.prompt_snippet(), ls.prompt_guidelines().to_vec()),
         ];
         let snippets = concrete
             .iter()
@@ -318,8 +322,12 @@ impl ToolRegistry {
             tools: vec![
                 Arc::new(read),
                 Arc::new(bash),
+                Arc::new(powershell),
                 Arc::new(edit),
                 Arc::new(write),
+                Arc::new(grep),
+                Arc::new(find),
+                Arc::new(ls),
             ],
             snippets,
             guidelines,
@@ -477,16 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_pi_tools_are_reported() {
-        assert_eq!(
-            selected_tool_names(&ToolsOption::Allow(owned(&["grep"]))),
-            Err(ToolsError::NotAvailable {
-                name: "grep".to_owned()
-            })
-        );
-    }
-
-    #[test]
     fn registry_exposes_default_tools_in_order() {
         let temp = tempfile::tempdir().expect("tempdir");
         let context = ToolContext::new(
@@ -495,6 +493,19 @@ mod tests {
         )
         .expect("context");
         let registry = ToolRegistry::new(&context);
-        assert_eq!(registry.names(), DEFAULT_TOOL_NAMES.map(str::to_owned));
+        assert_eq!(
+            registry.names(),
+            [
+                "read",
+                "bash",
+                "powershell",
+                "edit",
+                "write",
+                "grep",
+                "find",
+                "ls"
+            ]
+            .map(str::to_owned)
+        );
     }
 }

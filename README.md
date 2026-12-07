@@ -14,8 +14,8 @@ Changes are tracked in [CHANGELOG.md](CHANGELOG.md); contributor invariants and 
   follow-up queues, events) and the stateful `Agent`.
 - **`crates/ovo-session`** — the session store: pi's JSONL session tree,
   projection, listing and resume; files are interchangeable with pi 1.8.
-- **`crates/ovo-tools`** — the built-in tools `read`, `bash`, `edit`, `write`
-  and the process `Executor`.
+- **`crates/ovo-tools`** — the built-in tools `read`, `bash`, `powershell`,
+  `edit`, `write`, `grep`, `find`, `ls` and the process `Executor`.
 - **`crates/ovo-harness`** — the coding-agent session runtime used by print
   mode: system prompt, tool selection, model selection, session persistence,
   resume and automatic retry.
@@ -68,12 +68,14 @@ variables. A key passed with `--api-key` is visible to other users in `ps`;
 prefer the environment.
 
 Implemented today: print mode with the six built-in providers of `ovo-ai`,
-the four tools above, sessions, resume, automatic retry of transient provider
-errors. Not yet implemented (absent, not stubbed): interactive mode, JSON and
-RPC modes, settings files, `auth.json`/OAuth, `models.json`, project trust,
-AGENTS.md/skills/prompt templates, compaction (a context overflow ends the run
-with the provider's error), slash commands, extensions, MCP, the `grep`,
-`find`, `ls` and `powershell` tools, HTML export.
+the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
+`ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
+`PATH` — ovo does not download them), sessions, resume, automatic retry of
+transient provider errors. Not yet implemented (absent, not stubbed):
+interactive mode, JSON and RPC modes, settings files, `auth.json`/OAuth,
+`models.json`, project trust, AGENTS.md/skills/prompt templates, compaction
+(a context overflow ends the run with the provider's error), slash commands,
+extensions, MCP, HTML export.
 
 ## Repository layout
 

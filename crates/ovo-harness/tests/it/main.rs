@@ -542,3 +542,71 @@ async fn abort_during_retry_backoff_cancels_the_retry() {
     );
     runtime.close().await;
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn tools_allow_selects_exact_tools_and_prompt_rules() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("done")]);
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let mut options = RuntimeOptions::new(
+        temp.path().to_path_buf(),
+        models_with(&faux),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        temp.path().to_path_buf(),
+    );
+    options.tools = ovo_harness::tools::ToolsOption::Allow(vec![
+        "read".to_owned(),
+        "grep".to_owned(),
+        "ls".to_owned(),
+    ]);
+    let runtime = SessionRuntime::new(options, session)
+        .await
+        .expect("runtime");
+    assert_eq!(runtime.active_tool_names(), vec!["read", "grep", "ls"]);
+
+    let mut run = runtime
+        .prompt("hi".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    drop(collect(&mut run).await);
+
+    let lines = session_lines(temp.path());
+    let system = lines
+        .iter()
+        .find(|line| {
+            line["type"].as_str() == Some("message")
+                && line["message"]["role"].as_str() == Some("system")
+        })
+        .expect("system message");
+    let tools_section = system["message"]["sections"]["tools"]
+        .as_str()
+        .expect("tools section");
+    for name in ["read", "grep", "ls"] {
+        assert!(
+            tools_section.contains(&format!("- {name}:")),
+            "tools section lists {name}: {tools_section}"
+        );
+    }
+    for name in ["bash", "edit", "write", "find", "powershell"] {
+        assert!(
+            !tools_section.contains(&format!("- {name}:")),
+            "tools section omits {name}: {tools_section}"
+        );
+    }
+    let rules = system["message"]["sections"]["rules"]
+        .as_str()
+        .unwrap_or_default();
+    // grep and ls are present, so the bash-for-file-operations rule is absent.
+    assert!(
+        !rules.contains("for file operations"),
+        "no bash file-operations rule: {rules}"
+    );
+    runtime.close().await;
+}
