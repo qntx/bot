@@ -367,15 +367,10 @@ fn sigterm_and_sigint_kill_the_child_tree() {
 
 #[test]
 fn interop_pi_to_ovo() {
-    // The print-continue case's step-1 session (pi-written), continued by ovo.
-    let root_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text =
-        std::fs::read_to_string(root_path.join("vectors/harness/print.json")).expect("vector");
-    let vector: serde_json::Value = serde_json::from_str(&text).expect("json");
-    let case = vector["cases"]
-        .as_array()
-        .expect("cases")
-        .iter()
+    // `/// parity: HARNESS-PRINT` — the print-continue case's step-1 session
+    // (pi-written), continued by ovo.
+    let case = ovo_testkit::support::vector_cases("vectors/harness/print.json")
+        .into_iter()
         .find(|c| c["name"].as_str() == Some("print-continue"))
         .expect("case");
     let step1 = &case["expected"]["steps"][0];

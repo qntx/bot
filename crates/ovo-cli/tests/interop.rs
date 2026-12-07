@@ -1,6 +1,8 @@
-//! Design §6.3 first bullet — produce the ovo-written session fixtures pi
-//! will continue. Byte-equal against `fixtures/interop/ovo-written/`;
-//! `OVO_UPDATE_FIXTURES=1` rewrites them.
+//! Design §6.3 — produce the ovo-written session fixtures pi will continue
+//! (byte-equal against `fixtures/interop/ovo-written/`;
+//! `OVO_UPDATE_FIXTURES=1` rewrites them), and replay
+//! `/// parity: HARNESS-INTEROP`: pi continues ovo's files exactly as ovo
+//! does, and ovo continues pi-written files.
 
 #![allow(
     clippy::panic,
@@ -12,6 +14,10 @@
     clippy::needless_pass_by_value,
     clippy::redundant_clone,
     clippy::collapsible_if,
+    clippy::needless_collect,
+    clippy::too_many_lines,
+    clippy::unwrap_in_result,
+    clippy::if_not_else,
     unused_crate_dependencies,
     reason = "fixture-producing subprocess test"
 )]
@@ -272,4 +278,441 @@ fn interop_fixtures() {
     for name in ["tool-task", "retry", "thinking"] {
         run_scenario(name);
     }
+}
+
+// ---------------------------------------------------------------------------
+// HARNESS-INTEROP replay
+// ---------------------------------------------------------------------------
+
+fn short_json(value: &serde_json::Value) -> String {
+    let text = value.to_string();
+    if text.len() > 220 {
+        format!("{}…", &text[..220])
+    } else {
+        text
+    }
+}
+
+fn compare_json(path: &str, actual: &serde_json::Value, expected: &serde_json::Value, diffs: &mut Vec<String>) {
+    if actual == expected {
+        return;
+    }
+    match (actual, expected) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(e)) => {
+            for key in a.keys().chain(e.keys()).collect::<std::collections::BTreeSet<_>>() {
+                compare_json(
+                    &format!("{path}.{key}"),
+                    a.get(key).unwrap_or(&serde_json::Value::Null),
+                    e.get(key).unwrap_or(&serde_json::Value::Null),
+                    diffs,
+                );
+            }
+        }
+        (serde_json::Value::Array(a), serde_json::Value::Array(e)) if a.len() == e.len() => {
+            for (i, (x, y)) in a.iter().zip(e).enumerate() {
+                compare_json(&format!("{path}[{i}]"), x, y, diffs);
+            }
+        }
+        _ => diffs.push(format!(
+            "{path}: actual {} expected {}",
+            short_json(actual),
+            short_json(expected)
+        )),
+    }
+}
+
+/// The wall-clock mask (design §5), same shape as the print replay.
+fn mask_clock(value: &mut serde_json::Value, inside_masked_message: bool) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let role = map.get("role").and_then(serde_json::Value::as_str).unwrap_or("");
+            let stop = map.get("stopReason").and_then(serde_json::Value::as_str).unwrap_or("");
+            let message_masked = inside_masked_message
+                || role == "toolResult"
+                || (role == "assistant" && (stop == "aborted" || stop == "error"))
+                || (role == "system" && !map.contains_key("sections"));
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for key in keys {
+                if (key == "durationMs" || key == "wall_time_seconds") && map[&key].is_number() {
+                    map.insert(key.clone(), serde_json::Value::from(0));
+                    continue;
+                }
+                if key == "timestamp" && message_masked && map[&key].is_number() {
+                    map.insert(key.clone(), serde_json::Value::from(0));
+                    continue;
+                }
+                if let Some(child) = map.get_mut(&key) {
+                    mask_clock(child, message_masked);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                mask_clock(item, inside_masked_message);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn normalize_strings(value: &mut serde_json::Value, root: &Path, encoded_root: &str) {
+    let root_string = root.to_string_lossy().into_owned();
+    match value {
+        serde_json::Value::String(text) => {
+            *text = text
+                .replace(encoded_root, "$ENCODED_ROOT")
+                .replace(&root_string, "$ROOT");
+        }
+        serde_json::Value::Object(map) => {
+            let keys: Vec<String> = map.keys().cloned().collect();
+            for key in keys {
+                let new_key = key
+                    .replace(encoded_root, "$ENCODED_ROOT")
+                    .replace(&root_string, "$ROOT");
+                if let Some(mut child) = map.remove(&key) {
+                    normalize_strings(&mut child, root, encoded_root);
+                    map.insert(new_key, child);
+                }
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                normalize_strings(item, root, encoded_root);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn fresh_root() -> (tempfile::TempDir, PathBuf) {
+    let temp_root = std::fs::canonicalize(std::env::temp_dir()).expect("canonical");
+    // `ovo-interop-` exactly as generate-harness.ts interopCases: faux
+    // prompt-token usage is sensitive to the cwd length inside the system
+    // prompt even though paths are normalised to `$ROOT` afterwards.
+    let temp = tempfile::Builder::new()
+        .prefix("ovo-interop-")
+        .tempdir_in(temp_root)
+        .expect("tempdir");
+    let root = temp.path().to_path_buf();
+    for dir in ["work", "home", "tmp", "agent"] {
+        std::fs::create_dir_all(root.join(dir)).expect("mkdir");
+    }
+    std::fs::write(root.join("work/greeting.txt"), "hello pi\n").expect("seed");
+    (temp, root)
+}
+
+fn session_path(root: &Path, name: &str) -> PathBuf {
+    root.join("agent")
+        .join("sessions")
+        .join(format!("--{}-work--", encoded_inner(root)))
+        .join(format!("{name}.jsonl"))
+}
+
+fn write_lines(path: &Path, lines: &[serde_json::Value]) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).expect("mkdir sessions");
+    }
+    let mut content = String::new();
+    for line in lines {
+        content.push_str(&ovo_ai::json::to_string(line).expect("line json"));
+        content.push('\n');
+    }
+    std::fs::write(path, content).expect("write session");
+}
+
+fn run_ovo(root: &Path, argv: &[String], script: &serde_json::Value, t0: i64) -> (String, String, Option<i32>, Vec<serde_json::Value>) {
+    let script_path = root.join("script.json");
+    let log = root.join("requests.jsonl");
+    std::fs::write(&script_path, script.to_string()).expect("script");
+    drop(std::fs::remove_file(&log));
+    let output = Command::new(env!("CARGO_BIN_EXE_ovo"))
+        .args(argv)
+        .current_dir(root.join("work"))
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", root.join("home"))
+        .env("TMPDIR", root.join("tmp"))
+        .env("TZ", "UTC")
+        .env("OVO_CODING_AGENT_DIR", root.join("agent"))
+        .env("OVO_PACKAGE_DIR", "/pi-package")
+        .env("OVO_TEST_FAUX_SCRIPT", &script_path)
+        .env("OVO_TEST_FAUX_LOG", &log)
+        .env("OVO_TEST_CLOCK_MS", t0.to_string())
+        .stdin(Stdio::null())
+        .output()
+        .expect("run ovo");
+    let requests: Vec<serde_json::Value> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).expect("request json"))
+        .collect();
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+        output.status.code(),
+        requests,
+    )
+}
+
+fn collect_sessions(root: &Path) -> serde_json::Map<String, serde_json::Value> {
+    let mut out = serde_json::Map::new();
+    let mut stack = vec![root.join("agent")];
+    while let Some(dir) = stack.pop() {
+        if let Ok(read) = std::fs::read_dir(&dir) {
+            for entry in read.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "jsonl") {
+                    let relative = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned();
+                    let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+                        .expect("session file")
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(|line| serde_json::from_str(line).expect("line json"))
+                        .collect();
+                    out.insert(relative, serde_json::Value::Array(lines));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn masked(value: &serde_json::Value) -> serde_json::Value {
+    let mut clone = value.clone();
+    mask_clock(&mut clone, false);
+    clone
+}
+
+fn substitute_placeholders(value: &mut serde_json::Value, root: &str, encoded: &str) {
+    match value {
+        serde_json::Value::String(text) => {
+            *text = text.replace("$ENCODED_ROOT", encoded).replace("$ROOT", root);
+        }
+        serde_json::Value::Object(map) => {
+            for child in map.values_mut() {
+                substitute_placeholders(child, root, encoded);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                substitute_placeholders(item, root, encoded);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn interop_case(case: &serde_json::Value) -> Result<(), String> {
+    let name = case["name"].as_str().expect("name").to_owned();
+    let input = &case["input"];
+    let expected = &case["expected"];
+    let t0 = input["t0"].as_i64().expect("t0");
+    let next = &input["next"];
+    let continuation = &expected["continuation"];
+    let mut diffs: Vec<String> = Vec::new();
+
+    // Step 0: materialise the ovo-written fixture in a fresh root.
+    let (_temp, root) = fresh_root();
+    let fixture_text = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(input["fixture"].as_str().expect("fixture")),
+    )
+    .expect("fixture file");
+    let root_text = root.to_string_lossy().into_owned();
+    let encoded = encoded_inner(&root);
+    let materialised = fixture_text
+        .replace("$ENCODED_ROOT", &encoded)
+        .replace("$ROOT", &root_text);
+    let session_file = session_path(&root, &name);
+    if let Some(parent) = session_file.parent() {
+        std::fs::create_dir_all(parent).expect("mkdir sessions");
+    }
+    std::fs::write(&session_file, &materialised).expect("materialise");
+
+    // (a) ovo_session reads the fixture into pi's exact context.
+    let store = ovo_session::SessionStore::new(
+        root.join("agent"),
+        std::sync::Arc::new(ovo_session::SystemSources),
+    );
+    let manager = store
+        .open(&session_file, ovo_session::OpenOptions::default())
+        .expect("open session");
+    let context = manager.session().build_session_context();
+    let actual_messages = serde_json::Value::Array(
+        context
+            .messages
+            .iter()
+            .map(|m| serde_json::Value::Object(m.as_map().clone()))
+            .collect(),
+    );
+    let mut actual_messages_normalised = actual_messages;
+    normalize_strings(&mut actual_messages_normalised, &root, &encoded);
+    compare_json(
+        &format!("{name}.piContext.messages"),
+        &masked(&actual_messages_normalised),
+        &masked(&expected["piContext"]["messages"]),
+        &mut diffs,
+    );
+    let actual_thinking = serde_json::Value::String(context.thinking_level.clone());
+    compare_json(
+        &format!("{name}.piContext.thinkingLevel"),
+        &actual_thinking,
+        &expected["piContext"]["thinkingLevel"],
+        &mut diffs,
+    );
+    let actual_model = context.model.as_ref().map_or(serde_json::Value::Null, |m| {
+        serde_json::json!({"provider": m.provider, "modelId": m.model_id})
+    });
+    compare_json(
+        &format!("{name}.piContext.model"),
+        &actual_model,
+        &expected["piContext"]["model"],
+        &mut diffs,
+    );
+    let actual_leaf = manager
+        .session()
+        .leaf_id()
+        .map_or(serde_json::Value::Null, |id| serde_json::Value::String(id.to_owned()));
+    compare_json(&format!("{name}.leafId"), &actual_leaf, &expected["leafId"], &mut diffs);
+
+    // (b) ovo continues its own file exactly as pi does.
+    let script = serde_json::json!({"models": next["models"], "responses": next["responses"]});
+    let argv: Vec<String> = continuation["argv"]
+        .as_array()
+        .expect("argv")
+        .iter()
+        .map(|arg| arg.as_str().expect("arg").to_owned())
+        .collect();
+    let (stdout, stderr, exit_code, requests) = run_ovo(&root, &argv, &script, t0);
+    compare_json(
+        &format!("{name}.continuation.stdout"),
+        &serde_json::Value::String(stdout.replace(&root_text, "$ROOT")),
+        &continuation["stdout"],
+        &mut diffs,
+    );
+    compare_json(
+        &format!("{name}.continuation.stderr"),
+        &serde_json::Value::String(stderr.replace(&root_text, "$ROOT")),
+        &continuation["stderr"],
+        &mut diffs,
+    );
+    compare_json(
+        &format!("{name}.continuation.exitCode"),
+        &serde_json::json!(exit_code),
+        &continuation["exitCode"],
+        &mut diffs,
+    );
+    let mut actual_requests = serde_json::Value::Array(requests);
+    normalize_strings(&mut actual_requests, &root, &encoded);
+    compare_json(
+        &format!("{name}.continuation.requests"),
+        &masked(&actual_requests),
+        &masked(&continuation["requests"]),
+        &mut diffs,
+    );
+    let mut actual_sessions = serde_json::Value::Object(collect_sessions(&root));
+    normalize_strings(&mut actual_sessions, &root, &encoded);
+    compare_json(
+        &format!("{name}.continuation.sessions"),
+        &masked(&actual_sessions),
+        &masked(&continuation["sessions"]),
+        &mut diffs,
+    );
+
+    // (c) ovo continues pi's resulting session.
+    let (_temp2, root2) = fresh_root();
+    let encoded2 = encoded_inner(&root2);
+    let sessions_obj = continuation["sessions"].as_object().expect("sessions");
+    let mut written: Vec<(PathBuf, usize)> = Vec::new();
+    for (key, lines) in sessions_obj {
+        let relative = key
+            .replace("$ENCODED_ROOT", &encoded2)
+            .replace("$ROOT", root2.to_string_lossy().as_ref());
+        let path = root2.join(&relative);
+        let root2_text = root2.to_string_lossy().into_owned();
+        let mut substituted = lines.clone();
+        substitute_placeholders(&mut substituted, &root2_text, &encoded2);
+        write_lines(&path, substituted.as_array().expect("lines"));
+        written.push((path, substituted.as_array().expect("lines").len()));
+    }
+    let reply: serde_json::Value = serde_json::from_str(&ovo_ai::json::to_string(&serde_json::json!({
+        "role": "assistant",
+        "content": [{"type": "text", "text": "One more answer."}],
+        "api": "faux", "provider": "faux", "model": "faux-1",
+        "usage": {"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,
+                  "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
+        "stopReason": "stop", "timestamp": T0,
+    })).expect("reply")).expect("reply value");
+    let script2 = serde_json::json!({
+        "models": next["models"],
+        "responses": [reply],
+    });
+    let argv2 = vec![
+        "--continue".to_owned(),
+        "-p".to_owned(),
+        "One more.".to_owned(),
+    ];
+    let (_stdout2, stderr2, exit2, _req2) = run_ovo(&root2, &argv2, &script2, t0);
+    if exit2 != Some(0) {
+        diffs.push(format!("{name}.pi-session exit: actual {exit2:?} stderr {stderr2}"));
+    } else {
+        for (path, before) in written {
+            let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
+                .expect("continued file")
+                .lines()
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_str(line).expect("line json"))
+                .collect();
+            if lines.len() != before + 2 {
+                let extra: Vec<String> = lines[before..]
+                    .iter()
+                    .map(|l| format!("{}:{}", l["type"].as_str().unwrap_or("?"), l["message"]["role"].as_str().unwrap_or("-")))
+                    .collect();
+                diffs.push(format!(
+                    "{name}.pi-session entries: actual {} expected {} extra {extra:?}",
+                    lines.len(),
+                    before + 2
+                ));
+            } else {
+                let user = &lines[lines.len() - 2];
+                let assistant = &lines[lines.len() - 1];
+                if user["type"].as_str() != Some("message")
+                    || user["message"]["role"].as_str() != Some("user")
+                {
+                    diffs.push(format!("{name}.pi-session: missing user entry"));
+                }
+                if assistant["type"].as_str() != Some("message")
+                    || assistant["message"]["role"].as_str() != Some("assistant")
+                {
+                    diffs.push(format!("{name}.pi-session: missing assistant entry"));
+                }
+            }
+        }
+    }
+
+    if diffs.is_empty() {
+        Ok(())
+    } else {
+        Err(diffs.join("\n"))
+    }
+}
+
+#[test]
+fn interop_pi_continuation() {
+    let cases = ovo_testkit::support::vector_cases("vectors/harness/interop.json");
+    let mut failures = Vec::new();
+    for case in &cases {
+        if let Err(failure) = interop_case(case) {
+            failures.push(failure);
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
 }

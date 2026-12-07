@@ -522,7 +522,7 @@
         "packages/coding-agent/src/core/session-cwd.ts"
       ],
       "vectors": ["vectors/harness/print.json"],
-      "rust": ["crates/ovo-cli/tests/print_vectors.rs"],
+      "rust": ["crates/ovo-cli/tests/print_vectors.rs", "crates/ovo-cli/tests/cli.rs"],
       "classes": ["wall-clock", "key-order", "no-compaction", "sigint-handled", "product-identity"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -1144,7 +1144,7 @@
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
     "packages/agent/test/proxy.test.ts": {
-      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE §1, contract agent-loop §8)"
+      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE \u00a71, contract agent-loop \u00a78)"
     },
     "packages/coding-agent/test/tools.test.ts": [
       "TOOLS-READ",

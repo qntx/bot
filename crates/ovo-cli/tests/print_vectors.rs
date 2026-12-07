@@ -1,5 +1,5 @@
-//! `/// parity: HARNESS-PRINT` — replay `vectors/harness/print.json` against
-//! the compiled `ovo` binary.
+//! `/// parity: HARNESS-PRINT` — replay the upstream print-mode vectors
+//! against the compiled `ovo` binary.
 
 #![allow(
     clippy::panic,
@@ -30,13 +30,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
-
-fn vector_cases() -> Vec<Value> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = std::fs::read_to_string(root.join("vectors/harness/print.json")).expect("vector");
-    let vector: Value = serde_json::from_str(&text).expect("json");
-    vector["cases"].as_array().expect("cases").clone()
-}
 
 /// The wall-clock mask (design §5): numeric `durationMs` and
 /// `wall_time_seconds` zeroed, numeric `timestamp` zeroed only inside
@@ -415,7 +408,7 @@ fn run_case(case: &Value) -> Result<(), String> {
             // session ends after the assistant tool call; ovo handles SIGINT
             // like SIGTERM, so its session ends as upstream's abort leaves it —
             // the `print-sigterm-mid-tool` expectation.
-            let cases = vector_cases();
+            let cases = ovo_testkit::support::vector_cases("vectors/harness/print.json");
             let sigterm = cases
                 .iter()
                 .find(|case| case["name"].as_str() == Some("print-sigterm-mid-tool"))
@@ -516,7 +509,7 @@ fn collect_paths(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn print_vectors() {
-    let cases = vector_cases();
+    let cases = ovo_testkit::support::vector_cases("vectors/harness/print.json");
     let mut failures = Vec::new();
     for case in &cases {
         if let Err(failure) = run_case(case) {
