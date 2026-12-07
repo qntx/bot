@@ -758,3 +758,82 @@ async fn awaited_listener_backpressures_loop_and_idle() {
     );
     assert_eq!(events.last().map(String::as_str), Some("agent_end"));
 }
+
+/// Two `wait_for_idle` waiters in separate tasks both wake when the run
+/// completes (the single-waker `AtomicWaker` design woke only the last one).
+#[tokio::test(flavor = "current_thread")]
+async fn two_concurrent_waiters_both_wake() {
+    every_waiter_wakes(2).await;
+}
+
+/// Many `wait_for_idle` waiters in separate tasks all wake when the run
+/// completes.
+#[tokio::test(flavor = "current_thread")]
+async fn many_concurrent_waiters_all_wake() {
+    every_waiter_wakes(16).await;
+}
+
+async fn every_waiter_wakes(waiters: usize) {
+    let release: Arc<Mutex<Option<tokio::sync::oneshot::Receiver<()>>>> =
+        Arc::new(Mutex::new(None));
+    let release_for_fn = Arc::clone(&release);
+    let stream_fn = Arc::new(
+        move |model: &Model, _context: TranscriptContext, _options: SimpleStreamOptions| {
+            let (mut sender, stream) = AssistantStream::channel(base_message(model), 16);
+            let release_rx = release_for_fn.lock().expect("release").take();
+            tokio::spawn(async move {
+                if let Some(rx) = release_rx {
+                    let _ = rx.await;
+                }
+                let _ = sender.start().await;
+                if let Ok(index) = sender.text_start().await {
+                    let _ = sender.text_delta(index, "done").await;
+                    let _ = sender
+                        .text_end(
+                            index,
+                            ovo_ai::types::content::TextContent {
+                                text: "done".to_owned(),
+                                text_signature: None,
+                            },
+                        )
+                        .await;
+                }
+                let _ = sender.done(DoneReason::Stop).await;
+            });
+            stream
+        },
+    );
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    *release.lock().expect("release") = Some(release_rx);
+
+    let agent = Arc::new(agent_with_stream(stream_fn, Vec::new()));
+    let handle = agent.prompt_text("hi", Vec::new()).expect("prompt");
+
+    let mut joins: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    for _ in 0..waiters {
+        let agent = Arc::clone(&agent);
+        joins.push(tokio::spawn(async move {
+            agent.wait_for_idle().await;
+        }));
+    }
+    joins.push(tokio::spawn(async move {
+        handle.await;
+    }));
+
+    // Let every spawned waiter poll and register before the run can finish.
+    for _ in 0..32 {
+        tokio::task::yield_now().await;
+    }
+
+    let _ = release_tx.send(());
+
+    tokio::time::timeout(Duration::from_secs(5), async {
+        for join in joins {
+            join.await.expect("waiter task");
+        }
+    })
+    .await
+    .expect("all waiters woke within 5s");
+
+    assert!(!agent.state().is_streaming);
+}

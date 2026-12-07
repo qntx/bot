@@ -12,13 +12,13 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 
-use futures::future::{AbortHandle, AbortRegistration, Abortable, BoxFuture};
+use futures::FutureExt;
+use futures::channel::oneshot;
+use futures::future::{AbortHandle, AbortRegistration, Abortable, BoxFuture, Shared};
 use futures::stream::StreamExt;
-use futures::task::AtomicWaker;
 use ovo_ai::options::SimpleStreamOptions;
 use ovo_ai::transcript::{
     create_initial_system_message, get_current_system_message, get_current_system_prompt,
@@ -226,28 +226,41 @@ pub enum ResetError {
     AlreadyRunning,
 }
 
-#[derive(Debug)]
 struct RunCompletion {
-    done: AtomicBool,
-    waker: AtomicWaker,
+    finish: Mutex<Option<oneshot::Sender<()>>>,
+    waiters: Shared<oneshot::Receiver<()>>,
 }
 
 impl RunCompletion {
-    const fn new() -> Self {
+    fn new() -> Self {
+        let (sender, receiver) = oneshot::channel();
         Self {
-            done: AtomicBool::new(false),
-            waker: AtomicWaker::new(),
+            finish: Mutex::new(Some(sender)),
+            waiters: receiver.shared(),
         }
     }
-    const fn finished() -> Self {
+    fn finished() -> Self {
+        let (sender, receiver) = oneshot::channel();
+        sender.send(()).unwrap_or(());
         Self {
-            done: AtomicBool::new(true),
-            waker: AtomicWaker::new(),
+            finish: Mutex::new(None),
+            waiters: receiver.shared(),
         }
     }
     fn finish(&self) {
-        self.done.store(true, Ordering::Release);
-        self.waker.wake();
+        let sender = self
+            .finish
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(sender) = sender {
+            sender.send(()).unwrap_or(());
+        }
+    }
+    fn handle(&self) -> RunHandle {
+        RunHandle {
+            done: self.waiters.clone(),
+        }
     }
 }
 
@@ -255,7 +268,7 @@ impl RunCompletion {
 /// (`is_streaming` false).
 #[derive(Clone)]
 pub struct RunHandle {
-    completion: Arc<RunCompletion>,
+    done: Shared<oneshot::Receiver<()>>,
 }
 
 impl std::fmt::Debug for RunHandle {
@@ -268,16 +281,7 @@ impl Future for RunHandle {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
-        if self.completion.done.load(Ordering::Acquire) {
-            Poll::Ready(())
-        } else {
-            self.completion.waker.register(cx.waker());
-            if self.completion.done.load(Ordering::Acquire) {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        }
+        Pin::new(&mut self.get_mut().done).poll(cx).map(|_| ())
     }
 }
 
@@ -692,17 +696,14 @@ impl Agent {
     /// Resolve when the current run finishes; already ready when idle.
     #[must_use]
     pub fn wait_for_idle(&self) -> RunHandle {
-        let completion = self
+        let inner = self
             .inner
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active
-            .as_ref()
-            .map_or_else(
-                || Arc::new(RunCompletion::finished()),
-                |active| Arc::clone(&active.completion),
-            );
-        RunHandle { completion }
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.active.as_ref().map_or_else(
+            || RunCompletion::finished().handle(),
+            |active| active.completion.handle(),
+        )
     }
 
     /// Clear conversation state and queues while retaining the replayed system baseline.
@@ -857,9 +858,9 @@ impl Agent {
             prepared.token.clone(),
             Arc::clone(&self.stream_fn),
         );
-        let completion = Arc::clone(&prepared.completion);
+        let handle = prepared.completion.handle();
         self.spawn_prepared(prepared, stream);
-        Ok(RunHandle { completion })
+        Ok(handle)
     }
 
     fn start_continuation(&self) -> Result<RunHandle, AgentContinueError> {
@@ -888,9 +889,9 @@ impl Agent {
                 });
             }
         };
-        let completion = Arc::clone(&prepared.completion);
+        let handle = prepared.completion.handle();
         self.spawn_prepared(prepared, stream);
-        Ok(RunHandle { completion })
+        Ok(handle)
     }
 
     fn loop_config(
