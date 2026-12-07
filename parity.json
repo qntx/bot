@@ -462,6 +462,26 @@
       ],
       "vectors": ["vectors/tools/grep.json"],
       "rust": ["crates/ovo-tools/tests/it/grep_vectors.rs"],
+      "id": "HARNESS-SESSION",
+      "upstream": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/sdk.ts",
+        "packages/coding-agent/src/core/system-prompt.ts",
+        "packages/coding-agent/src/core/messages.ts",
+        "packages/coding-agent/src/core/model-resolver.ts",
+        "packages/coding-agent/src/core/auth-guidance.ts",
+        "packages/coding-agent/test/suite/harness.ts"
+      ],
+      "vectors": ["vectors/harness/session.json"],
+      "rust": ["crates/ovo-harness/tests/it/session_vectors.rs"],
+      "classes": ["wall-clock", "key-order", "no-compaction"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "HARNESS-ARGS",
+      "upstream": ["packages/coding-agent/src/cli/args.ts"],
+      "vectors": ["vectors/harness/args.json"],
+      "rust": ["crates/ovo-cli/src/args.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -493,6 +513,28 @@
       "vectors": ["vectors/tools/powershell.json"],
       "rust": ["crates/ovo-tools/tests/it/powershell_vectors.rs"],
       "classes": [],
+      "id": "HARNESS-PRINT",
+      "upstream": [
+        "packages/coding-agent/src/modes/print-mode.ts",
+        "packages/coding-agent/src/main.ts",
+        "packages/coding-agent/src/cli/initial-message.ts",
+        "packages/coding-agent/src/cli/file-processor.ts",
+        "packages/coding-agent/src/core/session-cwd.ts"
+      ],
+      "vectors": ["vectors/harness/print.json"],
+      "rust": ["crates/ovo-cli/tests/print_vectors.rs"],
+      "classes": ["wall-clock", "key-order", "no-compaction", "sigint-handled", "product-identity"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "HARNESS-INTEROP",
+      "upstream": [
+        "packages/coding-agent/src/core/session-manager.ts",
+        "packages/coding-agent/src/main.ts"
+      ],
+      "vectors": ["vectors/harness/interop.json"],
+      "rust": ["crates/ovo-cli/tests/interop.rs"],
+      "classes": ["wall-clock", "key-order"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     }
   ],
@@ -508,7 +550,10 @@
     "no-migrations": "Session files of version 1 or 2 (or without version) are rejected with an unsupported-version error; upstream migrates them in memory and rewrites the file.",
     "missing-cwd": "Opening a session without a usable cwd (header without a string cwd, empty or missing file) needs an explicit cwd; upstream falls back to process.cwd().",
     "js-date-legacy": "Date strings outside the ECMAScript date-time format that V8's legacy parser accepts (e.g. \"Jan 1 2025\", \"2025/01/01\") are NaN in ovo.",
-    "image-processing": "Images that need decoding or re-encoding (BMP conversion, images over the inline size limits, corrupt image bodies) are not re-encoded: ovo returns upstream's result for an image Photon cannot process; dimensions are read from headers only."
+    "image-processing": "Images that need decoding or re-encoding (BMP conversion, images over the inline size limits, corrupt image bodies) are not re-encoded: ovo returns upstream's result for an image Photon cannot process; dimensions are read from headers only.",
+    "no-compaction": "Compaction is not implemented yet (M3): a context overflow or a recoverable length stop ends the run with the response as it is; upstream omits the response and attempts compact-and-retry.",
+    "sigint-handled": "ovo handles SIGINT in print mode like SIGTERM (kill tool process trees, abort, flush, exit 130); upstream does not handle it, so Node dies by the signal and the bash tool's process group keeps running.",
+    "product-identity": "Strings that name the product rather than behaviour (the version printed by --version) are ovo's own."
   },
   "upstreamTests": {
     "packages/ai/test/abort.test.ts": {
@@ -1159,5 +1204,13 @@
     "packages/coding-agent/test/tools-manager.test.ts": {
       "excluded": "rg/fd download manager is not ported: ovo-tools opens no network connections; lookup order is tested with TOOLS-GREP/TOOLS-FIND"
     }
+    "packages/coding-agent/test/print-mode.test.ts": ["HARNESS-PRINT"],
+    "packages/coding-agent/test/initial-message.test.ts": ["HARNESS-PRINT"],
+    "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts": [
+      "HARNESS-ARGS"
+    ],
+    "packages/coding-agent/test/suite/agent-session-retry-events.test.ts": ["HARNESS-SESSION"],
+    "packages/coding-agent/test/agent-session-retry.test.ts": ["HARNESS-SESSION"],
+    "packages/coding-agent/test/suite/agent-session-tool-orchestration.test.ts": ["HARNESS-SESSION"]
   }
 }
