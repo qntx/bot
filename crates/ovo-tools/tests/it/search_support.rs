@@ -68,7 +68,7 @@ fn ordered(result: Value, order: Option<&str>) -> Value {
     if order == "count"
         && let Some(truncation) = details.get_mut("truncation").and_then(Value::as_object_mut)
     {
-        truncation.remove("content");
+        truncation.shift_remove("content");
     }
     let transformed = if order == "sorted" {
         let mut sorted = lines.clone();
