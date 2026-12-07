@@ -1590,6 +1590,7 @@ async fn checks_provider_auth_without_oauth_and_filters_available_models() {
                         refresh: secrecy::SecretString::from(String::from("refresh")),
                         expires: 0.0,
                         extra: Map::new(),
+                        key_order: Vec::new(),
                     }))
                 })
             }),
@@ -1717,6 +1718,7 @@ async fn a_stored_credential_without_a_matching_handler_blocks_ambient_fallback(
                         refresh: secrecy::SecretString::from(String::from("r")),
                         expires: 0.0,
                         extra: Map::new(),
+                        key_order: Vec::new(),
                     }))
                 })
             }),
