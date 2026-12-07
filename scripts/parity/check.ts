@@ -27,6 +27,19 @@ function asStringArray(value: unknown): string[] {
   return value.filter((item): item is string => typeof item === "string");
 }
 
+function generatorMentionsVector(scriptText: string, path: string): boolean {
+  if (scriptText.includes(path)) {
+    return true;
+  }
+  if (!path.startsWith("vectors/config/")) {
+    return false;
+  }
+  const file = path.slice("vectors/config/".length);
+  return new RegExp(`writeVectors\\(\\s*"${file.replaceAll(".", String.raw`\.`)}"`).test(
+    scriptText,
+  );
+}
+
 function vectorCaseClasses(fs: ParityFs, path: string): string[][] {
   const text = fs.fileText(path);
   if (text === undefined) {
@@ -87,7 +100,7 @@ function validateVectorHeader(
     const { node } = generator;
     if (typeof script !== "string" || !fs.fileExists(script)) {
       errors.push(`${id}: vector ${path} generator script missing: ${String(script)}`);
-    } else if (!(fs.fileText(script) ?? "").includes(path)) {
+    } else if (!generatorMentionsVector(fs.fileText(script) ?? "", path)) {
       errors.push(
         `${id}: vector ${path} generator script does not mention the vector path: ${script}`,
       );
@@ -449,7 +462,9 @@ function ownerError(owner: unknown, capabilities: Set<string>): string | undefin
 /**
  * Validate `parity.json` `upstreamTests` against the upstream test inventory: the inventory is of
  * the pinned commit, every listed file has an owner (its own entry, else the longest directory
- * entry ending in `/` above it), every entry owns a listed file, and every owner is valid.
+ * entry ending in `/` above it), every entry owns a listed file, and every owner is valid. Exact
+ * file entries may point outside the pinned inventory when every owned capability declares a
+ * different upstreamPackage pin; that package's tests are not part of the root inventory.
  */
 export function checkUpstreamTests(parity: unknown, inventory: unknown): string[] {
   const errors: string[] = [];
@@ -463,11 +478,26 @@ export function checkUpstreamTests(parity: unknown, inventory: unknown): string[
   }
   const files = Object.keys(isRecord(listed["files"]) ? listed["files"] : {});
   const owners = isRecord(root["upstreamTests"]) ? root["upstreamTests"] : {};
+  const capabilityEntries = Array.isArray(root["capabilities"]) ? root["capabilities"] : [];
   const capabilities = new Set(
-    (Array.isArray(root["capabilities"]) ? root["capabilities"] : [])
+    capabilityEntries
       .map((entry) => (isRecord(entry) ? entry["id"] : undefined))
       .filter((id): id is string => typeof id === "string"),
   );
+  const upstream = isRecord(root["upstream"]) ? root["upstream"] : {};
+  const rootPackage = `${String(upstream["package"])}@${String(upstream["version"])}`;
+  const capabilityPackages = new Map(
+    capabilityEntries.filter(isRecord).map((entry) => [entry["id"], entry["upstreamPackage"]]),
+  );
+  const outsidePinnedInventory = (owner: unknown): boolean =>
+    Array.isArray(owner) &&
+    owner.length > 0 &&
+    owner.every(
+      (id) =>
+        typeof id === "string" &&
+        typeof capabilityPackages.get(id) === "string" &&
+        capabilityPackages.get(id) !== rootPackage,
+    );
   const used = new Set<string>();
   for (const file of files) {
     const key =
@@ -483,7 +513,7 @@ export function checkUpstreamTests(parity: unknown, inventory: unknown): string[
     }
   }
   for (const [key, owner] of Object.entries(owners)) {
-    if (!used.has(key)) {
+    if (!used.has(key) && !outsidePinnedInventory(owner)) {
       errors.push(`upstreamTests entry ${key} owns no listed upstream test`);
     }
     const error = ownerError(owner, capabilities);
