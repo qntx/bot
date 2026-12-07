@@ -103,43 +103,39 @@ forbid("ovo-session", "-p ovo-session -e normal", RUNTIME, "async runtime");
 forbid("ovo-session", "-p ovo-session -e normal", HTTP_STACK, "HTTP stack");
 
 // ovo-harness is the session runtime: a subset of the workspace crates only,
-// no HTTP stack of its own. It opts into exactly the features it needs from
-// ovo-ai and ovo-agent (runtime) rather than taking the default (which would
-// pull http+host on ovo-ai). Its own tokio dependency is sync+time only; the
-// process/fs host features arrive through ovo-tools, which is the host
-// execution layer, so the tree-based `forbidTokioHostFeatures` check would be
-// a false positive here — the gate is on the crate's own declared features.
+// with ovo-ai/ovo-agent used through exactly their runtime feature. Its own
+// tokio dependency is sync+time only; process/fs host features arrive through
+// ovo-tools, the host execution layer.
 const harnessPkg = cargoMetadata.packages.find((p) => p.name === "ovo-harness");
 if (harnessPkg) {
   const normal = harnessPkg.dependencies.filter((d) => d.kind === null);
   const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
   const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-session", "ovo-tools"]);
   const badWorkspace = workspace.filter((d) => !allowed.has(d.name)).map((d) => d.name);
-  if (badWorkspace.length > 0) {
-    console.error(`ovo-harness workspace deps violate the layering: ${badWorkspace.join(", ")}`);
+  const badRuntime = ["ovo-ai", "ovo-agent"]
+    .filter((name) => {
+      const entry = workspace.find((d) => d.name === name);
+      return (
+        !entry ||
+        entry.uses_default_features ||
+        entry.features.length !== 1 ||
+        entry.features[0] !== "runtime"
+      );
+    })
+    .map((name) => `${name} (exactly the runtime feature)`);
+  const tokioEntry = normal.find((d) => d.name === "tokio");
+  const tokioFeatures = tokioEntry?.features ?? [];
+  const badTokio = tokioEntry
+    ? tokioFeatures.filter((feature) => !["sync", "time"].includes(feature))
+    : ["missing tokio dependency"];
+  const violations = [
+    ...badWorkspace,
+    ...badRuntime,
+    ...badTokio.map((feature) => `tokio feature ${feature}`),
+  ];
+  if (violations.length > 0) {
+    console.error(`ovo-harness deps violate the layering: ${violations.join(", ")}`);
     process.exitCode = 1;
-  } else {
-    console.log("layers: ovo-harness workspace deps are clean");
-  }
-  for (const dep of ["ovo-ai", "ovo-agent"]) {
-    const entry = workspace.find((d) => d.name === dep);
-    if (entry && entry.uses_default_features) {
-      console.error(`ovo-harness takes default features of ${dep}`);
-      process.exitCode = 1;
-    }
-  }
-  // The normal entry only: the dev-dependency on tokio does enable rt.
-  const harnessTokio = normal.find((d) => d.name === "tokio");
-  if (harnessTokio) {
-    const hostFeatures = ["process", "fs", "net", "rt"].filter((f) =>
-      harnessTokio.features.includes(f),
-    );
-    if (hostFeatures.length > 0) {
-      console.error(`ovo-harness enables tokio ${hostFeatures.join(", ")} itself`);
-      process.exitCode = 1;
-    } else {
-      console.log("layers: ovo-harness tokio features are clean");
-    }
   }
 } else {
   console.error("ovo-harness not found in workspace metadata");
