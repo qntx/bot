@@ -136,6 +136,11 @@ pub struct FauxOptions {
     /// Whether ambient auth resolves credentials. Defaults to true; `Some(false)`
     /// models a provider registered without configured credentials.
     pub auth: Option<bool>,
+    /// Frozen wall clock of the vector environment, upstream `event-stream.ts`'s
+    /// `#startedAt` (`AssistantMessageEventStream.#time`): when set, terminal
+    /// messages whose timestamp is not before it get `durationMs: 0` — the
+    /// deterministic stand-in for the duration a frozen clock measures as zero.
+    pub frozen_now_ms: Option<i64>,
 }
 
 /// `fauxAssistantMessage` options.
@@ -641,6 +646,7 @@ async fn stream_with_deltas(
     max_token_size: u32,
     tokens_per_second: Option<f64>,
     signal: Option<tokio_util::sync::CancellationToken>,
+    frozen_now_ms: Option<i64>,
 ) {
     let mut template = message.clone();
     template.content.clear();
@@ -710,7 +716,7 @@ async fn stream_with_deltas(
         .await;
         return;
     }
-    finish_message(sender, message.clone()).await;
+    finish_message(sender, message.clone(), frozen_now_ms).await;
 }
 
 /// One thinking block: `thinking_start`, paced chunks, `thinking_end`.
@@ -833,6 +839,7 @@ struct FauxChatApi {
     min_token_size: u32,
     max_token_size: u32,
     tokens_per_second: Option<f64>,
+    frozen_now_ms: Option<i64>,
 }
 
 impl std::fmt::Debug for FauxChatApi {
@@ -862,6 +869,7 @@ impl ChatApi for FauxChatApi {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .deferred_fetch_count += 1;
         let (message, pending_fetches) = take_fetch(&self.deferred, &handle.id)?;
+        let frozen_now_ms = self.frozen_now_ms;
         let base = base_message(model);
         let model = model.clone();
         let handle = handle.clone();
@@ -884,7 +892,7 @@ impl ChatApi for FauxChatApi {
                     finish_deferred(sender, &handle, &model).await;
                     return;
                 }
-                finish_message(sender, message).await;
+                finish_message(sender, message, frozen_now_ms).await;
             })
             .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string())),
         )
@@ -959,6 +967,7 @@ impl ChatApi for FauxChatApi {
         let min_token_size = self.min_token_size;
         let max_token_size = self.max_token_size;
         let tokens_per_second = self.tokens_per_second;
+        let frozen_now_ms = self.frozen_now_ms;
         let base = base_message(&model);
         let fallback = base.clone();
         AssistantStream::spawn(base, 16, move |sender| async move {
@@ -1014,6 +1023,7 @@ impl ChatApi for FauxChatApi {
                 max_token_size,
                 tokens_per_second,
                 signal,
+                frozen_now_ms,
             )
             .await;
         })
@@ -1054,6 +1064,7 @@ pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> 
         min_token_size,
         max_token_size,
         tokens_per_second: options.tokens_per_second,
+        frozen_now_ms: options.frozen_now_ms,
     });
     let models: Vec<AnyModel> = if options.models.is_empty() {
         vec![AnyModel::Chat(Box::new(default_model(&api, &provider)))]
@@ -1189,7 +1200,7 @@ async fn finish_deferred(
     let mut message = base_message(model);
     message.deferred = Some(handle.clone());
     message.stop_reason = StopReason::Deferred;
-    finish_message(sender, message).await;
+    finish_message(sender, message, None).await;
 }
 
 /// The stream's base message: empty content, `pending` like upstream's
@@ -1222,13 +1233,13 @@ fn take_fetch(
 async fn finish_message(
     mut sender: ovo_ai::stream::AssistantStreamSender,
     message: AssistantMessage,
+    frozen_now_ms: Option<i64>,
 ) {
-    // Vector-grade faux messages carry deterministic historical timestamps.
-    // Upstream's frozen clock makes those timestamps current, so terminal
-    // messages still have durationMs. A nonzero wall value is meaningless in
-    // the deterministic provider; presence is the observable contract here.
     let mut terminal = message.clone();
-    if terminal.duration_ms.is_none() {
+    if let Some(frozen) = frozen_now_ms
+        && terminal.duration_ms.is_none()
+        && terminal.timestamp >= frozen
+    {
         terminal.duration_ms = Some(0);
     }
     sender.replace(terminal).await.ok();

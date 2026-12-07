@@ -1193,7 +1193,10 @@ async fn factory_sees_the_simple_reasoning_option() {
 
 #[tokio::test]
 async fn scripted_historical_timestamp_still_has_terminal_duration() {
-    let (models, faux) = seeded_with(FauxOptions::default());
+    let (models, faux) = seeded_with(FauxOptions {
+        frozen_now_ms: Some(1_000),
+        ..FauxOptions::default()
+    });
     let mut message = faux_assistant_message(vec![faux_text("fixed")]);
     message.timestamp = 1_000;
     faux.set_responses(vec![FauxResponseStep::Message(Box::new(message))]);
