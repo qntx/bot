@@ -1,5 +1,5 @@
 [workspace]
-members  = ["apps/desktop/src-tauri", "crates/ovo-ai", "crates/ovo-schema", "crates/ovo-agent", "crates/ovo-testkit", "crates/ovo-session", "crates/ovo-tools", "crates/ovo-harness"]
+members  = ["apps/desktop/src-tauri", "crates/ovo-ai", "crates/ovo-schema", "crates/ovo-agent", "crates/ovo-testkit", "crates/ovo-session", "crates/ovo-tools", "crates/ovo-harness", "crates/ovo-cli"]
 exclude  = ["fuzz"]
 resolver = "3"
 
