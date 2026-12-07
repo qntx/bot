@@ -1,10 +1,7 @@
 //! Model selection (`core/model-resolver.ts` and `core/auth-guidance.ts`).
 
-use std::sync::Arc;
-
 use ovo_ai::models::Models;
 use ovo_ai::types::model::{Model, ThinkingLevel};
-use ovo_session::NewEntry;
 
 /// Default chat model ids in upstream's provider-map order.
 pub const DEFAULT_MODEL_PER_PROVIDER: [(&str, &str); 42] = [
@@ -721,70 +718,6 @@ pub fn format_no_api_key_found_message(provider: &str, package_dir: &std::path::
     )
 }
 
-#[expect(
-    clippy::too_long_first_doc_paragraph,
-    reason = "the doc paragraph mirrors getBranchSelection's one-line description"
-)]
-/// Read the newest model-selection entry from branch order, oldest to
-/// newest, falling back to assistant-message provider/model metadata,
-/// and resolve it against the registered catalog
-/// (`getBranchSelection`; no virtual models).
-#[must_use]
-pub fn get_branch_selection(
-    branch_entries: &[serde_json::Map<String, serde_json::Value>],
-    registered: &[Model],
-) -> Option<Model> {
-    for entry in branch_entries.iter().rev() {
-        let (provider, id) =
-            if entry.get("type").and_then(serde_json::Value::as_str) == Some("model_change") {
-                (
-                    entry.get("provider").and_then(serde_json::Value::as_str),
-                    entry.get("modelId").and_then(serde_json::Value::as_str),
-                )
-            } else if entry.get("type").and_then(serde_json::Value::as_str) == Some("message") {
-                let message = entry.get("message");
-                if message
-                    .and_then(|message| message.get("role"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("assistant")
-                {
-                    (
-                        message
-                            .and_then(|message| message.get("provider"))
-                            .and_then(serde_json::Value::as_str),
-                        message
-                            .and_then(|message| message.get("model"))
-                            .and_then(serde_json::Value::as_str),
-                    )
-                } else {
-                    (None, None)
-                }
-            } else {
-                (None, None)
-            };
-        if let (Some(provider), Some(id)) = (provider, id)
-            && let Some(model) = registered
-                .iter()
-                .find(|model| model.provider.as_str() == provider && model.id == id)
-        {
-            return Some(model.clone());
-        }
-    }
-    None
-}
-
-/// Constructor for a model-change entry.
-#[must_use]
-pub fn model_change_entry(model: &Model) -> NewEntry {
-    NewEntry::ModelChange {
-        provider: model.provider.to_string(),
-        model_id: model.id.clone(),
-    }
-}
-
-/// A registry reference used by runtime wiring.
-pub type SharedModels = Arc<Models>;
-
 fn branch_model_selection(
     branch_entries: &[serde_json::Map<String, serde_json::Value>],
 ) -> Option<(String, String)> {
@@ -865,6 +798,8 @@ pub(crate) async fn initial_model_runtime(
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, reason = "unit tests use fixed inputs")]
+    use std::sync::Arc;
+
     use ovo_ai::models::{CreateModelsOptions, create_models};
     use ovo_testkit::faux::{FauxOptions, faux_provider};
 

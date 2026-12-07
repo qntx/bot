@@ -5,7 +5,6 @@ use std::sync::Arc;
 use ovo_agent::AgentTool;
 use ovo_ai::transcript::get_current_tools;
 use ovo_ai::types::message::Message;
-use ovo_session::NewEntry;
 use ovo_tools::{
     BashOptions, BashTool, EditTool, FindTool, GrepTool, LsTool, PowerShellTool, ReadTool,
     ToolContext, WriteTool,
@@ -427,12 +426,6 @@ pub fn restored_tool_names(
         .map(|tool| tool.name.clone())
         .collect::<Vec<_>>();
     Some(apply_tool_modifiers(&current, modifiers))
-}
-
-/// Convenience constructor for a message entry, used by tests of this module.
-#[must_use]
-pub const fn message_entry(message: ovo_agent::AgentMessage) -> NewEntry {
-    NewEntry::Message(message)
 }
 
 #[cfg(test)]
