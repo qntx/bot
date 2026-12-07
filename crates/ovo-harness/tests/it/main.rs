@@ -1,13 +1,8 @@
 //! Harness integration tests.
 
-#![allow(
-    unused_crate_dependencies,
-    reason = "test binaries only use part of the dependency set"
-)]
-#![allow(
+#![expect(
     clippy::panic,
     clippy::expect_used,
-    clippy::unwrap_used,
     clippy::indexing_slicing,
     clippy::tests_outside_test_module,
     clippy::clone_on_ref_ptr,
@@ -15,12 +10,12 @@
     clippy::shadow_unrelated,
     reason = "integration tests orchestrate fixed-shape scripted providers"
 )]
-#![allow(
+#![expect(
     clippy::cognitive_complexity,
     clippy::too_many_lines,
     reason = "the vector replay walks the frozen schema in one scripted pass"
 )]
-#![allow(
+#![expect(
     clippy::print_stdout,
     reason = "the replay prints the per-case byte-check table for the report"
 )]

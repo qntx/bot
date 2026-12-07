@@ -1,17 +1,13 @@
 //! Design §6.2 — rejected flags, session selection, signals with child trees,
 //! hygiene, and the pi→ovo interop direction.
 
-#![allow(
-    clippy::panic,
+#![expect(
     clippy::expect_used,
-    clippy::unwrap_used,
     clippy::indexing_slicing,
     clippy::tests_outside_test_module,
-    clippy::excessive_nesting,
     clippy::shadow_unrelated,
     clippy::option_if_let_else,
     clippy::disallowed_methods,
-    unused_crate_dependencies,
     reason = "subprocess integration tests"
 )]
 

@@ -1,27 +1,19 @@
 //! `/// parity: HARNESS-PRINT` — replay the upstream print-mode vectors
 //! against the compiled `ovo` binary.
 
-#![allow(
-    clippy::panic,
+#![expect(
     clippy::expect_used,
-    clippy::unwrap_used,
     clippy::indexing_slicing,
     clippy::tests_outside_test_module,
-    clippy::clone_on_ref_ptr,
     clippy::excessive_nesting,
     clippy::too_many_lines,
     clippy::cognitive_complexity,
-    clippy::print_stdout,
     clippy::unwrap_in_result,
     clippy::shadow_unrelated,
-    clippy::needless_borrow,
     clippy::needless_return,
     clippy::needless_collect,
     clippy::collapsible_if,
-    clippy::if_not_else,
-    clippy::manual_unwrap_or_default,
     clippy::disallowed_methods,
-    unused_crate_dependencies,
     reason = "the vector replay orchestrates subprocesses against frozen shapes"
 )]
 

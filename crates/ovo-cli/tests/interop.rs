@@ -4,10 +4,9 @@
 //! `/// parity: HARNESS-INTEROP`: pi continues ovo's files exactly as ovo
 //! does, and ovo continues pi-written files.
 
-#![allow(
+#![expect(
     clippy::panic,
     clippy::expect_used,
-    clippy::unwrap_used,
     clippy::tests_outside_test_module,
     clippy::excessive_nesting,
     clippy::indexing_slicing,
@@ -18,7 +17,6 @@
     clippy::too_many_lines,
     clippy::unwrap_in_result,
     clippy::if_not_else,
-    unused_crate_dependencies,
     reason = "fixture-producing subprocess test"
 )]
 
