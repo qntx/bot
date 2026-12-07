@@ -23,6 +23,7 @@ pub mod models;
 mod paths;
 pub mod settings;
 mod storage;
+pub mod trust;
 
 pub use auth::AuthStore;
 pub use dir::{
@@ -31,3 +32,4 @@ pub use dir::{
 };
 pub use models::ModelsConfig;
 pub use settings::SettingsManager;
+pub use trust::TrustStore;

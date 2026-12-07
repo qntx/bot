@@ -219,13 +219,6 @@ fn canonicalize_inner(input: &Path, hops: u8) -> Result<PathBuf, ()> {
     Ok(resolved)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "auth and trust modules in the next layer compare canonical paths"
-    )
-)]
 pub(crate) fn canonicalize(path: &Path) -> PathBuf {
     canonicalize_inner(path, 0).unwrap_or_else(|()| path.to_path_buf())
 }

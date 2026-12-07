@@ -183,6 +183,14 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
         };
         let result = (|| {
             let mut file = file;
+            #[cfg(unix)]
+            if let Some(mode) = existing_mode(&target).or(match create {
+                Create::Private => Some(0o600),
+                Create::Default => None,
+            }) {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(fs::Permissions::from_mode(mode))?;
+            }
             file.write_all(text.as_bytes())?;
             file.sync_all()?;
             drop(file);
@@ -223,10 +231,6 @@ pub(crate) const fn settings_lock_options() -> LockOptions {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 pub(crate) fn trust_lock_options(file: &Path) -> LockOptions {
     let mut lock = file.as_os_str().to_os_string();
     lock.push(".lock");
