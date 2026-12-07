@@ -2,8 +2,6 @@
 
 #![expect(
     clippy::excessive_nesting,
-    clippy::too_many_lines,
-    clippy::cognitive_complexity,
     clippy::shadow_unrelated,
     clippy::assigning_clones,
     clippy::significant_drop_tightening,
@@ -57,6 +55,9 @@ use crate::writer::{SessionWriter, message_entry};
 const MAX_RETRIES: u32 = 3;
 const BASE_DELAY_MS: u64 = 2_000;
 const MAX_AGENT_DELAY_MS: u64 = 60_000;
+
+/// The active tool set produced by `apply_tool_loadout`.
+type ActiveTools = Vec<Arc<dyn ovo_agent::AgentTool>>;
 
 /// Runtime construction inputs.
 #[non_exhaustive]
@@ -495,16 +496,20 @@ fn normalize_prompt_images(
     (normalized, hints)
 }
 
-impl SessionRuntime {
-    /// Construct a runtime over a session manager.
-    ///
-    /// # Errors
-    /// Returns [`CreateError`] for invalid tool context/selection, writer
-    /// creation, initial persistence, or model availability failures.
-    pub async fn new(
-        options: RuntimeOptions,
-        session: SessionManager,
-    ) -> Result<Self, CreateError> {
+/// Snapshot of a session read before the manager moves into the writer
+/// thread. The fields mirror what `SessionRuntime::new` consults once, in
+/// upstream's `AgentSession` construction order.
+struct SessionSnapshot {
+    session_id: String,
+    session_file: Option<PathBuf>,
+    existing_context: ovo_session::SessionContext,
+    branch_entries: Vec<serde_json::Map<String, Value>>,
+    has_existing: bool,
+    has_thinking_entry: bool,
+}
+
+impl SessionSnapshot {
+    fn from(session: &SessionManager) -> Self {
         let session_id = session.session().session_id().to_owned();
         let session_file = session.session_file().map(PathBuf::from);
         let existing_context = session.session().build_session_context();
@@ -518,73 +523,100 @@ impl SessionRuntime {
         let has_thinking_entry = branch_entries.iter().any(|entry| {
             entry.get("type").and_then(Value::as_str) == Some("thinking_level_change")
         });
-        let writer = Arc::new(SessionWriter::spawn(session).map_err(CreateError::WriterSpawn)?);
-
-        let (model, fallback) = if let Some(model) = options.model.clone() {
-            (Some(model), None)
-        } else {
-            crate::model::initial_model_runtime(
-                &options.models,
-                &branch_entries,
-                has_existing,
-                &options.package_dir,
-            )
-            .await?
-        };
-
-        let mut thinking = options.thinking_level.unwrap_or_else(|| {
-            if has_existing && has_thinking_entry {
-                thinking_from_wire(&existing_context.thinking_level)
-            } else {
-                ModelThinkingLevel::Medium
-            }
-        });
-        if let Some(model) = &model {
-            thinking = clamp_thinking_level(model, thinking);
-        } else {
-            thinking = ModelThinkingLevel::Off;
+        Self {
+            session_id,
+            session_file,
+            existing_context,
+            branch_entries,
+            has_existing,
+            has_thinking_entry,
         }
+    }
+}
 
-        let tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
-        let registry = Arc::new(ToolRegistry::new(&tool_context));
-        let selected = selected_tool_names(&options.tools)?;
-        // Upstream activates the `--tools` selection first and only then
-        // restores the transcript loadout (`_restoreToolsFromTranscript` —
-        // agent-session.ts): tools the restore keeps retain the initial
-        // selection's positions through `_applyToolLoadout`'s `kept`.
-        let (current, requested) = if uses_default_tools(&options.tools) && has_existing {
-            match restored_tool_names(&branch_entries, &default_tool_modifiers(&options.tools)) {
-                Some(restored) => (selected.clone(), restored),
-                None => (Vec::new(), selected),
-            }
-        } else {
-            (Vec::new(), selected)
-        };
-        let active_tools_vec = registry.apply_tool_loadout(&current, &requested);
-        let active_names = active_tools_vec
-            .iter()
-            .map(|tool| tool.tool().name.clone())
-            .collect::<Vec<_>>();
+/// Resolve the initial model: an explicit `--model` wins; otherwise the
+/// branch entries drive `initial_model_runtime`.
+async fn resolve_initial_model(
+    options: &RuntimeOptions,
+    snapshot: &SessionSnapshot,
+) -> Result<(Option<Model>, Option<String>), CreateError> {
+    if let Some(model) = options.model.clone() {
+        return Ok((Some(model), None));
+    }
+    Ok(crate::model::initial_model_runtime(
+        &options.models,
+        &snapshot.branch_entries,
+        snapshot.has_existing,
+        &options.package_dir,
+    )
+    .await?)
+}
 
-        if has_existing {
-            if !has_thinking_entry {
-                writer
-                    .append(NewEntry::ThinkingLevelChange {
-                        thinking_level: thinking_wire(thinking).to_owned(),
-                    })
-                    .await
-                    .map_err(CreateError::Persist)?;
-            }
+/// Decide the effective thinking level, mirroring upstream's
+/// `buildSessionOptions` clamp: an explicit override wins, a resumed session
+/// restores its recorded level, a fresh session defaults to `Medium`; a
+/// model clamps it, and no model forces `Off`.
+fn resolve_thinking_level(
+    options: &RuntimeOptions,
+    snapshot: &SessionSnapshot,
+    model: Option<&Model>,
+) -> ModelThinkingLevel {
+    let mut thinking = options.thinking_level.unwrap_or_else(|| {
+        if snapshot.has_existing && snapshot.has_thinking_entry {
+            thinking_from_wire(&snapshot.existing_context.thinking_level)
         } else {
-            if let Some(model) = &model {
-                writer
-                    .append(NewEntry::ModelChange {
-                        provider: model.provider.to_string(),
-                        model_id: model.id.clone(),
-                    })
-                    .await
-                    .map_err(CreateError::Persist)?;
-            }
+            ModelThinkingLevel::Medium
+        }
+    });
+    if let Some(model) = model {
+        thinking = clamp_thinking_level(model, thinking);
+    } else {
+        thinking = ModelThinkingLevel::Off;
+    }
+    thinking
+}
+
+/// Build the tool registry and apply the loadout. Upstream activates the
+/// `--tools` selection first and only then restores the transcript loadout
+/// (`_restoreToolsFromTranscript` — agent-session.ts): tools the restore
+/// keeps retain the initial selection's positions through
+/// `_applyToolLoadout`'s `kept`.
+fn build_tool_loadout(
+    options: &RuntimeOptions,
+    snapshot: &SessionSnapshot,
+) -> Result<(Arc<ToolRegistry>, ActiveTools, Vec<String>), CreateError> {
+    let tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
+    let registry = Arc::new(ToolRegistry::new(&tool_context));
+    let selected = selected_tool_names(&options.tools)?;
+    let (current, requested) = if uses_default_tools(&options.tools) && snapshot.has_existing {
+        match restored_tool_names(
+            &snapshot.branch_entries,
+            &default_tool_modifiers(&options.tools),
+        ) {
+            Some(restored) => (selected, restored),
+            None => (Vec::new(), selected),
+        }
+    } else {
+        (Vec::new(), selected)
+    };
+    let active_tools_vec = registry.apply_tool_loadout(&current, &requested);
+    let active_names = active_tools_vec
+        .iter()
+        .map(|tool| tool.tool().name.clone())
+        .collect::<Vec<_>>();
+    Ok((registry, active_tools_vec, active_names))
+}
+
+/// Append the initial model-change and thinking-level entries, mirroring
+/// upstream's resume-vs-fresh branch in `AgentSession` construction.
+async fn persist_initial_state(
+    writer: &Arc<SessionWriter>,
+    snapshot: &SessionSnapshot,
+    model: Option<&Model>,
+    thinking: ModelThinkingLevel,
+) -> Result<(), CreateError> {
+    if snapshot.has_existing {
+        if !snapshot.has_thinking_entry {
             writer
                 .append(NewEntry::ThinkingLevelChange {
                     thinking_level: thinking_wire(thinking).to_owned(),
@@ -592,65 +624,127 @@ impl SessionRuntime {
                 .await
                 .map_err(CreateError::Persist)?;
         }
+    } else {
+        if let Some(model) = model {
+            writer
+                .append(NewEntry::ModelChange {
+                    provider: model.provider.to_string(),
+                    model_id: model.id.clone(),
+                })
+                .await
+                .map_err(CreateError::Persist)?;
+        }
+        writer
+            .append(NewEntry::ThinkingLevelChange {
+                thinking_level: thinking_wire(thinking).to_owned(),
+            })
+            .await
+            .map_err(CreateError::Persist)?;
+    }
+    Ok(())
+}
 
-        let messages = existing_context
-            .messages
-            .iter()
-            .filter_map(|message| message.to_agent_message().ok())
-            .collect::<Vec<_>>();
-        let mut stream_options = SimpleStreamOptions::default();
-        stream_options.base.identity = options.identity.clone();
-        stream_options.base.api_key = options.api_key.clone();
-        stream_options.base.max_retry_delay_ms = Some(60_000.0);
-        stream_options.base.timeout_ms = Some(300_000);
-        stream_options.base.session_id = Some(session_id.clone());
-        let models = Arc::clone(&options.models);
-        let stream_fn = move |model: &Model,
-                              context: ovo_ai::transcript::TranscriptContext,
-                              stream_options: SimpleStreamOptions| {
-            models.stream_simple(
-                model,
-                &ovo_ai::types::context::Context {
-                    system_prompt: None,
-                    messages: context.into_messages(),
-                    tools: None,
-                },
-                Some(stream_options),
-            )
-        };
+/// Construct the agent with the stream function, initial state, hooks, and
+/// listener wired to the shared runtime state.
+fn build_agent(
+    options: &RuntimeOptions,
+    snapshot: &SessionSnapshot,
+    thinking: ModelThinkingLevel,
+    model: Option<Model>,
+    shared: &Arc<Shared>,
+) -> Arc<Agent> {
+    let messages = snapshot
+        .existing_context
+        .messages
+        .iter()
+        .filter_map(|message| message.to_agent_message().ok())
+        .collect::<Vec<_>>();
+    let mut stream_options = SimpleStreamOptions::default();
+    stream_options.base.identity = options.identity.clone();
+    stream_options.base.api_key = options.api_key.clone();
+    stream_options.base.max_retry_delay_ms = Some(60_000.0);
+    stream_options.base.timeout_ms = Some(300_000);
+    stream_options.base.session_id = Some(snapshot.session_id.clone());
+    let models = Arc::clone(&options.models);
+    let stream_fn = move |model: &Model,
+                          context: ovo_ai::transcript::TranscriptContext,
+                          stream_options: SimpleStreamOptions| {
+        models.stream_simple(
+            model,
+            &ovo_ai::types::context::Context {
+                system_prompt: None,
+                messages: context.into_messages(),
+                tools: None,
+            },
+            Some(stream_options),
+        )
+    };
+    let mut agent_options = AgentOptions::new(Arc::new(stream_fn));
+    agent_options.initial_state.system_prompt = None;
+    agent_options.initial_state.model = model;
+    agent_options.initial_state.thinking_level = Some(thinking);
+    agent_options.initial_state.tools = Vec::new();
+    agent_options.initial_state.messages = messages;
+    agent_options.hooks = Arc::new(Hooks);
+    agent_options.stream_options = stream_options;
+    agent_options.steering_mode = QueueMode::OneAtATime;
+    agent_options.follow_up_mode = QueueMode::OneAtATime;
+    agent_options.listener = Some(Arc::new(Listener {
+        shared: Arc::clone(shared),
+    }));
+    Arc::new(Agent::new(agent_options, Arc::clone(&options.spawner)))
+}
+
+/// Build the base `SystemPromptOptions` from the working directory, package
+/// directory, and the active tool registry's snippets and guidelines.
+fn build_system_prompt_base(
+    options: &RuntimeOptions,
+    registry: &Arc<ToolRegistry>,
+    active_names: Vec<String>,
+) -> SystemPromptOptions {
+    let mut prompt_options = SystemPromptOptions::new(
+        options.cwd.to_string_lossy().into_owned(),
+        options.package_dir.clone(),
+    );
+    prompt_options.selected_tools = active_names;
+    prompt_options.tool_snippets = registry.snippets().to_vec();
+    prompt_options.tool_guidelines = registry.guidelines().to_vec();
+    prompt_options
+}
+
+impl SessionRuntime {
+    /// Construct a runtime over a session manager.
+    ///
+    /// # Errors
+    /// Returns [`CreateError`] for invalid tool context/selection, writer
+    /// creation, initial persistence, or model availability failures.
+    pub async fn new(
+        options: RuntimeOptions,
+        session: SessionManager,
+    ) -> Result<Self, CreateError> {
+        let snapshot = SessionSnapshot::from(&session);
+        let writer = Arc::new(SessionWriter::spawn(session).map_err(CreateError::WriterSpawn)?);
+
+        let (model, fallback) = resolve_initial_model(&options, &snapshot).await?;
+        let thinking = resolve_thinking_level(&options, &snapshot, model.as_ref());
+
+        let (registry, active_tools_vec, active_names) = build_tool_loadout(&options, &snapshot)?;
+        persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
+
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
             state: Mutex::new(MutableState::default()),
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
         });
-        let mut agent_options = AgentOptions::new(Arc::new(stream_fn));
-        agent_options.initial_state.system_prompt = None;
-        agent_options.initial_state.model = model.clone();
-        agent_options.initial_state.thinking_level = Some(thinking);
-        agent_options.initial_state.tools = Vec::new();
-        agent_options.initial_state.messages = messages;
-        agent_options.hooks = Arc::new(Hooks);
-        agent_options.stream_options = stream_options;
-        agent_options.steering_mode = QueueMode::OneAtATime;
-        agent_options.follow_up_mode = QueueMode::OneAtATime;
-        agent_options.listener = Some(Arc::new(Listener {
-            shared: Arc::clone(&shared),
-        }));
-        let agent = Arc::new(Agent::new(agent_options, Arc::clone(&options.spawner)));
+        let agent = build_agent(&options, &snapshot, thinking, model.clone(), &shared);
         *shared
             .agent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&agent));
         agent.set_tools(active_tools_vec);
 
-        let mut prompt_options = SystemPromptOptions::new(
-            options.cwd.to_string_lossy().into_owned(),
-            options.package_dir.clone(),
-        );
-        prompt_options.selected_tools = active_names.clone();
-        prompt_options.tool_snippets = registry.snippets().to_vec();
-        prompt_options.tool_guidelines = registry.guidelines().to_vec();
+        let prompt_options = build_system_prompt_base(&options, &registry, active_names);
 
         Ok(Self {
             agent,
@@ -660,10 +754,10 @@ impl SessionRuntime {
             sources: options.sources,
             package_dir: options.package_dir,
             api_key: options.api_key,
-            active_tools: Mutex::new(active_names),
+            active_tools: Mutex::new(prompt_options.selected_tools.clone()),
             system_base: Mutex::new(prompt_options),
-            session_id,
-            session_file,
+            session_id: snapshot.session_id,
+            session_file: snapshot.session_file,
             model_fallback_message: fallback,
             model: Mutex::new(model),
         })
@@ -1001,134 +1095,32 @@ async fn post_run_loop(
     context_window: u64,
     settled: oneshot::Sender<()>,
 ) {
-    loop {
-        handle.await;
-        let aborted = shared.lock().abort_requested;
-        if aborted {
-            let attempt = {
-                let mut state = shared.lock();
-                let attempt = state.retry_attempt;
-                state.retry_attempt = 0;
-                attempt
-            };
-            if attempt > 0 {
-                shared
-                    .emit(SessionEvent::AutoRetryEnd {
-                        success: false,
-                        attempt,
-                        final_error: Some("Retry cancelled".to_owned()),
-                    })
-                    .await;
-            }
-            break;
-        }
+    while let Some(next) = post_run_step(&agent, &shared, &mut handle, context_window).await {
+        handle = next;
+    }
+    finish_post_run(&shared, sender, settled).await;
+}
 
-        let messages = agent.state().messages;
-        let assistant = last_assistant(&messages);
-        let retryable = assistant.as_ref().is_some_and(|assistant| {
-            !is_context_overflow(assistant, Some(context_window))
-                && is_retryable_assistant_error(assistant)
-        });
-        if !retryable {
-            let (attempt, final_error) = {
-                let mut state = shared.lock();
-                let attempt = state.retry_attempt;
-                if assistant
-                    .as_ref()
-                    .is_some_and(|assistant| assistant.stop_reason == StopReason::Error)
-                    && attempt > 0
-                {
-                    state.retry_attempt = 0;
-                    (
-                        attempt,
-                        assistant
-                            .as_ref()
-                            .and_then(|assistant| assistant.error_message.clone()),
-                    )
-                } else {
-                    (0, None)
-                }
-            };
-            if attempt > 0 {
-                shared
-                    .emit(SessionEvent::AutoRetryEnd {
-                        success: false,
-                        attempt,
-                        final_error,
-                    })
-                    .await;
-            }
-            break;
-        }
-
-        let (attempt, error_message) = {
+/// One iteration of the post-run loop. Returns `Some(next_handle)` when the
+/// run should continue with `continue_run`, or `None` when the loop should
+/// stop (abort, non-retryable error, retry limit reached, cancellation, or
+/// `continue_run` rejection).
+async fn post_run_step(
+    agent: &Arc<Agent>,
+    shared: &Arc<Shared>,
+    handle: &mut ovo_agent::RunHandle,
+    context_window: u64,
+) -> Option<ovo_agent::RunHandle> {
+    handle.await;
+    let aborted = shared.lock().abort_requested;
+    if aborted {
+        let attempt = {
             let mut state = shared.lock();
-            state.retry_attempt += 1;
             let attempt = state.retry_attempt;
-            let error = assistant
-                .as_ref()
-                .and_then(|assistant| assistant.error_message.clone())
-                .unwrap_or_else(|| "Unknown error".to_owned());
-            (attempt, error)
+            state.retry_attempt = 0;
+            attempt
         };
-        if attempt > MAX_RETRIES {
-            // `_prepareRetry` returns false here and the post-run path emits
-            // the final failure with the completed attempt count
-            // (agent-session.ts, `message.stopReason === "error" &&
-            // this._retryAttempt > 0`).
-            let (attempt, final_error) = {
-                let mut state = shared.lock();
-                state.retry_attempt = state.retry_attempt.saturating_sub(1);
-                (
-                    state.retry_attempt,
-                    assistant
-                        .as_ref()
-                        .and_then(|assistant| assistant.error_message.clone()),
-                )
-            };
-            shared
-                .emit(SessionEvent::AutoRetryEnd {
-                    success: false,
-                    attempt,
-                    final_error,
-                })
-                .await;
-            break;
-        }
-        let delay_ms = retry_delay(attempt);
-        shared
-            .emit(SessionEvent::AutoRetryStart {
-                attempt,
-                max_attempts: MAX_RETRIES,
-                delay_ms,
-                error_message,
-            })
-            .await;
-        omit_recovery_attempt(&shared).await;
-        if let Some(projected) = shared.writer.projection_messages().await {
-            agent.replace_messages(projected);
-        }
-        let cancel = Arc::new(tokio::sync::Notify::new());
-        shared.lock().retry_cancel = Some(cancel.clone());
-        // An abort that landed before the cancel was stored never reaches
-        // the `Notify`; re-check the flag before sleeping.
-        let pre_aborted = shared.lock().abort_requested;
-        let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
-        tokio::pin!(sleep);
-        let mut cancelled = pre_aborted
-            || tokio::select! {
-                () = &mut sleep => false,
-                () = cancel.notified() => true,
-            };
-        shared.lock().retry_cancel = None;
-        // An abort that lands after the backoff completes must still cancel
-        // the retry rather than continue the run.
-        cancelled = cancelled || shared.lock().abort_requested;
-        if cancelled {
-            {
-                let mut state = shared.lock();
-                state.retry_attempt = 0;
-            }
+        if attempt > 0 {
             shared
                 .emit(SessionEvent::AutoRetryEnd {
                     success: false,
@@ -1136,13 +1128,148 @@ async fn post_run_loop(
                     final_error: Some("Retry cancelled".to_owned()),
                 })
                 .await;
-            break;
         }
-        match agent.continue_run() {
-            Ok(next) => handle = next,
-            Err(_) => break,
-        }
+        return None;
     }
+
+    let messages = agent.state().messages;
+    let assistant = last_assistant(&messages);
+    let retryable = assistant.as_ref().is_some_and(|assistant| {
+        !is_context_overflow(assistant, Some(context_window))
+            && is_retryable_assistant_error(assistant)
+    });
+    if !retryable {
+        let (attempt, final_error) = {
+            let mut state = shared.lock();
+            let attempt = state.retry_attempt;
+            if assistant
+                .as_ref()
+                .is_some_and(|assistant| assistant.stop_reason == StopReason::Error)
+                && attempt > 0
+            {
+                state.retry_attempt = 0;
+                (
+                    attempt,
+                    assistant
+                        .as_ref()
+                        .and_then(|assistant| assistant.error_message.clone()),
+                )
+            } else {
+                (0, None)
+            }
+        };
+        if attempt > 0 {
+            shared
+                .emit(SessionEvent::AutoRetryEnd {
+                    success: false,
+                    attempt,
+                    final_error,
+                })
+                .await;
+        }
+        return None;
+    }
+
+    let (attempt, error_message) = {
+        let mut state = shared.lock();
+        state.retry_attempt += 1;
+        let attempt = state.retry_attempt;
+        let error = assistant
+            .as_ref()
+            .and_then(|assistant| assistant.error_message.clone())
+            .unwrap_or_else(|| "Unknown error".to_owned());
+        (attempt, error)
+    };
+    if attempt > MAX_RETRIES {
+        // `_prepareRetry` returns false here and the post-run path emits
+        // the final failure with the completed attempt count
+        // (agent-session.ts, `message.stopReason === "error" &&
+        // this._retryAttempt > 0`).
+        let (attempt, final_error) = {
+            let mut state = shared.lock();
+            state.retry_attempt = state.retry_attempt.saturating_sub(1);
+            (
+                state.retry_attempt,
+                assistant
+                    .as_ref()
+                    .and_then(|assistant| assistant.error_message.clone()),
+            )
+        };
+        shared
+            .emit(SessionEvent::AutoRetryEnd {
+                success: false,
+                attempt,
+                final_error,
+            })
+            .await;
+        return None;
+    }
+    let delay_ms = retry_delay(attempt);
+    shared
+        .emit(SessionEvent::AutoRetryStart {
+            attempt,
+            max_attempts: MAX_RETRIES,
+            delay_ms,
+            error_message,
+        })
+        .await;
+    omit_recovery_attempt(shared).await;
+    if let Some(projected) = shared.writer.projection_messages().await {
+        agent.replace_messages(projected);
+    }
+    if retry_backoff(shared, attempt).await {
+        return None;
+    }
+    agent.continue_run().ok()
+}
+
+/// Sleep for the retry backoff, returning `true` if the retry was cancelled
+/// (by an abort before, during, or after the sleep). Mirrors upstream's
+/// `_prepareRetry` cancellation: an abort landing in any window of the
+/// backoff cancels the retry rather than continuing the run.
+async fn retry_backoff(shared: &Arc<Shared>, attempt: u32) -> bool {
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    shared.lock().retry_cancel = Some(cancel.clone());
+    // An abort that landed before the cancel was stored never reaches
+    // the `Notify`; re-check the flag before sleeping.
+    let pre_aborted = shared.lock().abort_requested;
+    let delay_ms = retry_delay(attempt);
+    let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
+    tokio::pin!(sleep);
+    let mut cancelled = pre_aborted
+        || tokio::select! {
+            () = &mut sleep => false,
+            () = cancel.notified() => true,
+        };
+    shared.lock().retry_cancel = None;
+    // An abort that lands after the backoff completes must still cancel
+    // the retry rather than continue the run.
+    cancelled = cancelled || shared.lock().abort_requested;
+    if cancelled {
+        {
+            let mut state = shared.lock();
+            state.retry_attempt = 0;
+        }
+        shared
+            .emit(SessionEvent::AutoRetryEnd {
+                success: false,
+                attempt,
+                final_error: Some("Retry cancelled".to_owned()),
+            })
+            .await;
+    }
+    cancelled
+}
+
+/// Emit `AgentSettled`, reset the active-run state, and resolve the
+/// `Settled` sender so every waiter (including `abort()`) wakes. Dropping
+/// the sender would also resolve the waiters, which is why `abort()`
+/// cannot hang if the loop task is dropped before reaching here.
+async fn finish_post_run(
+    shared: &Arc<Shared>,
+    sender: mpsc::Sender<SessionEvent>,
+    settled: oneshot::Sender<()>,
+) {
     let aborted = shared.lock().abort_requested;
     shared.emit(SessionEvent::AgentSettled { aborted }).await;
     {
