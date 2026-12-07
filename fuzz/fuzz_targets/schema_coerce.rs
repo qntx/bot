@@ -17,7 +17,7 @@ fuzz_target!(|input: Input| {
     let Ok(value) = ovo_ai::json::from_str::<serde_json::Value>(input.value) else {
         return;
     };
-    let Ok(validator) = ovo_ai::schema::ToolSchemaValidator::compile(&schema) else {
+    let Ok(validator) = ovo_schema::ToolSchemaValidator::compile(&schema) else {
         return;
     };
     let coerced = validator.coerce(&value);

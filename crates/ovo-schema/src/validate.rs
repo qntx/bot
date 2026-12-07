@@ -8,10 +8,10 @@
 )]
 use std::collections::HashMap;
 
+use ovo_ai::text::js_len;
 use serde_json::Value;
 
 use super::{ToolSchemaValidator, ValidationError, annotations, deep_equal, is_schema_object};
-use crate::text::js_len;
 
 const LISTED_VALUES: usize = 20;
 
@@ -112,7 +112,7 @@ impl<'v> Explainer<'v> {
             push!("enum", format!("expected one of {}", list_values(values)));
         }
         if node.get("const").is_some_and(|c| !deep_equal(c, v)) {
-            let literal = crate::json::to_string(&node["const"]).unwrap_or_default();
+            let literal = ovo_ai::json::to_string(&node["const"]).unwrap_or_default();
             push!("const", format!("expected {literal}"));
         }
         if v.is_string() && node.get("type").and_then(Value::as_str) != Some("bytes") {
@@ -722,10 +722,10 @@ fn type_name(v: &Value) -> &'static str {
 
 fn list_values(values: &[Value]) -> String {
     if values.len() <= LISTED_VALUES {
-        return crate::json::to_string(&values).unwrap_or_default();
+        return ovo_ai::json::to_string(&values).unwrap_or_default();
     }
     let listed =
-        crate::json::to_string(values.get(..LISTED_VALUES).unwrap_or(&[])).unwrap_or_default();
+        ovo_ai::json::to_string(values.get(..LISTED_VALUES).unwrap_or(&[])).unwrap_or_default();
     let trimmed = listed.strip_suffix(']').unwrap_or(&listed);
     format!("{trimmed}, ... and {} more]", values.len() - LISTED_VALUES)
 }

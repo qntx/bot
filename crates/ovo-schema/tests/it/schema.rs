@@ -19,7 +19,7 @@ fn schema_coerce() {
         .map(|case| serde_json::from_value(case).unwrap_or_else(|e| panic!("parse: {e}")))
         .collect();
     for case in cases {
-        let validator = ovo_ai::schema::ToolSchemaValidator::compile(&case.schema)
+        let validator = ovo_schema::ToolSchemaValidator::compile(&case.schema)
             .unwrap_or_else(|e| panic!("{name}: compile: {e}", name = case.name));
         let got = validator.coerce(&case.input);
         assert!(
@@ -53,7 +53,7 @@ fn schema_validate() {
         .map(|case| serde_json::from_value(case).unwrap_or_else(|e| panic!("parse: {e}")))
         .collect();
     for case in cases {
-        let validator = ovo_ai::schema::ToolSchemaValidator::compile(&case.schema)
+        let validator = ovo_schema::ToolSchemaValidator::compile(&case.schema)
             .unwrap_or_else(|e| panic!("{name}: compile: {e}", name = case.name));
         let args = Value::Object(case.arguments.clone());
         match case.expected.get("kind").and_then(Value::as_str) {
@@ -116,7 +116,7 @@ fn validation_message_uses_js_json_formatting() {
         "arguments": {"b": 1.0, "1": 2}
     }))
     .unwrap_or_else(|e| panic!("call: {e}"));
-    let err = ovo_ai::schema::validate_tool_arguments(&tool, &call)
+    let err = ovo_schema::validate_tool_arguments(&tool, &call)
         .err()
         .unwrap_or_else(|| panic!("must fail validation"));
     let text = err.to_string();

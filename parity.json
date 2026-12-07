@@ -110,14 +110,14 @@
       "id": "AI-SCHEMA-COERCE",
       "upstream": ["packages/schema/src/coerce.ts"],
       "vectors": ["vectors/ai/schema-coerce.json"],
-      "rust": ["crates/ovo-ai/tests/it/schema.rs"],
+      "rust": ["crates/ovo-schema/tests/it/schema.rs"],
       "classes": []
     },
     {
       "id": "AI-SCHEMA-VALIDATE",
       "upstream": ["packages/ai/src/utils/validation.ts", "packages/schema/src/explain.ts"],
       "vectors": ["vectors/ai/schema-validate.json"],
-      "rust": ["crates/ovo-ai/tests/it/schema.rs"],
+      "rust": ["crates/ovo-schema/tests/it/schema.rs"],
       "classes": ["schema-formats"]
     },
     {
@@ -1096,7 +1096,7 @@
     "packages/agent/test/agent.test.ts": ["AGENT-STATE"],
     "packages/agent/test/e2e.test.ts": ["AGENT-STATE"],
     "packages/agent/test/agent-tool-typebox.test.ts": {
-      "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_ai::schema"
+      "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
     "packages/agent/test/proxy.test.ts": {
       "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE §1, contract agent-loop §8)"

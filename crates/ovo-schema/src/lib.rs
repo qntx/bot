@@ -12,6 +12,7 @@
 //! Upstream keys schema nodes by object identity; schema nodes here are
 //! `&Value` references into the owned schema document, and every index
 //! keys on the pointer address of a node instead.
+#![forbid(unsafe_code)]
 #![expect(
     clippy::excessive_nesting,
     clippy::collapsible_if,
@@ -26,10 +27,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
+use ovo_ai::types::content::ToolCall;
+use ovo_ai::types::tool::Tool;
 use serde_json::{Map, Value};
-
-use crate::types::content::ToolCall;
-use crate::types::tool::Tool;
 
 /// `DEFAULT_BASE`: the base URI of a root schema without `$id`.
 pub const DEFAULT_BASE: &str = "https://json-schema.invalid/root.json";
@@ -813,7 +813,7 @@ pub fn validate_tool_arguments_with(
             let message = format!(
                 "Validation failed for tool \"{}\":\n{details}\n\nReceived arguments:\n{}",
                 tool_call.name,
-                crate::json::to_string_pretty(&tool_call.arguments).unwrap_or_default(),
+                ovo_ai::json::to_string_pretty(&tool_call.arguments).unwrap_or_default(),
             );
             Err(ToolArgumentsError::ValidationFailed { message, errors })
         }

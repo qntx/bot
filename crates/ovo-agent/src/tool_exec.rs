@@ -5,9 +5,9 @@ use std::time::Instant;
 
 use futures::StreamExt;
 use futures::future::BoxFuture;
-use ovo_ai::schema::validate_tool_arguments;
 use ovo_ai::types::content::{TextContent, ToolCall, UserContentBlock};
 use ovo_ai::types::message::AssistantMessage;
+use ovo_schema::validate_tool_arguments;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 

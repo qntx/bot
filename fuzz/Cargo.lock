@@ -1079,6 +1079,7 @@ version = "0.10.0"
 dependencies = [
  "futures",
  "ovo-ai",
+ "ovo-schema",
  "secrecy",
  "serde",
  "serde_json",
@@ -1093,8 +1094,6 @@ version = "0.10.0"
 dependencies = [
  "bytes",
  "futures",
- "jsonschema",
- "referencing",
  "regex",
  "reqwest",
  "rustix",
@@ -1117,8 +1116,20 @@ dependencies = [
  "libfuzzer-sys",
  "ovo-agent",
  "ovo-ai",
+ "ovo-schema",
  "ovo-session",
  "ovo-tools",
+ "serde_json",
+]
+
+[[package]]
+name = "ovo-schema"
+version = "0.10.0"
+dependencies = [
+ "jsonschema",
+ "ovo-ai",
+ "referencing",
+ "regex",
  "serde_json",
 ]
 

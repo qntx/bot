@@ -1,101 +1,100 @@
-// Layer gate: `ovo-ai --no-default-features` must not pull the HTTP
-// transport stack (reqwest/hyper/rustls/h2) — part-B deps are optional.
+// Layer gate (ARCHITECTURE §3): the dependency direction and what each
+// layer may pull in. Every check reads `cargo tree` for one package alone,
+// so features are resolved for that package and the workspace's feature
+// unification cannot hide a leak.
 import { execSync } from "node:child_process";
 
-const out = execSync("cargo tree -p ovo-ai --no-default-features -e normal", {
-  encoding: "utf8",
-});
-const banned = /\b(reqwest|hyper|rustls|h2)\b/.exec(out);
-if (banned) {
-  console.error(`no-default-features build pulls ${banned[0]}:\n${out}`);
-  process.exitCode = 1;
-} else {
-  console.log("layers: no-default-features tree is clean");
+const tree = (args: string) => execSync(`cargo tree ${args}`, { encoding: "utf8" });
+const HTTP_STACK = /\b(reqwest|hyper|rustls|h2)\b/;
+// Any async runtime or executor: tokio, tokio-util, and the futures
+// family (futures-executor arrives with `futures`).
+const RUNTIME = /\b(tokio|tokio-util|futures|futures-[a-z]+)\b/;
+
+function forbid(label: string, args: string, banned: RegExp, what: string): void {
+  const out = tree(args);
+  const hit = banned.exec(out);
+  if (hit) {
+    console.error(`${label} pulls ${hit[0]} (${what}):\n${out}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`layers: ${label} has no ${what}`);
+  }
 }
 
-// `host` gates process/fs: the default-free tree must not enable
-// tokio's process/fs/net either.
-// Inverted tree: every feature edge that activates `tokio`, so the
-// gate sees tokio's enabled features rather than the forward list.
-const features = execSync(
-  "cargo tree -p ovo-ai --no-default-features -e features,no-dev -i tokio --prefix none",
-  { encoding: "utf8" },
-);
+// Inverted tree: every feature edge that activates `tokio`, so the gate
+// sees tokio's enabled features rather than the forward list.
 const tokioBlock = /tokio feature "([a-z_-]+)"/g;
-const enabled = [...features.matchAll(tokioBlock)].map((m) => m[1] ?? "");
-const hostLeaks = enabled.filter((f) => ["process", "fs", "net"].includes(f));
-if (hostLeaks.length > 0) {
-  console.error(`no-default-features enables tokio ${hostLeaks.join(", ")}:\n${features}`);
-  process.exitCode = 1;
+function forbidTokioHostFeatures(label: string, args: string): void {
+  const features = tree(`${args} -e features,no-dev -i tokio --prefix none`);
+  const enabled = [...features.matchAll(tokioBlock)].map((m) => m[1] ?? "");
+  const leaks = enabled.filter((f) => ["process", "fs", "net"].includes(f));
+  if (leaks.length > 0) {
+    console.error(`${label} enables tokio ${leaks.join(", ")}:\n${features}`);
+    process.exitCode = 1;
+  }
 }
 
-// ovo-agent is transport-agnostic: its normal dependency tree must not pull
-// the HTTP stack or tokio process/fs/net features.
-const agentTree = execSync("cargo tree -p ovo-agent -e normal", { encoding: "utf8" });
-const agentBanned = /\b(reqwest|hyper|rustls|h2)\b/.exec(agentTree);
-if (agentBanned) {
-  console.error(`ovo-agent pulls ${agentBanned[0]}:\n${agentTree}`);
-  process.exitCode = 1;
-} else {
-  console.log("layers: ovo-agent tree is clean");
-}
-const agentFeatures = execSync(
-  "cargo tree -p ovo-agent -e features,no-dev -i tokio --prefix none",
-  { encoding: "utf8" },
+// ovo-ai without default features is pi-ai's runtime-free half (types,
+// json, text, transcript): no HTTP stack and no async runtime.
+forbid(
+  "ovo-ai --no-default-features",
+  "-p ovo-ai --no-default-features -e normal",
+  HTTP_STACK,
+  "HTTP stack",
 );
-const agentEnabled = [...agentFeatures.matchAll(tokioBlock)].map((m) => m[1] ?? "");
-const agentHostLeaks = agentEnabled.filter((f) => ["process", "fs", "net"].includes(f));
-if (agentHostLeaks.length > 0) {
-  console.error(`ovo-agent enables tokio ${agentHostLeaks.join(", ")}:\n${agentFeatures}`);
-  process.exitCode = 1;
-}
+forbid(
+  "ovo-ai --no-default-features",
+  "-p ovo-ai --no-default-features -e normal",
+  RUNTIME,
+  "async runtime",
+);
+// `runtime` alone (no `http`/`host`) must not enable tokio process/fs/net.
+forbidTokioHostFeatures(
+  "ovo-ai --features runtime",
+  "-p ovo-ai --no-default-features --features runtime",
+);
+forbid("ovo-schema", "-p ovo-schema -e normal", RUNTIME, "async runtime");
 
-// ovo-session sits between ai and agent: only workspace deps, no async
-// runtime or HTTP transport of its own, and it must not enable tokio
-// host features either.
-const sessionManifest = execSync("cargo metadata --format-version 1 --no-deps", {
-  encoding: "utf8",
-});
+// ovo-agent is transport-agnostic, and without `runtime` it is only the
+// message types.
+forbid("ovo-agent", "-p ovo-agent -e normal", HTTP_STACK, "HTTP stack");
+forbidTokioHostFeatures("ovo-agent", "-p ovo-agent");
+forbid(
+  "ovo-agent --no-default-features",
+  "-p ovo-agent --no-default-features -e normal",
+  RUNTIME,
+  "async runtime",
+);
+
+const metadataJson = execSync("cargo metadata --format-version 1 --no-deps", { encoding: "utf8" });
 // oxlint-disable-next-line no-unsafe-type-assertion -- cargo metadata JSON shape is inherent
-const cargoMetadata = JSON.parse(sessionManifest) as {
-  packages: Array<{ name: string; dependencies: Array<{ name: string; kind: unknown }> }>;
+const cargoMetadata = JSON.parse(metadataJson) as {
+  packages: Array<{
+    name: string;
+    dependencies: Array<{ name: string; kind: unknown; uses_default_features: boolean }>;
+  }>;
 };
+
+// ovo-session is synchronous and runtime-free (ARCHITECTURE §9): it uses the
+// runtime-free halves of ovo-ai and ovo-agent only, and its whole normal
+// dependency tree holds no async runtime, executor or HTTP transport.
 const sessionPkg = cargoMetadata.packages.find((p) => p.name === "ovo-session");
 if (sessionPkg) {
   const normal = sessionPkg.dependencies.filter((d) => d.kind === null);
-  const workspace = normal.filter((d) => d.name.startsWith("ovo-")).map((d) => d.name);
-  const badWorkspace = workspace.filter((n) => !["ovo-ai", "ovo-agent"].includes(n));
-  const bannedDeps = normal.filter((d) =>
-    ["tokio", "tokio-util", "futures", "reqwest"].includes(d.name),
-  );
-  if (badWorkspace.length > 0 || bannedDeps.length > 0) {
-    console.error(
-      `ovo-session deps violate the layering: workspace ${badWorkspace.join(", ") || "ok"}, banned ${bannedDeps.map((d) => d.name).join(", ") || "ok"}`,
-    );
+  const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
+  const badWorkspace = workspace
+    .filter((d) => !["ovo-ai", "ovo-agent"].includes(d.name) || d.uses_default_features)
+    .map((d) => (d.uses_default_features ? `${d.name} (default features)` : d.name));
+  if (badWorkspace.length > 0) {
+    console.error(`ovo-session deps violate the layering: ${badWorkspace.join(", ")}`);
     process.exitCode = 1;
   }
 } else {
   console.error("ovo-session not found in workspace metadata");
   process.exitCode = 1;
 }
-const sessionTree = execSync("cargo tree -p ovo-session -e normal", { encoding: "utf8" });
-const sessionBanned = /\b(reqwest|hyper|rustls|h2)\b/.exec(sessionTree);
-if (sessionBanned) {
-  console.error(`ovo-session pulls ${sessionBanned[0]}:\n${sessionTree}`);
-  process.exitCode = 1;
-} else {
-  console.log("layers: ovo-session tree is clean");
-}
-const sessionFeatures = execSync(
-  "cargo tree -p ovo-session -e features,no-dev -i tokio --prefix none",
-  { encoding: "utf8" },
-);
-const sessionEnabled = [...sessionFeatures.matchAll(tokioBlock)].map((m) => m[1] ?? "");
-const sessionHostLeaks = sessionEnabled.filter((f) => ["process", "fs", "net"].includes(f));
-if (sessionHostLeaks.length > 0) {
-  console.error(`ovo-session enables tokio ${sessionHostLeaks.join(", ")}:\n${sessionFeatures}`);
-  process.exitCode = 1;
-}
+forbid("ovo-session", "-p ovo-session -e normal", RUNTIME, "async runtime");
+forbid("ovo-session", "-p ovo-session -e normal", HTTP_STACK, "HTTP stack");
 
 // ovo-tools is the host execution layer: it may use tokio `process` (and is
 // the only one of ovo-agent/ovo-session/ovo-tools allowed to do so), while

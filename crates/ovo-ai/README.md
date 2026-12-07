@@ -8,10 +8,11 @@ vectors.
 
 ## Features
 
-| Feature | Default | Effect                                                                                                                                                                                                                            |
-| ------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `http`  | yes     | HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs.                                                                  |
-| `host`  | yes     | Host-side capabilities: `auth::file` (file credential store) and `ProcessCommandRunner` for `!command` config values. Without it there is no default command runner — `!command` values resolve exactly as a failed command does. |
+| Feature   | Default | Effect                                                                                                                                                                                                                                                                      |
+| --------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime` | yes     | Everything that needs an async runtime (tokio, futures): streams, providers, models registry, auth resolution, retries, HTTP. Without it only the runtime-free half remains: `types`, `json`, `text`, `transcript`, `cost`, `estimate`, `hash`, `identity`, `models_error`. |
+| `http`    | yes     | Implies `runtime`. HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs.                                                                                         |
+| `host`    | yes     | Implies `runtime`. Host-side capabilities: `auth::file` (file credential store) and `ProcessCommandRunner` for `!command` config values. Without it there is no default command runner — `!command` values resolve exactly as a failed command does.                        |
 
 ## Providers and protocols
 
