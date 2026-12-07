@@ -1144,7 +1144,7 @@
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
     "packages/agent/test/proxy.test.ts": {
-      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE \u00a71, contract agent-loop \u00a78)"
+      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE §1, contract agent-loop §8)"
     },
     "packages/coding-agent/test/tools.test.ts": [
       "TOOLS-READ",
@@ -1210,7 +1210,6 @@
       "HARNESS-ARGS"
     ],
     "packages/coding-agent/test/suite/agent-session-retry-events.test.ts": ["HARNESS-SESSION"],
-    "packages/coding-agent/test/agent-session-retry.test.ts": ["HARNESS-SESSION"],
-    "packages/coding-agent/test/suite/agent-session-tool-orchestration.test.ts": ["HARNESS-SESSION"]
+    "packages/coding-agent/test/agent-session-retry.test.ts": ["HARNESS-SESSION"]
   }
 }
