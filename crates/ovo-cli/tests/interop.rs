@@ -293,13 +293,22 @@ fn short_json(value: &serde_json::Value) -> String {
     }
 }
 
-fn compare_json(path: &str, actual: &serde_json::Value, expected: &serde_json::Value, diffs: &mut Vec<String>) {
+fn compare_json(
+    path: &str,
+    actual: &serde_json::Value,
+    expected: &serde_json::Value,
+    diffs: &mut Vec<String>,
+) {
     if actual == expected {
         return;
     }
     match (actual, expected) {
         (serde_json::Value::Object(a), serde_json::Value::Object(e)) => {
-            for key in a.keys().chain(e.keys()).collect::<std::collections::BTreeSet<_>>() {
+            for key in a
+                .keys()
+                .chain(e.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
                 compare_json(
                     &format!("{path}.{key}"),
                     a.get(key).unwrap_or(&serde_json::Value::Null),
@@ -325,8 +334,14 @@ fn compare_json(path: &str, actual: &serde_json::Value, expected: &serde_json::V
 fn mask_clock(value: &mut serde_json::Value, inside_masked_message: bool) {
     match value {
         serde_json::Value::Object(map) => {
-            let role = map.get("role").and_then(serde_json::Value::as_str).unwrap_or("");
-            let stop = map.get("stopReason").and_then(serde_json::Value::as_str).unwrap_or("");
+            let role = map
+                .get("role")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            let stop = map
+                .get("stopReason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
             let message_masked = inside_masked_message
                 || role == "toolResult"
                 || (role == "assistant" && (stop == "aborted" || stop == "error"))
@@ -420,7 +435,12 @@ fn write_lines(path: &Path, lines: &[serde_json::Value]) {
     std::fs::write(path, content).expect("write session");
 }
 
-fn run_ovo(root: &Path, argv: &[String], script: &serde_json::Value, t0: i64) -> (String, String, Option<i32>, Vec<serde_json::Value>) {
+fn run_ovo(
+    root: &Path,
+    argv: &[String],
+    script: &serde_json::Value,
+    t0: i64,
+) -> (String, String, Option<i32>, Vec<serde_json::Value>) {
     let script_path = root.join("script.json");
     let log = root.join("requests.jsonl");
     std::fs::write(&script_path, script.to_string()).expect("script");
@@ -493,7 +513,9 @@ fn masked(value: &serde_json::Value) -> serde_json::Value {
 fn substitute_placeholders(value: &mut serde_json::Value, root: &str, encoded: &str) {
     match value {
         serde_json::Value::String(text) => {
-            *text = text.replace("$ENCODED_ROOT", encoded).replace("$ROOT", root);
+            *text = text
+                .replace("$ENCODED_ROOT", encoded)
+                .replace("$ROOT", root);
         }
         serde_json::Value::Object(map) => {
             for child in map.values_mut() {
@@ -568,9 +590,10 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
         &expected["piContext"]["thinkingLevel"],
         &mut diffs,
     );
-    let actual_model = context.model.as_ref().map_or(serde_json::Value::Null, |m| {
-        serde_json::json!({"provider": m.provider, "modelId": m.model_id})
-    });
+    let actual_model = context.model.as_ref().map_or(
+        serde_json::Value::Null,
+        |m| serde_json::json!({"provider": m.provider, "modelId": m.model_id}),
+    );
     compare_json(
         &format!("{name}.piContext.model"),
         &actual_model,
@@ -580,8 +603,15 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
     let actual_leaf = manager
         .session()
         .leaf_id()
-        .map_or(serde_json::Value::Null, |id| serde_json::Value::String(id.to_owned()));
-    compare_json(&format!("{name}.leafId"), &actual_leaf, &expected["leafId"], &mut diffs);
+        .map_or(serde_json::Value::Null, |id| {
+            serde_json::Value::String(id.to_owned())
+        });
+    compare_json(
+        &format!("{name}.leafId"),
+        &actual_leaf,
+        &expected["leafId"],
+        &mut diffs,
+    );
 
     // (b) ovo continues its own file exactly as pi does.
     let script = serde_json::json!({"models": next["models"], "responses": next["responses"]});
@@ -643,14 +673,18 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
         write_lines(&path, substituted.as_array().expect("lines"));
         written.push((path, substituted.as_array().expect("lines").len()));
     }
-    let reply: serde_json::Value = serde_json::from_str(&ovo_ai::json::to_string(&serde_json::json!({
-        "role": "assistant",
-        "content": [{"type": "text", "text": "One more answer."}],
-        "api": "faux", "provider": "faux", "model": "faux-1",
-        "usage": {"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,
-                  "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
-        "stopReason": "stop", "timestamp": T0,
-    })).expect("reply")).expect("reply value");
+    let reply: serde_json::Value = serde_json::from_str(
+        &ovo_ai::json::to_string(&serde_json::json!({
+            "role": "assistant",
+            "content": [{"type": "text", "text": "One more answer."}],
+            "api": "faux", "provider": "faux", "model": "faux-1",
+            "usage": {"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,
+                      "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
+            "stopReason": "stop", "timestamp": T0,
+        }))
+        .expect("reply"),
+    )
+    .expect("reply value");
     let script2 = serde_json::json!({
         "models": next["models"],
         "responses": [reply],
@@ -662,7 +696,9 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
     ];
     let (_stdout2, stderr2, exit2, _req2) = run_ovo(&root2, &argv2, &script2, t0);
     if exit2 != Some(0) {
-        diffs.push(format!("{name}.pi-session exit: actual {exit2:?} stderr {stderr2}"));
+        diffs.push(format!(
+            "{name}.pi-session exit: actual {exit2:?} stderr {stderr2}"
+        ));
     } else {
         for (path, before) in written {
             let lines: Vec<serde_json::Value> = std::fs::read_to_string(&path)
@@ -674,7 +710,13 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
             if lines.len() != before + 2 {
                 let extra: Vec<String> = lines[before..]
                     .iter()
-                    .map(|l| format!("{}:{}", l["type"].as_str().unwrap_or("?"), l["message"]["role"].as_str().unwrap_or("-")))
+                    .map(|l| {
+                        format!(
+                            "{}:{}",
+                            l["type"].as_str().unwrap_or("?"),
+                            l["message"]["role"].as_str().unwrap_or("-")
+                        )
+                    })
                     .collect();
                 diffs.push(format!(
                     "{name}.pi-session entries: actual {} expected {} extra {extra:?}",
