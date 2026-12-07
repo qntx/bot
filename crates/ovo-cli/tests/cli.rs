@@ -216,6 +216,78 @@ fn unknown_session_id_errors() {
 }
 
 #[test]
+fn thinking_off_writes_exactly_one_off_entry() {
+    let root = Root::new();
+    let (stdout, stderr, code) = root.run(
+        &[
+            "--provider",
+            "faux",
+            "--model",
+            "faux-think",
+            "--thinking",
+            "off",
+            "-p",
+            "hi",
+        ],
+        Some(&script("ok")),
+        "",
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout, "ok\n");
+    let files = root.session_files();
+    assert_eq!(files.len(), 1);
+    let text = std::fs::read_to_string(&files[0]).expect("session file");
+    let entries: Vec<serde_json::Value> = text
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("line"))
+        .filter(|line| line["type"] == "thinking_level_change")
+        .collect();
+    assert_eq!(entries.len(), 1, "{text}");
+    assert_eq!(entries[0]["thinkingLevel"], "off");
+}
+
+#[test]
+fn missing_session_cwd_errors_without_error_prefix() {
+    let root = Root::new();
+    let (_stdout, stderr, code) = root.run(
+        &["--provider", "faux", "--model", "faux-1", "-p", "hi"],
+        Some(&script("ok")),
+        "",
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let file = root.session_files().into_iter().next().expect("session");
+    let original = std::fs::read_to_string(&file).expect("read");
+    let work = root.path().join("work").to_string_lossy().into_owned();
+    let gone = root.path().join("gone").to_string_lossy().into_owned();
+    std::fs::write(&file, original.replace(&work, &gone)).expect("rewrite");
+    let cwd = root.path().join("work");
+    let moved = root.path().join("moved.jsonl");
+    std::fs::copy(&file, &moved).expect("copy");
+    let (_stdout, stderr, code) = root.run(
+        &[
+            "--provider",
+            "faux",
+            "--model",
+            "faux-1",
+            "--session",
+            moved.to_str().expect("path"),
+            "-p",
+            "hi",
+        ],
+        Some(&script("ok")),
+        "",
+    );
+    assert_eq!(code, 1, "{stderr}");
+    let expected = format!(
+        "Stored session working directory does not exist: {gone}\nSession file: {}\nCurrent working directory: {}",
+        moved.display(),
+        cwd.display()
+    );
+    assert!(stderr.starts_with(&expected), "{stderr} vs {expected}");
+    assert!(!stderr.starts_with("Error: Stored session"), "{stderr}");
+}
+
+#[test]
 fn sigterm_and_sigint_kill_the_child_tree() {
     for (signal, code) in [("SIGTERM", 143), ("SIGINT", 130)] {
         let root = Root::new();

@@ -28,7 +28,9 @@ secrecy     = { workspace = true }
 serde       = { workspace = true }
 serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 thiserror   = { workspace = true }
-tokio       = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "io-std", "io-util", "time", "sync", "process"] }
+## rt-multi-thread: the runtime driver (`enable_all`); signal: SIGTERM/SIGHUP/SIGINT handling.
+## Time, io and process driving live in ovo-harness/ovo-tools and are declared there.
+tokio       = { workspace = true, features = ["rt-multi-thread", "signal"] }
 
 [[bin]]
 name = "ovo"

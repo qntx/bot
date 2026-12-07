@@ -1,11 +1,6 @@
 //! `ca/main.ts` — mode decision, session selection, model resolution, the
 //! print-mode loop, and signal handling.
 
-#![allow(
-    clippy::excessive_nesting,
-    reason = "the session-resolution port mirrors upstream's switch nesting"
-)]
-
 use std::io::IsTerminal;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -212,12 +207,12 @@ fn open_session_arg(
         .filter(|entry| entry.id.starts_with(session_arg))
         .map(|entry| entry.path.clone())
         .collect();
+    // main.ts L320-L322: exact id first, then prefix.
     let other_project = if matches.is_empty() {
-        store
-            .list_all(session_dir, None)
-            .unwrap_or_default()
-            .iter()
-            .find(|entry| entry.id.starts_with(session_arg))
+        let all = store.list_all(session_dir, None).unwrap_or_default();
+        all.iter()
+            .find(|entry| entry.id == session_arg)
+            .or_else(|| all.iter().find(|entry| entry.id.starts_with(session_arg)))
             .map(|entry| (entry.path.clone(), entry.cwd.clone()))
     } else {
         None
@@ -293,11 +288,17 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
         &mut messages,
     );
 
+    #[cfg(feature = "test-faux")]
     let frozen_ms = std::env::var("OVO_TEST_CLOCK_MS")
         .ok()
         .and_then(|v| v.parse::<i64>().ok());
+    #[cfg(not(feature = "test-faux"))]
+    let frozen_ms: Option<i64> = None;
     let executor = Arc::new(ovo_tools::LocalExecutor::new());
     let (runtime, sources) = assemble_runtime(args, &cwd, frozen_ms, &executor).await?;
+    let Some(runtime) = runtime else {
+        return Ok(ExitCode::from(1));
+    };
 
     if runtime.model().is_none() {
         let message = ovo_harness::model::format_no_models_available_message(&package_dir());
@@ -345,7 +346,7 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
 
     runtime.close().await;
 
-    let outcome = compute_outcome(&runtime, prompt_error.as_deref());
+    let outcome = compute_outcome(&runtime.messages(), prompt_error.as_deref());
     stdout_write(&outcome.stdout);
     if !outcome.stderr.is_empty() {
         let mut stderr = std::io::stderr().lock();
@@ -367,7 +368,7 @@ async fn assemble_runtime(
     cwd: &Path,
     frozen_ms: Option<i64>,
     executor: &Arc<ovo_tools::LocalExecutor>,
-) -> Result<(Arc<SessionRuntime>, Arc<dyn ovo_session::Sources>), RunError> {
+) -> Result<(Option<Arc<SessionRuntime>>, Arc<dyn ovo_session::Sources>), RunError> {
     // Frozen-clock test environment or the wall clock.
     #[cfg(feature = "test-faux")]
     let sources: Arc<dyn ovo_session::Sources> = if let Some(ms) = frozen_ms {
@@ -383,6 +384,21 @@ async fn assemble_runtime(
     let cwd_string = cwd.to_string_lossy().into_owned();
     let session_dir = session_dir(args, cwd, &store);
     let selected = select_session(args, &store, &cwd_string, session_dir.as_deref(), &sources)?;
+
+    // core/session-cwd.ts: a persisted session whose stored working directory
+    // no longer exists fails before anything runs — printed without the
+    // `Error: ` prefix (main.ts L766-L769 prints the error message itself).
+    let session_cwd = selected.manager.session().cwd().to_owned();
+    if let Some(file) = selected.manager.session_file()
+        && !session_cwd.is_empty()
+        && !Path::new(&session_cwd).exists()
+    {
+        stderr_line(&format!(
+            "Stored session working directory does not exist: {session_cwd}\nSession file: {}\nCurrent working directory: {cwd_string}",
+            file.display()
+        ));
+        return Ok((None, sources));
+    }
 
     // `buildSessionOptions` validation order: provider/model/api-key.
     if args.provider.is_some() && args.model.is_none() {
@@ -411,17 +427,17 @@ async fn assemble_runtime(
     }
 
     let mut explicit_model = None;
-    let mut cli_thinking = args.thinking.and_then(|level| match level {
-        ovo_ai::types::model::ModelThinkingLevel::Off => None,
-        other => serde_json::from_value(serde_json::to_value(other).ok()?).ok(),
-    });
-    let cli_level_off = args.thinking == Some(ovo_ai::types::model::ModelThinkingLevel::Off);
+    // `--thinking` (off included) wins over the `--model <pattern>:<level>`
+    // suffix, which applies only when `--thinking` is absent and the model
+    // resolved (upstream `buildSessionOptions`).
+    let mut cli_thinking = args.thinking;
     if let Some(pattern) = &args.model {
         let resolved = ovo_harness::model::resolve_cli_model(
             &models,
             args.provider.as_deref(),
             pattern,
-            cli_thinking,
+            args.thinking
+                .and_then(ovo_ai::types::model::ModelThinkingLevel::thinking),
             args.api_key.is_some(),
         )
         .await
@@ -429,7 +445,11 @@ async fn assemble_runtime(
         if let Some(warning) = &resolved.warning {
             stderr_line(&format!("Warning: {warning}"));
         }
-        cli_thinking = resolved.thinking_level.or(cli_thinking);
+        if cli_thinking.is_none() {
+            cli_thinking = resolved
+                .thinking_level
+                .map(ovo_ai::types::model::ModelThinkingLevel::from);
+        }
         explicit_model = Some(resolved.model);
     }
 
@@ -439,7 +459,7 @@ async fn assemble_runtime(
     let executor_clone: Arc<ovo_tools::LocalExecutor> = Arc::clone(executor);
     let trait_executor: Arc<dyn ovo_tools::Executor> = executor_clone;
     let mut options = RuntimeOptions::new(
-        cwd.to_path_buf(),
+        PathBuf::from(&session_cwd),
         models,
         trait_executor,
         Arc::new(TokioSpawn),
@@ -457,14 +477,13 @@ async fn assemble_runtime(
             .map_err(|e| fatal(e.to_string()))?,
     );
 
-    if cli_level_off {
-        runtime
-            .set_thinking_level(ovo_ai::types::model::ModelThinkingLevel::Off)
-            .await;
-    } else if let Some(level) = cli_thinking {
-        runtime.set_thinking_level(level.into()).await;
+    // main.ts L939-L942: with a CLI thinking level and a model, re-set the
+    // runtime's own (clamped) level so the session records it.
+    if cli_thinking.is_some() && runtime.model().is_some() {
+        let level = runtime.thinking_level();
+        runtime.set_thinking_level(level).await;
     }
-    Ok((runtime, sources))
+    Ok((Some(runtime), sources))
 }
 
 struct Outcome {
@@ -473,9 +492,9 @@ struct Outcome {
     exit_code: u8,
 }
 
-/// `print-mode.ts` outcome: inspect the last assistant message of the
-/// session.
-fn compute_outcome(runtime: &SessionRuntime, prompt_error: Option<&str>) -> Outcome {
+/// `print-mode.ts` outcome (L146-L148): inspect only the final message of
+/// the session, and only when its role is assistant.
+fn compute_outcome(messages: &[ovo_agent::AgentMessage], prompt_error: Option<&str>) -> Outcome {
     if let Some(error) = prompt_error {
         return Outcome {
             stdout: String::new(),
@@ -483,51 +502,54 @@ fn compute_outcome(runtime: &SessionRuntime, prompt_error: Option<&str>) -> Outc
             exit_code: 1,
         };
     }
-    let messages = runtime.messages();
-    let last_assistant = messages.iter().rev().find_map(|message| match message {
+    let last_assistant = messages.last().and_then(|message| match message {
         ovo_agent::AgentMessage::Assistant(assistant) => Some(assistant),
         _ => None,
     });
+    let Some(assistant) = last_assistant else {
+        return Outcome {
+            stdout: String::new(),
+            stderr: String::new(),
+            exit_code: 0,
+        };
+    };
+    if matches!(
+        assistant.stop_reason,
+        ovo_ai::types::content::StopReason::Error | ovo_ai::types::content::StopReason::Aborted
+    ) {
+        let text = match &assistant.error_message {
+            Some(message) if !message.is_empty() => message.clone(),
+            _ => format!("Request {}", stop_reason_text(assistant.stop_reason)),
+        };
+        return Outcome {
+            stdout: String::new(),
+            stderr: format!("{text}\n"),
+            exit_code: 1,
+        };
+    }
     let mut stdout = String::new();
-    let mut stderr = String::new();
-    let mut exit_code = 0u8;
-    if let Some(assistant) = last_assistant {
-        match assistant.stop_reason {
-            ovo_ai::types::content::StopReason::Error
-            | ovo_ai::types::content::StopReason::Aborted => {
-                let text = assistant.error_message.clone().unwrap_or_else(|| {
-                    format!("Request {}", stop_reason_text(assistant.stop_reason))
-                });
-                stderr = format!("{text}\n");
-                exit_code = 1;
-            }
-            _ => {
-                for block in &assistant.content {
-                    if let ovo_ai::types::content::AssistantContentBlock::Text(text) = block {
-                        stdout.push_str(&text.text);
-                        stdout.push('\n');
-                    }
-                }
-                if assistant.stop_reason == ovo_ai::types::content::StopReason::Length {
-                    stderr = String::from(
-                        "Response was truncated: the model reached its output token limit.\n",
-                    );
-                    exit_code = 1;
-                }
-            }
+    for block in &assistant.content {
+        if let ovo_ai::types::content::AssistantContentBlock::Text(text) = block {
+            stdout.push_str(&text.text);
+            stdout.push('\n');
         }
     }
+    let truncated = assistant.stop_reason == ovo_ai::types::content::StopReason::Length;
     Outcome {
         stdout,
-        stderr,
-        exit_code,
+        stderr: if truncated {
+            String::from("Response was truncated: the model reached its output token limit.\n")
+        } else {
+            String::new()
+        },
+        exit_code: u8::from(truncated),
     }
 }
 
 const fn stop_reason_text(reason: ovo_ai::types::content::StopReason) -> &'static str {
     match reason {
         ovo_ai::types::content::StopReason::Aborted => "aborted",
-        ovo_ai::types::content::StopReason::Error => "errored",
+        ovo_ai::types::content::StopReason::Error => "error",
         _ => "stopped",
     }
 }
@@ -546,6 +568,7 @@ fn force_exit(code: u8) -> ! {
     std::process::exit(i32::from(code));
 }
 
+#[cfg(unix)]
 fn spawn_signal_handlers(
     runtime: &Arc<SessionRuntime>,
     code: &Arc<AtomicU8>,
@@ -572,5 +595,106 @@ fn spawn_signal_handlers(
             executor.kill_all();
             runtime.abort().await;
         });
+    }
+}
+
+/// Non-unix fallback: only Ctrl-C, exiting 130 like SIGINT.
+#[cfg(not(unix))]
+fn spawn_signal_handlers(
+    runtime: &Arc<SessionRuntime>,
+    code: &Arc<AtomicU8>,
+    executor: &Arc<ovo_tools::LocalExecutor>,
+) {
+    let code = Arc::clone(code);
+    let runtime = Arc::clone(runtime);
+    let executor = Arc::clone(executor);
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_err() {
+            return;
+        }
+        let already = code.swap(130, Ordering::SeqCst);
+        if already != 0 {
+            force_exit(130);
+        }
+        executor.kill_all();
+        runtime.abort().await;
+    });
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    reason = "unit tests assert fixed shapes"
+)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn assistant(stop_reason: &str, error_message: Option<&str>) -> ovo_agent::AgentMessage {
+        let mut value = json!({
+            "role": "assistant",
+            "content": [{"type": "text", "text": "hi"}],
+            "api": "faux-harness",
+            "provider": "faux",
+            "model": "faux-1",
+            "usage": {"input": 0, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 1,
+                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
+            "stopReason": stop_reason,
+            "timestamp": 0,
+        });
+        if let Some(message) = error_message {
+            value["errorMessage"] = json!(message);
+        }
+        ovo_agent::AgentMessage::Assistant(
+            serde_json::from_value(value).expect("assistant message"),
+        )
+    }
+
+    fn user() -> ovo_agent::AgentMessage {
+        ovo_agent::AgentMessage::User(
+            serde_json::from_value(json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "go"}],
+                "timestamp": 0,
+            }))
+            .expect("user message"),
+        )
+    }
+
+    #[test]
+    fn outcome_reads_only_the_final_message() {
+        // An assistant error followed by a trailing user message prints
+        // nothing: the final message is not an assistant (print-mode.ts
+        // L146-L148).
+        let messages = vec![assistant("error", Some("boom")), user()];
+        let trailing_user = compute_outcome(&messages, None);
+        assert_eq!(trailing_user.stdout, "");
+        assert_eq!(trailing_user.stderr, "");
+        assert_eq!(trailing_user.exit_code, 0);
+
+        let ending_in_assistant = vec![user(), assistant("error", Some("boom"))];
+        let ending = compute_outcome(&ending_in_assistant, None);
+        assert_eq!(ending.stderr, "boom\n");
+        assert_eq!(ending.exit_code, 1);
+    }
+
+    #[test]
+    fn outcome_fallback_uses_the_wire_stop_reason() {
+        let error = vec![assistant("error", None)];
+        let error_outcome = compute_outcome(&error, None);
+        assert_eq!(error_outcome.stderr, "Request error\n");
+        assert_eq!(error_outcome.exit_code, 1);
+
+        let aborted = vec![assistant("aborted", None)];
+        let aborted_outcome = compute_outcome(&aborted, None);
+        assert_eq!(aborted_outcome.stderr, "Request aborted\n");
+        assert_eq!(aborted_outcome.exit_code, 1);
+
+        // Upstream's `errorMessage || fallback` falls back on the empty string.
+        let empty = vec![assistant("error", Some(""))];
+        let empty_outcome = compute_outcome(&empty, None);
+        assert_eq!(empty_outcome.stderr, "Request error\n");
     }
 }

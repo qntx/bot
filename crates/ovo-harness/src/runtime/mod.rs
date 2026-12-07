@@ -36,7 +36,7 @@ use ovo_ai::types::content::{
     StopReason, TextContent, TextOrBlocks, TextOrBlocksWithImages, UserContentBlock,
 };
 use ovo_ai::types::message::{AssistantMessage, Message, SystemMessage, UserMessage};
-use ovo_ai::types::model::{Model, ModelThinkingLevel, ThinkingLevel};
+use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
 use serde_json::Value;
@@ -65,8 +65,8 @@ pub struct RuntimeOptions {
     pub models: Arc<ovo_ai::models::Models>,
     /// Explicitly selected model.
     pub model: Option<Model>,
-    /// Explicitly selected thinking level.
-    pub thinking_level: Option<ThinkingLevel>,
+    /// Explicitly selected thinking level, `off` included.
+    pub thinking_level: Option<ModelThinkingLevel>,
     /// Tool selection.
     pub tools: ToolsOption,
     /// Inline provider API-key override; never logged or persisted.
@@ -511,16 +511,13 @@ impl SessionRuntime {
             .await?
         };
 
-        let mut thinking = options.thinking_level.map_or_else(
-            || {
-                if has_existing && has_thinking_entry {
-                    thinking_from_wire(&existing_context.thinking_level)
-                } else {
-                    ModelThinkingLevel::Medium
-                }
-            },
-            ModelThinkingLevel::from,
-        );
+        let mut thinking = options.thinking_level.unwrap_or_else(|| {
+            if has_existing && has_thinking_entry {
+                thinking_from_wire(&existing_context.thinking_level)
+            } else {
+                ModelThinkingLevel::Medium
+            }
+        });
         if let Some(model) = &model {
             thinking = clamp_thinking_level(model, thinking);
         } else {

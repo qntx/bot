@@ -565,7 +565,8 @@ async fn run_case(case: &Value) -> usize {
                     .clone(),
             );
         }
-        options.thinking_level = thinking(create.get("thinkingLevel").and_then(Value::as_str));
+        options.thinking_level = thinking(create.get("thinkingLevel").and_then(Value::as_str))
+            .map(ModelThinkingLevel::from);
         options.tools = if create.get("noTools").and_then(Value::as_str) == Some("all") {
             ToolsOption::None
         } else if create.get("tools").is_some() {
