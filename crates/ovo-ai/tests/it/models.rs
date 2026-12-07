@@ -710,7 +710,7 @@ async fn pre_aborted_signal_never_reaches_the_provider() {
         Some("This operation was aborted")
     );
     assert_eq!(message.usage.total_tokens, 0);
-    assert!(message.content.is_empty());
+    assert_eq!(message.content.len(), 0);
     assert!(calls.lock().expect("calls").is_empty());
 }
 
