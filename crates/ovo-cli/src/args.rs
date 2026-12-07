@@ -166,7 +166,7 @@ fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
     }
 }
 
-/// Parse the process arguments (without argv[0]).
+/// Parse the process arguments (without argv\[0\]).
 #[must_use]
 pub(crate) fn parse_args(args: &[String]) -> Args {
     let mut result = Args::default();
