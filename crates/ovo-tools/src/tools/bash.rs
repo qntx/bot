@@ -14,8 +14,7 @@ use tokio::time::Instant;
 
 use crate::context::ToolContext;
 use crate::exec::{
-    EnvBase, ExecCommand, ExecEnv, ExecError, ExecEvent, ExecPolicy, ExecRequest, OutputPolicy,
-    Shell,
+    ExecCommand, ExecEnv, ExecError, ExecEvent, ExecPolicy, ExecRequest, OutputPolicy, Shell,
 };
 use crate::output::{OutputAccumulator, OutputFileResult, OutputSnapshot};
 use crate::text::push_format;
@@ -40,9 +39,6 @@ pub struct BashOptions {
     pub shell_path: Option<PathBuf>,
     /// Expose session metadata as `PI_*` environment variables.
     pub expose_session_environment: bool,
-    /// Base environment. Harness callers may pass an explicit environment,
-    /// for example a sandbox; normal execution inherits the process environment.
-    pub env_base: EnvBase,
 }
 
 impl Default for BashOptions {
@@ -51,7 +47,6 @@ impl Default for BashOptions {
             command_prefix: None,
             shell_path: None,
             expose_session_environment: true,
-            env_base: EnvBase::Inherit,
         }
     }
 }
@@ -340,7 +335,7 @@ impl AgentTool for BashTool {
                 .as_ref()
                 .map_or_else(|| command.clone(), |prefix| format!("{prefix}\n{command}"));
             let environment = ExecEnv {
-                base: options.env_base.clone(),
+                base: context.env_base.clone(),
                 path_prepend: context.bin_dir.clone(),
                 remove: vec![
                     String::from("PI_SESSION_ID"),
@@ -386,7 +381,7 @@ impl AgentTool for BashTool {
                 tokio::select! {
                     item = exec.next() => {
                         match item {
-                            Some(ExecEvent::Output(bytes)) => {
+                            Some(ExecEvent::Output(bytes) | ExecEvent::Stderr(bytes)) => {
                                 output.append(&bytes).await;
                                 update_dirty = true;
                                 let now = Instant::now();

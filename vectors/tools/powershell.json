@@ -1,0 +1,27 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-search-tools.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0",
+    "ripgrep": "ripgrep 16.0.0 (rev 669cb4c755)",
+    "fd": "fd 10.5.2",
+    "locale": "en-US"
+  },
+  "cases": [
+    {
+      "name": "non-windows",
+      "input": {
+        "upstreamTests": [
+          "powershell-tool.test.ts: uses process-local execution policy bypass"
+        ],
+        "tool": "powershell",
+        "params": {
+          "command": "Get-ChildItem"
+        }
+      },
+      "expected": {
+        "error": "The powershell tool is only available on Windows."
+      }
+    }
+  ]
+}

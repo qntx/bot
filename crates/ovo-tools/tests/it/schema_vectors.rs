@@ -2,7 +2,10 @@
 use std::sync::Arc;
 
 use ovo_testkit::support::vector_cases;
-use ovo_tools::{BashOptions, BashTool, EditTool, ReadTool, ToolContext, WriteTool};
+use ovo_tools::{
+    BashOptions, BashTool, EditTool, FindTool, GrepTool, LsTool, PowerShellTool, ReadTool,
+    ToolContext, WriteTool,
+};
 use serde_json::Value;
 
 use crate::support::{CaseRoot, DummyExecutor, assert_json_eq};
@@ -19,7 +22,7 @@ fn declaration_json(
         "description": declaration.description,
         "parameters": ovo_ai::json::to_string(&declaration.parameters).expect("parameters"),
         "promptSnippet": snippet,
-        "promptGuidelines": guidelines,
+        "promptGuidelines": if guidelines.is_empty() { Value::Null } else { serde_json::to_value(guidelines).expect("guidelines") },
         "constrainedSampling": serde_json::to_value(&declaration.constrained_sampling).expect("sampling"),
         "executionMode": serde_json::to_value(tool.execution_mode().map(|m| match m {
             ovo_agent::ToolExecutionMode::Sequential => "sequential",
@@ -62,6 +65,37 @@ fn schema_vectors() {
                 actual
             }
             _ => panic!("unexpected schema case {name}"),
+        };
+        assert_json_eq(name, "schema", &actual, &case["expected"]);
+    }
+}
+
+/// parity: TOOLS-SCHEMA
+#[test]
+fn search_schema_vectors() {
+    for case in vector_cases("vectors/tools/search-schema.json") {
+        let name = case["name"].as_str().expect("case name");
+        let root = CaseRoot::new();
+        let context =
+            ToolContext::new(root.root.join("work"), Arc::new(DummyExecutor)).expect("context");
+        let actual = match name {
+            "grep" => {
+                let tool = GrepTool::new(&context);
+                declaration_json(&tool, tool.prompt_snippet(), tool.prompt_guidelines())
+            }
+            "find" => {
+                let tool = FindTool::new(&context);
+                declaration_json(&tool, tool.prompt_snippet(), tool.prompt_guidelines())
+            }
+            "ls" => {
+                let tool = LsTool::new(&context);
+                declaration_json(&tool, tool.prompt_snippet(), tool.prompt_guidelines())
+            }
+            "powershell" => {
+                let tool = PowerShellTool::new(&context);
+                declaration_json(&tool, tool.prompt_snippet(), tool.prompt_guidelines())
+            }
+            _ => panic!("unexpected search schema case {name}"),
         };
         assert_json_eq(name, "schema", &actual, &case["expected"]);
     }
