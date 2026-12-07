@@ -133,6 +133,9 @@ pub struct FauxOptions {
     pub tokens_per_second: Option<f64>,
     /// `tokenSize`.
     pub token_size: Option<FauxTokenSize>,
+    /// Whether ambient auth resolves credentials. Defaults to true; `Some(false)`
+    /// models a provider registered without configured credentials.
+    pub auth: Option<bool>,
 }
 
 /// `fauxAssistantMessage` options.
@@ -1055,7 +1058,7 @@ pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> 
         name: None,
         base_url: Some(String::from(DEFAULT_BASE_URL)),
         headers: None,
-        auth: faux_auth(),
+        auth: faux_auth(options.auth.unwrap_or(true)),
         models,
         api: Some(ApiDispatch::Single(chat)),
         images: BTreeMap::new(),
@@ -1278,17 +1281,21 @@ async fn resolve_step(
 
 /// Faux's ambient auth — `resolve: () => ({ auth: {} })` so Models
 /// requests run without credentials.
-fn faux_auth() -> ProviderAuth {
+fn faux_auth(authenticated: bool) -> ProviderAuth {
     ProviderAuth {
         api_key: Some(ApiKeyAuth::custom(
             "Faux",
-            Arc::new(|_| {
-                Box::pin(async {
-                    Ok(Some(ovo_ai::auth::types::AuthResult {
-                        auth: ovo_ai::auth::types::ModelAuth::default(),
-                        env: None,
-                        source: Some(String::from("faux")),
-                    }))
+            Arc::new(move |_| {
+                Box::pin(async move {
+                    if authenticated {
+                        Ok(Some(ovo_ai::auth::types::AuthResult {
+                            auth: ovo_ai::auth::types::ModelAuth::default(),
+                            env: None,
+                            source: Some(String::from("faux")),
+                        }))
+                    } else {
+                        Ok(None)
+                    }
                 })
             }),
         )),
