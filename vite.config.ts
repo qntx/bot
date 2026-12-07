@@ -46,6 +46,10 @@ const config: UserConfig = defineConfig({
       "fuzz/corpus/**",
       // Copied byte for byte from the pinned pi-ai package (scripts/sync-catalog.ts).
       "crates/ovo-ai/catalog/**",
+      // Copied byte for byte from the pinned pi-coding-agent package.
+      "crates/ovo-config/schemas/**",
+      // ovo-written interop fixtures are byte-frozen writer output.
+      "crates/ovo-config/tests/fixtures/**",
     ],
   },
   lint: merge(react, {
