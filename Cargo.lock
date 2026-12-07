@@ -2750,6 +2750,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ovo-config"
+version = "0.10.0"
+dependencies = [
+ "ovo-ai",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "ovo-desktop"
 version = "0.10.0"
 dependencies = [
