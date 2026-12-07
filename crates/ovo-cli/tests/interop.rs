@@ -141,6 +141,21 @@ fn scenario(
     }
 }
 
+/// `scenarioRoot` in generate-harness.ts: the scenario root is exactly 128
+/// characters long on every machine (a padding directory inside the mkdtemp
+/// dir), because faux prompt-token usage counts the cwd characters inside
+/// the system prompt.
+fn padded_root(temp: &Path) -> PathBuf {
+    let dir_len = temp.to_string_lossy().len();
+    let padding = 128usize
+        .checked_sub(dir_len + 1)
+        .filter(|p| *p >= 1)
+        .expect("scenario root base is too long for 128 characters");
+    let root = temp.join("r".repeat(padding));
+    std::fs::create_dir(&root).expect("padding dir");
+    root
+}
+
 fn encoded_inner(root: &Path) -> String {
     let cwd = root.to_string_lossy().into_owned();
     let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
@@ -162,7 +177,7 @@ fn run_scenario(name: &str) {
         .prefix("ovo-print-")
         .tempdir_in(temp_root)
         .expect("tempdir");
-    let root = temp.path().to_path_buf();
+    let root = padded_root(temp.path());
     for dir in ["work", "home", "tmp", "agent"] {
         std::fs::create_dir_all(root.join(dir)).expect("mkdir");
     }
@@ -408,7 +423,7 @@ fn fresh_root() -> (tempfile::TempDir, PathBuf) {
         .prefix("ovo-interop-")
         .tempdir_in(temp_root)
         .expect("tempdir");
-    let root = temp.path().to_path_buf();
+    let root = padded_root(temp.path());
     for dir in ["work", "home", "tmp", "agent"] {
         std::fs::create_dir_all(root.join(dir)).expect("mkdir");
     }

@@ -31,6 +31,21 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
+/// `scenarioRoot` in generate-harness.ts: the scenario root is exactly 128
+/// characters long on every machine (a padding directory inside the mkdtemp
+/// dir), because faux prompt-token usage counts the cwd characters inside
+/// the system prompt.
+fn padded_root(temp: &Path) -> PathBuf {
+    let dir_len = temp.to_string_lossy().len();
+    let padding = 128usize
+        .checked_sub(dir_len + 1)
+        .filter(|p| *p >= 1)
+        .expect("scenario root base is too long for 128 characters");
+    let root = temp.join("r".repeat(padding));
+    std::fs::create_dir(&root).expect("padding dir");
+    root
+}
+
 /// The wall-clock mask (design §5): numeric `durationMs` and
 /// `wall_time_seconds` zeroed, numeric `timestamp` zeroed only inside
 /// toolResult messages, error/aborted assistants, and declaration-only
@@ -208,7 +223,7 @@ fn run_case(case: &Value) -> Result<(), String> {
         .prefix("ovo-print-")
         .tempdir_in(temp_root)
         .expect("tempdir");
-    let root = temp.path().to_path_buf();
+    let root = padded_root(temp.path());
     let work = root.join("work");
     for dir in ["work", "agent", "home", "tmp", "custom"] {
         std::fs::create_dir_all(root.join(dir)).expect("mkdir");

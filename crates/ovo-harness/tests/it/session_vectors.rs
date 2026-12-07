@@ -15,6 +15,21 @@ use ovo_testkit::faux::{
     FauxModelDefinition, FauxOptions, FauxProvider, FauxResponseStep, FauxTokenSize, faux_provider,
 };
 use ovo_testkit::support::{js_value_eq, vector_cases};
+
+/// `scenarioRoot` in generate-harness.ts: the scenario root is exactly 128
+/// characters long on every machine (a padding directory inside the mkdtemp
+/// dir), because faux prompt-token usage counts the cwd characters inside
+/// the system prompt.
+fn padded_root(temp: &Path) -> PathBuf {
+    let dir_len = temp.to_string_lossy().len();
+    let padding = 128usize
+        .checked_sub(dir_len + 1)
+        .filter(|p| *p >= 1)
+        .expect("scenario root base is too long for 128 characters");
+    let root = temp.join("r".repeat(padding));
+    std::fs::create_dir(&root).expect("padding dir");
+    root
+}
 use ovo_tools::LocalExecutor;
 use serde_json::{Map, Value, json};
 
@@ -456,15 +471,14 @@ async fn run_case(case: &Value) -> usize {
     let mut expected = case.get("expected").expect("expected").clone();
     adjust_expected(name, &mut expected);
 
-    // Upstream uses realpathSync(os.tmpdir()) plus mkdtemp("ovo-harness-").
-    // The cwd string is inside the system prompt, so faux prompt-token usage is
-    // sensitive to this exact path shape even though paths are normalised later.
+    // Upstream's scenarioRoot: realpathSync(os.tmpdir()) plus
+    // mkdtemp("ovo-harness-") and a padding directory, exactly 128 characters.
     let temp_root = std::fs::canonicalize(std::env::temp_dir()).expect("canonical tempdir");
     let temp = tempfile::Builder::new()
         .prefix("ovo-harness-")
         .tempdir_in(temp_root)
         .expect("tempdir");
-    let root = temp.path().to_path_buf();
+    let root = padded_root(temp.path());
     let root_text = root.to_string_lossy().into_owned();
     let work = root.join("work");
     let agent = root.join("agent");
