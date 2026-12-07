@@ -120,3 +120,92 @@ pub fn convert_to_llm(messages: &[AgentMessage]) -> Vec<Message> {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        reason = "unit tests use fixed inputs"
+    )]
+    use super::*;
+
+    fn bash() -> ovo_session::BashExecutionMessage {
+        ovo_session::BashExecutionMessage {
+            command: "printf hi".to_owned(),
+            output: "hi".to_owned(),
+            exit_code: Some(0),
+            cancelled: false,
+            truncated: false,
+            full_output_path: None,
+            full_output_error: None,
+            timestamp: 1,
+            exclude_from_context: None,
+        }
+    }
+
+    #[test]
+    fn bash_execution_text_formats_output_exit_cancel_and_truncation() {
+        assert_eq!(
+            bash_execution_to_text(&bash()),
+            "Ran `printf hi`\n```\nhi\n```"
+        );
+        let mut failed = bash();
+        failed.exit_code = Some(2);
+        assert!(bash_execution_to_text(&failed).ends_with("Command exited with code 2"));
+        let mut cancelled = bash();
+        cancelled.cancelled = true;
+        assert!(bash_execution_to_text(&cancelled).ends_with("(command cancelled)"));
+        let mut truncated = bash();
+        truncated.truncated = true;
+        truncated.full_output_path = Some("/tmp/out".to_owned());
+        assert!(
+            bash_execution_to_text(&truncated)
+                .ends_with("[Output truncated. Full output: /tmp/out]")
+        );
+        truncated.full_output_path = None;
+        truncated.full_output_error = Some("disk full".to_owned());
+        assert!(
+            bash_execution_to_text(&truncated)
+                .ends_with("[Output truncated. Could not save the full output: disk full]")
+        );
+    }
+
+    #[test]
+    fn convert_to_llm_wraps_branch_and_compaction_summaries() {
+        for (role, prefix, suffix) in [
+            (
+                "branchSummary",
+                BRANCH_SUMMARY_PREFIX,
+                BRANCH_SUMMARY_SUFFIX,
+            ),
+            (
+                "compactionSummary",
+                COMPACTION_SUMMARY_PREFIX,
+                COMPACTION_SUMMARY_SUFFIX,
+            ),
+        ] {
+            let value = serde_json::json!({
+                "role": role,
+                "summary": "summary text",
+                "timestamp": 7,
+                "fromId": null,
+                "tokensBefore": 12,
+            });
+            let message: AgentMessage = serde_json::from_value(value).expect("message");
+            let converted = convert_to_llm(&[message]);
+            assert_eq!(converted.len(), 1);
+            let Message::User(user) = &converted[0] else {
+                panic!("user message")
+            };
+            let TextOrBlocksWithImages::Blocks(blocks) = &user.content else {
+                panic!("blocks")
+            };
+            let UserContentBlock::Text(text) = &blocks[0] else {
+                panic!("text")
+            };
+            assert_eq!(text.text, format!("{prefix}summary text{suffix}"));
+        }
+    }
+}

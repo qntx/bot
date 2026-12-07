@@ -426,3 +426,66 @@ pub fn restored_tool_names(
 pub fn message_entry(message: ovo_agent::AgentMessage) -> NewEntry {
     NewEntry::Message(message)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, reason = "unit tests use fixed inputs")]
+    use super::*;
+
+    fn owned(entries: &[&str]) -> Vec<String> {
+        entries.iter().map(|entry| (*entry).to_owned()).collect()
+    }
+
+    #[test]
+    fn tool_list_validation_rejects_mixed_and_pattern_modifiers() {
+        assert_eq!(
+            validate_tool_list(&owned(&["read", "+bash"])),
+            Err(ToolListError::Mixed)
+        );
+        assert_eq!(
+            validate_tool_list(&owned(&["+re*"])),
+            Err(ToolListError::PatternModifier("+re*".to_owned()))
+        );
+        assert!(validate_tool_list(&owned(&["+read", "-bash"])).is_ok());
+    }
+
+    #[test]
+    fn tool_modifiers_apply_in_order() {
+        let base = owned(&["read", "bash"]);
+        assert_eq!(
+            apply_tool_modifiers(&base, &owned(&["-bash", "+write", "+read"])),
+            owned(&["read", "write"])
+        );
+    }
+
+    #[test]
+    fn tool_name_matcher_matches_exact_and_wildcards() {
+        let entries = owned(&["read", "mcp_*"]);
+        let matcher = create_tool_name_matcher(&entries);
+        assert!(matcher("read"));
+        assert!(matcher("mcp_server_tool"));
+        assert!(!matcher("write"));
+    }
+
+    #[test]
+    fn unavailable_pi_tools_are_reported() {
+        assert_eq!(
+            selected_tool_names(&ToolsOption::Allow(owned(&["grep"]))),
+            Err(ToolsError::NotAvailable {
+                name: "grep".to_owned()
+            })
+        );
+    }
+
+    #[test]
+    fn registry_exposes_default_tools_in_order() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let context = ToolContext::new(
+            temp.path().to_path_buf(),
+            Arc::new(ovo_tools::LocalExecutor::new()),
+        )
+        .expect("context");
+        let registry = ToolRegistry::new(&context);
+        assert_eq!(registry.names(), DEFAULT_TOOL_NAMES.map(str::to_owned));
+    }
+}

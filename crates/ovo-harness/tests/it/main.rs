@@ -1,1 +1,354 @@
 //! Harness integration tests.
+
+#![allow(
+    unused_crate_dependencies,
+    reason = "test binaries only use part of the dependency set"
+)]
+#![allow(
+    clippy::panic,
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::tests_outside_test_module,
+    clippy::clone_on_ref_ptr,
+    clippy::excessive_nesting,
+    clippy::shadow_unrelated,
+    reason = "integration tests orchestrate fixed-shape scripted providers"
+)]
+
+use std::sync::Arc;
+
+use futures::StreamExt;
+use ovo_ai::models::{CreateModelsOptions, create_models};
+use ovo_harness::{RuntimeOptions, SessionEvent, SessionRuntime};
+use ovo_session::{CreateOptions, OpenOptions, SessionManager, SessionStore, SystemSources};
+use ovo_testkit::faux::{
+    FauxMessageOptions, FauxOptions, FauxProvider, FauxResponseStep, faux_assistant_message_with,
+    faux_provider, faux_text,
+};
+use ovo_tools::LocalExecutor;
+
+struct TokioSpawn;
+
+impl ovo_agent::Spawn for TokioSpawn {
+    fn spawn(&self, task: futures::future::BoxFuture<'static, ()>) {
+        tokio::spawn(task);
+    }
+}
+
+fn provider() -> FauxProvider {
+    faux_provider(FauxOptions::default()).expect("faux provider")
+}
+
+fn text_message(text: &str) -> FauxResponseStep {
+    FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+        vec![faux_text(text)],
+        &FauxMessageOptions::default(),
+    )))
+}
+
+fn models_with(faux: &FauxProvider) -> Arc<ovo_ai::models::Models> {
+    let models = create_models(CreateModelsOptions::default());
+    models.set_provider(Arc::clone(&faux.provider));
+    models
+}
+
+fn sources() -> Arc<dyn ovo_session::Sources> {
+    Arc::new(SystemSources)
+}
+
+async fn runtime_for(
+    cwd: &std::path::Path,
+    faux: &FauxProvider,
+    session: SessionManager,
+    sources: Arc<dyn ovo_session::Sources>,
+) -> SessionRuntime {
+    let options = RuntimeOptions::new(
+        cwd.to_path_buf(),
+        models_with(faux),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        cwd.to_path_buf(),
+    );
+    SessionRuntime::new(options, session)
+        .await
+        .expect("runtime")
+}
+
+async fn runtime(cwd: &std::path::Path, faux: &FauxProvider) -> SessionRuntime {
+    let sources = sources();
+    let store = SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    runtime_for(cwd, faux, session, sources).await
+}
+
+fn message_json(message: &ovo_agent::AgentMessage) -> serde_json::Value {
+    serde_json::to_value(message).expect("message json")
+}
+
+fn entry_kind(entry: &serde_json::Map<String, serde_json::Value>) -> String {
+    entry
+        .get("message")
+        .and_then(|message| message.get("role"))
+        .and_then(serde_json::Value::as_str)
+        .or_else(|| entry.get("type").and_then(serde_json::Value::as_str))
+        .expect("entry kind")
+        .to_owned()
+}
+
+async fn collect(run: &mut ovo_harness::PromptRun) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    while let Some(event) = run.next().await {
+        events.push(event);
+    }
+    events
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn runtime_plain_answer_persists_and_settles() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("hello")]);
+    let runtime = runtime(temp.path(), &faux).await;
+    assert_eq!(runtime.model().expect("model").id, "faux-1");
+    let mut run = runtime
+        .prompt("say hello".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let mut kinds = Vec::new();
+    while let Some(event) = run.next().await {
+        kinds.push(match event {
+            SessionEvent::AgentSettled { .. } => "agent_settled".to_owned(),
+            SessionEvent::AgentEnd { .. } => "agent_end".to_owned(),
+            SessionEvent::MessageEnd { message } => format!(
+                "message_end:{}",
+                serde_json::to_value(&message)
+                    .expect("message json")
+                    .get("role")
+                    .and_then(serde_json::Value::as_str)
+                    .expect("role")
+            ),
+            SessionEvent::EntryAppended { entry } => format!(
+                "entry:{}",
+                entry
+                    .get("message")
+                    .and_then(|message| message.get("role"))
+                    .and_then(serde_json::Value::as_str)
+                    .or_else(|| entry.get("type").and_then(serde_json::Value::as_str))
+                    .expect("entry kind")
+            ),
+            _ => "other".to_owned(),
+        });
+    }
+    assert!(kinds.iter().any(|kind| kind == "agent_end"));
+    assert_eq!(kinds.last().map(String::as_str), Some("agent_settled"));
+    assert!(kinds.iter().any(|kind| kind == "entry:user"));
+    assert!(kinds.iter().any(|kind| kind == "entry:assistant"));
+    let last = runtime.messages().last().expect("assistant").clone();
+    let json = serde_json::to_value(last).expect("json");
+    assert_eq!(json["role"], "assistant");
+    assert_eq!(json["content"][0]["text"], "hello");
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn runtime_real_tools_complete_multi_turn() {
+    use ovo_ai::types::content::StopReason;
+    use ovo_testkit::faux::faux_tool_call;
+    use serde_json::{Map, Value, json};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(temp.path().join("input.txt"), "alpha\n").expect("write input");
+    let faux = provider();
+    let mut read_args = Map::<String, Value>::new();
+    read_args.insert("path".to_owned(), json!("input.txt"));
+    let mut edit_args = Map::<String, Value>::new();
+    edit_args.insert("path".to_owned(), json!("input.txt"));
+    edit_args.insert("oldText".to_owned(), json!("alpha"));
+    edit_args.insert("newText".to_owned(), json!("beta"));
+    let tool_options = FauxMessageOptions {
+        stop_reason: Some(StopReason::ToolUse),
+        ..FauxMessageOptions::default()
+    };
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_tool_call("read", read_args, Some("read-1"))],
+            &tool_options,
+        ))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_tool_call("edit", edit_args, Some("edit-1"))],
+            &tool_options,
+        ))),
+        text_message("done"),
+    ]);
+    let runtime = runtime(temp.path(), &faux).await;
+    let mut run = runtime
+        .prompt("read then edit input.txt".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let events = collect(&mut run).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::ToolExecutionEnd { tool_name, is_error: false, .. } if tool_name == "read"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::ToolExecutionEnd { tool_name, is_error: false, .. } if tool_name == "edit"
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::EntryAppended { entry } if entry_kind(entry) == "toolResult"
+    )));
+    assert_eq!(
+        std::fs::read_to_string(temp.path().join("input.txt")).expect("read"),
+        "beta\n"
+    );
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn runtime_retries_retryable_error_and_omits_failed_attempt() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("temporary")],
+            &FauxMessageOptions {
+                stop_reason: Some(ovo_ai::types::content::StopReason::Error),
+                error_message: Some("provider overloaded".to_owned()),
+                ..FauxMessageOptions::default()
+            },
+        ))),
+        text_message("recovered"),
+    ]);
+    let runtime = runtime(temp.path(), &faux).await;
+    let mut run = runtime
+        .prompt("retry".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let events = collect(&mut run).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::AutoRetryStart {
+            attempt: 1,
+            delay_ms: 2_000,
+            ..
+        }
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::AutoRetryEnd {
+            success: true,
+            attempt: 1,
+            ..
+        }
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::EntryAppended { entry } if entry.get("type").and_then(serde_json::Value::as_str) == Some("context_edit")
+    )));
+    let assistants = runtime
+        .messages()
+        .iter()
+        .filter(|message| matches!(message, ovo_agent::AgentMessage::Assistant(_)))
+        .count();
+    assert_eq!(assistants, 1);
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn runtime_resume_does_not_duplicate_model_or_system_entries() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("first"), text_message("second")]);
+    let first_sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&first_sources));
+    let session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let first = runtime_for(temp.path(), &faux, session, first_sources).await;
+    let file = first.session_file().expect("session file");
+    let mut run = first
+        .prompt("one".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    collect(&mut run).await;
+    first.close().await;
+
+    let second_sources = sources();
+    let reopened_store = SessionStore::new(temp.path().join("agent"), Arc::clone(&second_sources));
+    let reopened = reopened_store
+        .open(&file, OpenOptions::default())
+        .expect("reopen");
+    let second = runtime_for(temp.path(), &faux, reopened, second_sources).await;
+    assert!(second.model_fallback_message().is_none());
+    let mut run = second
+        .prompt("two".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    collect(&mut run).await;
+    second.close().await;
+
+    let text = std::fs::read_to_string(file).expect("session jsonl");
+    let rows = text
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("json"))
+        .collect::<Vec<_>>();
+    let model_changes = rows
+        .iter()
+        .filter(|row| row.get("type").and_then(serde_json::Value::as_str) == Some("model_change"))
+        .count();
+    let system_messages = rows
+        .iter()
+        .filter(|row| {
+            row.pointer("/message/role")
+                .and_then(serde_json::Value::as_str)
+                == Some("system")
+        })
+        .count();
+    assert_eq!(model_changes, 1);
+    assert_eq!(system_messages, 1);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn runtime_abort_mid_tool_settles_aborted() {
+    use ovo_ai::types::content::StopReason;
+    use ovo_testkit::faux::faux_tool_call;
+    use serde_json::{Map, Value, json};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let mut args = Map::<String, Value>::new();
+    args.insert("command".to_owned(), json!("sleep 60"));
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message_with(
+            vec![faux_tool_call("bash", args, Some("bash-1"))],
+            &FauxMessageOptions {
+                stop_reason: Some(StopReason::ToolUse),
+                ..FauxMessageOptions::default()
+            },
+        ),
+    ))]);
+    let runtime = Arc::new(runtime(temp.path(), &faux).await);
+    let mut run = runtime
+        .prompt("run sleep".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let mut abort = None;
+    while let Some(event) = run.next().await {
+        if matches!(event, SessionEvent::ToolExecutionStart { .. }) && abort.is_none() {
+            let aborting = Arc::clone(&runtime);
+            abort = Some(tokio::spawn(async move { aborting.abort().await }));
+        }
+        if matches!(event, SessionEvent::AgentSettled { aborted: true }) {
+            break;
+        }
+    }
+    abort.expect("abort task").await.expect("abort task");
+    let last = runtime.messages().last().map(message_json);
+    assert!(last.is_some());
+    runtime.close().await;
+}

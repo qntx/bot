@@ -185,6 +185,7 @@ struct MutableState {
     abort_requested: bool,
     retry_attempt: u32,
     retry_cancel: Option<Arc<tokio::sync::Notify>>,
+    settled: Option<Arc<tokio::sync::Notify>>,
     persist_error: Option<String>,
     entries: Vec<(EntryKind, String)>,
     last_assistant: Option<AssistantMessage>,
@@ -855,13 +856,19 @@ impl SessionRuntime {
             state.abort_requested = false;
             state.retry_attempt = 0;
             state.retry_cancel = None;
+            state.settled = Some(Arc::new(tokio::sync::Notify::new()));
             state.active_sender = Some(sender.clone());
         }
         let shared = Arc::clone(&self.shared);
+        let settled = shared
+            .lock()
+            .settled
+            .clone()
+            .unwrap_or_else(|| Arc::new(tokio::sync::Notify::new()));
         let agent = Arc::clone(&self.agent);
         let model_context_window = model.context_window;
         self.spawner.spawn(Box::pin(async move {
-            post_run_loop(agent, shared, sender, handle, model_context_window).await;
+            post_run_loop(agent, shared, sender, handle, model_context_window, settled).await;
         }));
         Ok(PromptRun { receiver })
     }
@@ -878,8 +885,11 @@ impl SessionRuntime {
                 cancel.notify_waiters();
             }
         }
+        let settled = self.shared.lock().settled.clone();
         self.agent.abort();
-        self.agent.wait_for_idle().await;
+        if let Some(settled) = settled {
+            settled.notified().await;
+        }
     }
 
     /// Set the thinking level, clamping to the current model and appending a
@@ -975,6 +985,7 @@ async fn post_run_loop(
     sender: mpsc::Sender<SessionEvent>,
     mut handle: ovo_agent::RunHandle,
     context_window: u64,
+    settled: Arc<tokio::sync::Notify>,
 ) {
     loop {
         handle.await;
@@ -1102,5 +1113,6 @@ async fn post_run_loop(
         state.active_sender = None;
         state.abort_requested = false;
     }
+    settled.notify_one();
     drop(sender);
 }

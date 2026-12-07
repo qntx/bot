@@ -230,3 +230,47 @@ fn as_custom_entry(message: &AgentMessage) -> Option<NewEntry> {
 pub(crate) fn message_entry(message: &AgentMessage) -> NewEntry {
     as_custom_entry(message).unwrap_or_else(|| NewEntry::Message(message.clone()))
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used, reason = "unit tests use fixed inputs")]
+    use ovo_session::{CreateOptions, SessionStore, SystemSources};
+
+    use super::*;
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn writer_preserves_append_order_and_closes() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sources: Arc<dyn ovo_session::Sources> = Arc::new(SystemSources);
+        let store = SessionStore::new(temp.path().join("agent"), sources);
+        let session = store
+            .create(&temp.path().to_string_lossy(), CreateOptions::default())
+            .expect("session");
+        let writer = SessionWriter::spawn(session).expect("writer");
+        for (provider, model_id) in [("one", "first"), ("two", "second")] {
+            writer
+                .append(NewEntry::ModelChange {
+                    provider: provider.to_owned(),
+                    model_id: model_id.to_owned(),
+                })
+                .await
+                .expect("append");
+        }
+        let entries = writer.branch_entries().await.expect("entries");
+        let models = entries
+            .iter()
+            .filter_map(|entry| entry.get("modelId").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(models, vec!["first", "second"]);
+        writer.close().await;
+        assert!(
+            writer
+                .append(NewEntry::ModelChange {
+                    provider: "three".to_owned(),
+                    model_id: "third".to_owned(),
+                })
+                .await
+                .is_err()
+        );
+    }
+}

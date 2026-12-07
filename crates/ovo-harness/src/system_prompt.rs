@@ -201,3 +201,76 @@ pub fn diff_system_prompt_sections(
     }
     (!patch.is_empty()).then_some(patch)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        reason = "unit tests use fixed inputs"
+    )]
+    use super::*;
+
+    fn options(tool_count: usize) -> SystemPromptOptions {
+        let mut options = SystemPromptOptions::new("/tmp/work", "/tmp/pkg");
+        options.selected_tools = crate::tools::DEFAULT_TOOL_NAMES[..tool_count]
+            .iter()
+            .map(|name| (*name).to_owned())
+            .collect();
+        options.tool_snippets = crate::tools::DEFAULT_TOOL_NAMES
+            .iter()
+            .map(|name| ((*name).to_owned(), format!("{name} snippet")))
+            .collect();
+        options
+    }
+
+    #[test]
+    fn system_prompt_renders_zero_one_and_four_tools() {
+        for count in [0, 1, 4] {
+            let prompt = build_system_prompt(&options(count));
+            assert!(prompt.contains("<tools>"));
+            assert!(prompt.contains("<rules>"));
+            assert!(prompt.contains("<cwd>\n/tmp/work\n</cwd>"));
+            if count == 0 {
+                assert!(prompt.contains("(none)"));
+            } else {
+                assert!(prompt.contains("- read: read snippet"));
+            }
+        }
+    }
+
+    #[test]
+    fn system_prompt_rules_include_shell_and_guideline_variants() {
+        let mut options = options(4);
+        options.tool_guidelines = vec![(
+            "read".to_owned(),
+            vec![
+                " Read whole files. ".to_owned(),
+                "Read whole files.".to_owned(),
+            ],
+        )];
+        let prompt = build_system_prompt(&options);
+        assert_eq!(prompt.matches("Read whole files.").count(), 1);
+        assert!(prompt.contains("- Be concise in your responses"));
+    }
+
+    #[test]
+    fn system_prompt_diff_reports_changes_and_removals() {
+        let current = vec![
+            ("a".to_owned(), "new".to_owned()),
+            ("b".to_owned(), "same".to_owned()),
+        ];
+        let previous = sections_map(&[
+            ("a".to_owned(), "old".to_owned()),
+            ("b".to_owned(), "same".to_owned()),
+            ("gone".to_owned(), "x".to_owned()),
+        ]);
+        let patch = diff_system_prompt_sections(&previous, &current).expect("patch");
+        assert_eq!(patch.get("a"), Some(&Value::String("new".to_owned())));
+        assert_eq!(patch.get("gone"), Some(&Value::Null));
+        assert!(!patch.contains_key("b"));
+        let unchanged = sections_map(&current);
+        assert!(diff_system_prompt_sections(&unchanged, &current).is_none());
+    }
+}
