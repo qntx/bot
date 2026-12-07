@@ -473,6 +473,7 @@ mod tests {
 
     /// The supported fields (and the diagnostics, for rejection cases) match
     /// upstream whether the case is strict or not.
+    #[cfg(feature = "test-faux")]
     fn assert_supported_fields(name: &str, parsed: &Args, expected: &serde_json::Value) {
         assert_eq!(
             parsed.print,
@@ -561,6 +562,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "test-faux")]
     fn assert_diagnostics(name: &str, parsed: &Args, expected: &serde_json::Value) {
         let diagnostics: Vec<serde_json::Value> = parsed
             .diagnostics
@@ -585,6 +587,7 @@ mod tests {
     /// The case types a flag outside the supported slice (or an
     /// upstream-unknown form): at least one error diagnostic names the flag
     /// exactly as typed.
+    #[cfg(feature = "test-faux")]
     fn assert_rejection(name: &str, argv: &[String], parsed: &Args) {
         let tokens: Vec<&str> = [
             "--plan",
