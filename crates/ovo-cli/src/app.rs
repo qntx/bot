@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use futures::StreamExt;
 use ovo_ai::models::CreateModelsOptions;
+use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_harness::tools::parse_tools_option;
 use ovo_harness::{RuntimeOptions, SessionRuntime};
 use ovo_session::{CreateOptions, OpenOptions, SessionManager, SessionStore, SystemSources};
@@ -391,38 +392,71 @@ async fn assemble_runtime(
     frozen_ms: Option<i64>,
     executor: &Arc<ovo_tools::LocalExecutor>,
 ) -> Result<(Option<Arc<SessionRuntime>>, Arc<dyn ovo_session::Sources>), RunError> {
-    // Frozen-clock test environment or the wall clock.
-    #[cfg(feature = "test-faux")]
-    let sources: Arc<dyn ovo_session::Sources> = if let Some(ms) = frozen_ms {
-        Arc::new(crate::test_faux::FrozenSources::new(ms))
-    } else {
-        Arc::new(SystemSources)
-    };
-    #[cfg(not(feature = "test-faux"))]
-    let sources: Arc<dyn ovo_session::Sources> = Arc::new(SystemSources);
-
+    let sources = build_sources(frozen_ms);
     let agent = agent_dir();
     let store = SessionStore::new(&agent, Arc::clone(&sources));
     let cwd_string = cwd.to_string_lossy().into_owned();
     let session_dir = session_dir(args, cwd, &store);
     let selected = select_session(args, &store, &cwd_string, session_dir.as_deref(), &sources)?;
-
-    // core/session-cwd.ts: a persisted session whose stored working directory
-    // no longer exists fails before anything runs — printed without the
-    // `Error: ` prefix (main.ts L766-L769 prints the error message itself).
     let session_cwd = selected.manager.session().cwd().to_owned();
-    if let Some(file) = selected.manager.session_file()
-        && !session_cwd.is_empty()
-        && !Path::new(&session_cwd).exists()
+
+    if let Some(message) = stored_cwd_missing_message(&selected.manager, &session_cwd, &cwd_string)
     {
-        stderr_line(&format!(
-            "Stored session working directory does not exist: {session_cwd}\nSession file: {}\nCurrent working directory: {cwd_string}",
-            file.display()
-        ));
+        stderr_line(&message);
         return Ok((None, sources));
     }
 
-    // `buildSessionOptions` validation order: provider/model/api-key.
+    validate_flag_combinations(args)?;
+
+    let models = build_models(frozen_ms)?;
+
+    let resolved = resolve_cli_model(args, &models).await?;
+
+    let runtime = build_runtime(
+        args,
+        &session_cwd,
+        executor,
+        &sources,
+        models,
+        resolved,
+        selected.manager,
+    )
+    .await?;
+
+    Ok((runtime, sources))
+}
+
+/// Frozen-clock test environment or the wall clock.
+fn build_sources(frozen_ms: Option<i64>) -> Arc<dyn ovo_session::Sources> {
+    #[cfg(feature = "test-faux")]
+    if let Some(ms) = frozen_ms {
+        return Arc::new(crate::test_faux::FrozenSources::new(ms));
+    }
+    let _ = frozen_ms;
+    Arc::new(SystemSources)
+}
+
+/// core/session-cwd.ts: a persisted session whose stored working directory
+/// no longer exists fails before anything runs — printed without the
+/// `Error: ` prefix (main.ts L766-L769 prints the error message itself).
+/// Returns the message the caller prints, or `None` when the cwd exists.
+fn stored_cwd_missing_message(
+    manager: &SessionManager,
+    session_cwd: &str,
+    cwd_string: &str,
+) -> Option<String> {
+    let file = manager.session_file()?;
+    if session_cwd.is_empty() || Path::new(session_cwd).exists() {
+        return None;
+    }
+    Some(format!(
+        "Stored session working directory does not exist: {session_cwd}\nSession file: {}\nCurrent working directory: {cwd_string}",
+        file.display()
+    ))
+}
+
+/// `buildSessionOptions` validation order: provider/model/api-key.
+fn validate_flag_combinations(args: &Args) -> Result<(), RunError> {
     if args.provider.is_some() && args.model.is_none() {
         return Err(fatal(format!(
             "--provider requires --model (for example: --provider {} --model <pattern>)",
@@ -434,7 +468,12 @@ async fn assemble_runtime(
             "--api-key requires a model to be specified via --model, --provider/--model, or --models",
         ));
     }
+    Ok(())
+}
 
+/// Build the model registry from the built-in providers, plus the test-faux
+/// script registration when the feature is on.
+fn build_models(frozen_ms: Option<i64>) -> Result<Arc<ovo_ai::models::Models>, RunError> {
     let http =
         ovo_ai::http::client::HttpClient::new(ovo_ai::http::client::HttpClientConfig::default());
     let mut create = CreateModelsOptions::default();
@@ -447,19 +486,27 @@ async fn assemble_runtime(
         crate::test_faux::register(&models, &script_models, &responses, frozen_ms)
             .map_err(fatal)?;
     }
+    let _ = frozen_ms;
 
+    Ok(models)
+}
+
+/// Resolve `--model`/`--thinking` into `(explicit_model, cli_thinking)`.
+/// `--thinking` (off included) wins over the `--model <pattern>:<level>`
+/// suffix, which applies only when `--thinking` is absent and the model
+/// resolved (upstream `buildSessionOptions`).
+async fn resolve_cli_model(
+    args: &Args,
+    models: &Arc<ovo_ai::models::Models>,
+) -> Result<ResolvedModel, RunError> {
     let mut explicit_model = None;
-    // `--thinking` (off included) wins over the `--model <pattern>:<level>`
-    // suffix, which applies only when `--thinking` is absent and the model
-    // resolved (upstream `buildSessionOptions`).
     let mut cli_thinking = args.thinking;
     if let Some(pattern) = &args.model {
         let resolved = ovo_harness::model::resolve_cli_model(
-            &models,
+            models,
             args.provider.as_deref(),
             pattern,
-            args.thinking
-                .and_then(ovo_ai::types::model::ModelThinkingLevel::thinking),
+            args.thinking.and_then(ModelThinkingLevel::thinking),
             args.api_key.is_some(),
         )
         .await
@@ -468,44 +515,61 @@ async fn assemble_runtime(
             stderr_line(&format!("Warning: {warning}"));
         }
         if cli_thinking.is_none() {
-            cli_thinking = resolved
-                .thinking_level
-                .map(ovo_ai::types::model::ModelThinkingLevel::from);
+            cli_thinking = resolved.thinking_level.map(ModelThinkingLevel::from);
         }
         explicit_model = Some(resolved.model);
     }
+    Ok(ResolvedModel {
+        model: explicit_model,
+        thinking: cli_thinking,
+    })
+}
 
+/// The model and thinking level resolved from the CLI flags.
+struct ResolvedModel {
+    model: Option<Model>,
+    thinking: Option<ModelThinkingLevel>,
+}
+
+/// Assemble `RuntimeOptions` from the resolved pieces and construct the
+/// runtime. main.ts L939-L942: with a CLI thinking level and a model, re-set
+/// the runtime's own (clamped) level so the session records it.
+async fn build_runtime(
+    args: &Args,
+    session_cwd: &str,
+    executor: &Arc<ovo_tools::LocalExecutor>,
+    sources: &Arc<dyn ovo_session::Sources>,
+    models: Arc<ovo_ai::models::Models>,
+    resolved: ResolvedModel,
+    manager: SessionManager,
+) -> Result<Option<Arc<SessionRuntime>>, RunError> {
     let tools = parse_tools_option(args.tools.clone(), args.no_tools)
         .map_err(|e| fatal(format!("--tools: {e}")))?;
-
     let executor_clone: Arc<ovo_tools::LocalExecutor> = Arc::clone(executor);
     let trait_executor: Arc<dyn ovo_tools::Executor> = executor_clone;
     let mut options = RuntimeOptions::new(
-        PathBuf::from(&session_cwd),
+        PathBuf::from(session_cwd),
         models,
         trait_executor,
         Arc::new(TokioSpawn),
-        Arc::clone(&sources),
+        Arc::clone(sources),
         package_dir(),
     );
-    options.model = explicit_model;
-    options.thinking_level = cli_thinking;
+    options.model = resolved.model;
+    options.thinking_level = resolved.thinking;
     options.tools = tools;
     options.api_key = args.api_key.clone();
 
     let runtime = Arc::new(
-        SessionRuntime::new(options, selected.manager)
+        SessionRuntime::new(options, manager)
             .await
             .map_err(|e| fatal(create_error_detail(&e)))?,
     );
-
-    // main.ts L939-L942: with a CLI thinking level and a model, re-set the
-    // runtime's own (clamped) level so the session records it.
-    if cli_thinking.is_some() && runtime.model().is_some() {
+    if resolved.thinking.is_some() && runtime.model().is_some() {
         let level = runtime.thinking_level();
         runtime.set_thinking_level(level).await;
     }
-    Ok((Some(runtime), sources))
+    Ok(Some(runtime))
 }
 
 struct Outcome {
