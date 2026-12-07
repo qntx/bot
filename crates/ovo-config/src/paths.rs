@@ -1,10 +1,5 @@
 //! pi-compatible lexical paths and `fs.realpathSync` canonicalization.
 
-#![allow(
-    dead_code,
-    reason = "settings, auth, and trust modules in the next layer consume these primitives"
-)]
-
 use std::ffi::OsString;
 use std::path::{Component, Path, PathBuf};
 
@@ -156,6 +151,10 @@ fn lexical_normalize(path: &Path) -> PathBuf {
     out
 }
 
+pub(crate) fn lexical(path: &Path) -> PathBuf {
+    lexical_normalize(path)
+}
+
 fn lexical_resolve_path(path: &Path, base: &Path) -> PathBuf {
     if path.is_absolute() {
         lexical_normalize(path)
@@ -164,6 +163,13 @@ fn lexical_resolve_path(path: &Path, base: &Path) -> PathBuf {
     }
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "auth and trust modules in the next layer resolve configured paths"
+    )
+)]
 pub(crate) fn resolve(input: &str, base: &Path, home: &Path) -> PathBuf {
     let normalized = normalize(input, home);
     let normalized_base = normalize(&base.to_string_lossy(), home);
@@ -213,6 +219,13 @@ fn canonicalize_inner(input: &Path, hops: u8) -> Result<PathBuf, ()> {
     Ok(resolved)
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "auth and trust modules in the next layer compare canonical paths"
+    )
+)]
 pub(crate) fn canonicalize(path: &Path) -> PathBuf {
     canonicalize_inner(path, 0).unwrap_or_else(|()| path.to_path_buf())
 }

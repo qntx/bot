@@ -7,10 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn read_text(path: &Path) -> io::Result<Option<String>> {
@@ -26,30 +22,18 @@ pub(crate) fn read_text(path: &Path) -> io::Result<Option<String>> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 pub(crate) enum Create {
     Private,
     Default,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 pub(crate) enum DirMode {
     Private,
     Default,
 }
 
 #[cfg(unix)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 fn set_dir_mode(path: &Path, mode: DirMode) -> io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -60,18 +44,10 @@ fn set_dir_mode(path: &Path, mode: DirMode) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 fn set_dir_mode(_path: &Path, _mode: DirMode) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
     if path.is_dir() {
         return Ok(());
@@ -101,10 +77,6 @@ pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
     Ok(())
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 fn write_target(path: &Path) -> PathBuf {
     if let Ok(real) = fs::canonicalize(path) {
         return real;
@@ -121,10 +93,6 @@ fn write_target(path: &Path) -> PathBuf {
 }
 
 #[cfg(unix)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 fn existing_mode(path: &Path) -> Option<u32> {
     use std::os::unix::fs::PermissionsExt;
 
@@ -133,10 +101,6 @@ fn existing_mode(path: &Path) -> Option<u32> {
         .map(|m| m.permissions().mode() & 0o777)
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 fn temp_path(target: &Path) -> PathBuf {
     let name = target
         .file_name()
@@ -149,10 +113,6 @@ fn temp_path(target: &Path) -> PathBuf {
     target.with_file_name(format!(".{name}.{counter}.{nanos}.tmp"))
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 fn cleanup<T>(temp: &Path, result: io::Result<T>) -> io::Result<T> {
     if result.is_err() {
         drop(fs::remove_file(temp));
@@ -161,30 +121,18 @@ fn cleanup<T>(temp: &Path, result: io::Result<T>) -> io::Result<T> {
 }
 
 #[cfg(unix)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 fn sync_dir(path: &Path) -> io::Result<()> {
     let dir = File::open(path)?;
     rustix::fs::fsync(&dir).map_err(io::Error::from)
 }
 
 #[cfg(not(unix))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 fn sync_dir(_path: &Path) -> io::Result<()> {
     Ok(())
 }
 
 /// Replace a file atomically. Hard links to the old inode keep the old
 /// contents, unlike upstream's in-place write.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Result<()> {
     let target = write_target(path);
     let Some(parent) = target.parent() else {
@@ -250,20 +198,12 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 pub(crate) enum RetryPolicy {
     Fixed { attempts: u32, delay: Duration },
     Backoff { deadline: Duration },
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 pub(crate) struct LockOptions {
     pub(crate) lock_path: Option<PathBuf>,
     pub(crate) realpath: bool,
@@ -271,10 +211,6 @@ pub(crate) struct LockOptions {
     pub(crate) retry: RetryPolicy,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 pub(crate) const fn settings_lock_options() -> LockOptions {
     LockOptions {
         lock_path: None,
@@ -322,11 +258,7 @@ pub(crate) const fn auth_lock_options() -> LockOptions {
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
-pub(crate) enum LockError {
+pub enum LockError {
     #[error("lock file is already being held: {}", lock.display())]
     Held { lock: PathBuf },
     #[error("failed to acquire lock {}: {source}", lock.display())]
@@ -337,20 +269,12 @@ pub(crate) enum LockError {
     },
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 enum Acquire {
     Acquired,
     Held,
     RetryNow,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
     match fs::create_dir(lock) {
         Ok(()) => return Ok(Acquire::Acquired),
@@ -377,18 +301,10 @@ fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
 }
 
 #[derive(Debug)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 pub(crate) struct FileLock {
     lock: PathBuf,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 impl FileLock {
     #[expect(
         clippy::disallowed_methods,
@@ -454,6 +370,10 @@ impl FileLock {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "used by later trust and auth modules")
+    )]
     pub(crate) fn path(&self) -> &Path {
         &self.lock
     }

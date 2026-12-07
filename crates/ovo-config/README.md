@@ -11,7 +11,8 @@ no async runtime or HTTP stack. Callers pass the home directory, environment
 values, and working directory explicitly. This separation lets the desktop
 shell own host facts while keeping configuration logic portable and testable.
 
-This first layer provides the agent-directory locations, pi-compatible path
+This layer provides the agent-directory locations, pi-compatible path
 normalization and canonicalization, atomic file replacement, directory
-creation, and proper-lockfile-compatible lock directories used by the later
-settings, auth, models, trust, and keybinding modules.
+creation, proper-lockfile-compatible lock directories, and the settings
+manager. Auth, models, trust, and keybinding modules build on the same storage
+primitives.

@@ -24,6 +24,7 @@ name = "it"
 path = "tests/it/main.rs"
 
 [dev-dependencies]
+proptest = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]
