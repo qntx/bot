@@ -17,7 +17,7 @@ use std::thread::JoinHandle;
 
 use futures::channel::oneshot;
 use ovo_agent::AgentMessage;
-use ovo_session::{NewEntry, SessionContext, SessionManager, SessionMessage};
+use ovo_session::{NewEntry, SessionManager, SessionMessage};
 use serde_json::{Map, Value};
 
 /// Commands owned by the writer thread. Entry order is channel order.
@@ -28,13 +28,6 @@ pub(crate) enum WriterCommand {
     },
     BranchEntries {
         reply: oneshot::Sender<Vec<Map<String, Value>>>,
-    },
-    #[expect(
-        dead_code,
-        reason = "the writer command set is part of the runtime persistence boundary"
-    )]
-    Context {
-        reply: oneshot::Sender<SessionContext>,
     },
     ProjectionMessages {
         reply: oneshot::Sender<Vec<AgentMessage>>,
@@ -100,17 +93,6 @@ impl SessionWriter {
         self.sender
             .send(WriterCommand::BranchEntries { reply })
             .ok()?;
-        response.await.ok()
-    }
-
-    /// Read the projection context.
-    #[expect(
-        dead_code,
-        reason = "kept for callers that need the full projection boundary"
-    )]
-    pub(crate) async fn context(&self) -> Option<SessionContext> {
-        let (reply, response) = oneshot::channel();
-        self.sender.send(WriterCommand::Context { reply }).ok()?;
         response.await.ok()
     }
 
@@ -190,9 +172,6 @@ fn writer_thread(mut session: SessionManager, receiver: std_mpsc::Receiver<Write
                     .map(|entry| entry.as_map().clone())
                     .collect();
                 let _ = reply.send(entries);
-            }
-            WriterCommand::Context { reply } => {
-                let _ = reply.send(session.session().build_session_context());
             }
             WriterCommand::ProjectionMessages { reply } => {
                 let context = session.session().build_session_context();
