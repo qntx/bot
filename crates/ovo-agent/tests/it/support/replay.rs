@@ -351,6 +351,7 @@ pub(crate) struct SpecTool {
     tool: ovo_ai::types::tool::Tool,
     label: String,
     execution_mode: Option<ovo_agent::ToolExecutionMode>,
+    output_schema: Option<Map<String, Value>>,
     prepare_edit_compat: bool,
     steps: HashMap<String, Vec<Value>>,
     driver: Arc<Driver>,
@@ -391,6 +392,7 @@ impl SpecTool {
             tool,
             label: spec["label"].as_str().expect("label").to_owned(),
             execution_mode,
+            output_schema: spec.get("outputSchema").and_then(Value::as_object).cloned(),
             prepare_edit_compat: spec.get("prepareArguments").and_then(Value::as_str)
                 == Some("editCompat"),
             steps,
@@ -416,6 +418,9 @@ impl AgentTool for SpecTool {
     }
     fn execution_mode(&self) -> Option<ovo_agent::ToolExecutionMode> {
         self.execution_mode
+    }
+    fn output_schema(&self) -> Option<&Map<String, Value>> {
+        self.output_schema.as_ref()
     }
 
     fn prepare_arguments(&self, mut arguments: Map<String, Value>) -> Map<String, Value> {

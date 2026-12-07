@@ -24,7 +24,8 @@
         "promptSnippet": "Search file contents for patterns (respects .gitignore)",
         "promptGuidelines": null,
         "constrainedSampling": null,
-        "executionMode": null
+        "executionMode": null,
+        "outputSchema": null
       }
     },
     {
@@ -43,7 +44,8 @@
         "promptSnippet": "Find files by glob pattern (respects .gitignore)",
         "promptGuidelines": null,
         "constrainedSampling": null,
-        "executionMode": null
+        "executionMode": null,
+        "outputSchema": null
       }
     },
     {
@@ -62,7 +64,8 @@
         "promptSnippet": "List directory contents",
         "promptGuidelines": null,
         "constrainedSampling": null,
-        "executionMode": null
+        "executionMode": null,
+        "outputSchema": null
       }
     },
     {
@@ -86,7 +89,8 @@
           "type": "json_schema",
           "strict": "prefer"
         },
-        "executionMode": null
+        "executionMode": null,
+        "outputSchema": "{\"type\":\"object\",\"required\":[\"output\",\"truncated\",\"exit_code\",\"wall_time_seconds\"],\"properties\":{\"output\":{\"type\":\"string\",\"description\":\"Combined stdout and stderr, possibly truncated\"},\"truncated\":{\"type\":\"boolean\"},\"full_output_path\":{\"type\":\"string\",\"description\":\"Full output, when truncated\"},\"full_output_error\":{\"type\":\"string\",\"description\":\"Why the full output could not be saved, when truncated and saving failed\"},\"exit_code\":{\"type\":\"number\"},\"wall_time_seconds\":{\"type\":\"number\"}}}"
       }
     }
   ]

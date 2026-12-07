@@ -18,6 +18,16 @@ pub trait AgentTool: Send + Sync + 'static {
     fn execution_mode(&self) -> Option<ToolExecutionMode> {
         None
     }
+    /// JSON Schema of `structured_content` in successful results (upstream
+    /// `AgentTool.outputSchema`), for programmatic callers such as codemode;
+    /// a tool that declares it should always set `structured_content`.
+    ///
+    /// It is not part of the model-facing declaration: upstream's
+    /// `toToolDeclaration` drops it and [`AgentTool::tool`] has no place for
+    /// it, so no transcript system message or provider request carries it.
+    fn output_schema(&self) -> Option<&Map<String, Value>> {
+        None
+    }
     /// Upstream `prepareArguments`: shim applied to raw arguments before validation.
     fn prepare_arguments(&self, arguments: Map<String, Value>) -> Map<String, Value> {
         arguments
