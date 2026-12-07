@@ -64,10 +64,16 @@ pub(crate) async fn process_file_arguments(
             match ovo_tools::process_image(&bytes, &mime_type, false, None) {
                 ProcessedImage::Pass { data, mime_type } => {
                     images.push(ImageContent { mime_type, data });
-                    text += &format!("<file name=\"{}\"></file>\n", absolute.display());
+                    text.push_str("<file name=\"");
+                    text.push_str(&absolute.display().to_string());
+                    text.push_str("\"></file>\n");
                 }
                 ProcessedImage::Failed { message } => {
-                    text += &format!("<file name=\"{}\">{message}</file>\n", absolute.display());
+                    text.push_str("<file name=\"");
+                    text.push_str(&absolute.display().to_string());
+                    text.push_str("\">");
+                    text.push_str(&message);
+                    text.push_str("</file>\n");
                 }
                 _ => {}
             }
@@ -76,11 +82,11 @@ pub(crate) async fn process_file_arguments(
                 path: absolute.clone(),
                 message: error.to_string(),
             })?;
-            text += &format!(
-                "<file name=\"{}\">\n{}\n</file>\n",
-                absolute.display(),
-                strip_bom(content)
-            );
+            text.push_str("<file name=\"");
+            text.push_str(&absolute.display().to_string());
+            text.push_str("\">\n");
+            text.push_str(strip_bom(content));
+            text.push_str("\n</file>\n");
         }
     }
     Ok(ProcessedFiles { text, images })

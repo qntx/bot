@@ -12,6 +12,15 @@
     clippy::too_many_lines,
     clippy::cognitive_complexity,
     clippy::print_stdout,
+    clippy::unwrap_in_result,
+    clippy::shadow_unrelated,
+    clippy::needless_borrow,
+    clippy::needless_return,
+    clippy::needless_collect,
+    clippy::collapsible_if,
+    clippy::if_not_else,
+    clippy::manual_unwrap_or_default,
+    clippy::disallowed_methods,
     unused_crate_dependencies,
     reason = "the vector replay orchestrates subprocesses against frozen shapes"
 )]
@@ -71,14 +80,14 @@ fn normalize_root(value: &mut Value, root: &Path, encoded_root: &str) {
     match value {
         Value::String(text) => {
             *text = text
-                .replace(&encoded_root, "$ENCODED_ROOT")
+                .replace(encoded_root, "$ENCODED_ROOT")
                 .replace(&root_string, "$ROOT");
         }
         Value::Object(map) => {
             let keys: Vec<String> = map.keys().cloned().collect();
             for key in keys {
                 let new_key = key
-                    .replace(&encoded_root, "$ENCODED_ROOT")
+                    .replace(encoded_root, "$ENCODED_ROOT")
                     .replace(&root_string, "$ROOT");
                 if let Some(mut child) = map.remove(&key) {
                     normalize_root(&mut child, root, encoded_root);
@@ -245,8 +254,8 @@ fn run_case(case: &Value) -> Result<(), String> {
             serde_json::json!({"models": models, "responses": step["responses"]}).to_string(),
         )
         .expect("script");
-        let _ = std::fs::remove_file(&log);
-        let _ = std::fs::remove_file(work.join("started.txt"));
+        drop(std::fs::remove_file(&log));
+        drop(std::fs::remove_file(work.join("started.txt")));
         let argv: Vec<String> = step["argv"]
             .as_array()
             .expect("argv")
@@ -287,7 +296,7 @@ fn run_case(case: &Value) -> Result<(), String> {
         let mut stdin = child.stdin.take().expect("stdin");
         let stdin_text = step["stdin"].as_str().unwrap_or("").to_owned();
         let writer = std::thread::spawn(move || {
-            let _ = stdin.write_all(stdin_text.as_bytes());
+            drop(stdin.write_all(stdin_text.as_bytes()));
         });
         if let Some(signal) = step["signal"].as_object() {
             let marker = work.join("started.txt");
@@ -299,12 +308,14 @@ fn run_case(case: &Value) -> Result<(), String> {
                 signal["delayMs"].as_u64().unwrap_or(0),
             ));
             let sig = signal["name"].as_str().expect("signal name");
-            let _ = Command::new("kill")
-                .args(["-s", sig, &child.id().to_string()])
-                .status();
+            drop(
+                Command::new("kill")
+                    .args(["-s", sig, &child.id().to_string()])
+                    .status(),
+            );
         }
         let output = child.wait_with_output().expect("wait");
-        let _ = writer.join();
+        drop(writer.join());
         let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         let exit_code = output.status.code();
@@ -319,43 +330,41 @@ fn run_case(case: &Value) -> Result<(), String> {
                         Command::new("ps")
                             .args(["-p", pid.trim(), "-o", "command="])
                             .output()
-                            .map(|o| String::from_utf8_lossy(&o.stdout).contains("sleep 3"))
-                            .unwrap_or(false)
+                            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("sleep 3"))
                     });
             }
             if survived {
-                let _ = Command::new("pkill").args(["-f", "sleep 3"]).status();
+                drop(Command::new("pkill").args(["-f", "sleep 3"]).status());
             }
         }
 
         let actual = serde_json::json!({
-            "stdout": stdout.replace(&root.to_string_lossy().as_ref(), "$ROOT"),
-            "stderr": stderr.replace(&root.to_string_lossy().as_ref(), "$ROOT"),
+            "stdout": stdout.replace(root.to_string_lossy().as_ref(), "$ROOT"),
+            "stderr": stderr.replace(root.to_string_lossy().as_ref(), "$ROOT"),
             "exitCode": exit_code,
         });
-        let mut expected = serde_json::json!({
-            "stdout": step["stdout"],
-            "stderr": step["stderr"],
-            "exitCode": step["exitCode"],
-        });
-
         // Deliberate differences (design §6.1), each its own parity class.
-        if name == "print-version" {
-            expected["stdout"] = Value::String(format!("{}\n", env!("CARGO_PKG_VERSION")));
-        }
-        if name == "print-sigint-mid-tool" {
-            expected = serde_json::json!({
+        let mut expected = if name == "print-sigint-mid-tool" {
+            serde_json::json!({
                 "stdout": "",
                 "stderr": "This operation was aborted\n",
                 "exitCode": 130,
-            });
-        }
-        if name == "print-length-stop" {
-            expected = serde_json::json!({
+            })
+        } else if name == "print-length-stop" {
+            serde_json::json!({
                 "stdout": "Cut\n",
                 "stderr": "Response was truncated: the model reached its output token limit.\n",
                 "exitCode": 1,
-            });
+            })
+        } else {
+            serde_json::json!({
+                "stdout": step["stdout"],
+                "stderr": step["stderr"],
+                "exitCode": step["exitCode"],
+            })
+        };
+        if name == "print-version" {
+            expected["stdout"] = Value::String(format!("{}\n", env!("CARGO_PKG_VERSION")));
         }
         compare(
             &format!("{name}[{index}].outcome"),
@@ -401,8 +410,7 @@ fn run_case(case: &Value) -> Result<(), String> {
         collect_jsonl(&root.join("agent"), &root, &mut sessions);
         collect_jsonl(&root.join("custom"), &root, &mut sessions);
         let mut actual_sessions = Value::Object(sessions);
-        let mut expected_sessions = step["sessions"].clone();
-        if name == "print-sigint-mid-tool" {
+        let mut expected_sessions = if name == "print-sigint-mid-tool" {
             // `sigint-handled` (design §6.1): upstream dies by SIGINT and its
             // session ends after the assistant tool call; ovo handles SIGINT
             // like SIGTERM, so its session ends as upstream's abort leaves it —
@@ -412,15 +420,10 @@ fn run_case(case: &Value) -> Result<(), String> {
                 .iter()
                 .find(|case| case["name"].as_str() == Some("print-sigterm-mid-tool"))
                 .expect("sigterm case");
-            expected_sessions = sigterm["expected"]["steps"][index]["sessions"].clone();
-        }
-        if name == "print-sigint-mid-tool" {
-            expected = serde_json::json!({
-                "stdout": "",
-                "stderr": "This operation was aborted\n",
-                "exitCode": 130,
-            });
-        }
+            sigterm["expected"]["steps"][index]["sessions"].clone()
+        } else {
+            step["sessions"].clone()
+        };
         if name == "print-length-stop" {
             if let Value::Object(map) = &mut expected_sessions {
                 for lines in map.values_mut() {

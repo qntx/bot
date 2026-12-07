@@ -9,6 +9,11 @@
 //! consuming a following value token the way upstream's unknown-flag branch
 //! does.
 
+#![allow(
+    clippy::excessive_nesting,
+    reason = "the port mirrors parseArgs' flat branch nesting"
+)]
+
 use ovo_ai::types::model::ModelThinkingLevel;
 use ovo_harness::tools::validate_tool_list;
 use secrecy::SecretString;
@@ -32,6 +37,14 @@ pub(crate) struct Diagnostic {
 }
 
 /// The parsed command line, print-mode slice.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the flat flag set mirrors upstream's parse result one field per flag"
+)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the field names mirror upstream's Args (fileArgs, messages, diagnostics)"
+)]
 #[derive(Debug, Default)]
 pub(crate) struct Args {
     /// `--print` / `-p`.
@@ -117,6 +130,42 @@ fn unsupported(result: &mut Args, flag: &str) {
     });
 }
 
+/// Assign one value-taking supported flag, collecting the upstream
+/// warning/error diagnostics where the value is invalid.
+fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
+    match arg {
+        "--provider" => result.provider = Some(value.to_owned()),
+        "--model" => result.model = Some(value.to_owned()),
+        "--api-key" => result.api_key = Some(SecretString::from(value.to_owned())),
+        "--session" => result.session = Some(value.to_owned()),
+        "--session-dir" => result.session_dir = Some(value.to_owned()),
+        "--thinking" => {
+            if let Some(level) = thinking_level(value) {
+                result.thinking = Some(level);
+            } else {
+                result.diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Warning,
+                    message: format!(
+                        "Invalid thinking level \"{value}\". Valid values: {}",
+                        VALID_THINKING_LEVELS.join(", ")
+                    ),
+                });
+            }
+        }
+        _ => {
+            let tools = split_list(value);
+            if let Err(error) = validate_tool_list(&tools) {
+                result.diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Error,
+                    message: format!("{arg}: {error}"),
+                });
+            } else {
+                result.tools = Some(tools);
+            }
+        }
+    }
+}
+
 /// Parse the process arguments (without argv[0]).
 #[must_use]
 pub(crate) fn parse_args(args: &[String]) -> Args {
@@ -124,179 +173,175 @@ pub(crate) fn parse_args(args: &[String]) -> Args {
     let mut index = 0;
     let mut seen_positional = false;
     while index < args.len() {
-        let arg = &args[index];
-        let next = args.get(index + 1);
-        match arg.as_str() {
-            "--" => {
-                for positional in &args[index + 1..] {
-                    if let Some(file) = positional.strip_prefix('@') {
-                        result.file_args.push(file.to_owned());
-                    } else {
-                        result.messages.push(positional.clone());
-                    }
-                }
-                break;
-            }
-            "--help" | "-h" => result.help = true,
-            "--version" | "-v" => result.version = true,
-            "--continue" | "-c" => result.continue_ = true,
-            "--no-session" => result.no_session = true,
-            "--no-tools" | "-nt" => result.no_tools = true,
-            "--provider" | "--model" | "--api-key" | "--session" | "--session-dir"
-            | "--thinking" | "--tools" | "-t" => {
-                let Some(value) = next else {
-                    let name = if arg == "-t" { "--tools" } else { arg.as_str() };
-                    result.diagnostics.push(Diagnostic {
-                        kind: DiagnosticKind::Error,
-                        message: format!("{name} requires a value"),
-                    });
-                    index += 1;
-                    continue;
-                };
-                index += 1;
-                match arg.as_str() {
-                    "--provider" => result.provider = Some(value.clone()),
-                    "--model" => result.model = Some(value.clone()),
-                    "--api-key" => result.api_key = Some(SecretString::from(value.clone())),
-                    "--session" => result.session = Some(value.clone()),
-                    "--session-dir" => result.session_dir = Some(value.clone()),
-                    "--thinking" => {
-                        if let Some(level) = thinking_level(value) {
-                            result.thinking = Some(level);
-                        } else {
-                            result.diagnostics.push(Diagnostic {
-                                kind: DiagnosticKind::Warning,
-                                message: format!(
-                                    "Invalid thinking level \"{value}\". Valid values: {}",
-                                    VALID_THINKING_LEVELS.join(", ")
-                                ),
-                            });
-                        }
-                    }
-                    _ => {
-                        let tools = split_list(value);
-                        if let Err(error) = validate_tool_list(&tools) {
-                            result.diagnostics.push(Diagnostic {
-                                kind: DiagnosticKind::Error,
-                                message: format!("{arg}: {error}"),
-                            });
-                        } else {
-                            result.tools = Some(tools);
-                        }
-                    }
-                }
-            }
-            "--print" | "-p" => {
-                result.print = true;
-                if let Some(value) = next {
-                    if !value.starts_with('@')
-                        && (!value.starts_with('-') || value.starts_with("---"))
-                    {
-                        result.messages.push(value.clone());
-                        index += 1;
-                    }
-                }
-            }
-            // Flags upstream's parser knows, rejected in this slice; consume
-            // the value upstream would consume.
-            "--mode"
-            | "--session-id"
-            | "--fork"
-            | "--models"
-            | "--system-prompt"
-            | "--append-system-prompt"
-            | "--name"
-            | "-n"
-            | "--exclude-tools"
-            | "-xt"
-            | "--extension"
-            | "-e"
-            | "--skill"
-            | "--prompt-template"
-            | "--theme"
-            | "--export"
-            | "--agent-dir" => {
-                if next.is_some() {
-                    index += 1;
-                }
-                unsupported(&mut result, arg);
-            }
-            "--use-theme" | "--tui-mode" => {
-                if next.is_some_and(|value| !value.starts_with('-')) {
-                    index += 1;
-                }
-                unsupported(&mut result, arg);
-            }
-            "--list-models" => {
-                if next.is_some_and(|value| !value.starts_with('-') && !value.starts_with('@')) {
-                    index += 1;
-                }
-                unsupported(&mut result, arg);
-            }
-            "--resume"
-            | "-r"
-            | "--no-builtin-tools"
-            | "-nbt"
-            | "--no-extensions"
-            | "-ne"
-            | "--no-mcp"
-            | "--no-skills"
-            | "-ns"
-            | "--no-prompt-templates"
-            | "-np"
-            | "--no-themes"
-            | "--no-context-files"
-            | "-nc"
-            | "--verbose"
-            | "--approve"
-            | "-a"
-            | "--no-approve"
-            | "-na"
-            | "--offline" => {
-                unsupported(&mut result, arg);
-            }
-            _ => {
-                if let Some(file) = arg.strip_prefix('@') {
-                    result.file_args.push(file.to_owned());
-                    seen_positional = true;
-                } else if arg.starts_with("--") {
-                    let message = if arg.contains('=') {
-                        format!("Unknown option: {arg}")
-                    } else {
-                        format!("Unknown option: {}", arg.split('=').next().unwrap_or(arg))
-                    };
-                    // Consume a following value token exactly like upstream's
-                    // unknown-flag branch.
-                    if !arg.contains('=')
-                        && next
-                            .is_some_and(|value| !value.starts_with('-') && !value.starts_with('@'))
-                    {
-                        index += 1;
-                    }
-                    result.diagnostics.push(Diagnostic {
-                        kind: DiagnosticKind::Error,
-                        message,
-                    });
-                } else if arg.starts_with('-') {
-                    result.diagnostics.push(Diagnostic {
-                        kind: DiagnosticKind::Error,
-                        message: format!("Unknown option: {arg}"),
-                    });
-                } else if !seen_positional && SUBCOMMANDS.contains(&arg.as_str()) {
-                    unsupported(&mut result, arg);
-                    seen_positional = true;
-                } else {
-                    result.messages.push(arg.clone());
-                    seen_positional = true;
-                }
-            }
+        match parse_one(&mut result, args, index, &mut seen_positional) {
+            Step::Next(consumed) => index += consumed,
+            Step::Done => break,
         }
-        index += 1;
     }
     result
 }
 
+enum Step {
+    Next(usize),
+    Done,
+}
+
+fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: &mut bool) -> Step {
+    let Some(arg) = args.get(index) else {
+        return Step::Done;
+    };
+    let next = args.get(index + 1);
+    let mut consumed = 1;
+    match arg.as_str() {
+        "--" => {
+            for positional in args.get(index + 1..).unwrap_or(&[]) {
+                if let Some(file) = positional.strip_prefix('@') {
+                    result.file_args.push(file.to_owned());
+                } else {
+                    result.messages.push(positional.clone());
+                }
+            }
+            return Step::Done;
+        }
+        "--help" | "-h" => result.help = true,
+        "--version" | "-v" => result.version = true,
+        "--continue" | "-c" => result.continue_ = true,
+        "--no-session" => result.no_session = true,
+        "--no-tools" | "-nt" => result.no_tools = true,
+        "--provider" | "--model" | "--api-key" | "--session" | "--session-dir" | "--thinking"
+        | "--tools" | "-t" => {
+            let Some(value) = next else {
+                let name = if arg == "-t" { "--tools" } else { arg.as_str() };
+                result.diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Error,
+                    message: format!("{name} requires a value"),
+                });
+                return Step::Next(consumed);
+            };
+            consumed += 1;
+            assign_value_flag(result, arg, value);
+        }
+        "--print" | "-p" => {
+            result.print = true;
+            if let Some(value) = next
+                && !value.starts_with('@')
+                && (!value.starts_with('-') || value.starts_with("---"))
+            {
+                result.messages.push(value.clone());
+                consumed += 1;
+            }
+        }
+        // Flags upstream's parser knows, rejected in this slice; consume
+        // the value upstream would consume.
+        "--mode"
+        | "--session-id"
+        | "--fork"
+        | "--models"
+        | "--system-prompt"
+        | "--append-system-prompt"
+        | "--name"
+        | "-n"
+        | "--exclude-tools"
+        | "-xt"
+        | "--extension"
+        | "-e"
+        | "--skill"
+        | "--prompt-template"
+        | "--theme"
+        | "--export"
+        | "--agent-dir" => {
+            if next.is_some() {
+                consumed += 1;
+            }
+            unsupported(result, arg);
+        }
+        "--use-theme" | "--tui-mode" => {
+            if next.is_some_and(|value| !value.starts_with('-')) {
+                consumed += 1;
+            }
+            unsupported(result, arg);
+        }
+        "--list-models" => {
+            if next.is_some_and(|value| !value.starts_with('-') && !value.starts_with('@')) {
+                consumed += 1;
+            }
+            unsupported(result, arg);
+        }
+        "--resume"
+        | "-r"
+        | "--no-builtin-tools"
+        | "-nbt"
+        | "--no-extensions"
+        | "-ne"
+        | "--no-mcp"
+        | "--no-skills"
+        | "-ns"
+        | "--no-prompt-templates"
+        | "-np"
+        | "--no-themes"
+        | "--no-context-files"
+        | "-nc"
+        | "--verbose"
+        | "--approve"
+        | "-a"
+        | "--no-approve"
+        | "-na"
+        | "--offline" => {
+            unsupported(result, arg);
+        }
+        _ => {
+            parse_fallback(result, arg, next, seen_positional, &mut consumed);
+        }
+    }
+    Step::Next(consumed)
+}
+
+fn parse_fallback(
+    result: &mut Args,
+    arg: &str,
+    next: Option<&String>,
+    seen_positional: &mut bool,
+    consumed: &mut usize,
+) {
+    if let Some(file) = arg.strip_prefix('@') {
+        result.file_args.push(file.to_owned());
+        *seen_positional = true;
+    } else if arg.starts_with("--") {
+        let message = if arg.contains('=') {
+            format!("Unknown option: {arg}")
+        } else {
+            format!("Unknown option: {}", arg.split('=').next().unwrap_or(arg))
+        };
+        // Consume a following value token exactly like upstream's
+        // unknown-flag branch.
+        if !arg.contains('=')
+            && next.is_some_and(|value| !value.starts_with('-') && !value.starts_with('@'))
+        {
+            *consumed += 1;
+        }
+        result.diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::Error,
+            message,
+        });
+    } else if arg.starts_with('-') {
+        result.diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::Error,
+            message: format!("Unknown option: {arg}"),
+        });
+    } else if !*seen_positional && SUBCOMMANDS.contains(&arg) {
+        unsupported(result, arg);
+        *seen_positional = true;
+    } else {
+        result.messages.push(arg.to_owned());
+        *seen_positional = true;
+    }
+}
+
 #[cfg(test)]
+#[allow(
+    clippy::shadow_unrelated,
+    reason = "independent parser assertions reuse the binding name across cases"
+)]
 #[allow(
     clippy::panic,
     clippy::expect_used,
@@ -313,32 +358,32 @@ mod tests {
 
     #[test]
     fn print_consumes_message_by_upstream_rules() {
-        let args = parse(&["-p", "hello"]);
-        assert!(args.print);
-        assert_eq!(args.messages, ["hello"]);
-        let args = parse(&["-p", "@a.txt", "go"]);
-        assert_eq!(args.file_args, ["a.txt"]);
-        assert_eq!(args.messages, ["go"]);
-        let args = parse(&["-p", "---x"]);
-        assert_eq!(args.messages, ["---x"]);
-        let args = parse(&["-p", "--model", "m"]);
-        assert!(args.messages.is_empty());
-        assert_eq!(args.model.as_deref(), Some("m"));
+        let parsed = parse(&["-p", "hello"]);
+        assert!(parsed.print);
+        assert_eq!(parsed.messages, ["hello"]);
+        let parsed = parse(&["-p", "@a.txt", "go"]);
+        assert_eq!(parsed.file_args, ["a.txt"]);
+        assert_eq!(parsed.messages, ["go"]);
+        let parsed = parse(&["-p", "---x"]);
+        assert_eq!(parsed.messages, ["---x"]);
+        let parsed = parse(&["-p", "--model", "m"]);
+        assert_eq!(parsed.messages, Vec::<String>::new());
+        assert_eq!(parsed.model.as_deref(), Some("m"));
     }
 
     #[test]
     fn end_of_options_keeps_file_args() {
-        let args = parse(&["--", "@notes.md", "-p"]);
-        assert_eq!(args.file_args, ["notes.md"]);
-        assert_eq!(args.messages, ["-p"]);
-        assert!(!args.print);
+        let parsed = parse(&["--", "@notes.md", "-p"]);
+        assert_eq!(parsed.file_args, ["notes.md"]);
+        assert_eq!(parsed.messages, ["-p"]);
+        assert!(!parsed.print);
     }
 
     #[test]
     fn missing_value_is_a_typed_error() {
-        let args = parse(&["--model"]);
+        let parsed = parse(&["--model"]);
         assert_eq!(
-            args.diagnostics,
+            parsed.diagnostics,
             [Diagnostic {
                 kind: DiagnosticKind::Error,
                 message: "--model requires a value".to_owned(),
@@ -348,9 +393,10 @@ mod tests {
 
     #[test]
     fn equals_form_is_unknown_as_typed() {
-        let args = parse(&["--model=gpt-x", "-p", "q"]);
+        let parsed = parse(&["--model=gpt-x", "-p", "q"]);
         assert!(
-            args.diagnostics
+            parsed
+                .diagnostics
                 .iter()
                 .any(|d| d.message == "Unknown option: --model=gpt-x")
         );
@@ -358,17 +404,19 @@ mod tests {
 
     #[test]
     fn unsupported_flags_consume_values() {
-        let args = parse(&["--mode", "json", "-p", "q"]);
+        let parsed = parse(&["--mode", "json", "-p", "q"]);
         assert!(
-            args.diagnostics
+            parsed
+                .diagnostics
                 .iter()
                 .any(|d| d.message == "--mode is not supported by ovo yet")
         );
-        assert_eq!(args.messages, ["q"]);
-        assert!(args.print);
-        let args = parse(&["-r"]);
+        assert_eq!(parsed.messages, ["q"]);
+        assert!(parsed.print);
+        let parsed = parse(&["-r"]);
         assert!(
-            args.diagnostics
+            parsed
+                .diagnostics
                 .iter()
                 .any(|d| d.message == "-r is not supported by ovo yet (use --session <path|id>)")
         );
@@ -376,34 +424,32 @@ mod tests {
 
     #[test]
     fn unknown_long_consumes_a_value_token() {
-        let args = parse(&["--plan", "fast", "-p", "q"]);
+        let parsed = parse(&["--plan", "fast", "-p", "q"]);
         assert!(
-            args.diagnostics
+            parsed
+                .diagnostics
                 .iter()
                 .any(|d| d.message == "Unknown option: --plan")
         );
-        assert_eq!(args.messages, ["q"]);
+        assert_eq!(parsed.messages, ["q"]);
     }
 
     #[test]
     fn subcommand_is_rejected() {
-        let args = parse(&["install", "x"]);
+        let parsed = parse(&["install", "x"]);
         assert!(
-            args.diagnostics
+            parsed
+                .diagnostics
                 .iter()
                 .any(|d| d.message == "install is not supported by ovo yet")
         );
     }
 
-    /// `/// parity: HARNESS-ARGS` — replay `vectors/harness/args.json`.
+    /// parity: HARNESS-ARGS
+    #[cfg(feature = "test-faux")]
     #[test]
     fn args_vectors() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let text =
-            std::fs::read_to_string(root.join("vectors/harness/args.json")).expect("args vector");
-        let vector: serde_json::Value = serde_json::from_str(&text).expect("vector json");
-        let cases = vector["cases"].as_array().expect("cases");
-        for case in cases {
+        for case in ovo_testkit::support::vector_cases("vectors/harness/args.json") {
             let name = case["name"].as_str().expect("name");
             let argv: Vec<String> = case["input"]["argv"]
                 .as_array()
@@ -421,168 +467,157 @@ mod tests {
                 && !expected["resume"].as_bool().unwrap_or(false)
                 && expected["name"].is_null()
                 && !expected["noExtensions"].as_bool().unwrap_or(false);
-
+            assert_supported_fields(name, &parsed, expected);
             if strict {
-                assert_eq!(
-                    parsed.print,
-                    expected["print"].as_bool().unwrap_or(false),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.messages,
-                    expected["messages"]
-                        .as_array()
-                        .expect("messages")
-                        .iter()
-                        .map(|m| m.as_str().expect("m").to_owned())
-                        .collect::<Vec<_>>(),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.file_args,
-                    expected["fileArgs"]
-                        .as_array()
-                        .expect("fileArgs")
-                        .iter()
-                        .map(|m| m.as_str().expect("f").to_owned())
-                        .collect::<Vec<_>>(),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.provider.as_deref(),
-                    expected["provider"].as_str(),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.model.as_deref(),
-                    expected["model"].as_str(),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.api_key.as_ref().map(|key| {
-                        use secrecy::ExposeSecret;
-                        key.expose_secret().clone()
-                    }),
-                    expected["apiKey"].as_str().map(str::to_owned),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.thinking.map(|t| serde_json::to_value(t)
-                        .expect("level")
-                        .as_str()
-                        .expect("s")
-                        .to_owned()),
-                    expected["thinking"].as_str().map(str::to_owned),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.tools,
-                    expected["tools"].as_array().map(|tools| tools
-                        .iter()
-                        .map(|t| t.as_str().expect("t").to_owned())
-                        .collect::<Vec<_>>()),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.no_tools,
-                    expected["noTools"].as_bool().unwrap_or(false),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.continue_,
-                    expected["continue"].as_bool().unwrap_or(false),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.session.as_deref(),
-                    expected["session"].as_str(),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.no_session,
-                    expected["noSession"].as_bool().unwrap_or(false),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.session_dir.as_deref(),
-                    expected["sessionDir"].as_str(),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.version,
-                    expected["version"].as_bool().unwrap_or(false),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.help,
-                    expected["help"].as_bool().unwrap_or(false),
-                    "{name}"
-                );
-                let diagnostics: Vec<serde_json::Value> = parsed
-                    .diagnostics
-                    .iter()
-                    .map(|d| {
-                        serde_json::json!({
-                            "type": match d.kind {
-                                DiagnosticKind::Warning => "warning",
-                                DiagnosticKind::Error => "error",
-                            },
-                            "message": d.message,
-                        })
-                    })
-                    .collect();
-                assert_eq!(
-                    serde_json::Value::Array(diagnostics),
-                    expected["diagnostics"],
-                    "{name} diagnostics"
-                );
+                assert_diagnostics(name, &parsed, expected);
             } else {
-                // The case types a flag outside the supported slice (or an
-                // upstream-unknown form): at least one error diagnostic names
-                // the flag exactly as typed.
-                let tokens: Vec<&str> = [
-                    "--plan",
-                    "--model",
-                    "--model=gpt-x",
-                    "--mode",
-                    "-r",
-                    "-ne",
-                    "--name",
-                ]
-                .iter()
-                .copied()
-                .filter(|token| argv.iter().any(|arg| arg == token))
-                .collect();
-                assert!(
-                    parsed.diagnostics.iter().any(|d| {
-                        d.kind == DiagnosticKind::Error
-                            && tokens.iter().any(|token| d.message.contains(token))
-                    }),
-                    "{name}: no error diagnostic names a typed flag: {:?}",
-                    parsed.diagnostics
-                );
-                // Supported fields still match upstream.
-                assert_eq!(
-                    parsed.print,
-                    expected["print"].as_bool().unwrap_or(false),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.messages,
-                    expected["messages"]
-                        .as_array()
-                        .expect("messages")
-                        .iter()
-                        .map(|m| m.as_str().expect("m").to_owned())
-                        .collect::<Vec<_>>(),
-                    "{name}"
-                );
-                assert_eq!(
-                    parsed.model.as_deref(),
-                    expected["model"].as_str(),
-                    "{name}"
-                );
+                assert_rejection(name, &argv, &parsed);
             }
         }
+    }
+
+    /// The supported fields (and the diagnostics, for rejection cases) match
+    /// upstream whether the case is strict or not.
+    fn assert_supported_fields(name: &str, parsed: &Args, expected: &serde_json::Value) {
+        assert_eq!(
+            parsed.print,
+            expected["print"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        let string_list = |key: &str| {
+            expected[key]
+                .as_array()
+                .expect("list")
+                .iter()
+                .map(|m| m.as_str().expect("item").to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(parsed.messages, string_list("messages"), "{name}");
+        assert_eq!(parsed.file_args, string_list("fileArgs"), "{name}");
+        assert_eq!(
+            parsed.provider.as_deref(),
+            expected["provider"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.model.as_deref(),
+            expected["model"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.api_key.as_ref().map(|key| {
+                use secrecy::ExposeSecret;
+                key.expose_secret()
+            }),
+            expected["apiKey"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.thinking.map(|t| serde_json::to_value(t)
+                .expect("level")
+                .as_str()
+                .expect("s")
+                .to_owned()),
+            expected["thinking"].as_str().map(str::to_owned),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.tools,
+            expected["tools"].as_array().map(|tools| tools
+                .iter()
+                .map(|t| t.as_str().expect("t").to_owned())
+                .collect::<Vec<_>>()),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.no_tools,
+            expected["noTools"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.continue_,
+            expected["continue"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.session.as_deref(),
+            expected["session"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.no_session,
+            expected["noSession"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.session_dir.as_deref(),
+            expected["sessionDir"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.version,
+            expected["version"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.help,
+            expected["help"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+    }
+
+    fn assert_diagnostics(name: &str, parsed: &Args, expected: &serde_json::Value) {
+        let diagnostics: Vec<serde_json::Value> = parsed
+            .diagnostics
+            .iter()
+            .map(|d| {
+                serde_json::json!({
+                    "type": match d.kind {
+                        DiagnosticKind::Warning => "warning",
+                        DiagnosticKind::Error => "error",
+                    },
+                    "message": d.message,
+                })
+            })
+            .collect();
+        assert_eq!(
+            serde_json::Value::Array(diagnostics),
+            expected["diagnostics"],
+            "{name} diagnostics"
+        );
+    }
+
+    /// The case types a flag outside the supported slice (or an
+    /// upstream-unknown form): at least one error diagnostic names the flag
+    /// exactly as typed.
+    fn assert_rejection(name: &str, argv: &[String], parsed: &Args) {
+        let tokens: Vec<&str> = [
+            "--plan",
+            "--model",
+            "--model=gpt-x",
+            "--mode",
+            "-r",
+            "-ne",
+            "--name",
+        ]
+        .iter()
+        .copied()
+        .filter(|token| argv.iter().any(|arg| arg == token))
+        .collect();
+        assert!(
+            parsed.diagnostics.iter().any(|d| {
+                d.kind == DiagnosticKind::Error
+                    && tokens.iter().any(|token| d.message.contains(token))
+            }),
+            "{name}: no error diagnostic names a typed flag: {:?}",
+            parsed.diagnostics
+        );
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .all(|d| d.kind != DiagnosticKind::Error || !d.message.is_empty()),
+            "{name}"
+        );
     }
 }

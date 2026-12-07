@@ -7,6 +7,11 @@
     clippy::expect_used,
     clippy::unwrap_used,
     clippy::tests_outside_test_module,
+    clippy::excessive_nesting,
+    clippy::indexing_slicing,
+    clippy::needless_pass_by_value,
+    clippy::redundant_clone,
+    clippy::collapsible_if,
     unused_crate_dependencies,
     reason = "fixture-producing subprocess test"
 )]
@@ -40,39 +45,86 @@ fn text_message(text: &str, reasoning: bool) -> serde_json::Value {
     assistant(serde_json::Value::Array(content), "stop", None)
 }
 
-fn scenario(name: &str) -> (Vec<String>, Vec<serde_json::Value>, Option<serde_json::Value>, &'static str) {
+fn scenario(
+    name: &str,
+) -> (
+    Vec<String>,
+    Vec<serde_json::Value>,
+    Option<serde_json::Value>,
+    &'static str,
+) {
     match name {
         "tool-task" => (
-            vec!["--provider".into(), "faux".into(), "--model".into(), "faux-1".into(), "-p".into(), "Change world to pi.".into()],
             vec![
-                assistant(serde_json::json!([
-                    {"type": "toolCall", "id": "c1", "name": "read", "arguments": {"path": "greeting.txt"}},
-                ]), "toolUse", None),
-                assistant(serde_json::json!([
-                    {"type": "toolCall", "id": "c2", "name": "edit", "arguments": {"path": "greeting.txt", "oldText": "world", "newText": "pi"}},
-                ]), "toolUse", None),
-                assistant(serde_json::json!([
-                    {"type": "toolCall", "id": "c3", "name": "bash", "arguments": {"command": "cat greeting.txt"}},
-                ]), "toolUse", None),
+                "--provider".into(),
+                "faux".into(),
+                "--model".into(),
+                "faux-1".into(),
+                "-p".into(),
+                "Change world to pi.".into(),
+            ],
+            vec![
+                assistant(
+                    serde_json::json!([
+                        {"type": "toolCall", "id": "c1", "name": "read", "arguments": {"path": "greeting.txt"}},
+                    ]),
+                    "toolUse",
+                    None,
+                ),
+                assistant(
+                    serde_json::json!([
+                        {"type": "toolCall", "id": "c2", "name": "edit", "arguments": {"path": "greeting.txt", "oldText": "world", "newText": "pi"}},
+                    ]),
+                    "toolUse",
+                    None,
+                ),
+                assistant(
+                    serde_json::json!([
+                        {"type": "toolCall", "id": "c3", "name": "bash", "arguments": {"command": "cat greeting.txt"}},
+                    ]),
+                    "toolUse",
+                    None,
+                ),
                 text_message("Done: hello pi.", false),
             ],
             None,
             "Which file did you edit?",
         ),
         "retry" => (
-            vec!["--provider".into(), "faux".into(), "--model".into(), "faux-1".into(), "-p".into(), "Try.".into()],
             vec![
-                assistant(serde_json::json!([]), "error", Some("529 overloaded_error: Overloaded")),
+                "--provider".into(),
+                "faux".into(),
+                "--model".into(),
+                "faux-1".into(),
+                "-p".into(),
+                "Try.".into(),
+            ],
+            vec![
+                assistant(
+                    serde_json::json!([]),
+                    "error",
+                    Some("529 overloaded_error: Overloaded"),
+                ),
                 text_message("Recovered.", false),
             ],
             None,
             "What did you answer?",
         ),
         "thinking" => (
-            vec!["--provider".into(), "faux".into(), "--model".into(), "faux-think".into(), "--thinking".into(), "low".into(), "-p".into(), "Think.".into()],
+            vec![
+                "--provider".into(),
+                "faux".into(),
+                "--model".into(),
+                "faux-think".into(),
+                "--thinking".into(),
+                "low".into(),
+                "-p".into(),
+                "Think.".into(),
+            ],
             vec![{
                 let mut content = Vec::new();
-                content.push(serde_json::json!({"type": "thinking", "thinking": "thinking about it"}));
+                content
+                    .push(serde_json::json!({"type": "thinking", "thinking": "thinking about it"}));
                 content.push(serde_json::json!({"type": "text", "text": "Thought."}));
                 assistant(serde_json::Value::Array(content), "stop", None)
             }],
@@ -88,7 +140,13 @@ fn encoded_inner(root: &Path) -> String {
     let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
     stripped
         .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '-'
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -124,7 +182,12 @@ fn run_scenario(name: &str) {
         .stdin(Stdio::null())
         .output()
         .expect("run ovo");
-    assert_eq!(output.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{name}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 
     // Collect the single session file, normalise the root.
     let mut sessions = Vec::new();
@@ -133,7 +196,9 @@ fn run_scenario(name: &str) {
     let root_text = root.to_string_lossy().into_owned();
     let encoded = encoded_inner(&root);
     let mut content = std::fs::read_to_string(&sessions[0]).expect("session");
-    content = content.replace(&encoded, "$ENCODED_ROOT").replace(&root_text, "$ROOT");
+    content = content
+        .replace(&encoded, "$ENCODED_ROOT")
+        .replace(&root_text, "$ROOT");
     // Wall-clock fields are not reproducible byte-equal: zero the tool-result
     // timestamps and durations exactly like the vector wall-clock mask.
     let mut normalised = String::new();
@@ -157,13 +222,17 @@ fn run_scenario(name: &str) {
     }
     content = normalised;
 
-    let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/interop/ovo-written");
+    let fixtures =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/interop/ovo-written");
     let fixture = fixtures.join(format!("{name}.jsonl"));
     if std::env::var("OVO_UPDATE_FIXTURES").is_ok() {
         std::fs::write(&fixture, &content).expect("rewrite fixture");
     } else {
         let expected = std::fs::read_to_string(&fixture).expect("committed fixture");
-        assert_eq!(content, expected, "{name}: fixture drifted (OVO_UPDATE_FIXTURES=1 to rewrite)");
+        assert_eq!(
+            content, expected,
+            "{name}: fixture drifted (OVO_UPDATE_FIXTURES=1 to rewrite)"
+        );
     }
 
     // The continuation script + prompt for the pi side.
@@ -173,7 +242,10 @@ fn run_scenario(name: &str) {
         "models": serde_json::from_str::<serde_json::Value>(MODELS).expect("models"),
         "responses": [responses.last().expect("one response")],
     });
-    let continuation_text = format!("{}\n", ovo_ai::json::to_string_pretty(&continuation).expect("json"));
+    let continuation_text = format!(
+        "{}\n",
+        ovo_ai::json::to_string_pretty(&continuation).expect("json")
+    );
     if std::env::var("OVO_UPDATE_FIXTURES").is_ok() {
         std::fs::write(&next, &continuation_text).expect("rewrite next");
     } else {

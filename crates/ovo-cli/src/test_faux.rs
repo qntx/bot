@@ -7,8 +7,14 @@ use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use ovo_ai::transcript::TranscriptContext;
+use ovo_ai::types::message::AssistantMessage;
+use ovo_ai::types::model::Model;
 use ovo_session::Sources;
-use ovo_testkit::faux::{FauxOptions, FauxResponseStep, faux_provider};
+use ovo_testkit::faux::{
+    FauxOptions, FauxProvider, FauxResponseFactoryFuture, FauxResponseStep, FauxState,
+    faux_provider,
+};
 
 /// Frozen clock and deterministic ids (`OVO_TEST_CLOCK_MS`): `now_ms` is the
 /// frozen instant, `random_uuid` is `${hex8(n)}-0000-4000-8000-${hex12(n)}`
@@ -23,8 +29,7 @@ pub(crate) struct FrozenSources {
 
 impl FrozenSources {
     /// Freeze at `now_ms`.
-    #[must_use]
-    pub(crate) fn new(now_ms: i64) -> Self {
+    pub(crate) const fn new(now_ms: i64) -> Self {
         Self {
             now_ms,
             counter: AtomicU64::new(1),
@@ -49,13 +54,19 @@ impl Sources for FrozenSources {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the uuid bit math masks every shifted value into its byte before the cast"
+)]
 /// `packages/ai/src/utils/uuid.ts uuidv7` with zero-filled randomness:
 /// bytes start zeroed, the initial sequence is 0, and each call increments.
 fn uuid_v7_zero(timestamp_ms: i64, sequence: u64) -> String {
     let mut bytes = [0u8; 16];
     let timestamp = u64::try_from(timestamp_ms).unwrap_or(0) & 0xffff_ffff_ffff;
-    for index in 0..6 {
-        bytes[5 - index] = (timestamp >> (index * 8)) as u8;
+    for index in 0..6usize {
+        if let Some(slot) = bytes.get_mut(5 - index) {
+            *slot = (timestamp >> (index * 8)) as u8;
+        }
     }
     bytes[6] = 0x70 | ((sequence >> 37) & 0x0f) as u8;
     bytes[7] = (sequence >> 29) as u8;
@@ -63,39 +74,117 @@ fn uuid_v7_zero(timestamp_ms: i64, sequence: u64) -> String {
     bytes[9] = (sequence >> 15) as u8;
     bytes[10] = (sequence >> 7) as u8;
     bytes[11] = ((sequence & 0x7f) << 1) as u8;
-    let hex: Vec<String> = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
-    format!(
-        "{}-{}-{}-{}-{}",
-        hex[0..4].concat(),
-        hex[4..6].concat(),
-        hex[6..8].concat(),
-        hex[8..10].concat(),
-        hex[10..].concat()
-    )
+    let mut out = String::new();
+    for (index, byte) in bytes.iter().enumerate() {
+        use std::fmt::Write as _;
+        let _never = write!(out, "{byte:02x}");
+        if matches!(index, 3 | 5 | 7 | 9) {
+            out.push('-');
+        }
+    }
+    out
 }
+
+/// Parsed `OVO_TEST_FAUX_SCRIPT`: model definitions and scripted responses.
+type FauxScript = (Vec<serde_json::Value>, Vec<serde_json::Value>);
 
 /// Read and parse `OVO_TEST_FAUX_SCRIPT`; `None` when unset.
 ///
 /// # Errors
 /// Malformed JSON or shape is a plain error message: this is a test-only
 /// path, the harness controls the input.
-pub(crate) fn script_from_env()
--> Result<Option<(Vec<serde_json::Value>, Vec<serde_json::Value>)>, String> {
+pub(crate) fn script_from_env() -> Result<Option<FauxScript>, String> {
     let Ok(path) = std::env::var("OVO_TEST_FAUX_SCRIPT") else {
         return Ok(None);
     };
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
     let json: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    let models = json["models"].as_array().cloned().unwrap_or_default();
-    let responses = json["responses"].as_array().cloned().unwrap_or_default();
+    let models = json
+        .get("models")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let responses = json
+        .get("responses")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     Ok(Some((models, responses)))
+}
+
+type SharedLog = Arc<Mutex<()>>;
+
+/// Append one `{context, options}` line to the request log, keys omitted
+/// when absent like JS `undefined`.
+fn append_request_log(
+    path: &str,
+    context: &TranscriptContext,
+    options: &ovo_ai::options::SimpleStreamOptions,
+    log: &SharedLog,
+) {
+    let mut record = serde_json::Map::new();
+    record.insert(
+        "context".to_owned(),
+        serde_json::json!({"messages": context.messages()}),
+    );
+    let mut opts = serde_json::Map::new();
+    if let Some(reasoning) = options.reasoning {
+        opts.insert(
+            "reasoning".to_owned(),
+            serde_json::to_value(reasoning).unwrap_or(serde_json::Value::Null),
+        );
+    }
+    if let Some(session_id) = options.base.session_id.as_ref() {
+        opts.insert(
+            "sessionId".to_owned(),
+            serde_json::Value::String(session_id.clone()),
+        );
+    }
+    record.insert("options".to_owned(), serde_json::Value::Object(opts));
+    let Ok(line) = ovo_ai::json::to_string(&serde_json::Value::Object(record)) else {
+        return;
+    };
+    let _guard = log.lock();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        drop(writeln!(file, "{line}"));
+    }
+}
+
+fn logging_step(
+    response: &serde_json::Value,
+    log_path: Option<&str>,
+    log: &SharedLog,
+) -> Result<FauxResponseStep, String> {
+    let message: AssistantMessage = serde_json::from_value(response.clone())
+        .map_err(|e| format!("invalid scripted assistant message: {e}"))?;
+    let log_path = log_path.map(str::to_owned);
+    let log = Arc::clone(log);
+    Ok(FauxResponseStep::Factory(Box::new(
+        move |context: &TranscriptContext,
+              options: &ovo_ai::options::SimpleStreamOptions,
+              _state: &FauxState,
+              _model: &Model|
+              -> FauxResponseFactoryFuture {
+            if let Some(path) = &log_path {
+                append_request_log(path, context, options, &log);
+            }
+            let message = message.clone();
+            Box::pin(async move { Ok(message) })
+        },
+    )))
 }
 
 /// Register the scripted faux provider into `models`. Each scripted response
 /// becomes a factory step that appends one `{context, options}` line to
-/// `OVO_TEST_FAUX_LOG` (keys omitted when absent, like JS `undefined`) before
-/// returning the message.
+/// `OVO_TEST_FAUX_LOG` before returning the message.
+///
+/// # Errors
+/// The script shape is a plain error message (test-only path).
 pub(crate) fn register(
     models: &ovo_ai::models::Models,
     script_models: &[serde_json::Value],
@@ -105,68 +194,27 @@ pub(crate) fn register(
     let definitions = script_models
         .iter()
         .map(|model| ovo_testkit::faux::FauxModelDefinition {
-            id: model["id"].as_str().unwrap_or("faux-1").to_owned(),
+            id: model
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("faux-1")
+                .to_owned(),
             name: None,
-            reasoning: model["reasoning"].as_bool().unwrap_or(false),
+            reasoning: model
+                .get("reasoning")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false),
             context_window: 200_000,
             max_tokens: 8_192,
         })
         .collect();
     let log_path = std::env::var("OVO_TEST_FAUX_LOG").ok();
-    let log = Arc::new(Mutex::new(()));
+    let log: SharedLog = Arc::new(Mutex::new(()));
     let steps: Vec<FauxResponseStep> = responses
         .iter()
-        .map(|response| {
-            let message: ovo_ai::types::message::AssistantMessage =
-                match serde_json::from_value(response.clone()) {
-                    Ok(message) => message,
-                    Err(error) => panic!("invalid scripted assistant message: {error}"),
-                };
-            let log_path = log_path.clone();
-            let log = Arc::clone(&log);
-            FauxResponseStep::Factory(Box::new(
-                move |context: &ovo_ai::transcript::TranscriptContext,
-                      options: &ovo_ai::options::SimpleStreamOptions,
-                      _state: &ovo_testkit::faux::FauxState,
-                      _model: &ovo_ai::types::model::Model| {
-                    if let Some(path) = &log_path {
-                        let mut record = serde_json::Map::new();
-                        record.insert(
-                            "context".to_owned(),
-                            serde_json::json!({"messages": context.messages()}),
-                        );
-                        let mut opts = serde_json::Map::new();
-                        if let Some(reasoning) = options.reasoning {
-                            opts.insert(
-                                "reasoning".to_owned(),
-                                serde_json::to_value(reasoning).unwrap_or(serde_json::Value::Null),
-                            );
-                        }
-                        if let Some(session_id) = options.base.session_id.as_ref() {
-                            opts.insert(
-                                "sessionId".to_owned(),
-                                serde_json::Value::String(session_id.clone()),
-                            );
-                        }
-                        record.insert("options".to_owned(), serde_json::Value::Object(opts));
-                        let line = ovo_ai::json::to_string(&serde_json::Value::Object(record))
-                            .unwrap_or_default();
-                        let _guard = log.lock();
-                        if let Ok(mut file) = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(path)
-                        {
-                            let _ignored = writeln!(file, "{line}");
-                        }
-                    }
-                    let message = message.clone();
-                    Box::pin(async move { Ok(message) })
-                },
-            ))
-        })
-        .collect();
-    let provider = faux_provider(FauxOptions {
+        .map(|response| logging_step(response, log_path.as_deref(), &log))
+        .collect::<Result<_, _>>()?;
+    let provider: FauxProvider = faux_provider(FauxOptions {
         api: Some("faux-cli".to_owned()),
         provider: Some("faux".to_owned()),
         models: definitions,

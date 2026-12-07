@@ -35,18 +35,18 @@ name = "ovo"
 path = "src/main.rs"
 
 [[test]]
-name = "print_vectors"
-path = "tests/print_vectors.rs"
+name              = "print_vectors"
+path              = "tests/print_vectors.rs"
 required-features = ["test-faux"]
 
 [[test]]
-name = "cli"
-path = "tests/cli.rs"
+name              = "cli"
+path              = "tests/cli.rs"
 required-features = ["test-faux"]
 
 [[test]]
-name = "interop"
-path = "tests/interop.rs"
+name              = "interop"
+path              = "tests/interop.rs"
 required-features = ["test-faux"]
 
 [dev-dependencies]

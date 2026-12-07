@@ -8,6 +8,9 @@
     clippy::indexing_slicing,
     clippy::tests_outside_test_module,
     clippy::excessive_nesting,
+    clippy::shadow_unrelated,
+    clippy::option_if_let_else,
+    clippy::disallowed_methods,
     unused_crate_dependencies,
     reason = "subprocess integration tests"
 )]
@@ -17,14 +20,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn script(text: &str) -> String {
-    let message = |text: &str| serde_json::json!({
-        "role": "assistant",
-        "content": [{"type": "text", "text": text}],
-        "api": "faux", "provider": "faux", "model": "faux-1",
-        "usage": {"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,
-                  "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
-        "stopReason": "stop", "timestamp": 1767323045678i64,
-    });
+    let message = |text: &str| {
+        serde_json::json!({
+            "role": "assistant",
+            "content": [{"type": "text", "text": text}],
+            "api": "faux", "provider": "faux", "model": "faux-1",
+            "usage": {"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,
+                      "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
+            "stopReason": "stop", "timestamp": 1_767_323_045_678_i64,
+        })
+    };
     serde_json::json!({
         "models": [{"id":"faux-1"},{"id":"faux-think","reasoning":true}],
         "responses": [message(text)],
@@ -78,14 +83,26 @@ impl Root {
         command
     }
 
-    fn run(&self, argv: &[&str], script_content: Option<&str>, stdin_text: &str) -> (String, String, i32) {
+    fn run(
+        &self,
+        argv: &[&str],
+        script_content: Option<&str>,
+        stdin_text: &str,
+    ) -> (String, String, i32) {
         if let Some(content) = script_content {
             let script = self.write_script(content);
             let log = self.path().join("requests.jsonl");
             let mut command = self.command(argv);
-            command.env("OVO_TEST_FAUX_SCRIPT", &script).env("OVO_TEST_FAUX_LOG", &log);
+            command
+                .env("OVO_TEST_FAUX_SCRIPT", &script)
+                .env("OVO_TEST_FAUX_LOG", &log);
             let mut child = command.spawn().expect("spawn");
-            child.stdin.take().expect("stdin").write_all(stdin_text.as_bytes()).expect("stdin write");
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(stdin_text.as_bytes())
+                .expect("stdin write");
             let output = child.wait_with_output().expect("wait");
             (
                 String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -94,7 +111,12 @@ impl Root {
             )
         } else {
             let mut child = self.command(argv).spawn().expect("spawn");
-            child.stdin.take().expect("stdin").write_all(stdin_text.as_bytes()).expect("stdin write");
+            child
+                .stdin
+                .take()
+                .expect("stdin")
+                .write_all(stdin_text.as_bytes())
+                .expect("stdin write");
             let output = child.wait_with_output().expect("wait");
             (
                 String::from_utf8_lossy(&output.stdout).into_owned(),
@@ -151,7 +173,15 @@ fn rejected_upstream_flags_name_the_flag() {
 fn no_session_writes_nothing() {
     let root = Root::new();
     let (stdout, stderr, code) = root.run(
-        &["--provider", "faux", "--model", "faux-1", "--no-session", "-p", "hi"],
+        &[
+            "--provider",
+            "faux",
+            "--model",
+            "faux-1",
+            "--no-session",
+            "-p",
+            "hi",
+        ],
         Some(&script("ok")),
         "",
     );
@@ -165,12 +195,24 @@ fn no_session_writes_nothing() {
 fn unknown_session_id_errors() {
     let root = Root::new();
     let (_o, stderr, code) = root.run(
-        &["--provider", "faux", "--model", "faux-1", "--session", "deadbeef", "-p", "hi"],
+        &[
+            "--provider",
+            "faux",
+            "--model",
+            "faux-1",
+            "--session",
+            "deadbeef",
+            "-p",
+            "hi",
+        ],
         Some(&script("ok")),
         "",
     );
     assert_eq!(code, 1);
-    assert!(stderr.contains("No session found matching 'deadbeef'"), "{stderr}");
+    assert!(
+        stderr.contains("No session found matching 'deadbeef'"),
+        "{stderr}"
+    );
 }
 
 #[test]
@@ -185,7 +227,7 @@ fn sigterm_and_sigint_kill_the_child_tree() {
             "api": "faux", "provider": "faux", "model": "faux-1",
             "usage": {"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,
                       "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
-            "stopReason": "toolUse", "timestamp": 1767323045678i64,
+            "stopReason": "toolUse", "timestamp": 1_767_323_045_678_i64,
         });
         let content = serde_json::json!({
             "models": [{"id":"faux-1"}], "responses": [tool_call],
@@ -203,7 +245,11 @@ fn sigterm_and_sigint_kill_the_child_tree() {
         }
         assert!(marker.exists(), "{signal}: command never started");
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let _ = Command::new("kill").args(["-s", signal, &child.id().to_string()]).status();
+        drop(
+            Command::new("kill")
+                .args(["-s", signal, &child.id().to_string()])
+                .status(),
+        );
         let output = child.wait_with_output().expect("wait");
         assert_eq!(output.status.code(), Some(code), "{signal}");
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -212,7 +258,10 @@ fn sigterm_and_sigint_kill_the_child_tree() {
         std::thread::sleep(std::time::Duration::from_millis(200));
         let pids = std::fs::read_to_string(&pid_file).unwrap_or_default();
         for pid in pids.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let alive = Command::new("kill").args(["-0", pid]).status().is_ok_and(|s| s.success());
+            let alive = Command::new("kill")
+                .args(["-0", pid])
+                .status()
+                .is_ok_and(|s| s.success());
             assert!(!alive, "{signal}: pid {pid} survived");
         }
         // Last two session entries: aborted tool result, then aborted assistant.
@@ -226,9 +275,21 @@ fn sigterm_and_sigint_kill_the_child_tree() {
             .collect();
         let last = &lines[lines.len() - 1];
         let prev = &lines[lines.len() - 2];
-        assert_eq!(prev["message"]["role"].as_str(), Some("toolResult"), "{signal}: {prev}");
-        assert_eq!(last["message"]["role"].as_str(), Some("assistant"), "{signal}");
-        assert_eq!(last["message"]["stopReason"].as_str(), Some("aborted"), "{signal}");
+        assert_eq!(
+            prev["message"]["role"].as_str(),
+            Some("toolResult"),
+            "{signal}: {prev}"
+        );
+        assert_eq!(
+            last["message"]["role"].as_str(),
+            Some("assistant"),
+            "{signal}"
+        );
+        assert_eq!(
+            last["message"]["stopReason"].as_str(),
+            Some("aborted"),
+            "{signal}"
+        );
     }
 }
 
@@ -236,7 +297,8 @@ fn sigterm_and_sigint_kill_the_child_tree() {
 fn interop_pi_to_ovo() {
     // The print-continue case's step-1 session (pi-written), continued by ovo.
     let root_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let text = std::fs::read_to_string(root_path.join("vectors/harness/print.json")).expect("vector");
+    let text =
+        std::fs::read_to_string(root_path.join("vectors/harness/print.json")).expect("vector");
     let vector: serde_json::Value = serde_json::from_str(&text).expect("json");
     let case = vector["cases"]
         .as_array()
@@ -261,7 +323,13 @@ fn interop_pi_to_ovo() {
         let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
         stripped
             .chars()
-            .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
+            .map(|c| {
+                if matches!(c, '/' | '\\' | ':') {
+                    '-'
+                } else {
+                    c
+                }
+            })
             .collect::<String>()
     };
     let real_key = session_key
@@ -297,5 +365,9 @@ fn interop_pi_to_ovo() {
     let argv_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
     let (stdout, stderr, code) = root.run(&argv_ref, Some(&script_content), "");
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout, step2["stdout"].as_str().expect("stdout"), "{stderr}");
+    assert_eq!(
+        stdout,
+        step2["stdout"].as_str().expect("stdout"),
+        "{stderr}"
+    );
 }

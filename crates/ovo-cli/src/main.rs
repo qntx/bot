@@ -22,7 +22,11 @@ fn main() -> std::process::ExitCode {
     {
         Ok(runtime) => runtime,
         Err(error) => {
-            eprintln!("failed to start the tokio runtime: {error}");
+            use std::io::Write as _;
+            drop(writeln!(
+                std::io::stderr(),
+                "failed to start the tokio runtime: {error}"
+            ));
             return std::process::ExitCode::from(1);
         }
     };

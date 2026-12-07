@@ -1,6 +1,11 @@
 //! `ca/main.ts` — mode decision, session selection, model resolution, the
 //! print-mode loop, and signal handling.
 
+#![allow(
+    clippy::excessive_nesting,
+    reason = "the session-resolution port mirrors upstream's switch nesting"
+)]
+
 use std::io::IsTerminal;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -27,29 +32,29 @@ pub(crate) enum RunError {
 }
 
 fn expand_tilde(path: &str) -> PathBuf {
-    if path == "~" || path.starts_with("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            let home = PathBuf::from(home);
-            return if path == "~" {
-                home
-            } else {
-                home.join(&path[2..])
-            };
-        }
+    if (path == "~" || path.starts_with("~/"))
+        && let Some(home) = std::env::var_os("HOME")
+    {
+        let home = PathBuf::from(home);
+        return if path == "~" {
+            home
+        } else {
+            home.join(&path[2..])
+        };
     }
     PathBuf::from(path)
 }
 
 fn stderr_line(message: &str) {
     let mut stderr = std::io::stderr().lock();
-    let _ignored = writeln!(stderr, "{message}");
-    let _ignored = stderr.flush();
+    drop(writeln!(stderr, "{message}"));
+    drop(stderr.flush());
 }
 
 fn stdout_write(text: &str) {
     let mut stdout = std::io::stdout().lock();
-    let _ignored = write!(stdout, "{text}");
-    let _ignored = stdout.flush();
+    drop(write!(stdout, "{text}"));
+    drop(stdout.flush());
 }
 
 struct TokioSpawn;
@@ -63,7 +68,7 @@ impl ovo_agent::Spawn for TokioSpawn {
 /// Application mode decision (`resolveAppMode`): print when `-p`, stdin is
 /// not a terminal, or stdout is not a terminal.
 #[must_use]
-pub(crate) fn print_mode(
+pub(crate) const fn print_mode(
     print_flag: bool,
     stdin_is_terminal: bool,
     stdout_is_terminal: bool,
@@ -129,10 +134,10 @@ struct SelectedSession {
 }
 
 fn agent_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("OVO_CODING_AGENT_DIR") {
-        if !dir.is_empty() {
-            return expand_tilde(&dir);
-        }
+    if let Ok(dir) = std::env::var("OVO_CODING_AGENT_DIR")
+        && !dir.is_empty()
+    {
+        return expand_tilde(&dir);
     }
     expand_tilde("~/.ovo/agent")
 }
@@ -141,19 +146,19 @@ fn session_dir(args: &Args, cwd: &Path, store: &SessionStore) -> Option<PathBuf>
     if let Some(dir) = &args.session_dir {
         return Some(expand_tilde(dir));
     }
-    if let Ok(dir) = std::env::var("OVO_CODING_AGENT_SESSION_DIR") {
-        if !dir.is_empty() {
-            return Some(expand_tilde(&dir));
-        }
+    if let Ok(dir) = std::env::var("OVO_CODING_AGENT_SESSION_DIR")
+        && !dir.is_empty()
+    {
+        return Some(expand_tilde(&dir));
     }
     store.default_session_dir(&cwd.to_string_lossy()).ok()
 }
 
 fn package_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("OVO_PACKAGE_DIR") {
-        if !dir.is_empty() {
-            return PathBuf::from(dir);
-        }
+    if let Ok(dir) = std::env::var("OVO_PACKAGE_DIR")
+        && !dir.is_empty()
+    {
+        return PathBuf::from(dir);
     }
     std::env::current_exe()
         .ok()
@@ -161,8 +166,74 @@ fn package_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+#[expect(
+    clippy::case_sensitive_file_extension_comparisons,
+    reason = "upstream resolveSessionPath compares the literal lowercase suffix"
+)]
 fn looks_like_path(arg: &str) -> bool {
     arg.contains('/') || arg.contains('\\') || arg.ends_with(".jsonl")
+}
+
+/// `--session <arg>`: path, exact id, id prefix in this project, or a
+/// different project's session (upstream's interactive fork prompt is an
+/// error in ovo).
+fn open_session_arg(
+    store: &SessionStore,
+    cwd: &str,
+    session_dir: Option<&Path>,
+    session_arg: &str,
+) -> Result<SelectedSession, RunError> {
+    let mut options = OpenOptions::default();
+    options.session_dir = session_dir.map(Path::to_path_buf);
+    if looks_like_path(session_arg) {
+        let path = expand_tilde(session_arg);
+        let path = if path.is_absolute() {
+            path
+        } else {
+            std::env::current_dir()
+                .map_err(|e| fatal(e.to_string()))?
+                .join(path)
+        };
+        let manager = store
+            .open(&path, options)
+            .map_err(|e| fatal(e.to_string()))?;
+        return Ok(SelectedSession { manager });
+    }
+    if let Some(path) = store.find_by_id(cwd, session_arg, session_dir) {
+        let manager = store
+            .open(&path, options)
+            .map_err(|e| fatal(e.to_string()))?;
+        return Ok(SelectedSession { manager });
+    }
+    let matches: Vec<PathBuf> = store
+        .list(cwd, session_dir, None)
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry.id.starts_with(session_arg))
+        .map(|entry| entry.path.clone())
+        .collect();
+    let other_project = if matches.is_empty() {
+        store
+            .list_all(session_dir, None)
+            .unwrap_or_default()
+            .iter()
+            .find(|entry| entry.id.starts_with(session_arg))
+            .map(|entry| (entry.path.clone(), entry.cwd.clone()))
+    } else {
+        None
+    };
+    if let Some(path) = matches.into_iter().next() {
+        let manager = store
+            .open(&path, options)
+            .map_err(|e| fatal(e.to_string()))?;
+        return Ok(SelectedSession { manager });
+    }
+    if let Some((_path, other_cwd)) = other_project {
+        return Err(fatal(format!(
+            "Session found in different project: {other_cwd}. Forking a session into this directory is not available in ovo yet."
+        )));
+    }
+    Err(fatal(format!("No session found matching '{session_arg}'")))
 }
 
 fn select_session(
@@ -176,7 +247,7 @@ fn select_session(
         let session = ovo_session::Session::new(
             cwd,
             ovo_session::NewSessionOptions::default(),
-            Arc::clone(&sources),
+            Arc::clone(sources),
         )
         .map_err(|e| fatal(e.to_string()))?;
         return Ok(SelectedSession {
@@ -186,58 +257,7 @@ fn select_session(
     let mut options = OpenOptions::default();
     options.session_dir = session_dir.map(Path::to_path_buf);
     if let Some(session_arg) = &args.session {
-        if looks_like_path(session_arg) {
-            let path = expand_tilde(session_arg);
-            let path = if path.is_absolute() {
-                path
-            } else {
-                std::env::current_dir()
-                    .map_err(|e| fatal(e.to_string()))?
-                    .join(path)
-            };
-            let manager = store
-                .open(&path, options)
-                .map_err(|e| fatal(e.to_string()))?;
-            return Ok(SelectedSession { manager });
-        }
-        if let Some(path) = store.find_by_id(cwd, session_arg, session_dir) {
-            let manager = store
-                .open(&path, options)
-                .map_err(|e| fatal(e.to_string()))?;
-            return Ok(SelectedSession { manager });
-        }
-        // Prefix search in this project's sessions, then everywhere.
-        let mut matches: Vec<PathBuf> = Vec::new();
-        let mut other_project: Option<(PathBuf, String)> = None;
-        if let Ok(entries) = store.list(cwd, session_dir, None) {
-            for entry in &entries {
-                if entry.id.starts_with(session_arg.as_str()) {
-                    matches.push(entry.path.clone());
-                }
-            }
-        }
-        if matches.is_empty() {
-            if let Ok(entries) = store.list_all(session_dir, None) {
-                for entry in &entries {
-                    if entry.id.starts_with(session_arg.as_str()) {
-                        other_project = Some((entry.path.clone(), entry.cwd.clone()));
-                        break;
-                    }
-                }
-            }
-        }
-        if let Some(path) = matches.into_iter().next() {
-            let manager = store
-                .open(&path, options)
-                .map_err(|e| fatal(e.to_string()))?;
-            return Ok(SelectedSession { manager });
-        }
-        if let Some((_path, other_cwd)) = other_project {
-            return Err(fatal(format!(
-                "Session found in different project: {other_cwd}. Forking a session into this directory is not available in ovo yet."
-            )));
-        }
-        return Err(fatal(format!("No session found matching '{session_arg}'")));
+        return open_session_arg(store, cwd, session_dir, session_arg);
     }
     if args.continue_ {
         let manager = store
@@ -247,9 +267,9 @@ fn select_session(
     }
     let manager = store
         .create(cwd, {
-            let mut options = CreateOptions::default();
-            options.session_dir = session_dir.map(Path::to_path_buf);
-            options
+            let mut create_opts = CreateOptions::default();
+            create_opts.session_dir = session_dir.map(Path::to_path_buf);
+            create_opts
         })
         .map_err(|e| fatal(e.to_string()))?;
     Ok(SelectedSession { manager })
@@ -273,10 +293,82 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
         &mut messages,
     );
 
-    // Frozen-clock test environment or the wall clock.
     let frozen_ms = std::env::var("OVO_TEST_CLOCK_MS")
         .ok()
         .and_then(|v| v.parse::<i64>().ok());
+    let executor = Arc::new(ovo_tools::LocalExecutor::new());
+    let (runtime, sources) = assemble_runtime(args, &cwd, frozen_ms, &executor).await?;
+
+    if runtime.model().is_none() {
+        let message = ovo_harness::model::format_no_models_available_message(&package_dir());
+        stderr_line(&message);
+        return Ok(ExitCode::from(1));
+    }
+    if let Some(fallback) = runtime.model_fallback_message() {
+        stderr_line(&format!("Warning: {fallback}"));
+    }
+
+    // Signals: first signal aborts the run and kills the tool process tree;
+    // a second exits immediately. SIGTERM 143, SIGHUP 129, SIGINT 130.
+    let signal_code = Arc::new(AtomicU8::new(0));
+    spawn_signal_handlers(&runtime, &signal_code, &executor);
+    drop(sources);
+
+    let images = if processed.images.is_empty() {
+        None
+    } else {
+        Some(processed.images)
+    };
+    let mut prompt_error: Option<String> = None;
+    let mut prompts: Vec<(String, Option<Vec<ovo_ai::types::content::ImageContent>>)> = Vec::new();
+    if let Some(initial) = initial {
+        prompts.push((initial, images));
+    }
+    for message in &messages {
+        prompts.push((message.clone(), None));
+    }
+    for (text, prompt_images) in prompts {
+        if signal_code.load(Ordering::SeqCst) != 0 {
+            break;
+        }
+        match runtime
+            .prompt(text, prompt_images.unwrap_or_default())
+            .await
+        {
+            Ok(mut run) => while run.next().await.is_some() {},
+            Err(error) => {
+                prompt_error = Some(error.to_string());
+                break;
+            }
+        }
+    }
+
+    runtime.close().await;
+
+    let outcome = compute_outcome(&runtime, prompt_error.as_deref());
+    stdout_write(&outcome.stdout);
+    if !outcome.stderr.is_empty() {
+        let mut stderr = std::io::stderr().lock();
+        drop(write!(stderr, "{}", outcome.stderr));
+        drop(stderr.flush());
+    }
+
+    let signal = signal_code.load(Ordering::SeqCst);
+    if signal != 0 {
+        return Ok(ExitCode::from(signal));
+    }
+    Ok(ExitCode::from(outcome.exit_code))
+}
+
+/// Everything before the first prompt: clock sources, session selection,
+/// validation, provider registration, model resolution, runtime creation.
+async fn assemble_runtime(
+    args: &Args,
+    cwd: &Path,
+    frozen_ms: Option<i64>,
+    executor: &Arc<ovo_tools::LocalExecutor>,
+) -> Result<(Arc<SessionRuntime>, Arc<dyn ovo_session::Sources>), RunError> {
+    // Frozen-clock test environment or the wall clock.
     #[cfg(feature = "test-faux")]
     let sources: Arc<dyn ovo_session::Sources> = if let Some(ms) = frozen_ms {
         Arc::new(crate::test_faux::FrozenSources::new(ms))
@@ -289,7 +381,7 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
     let agent = agent_dir();
     let store = SessionStore::new(&agent, Arc::clone(&sources));
     let cwd_string = cwd.to_string_lossy().into_owned();
-    let session_dir = session_dir(args, &cwd, &store);
+    let session_dir = session_dir(args, cwd, &store);
     let selected = select_session(args, &store, &cwd_string, session_dir.as_deref(), &sources)?;
 
     // `buildSessionOptions` validation order: provider/model/api-key.
@@ -344,11 +436,12 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
     let tools = parse_tools_option(args.tools.clone(), args.no_tools)
         .map_err(|e| fatal(format!("--tools: {e}")))?;
 
-    let executor = Arc::new(ovo_tools::LocalExecutor::new());
+    let executor_clone: Arc<ovo_tools::LocalExecutor> = Arc::clone(executor);
+    let trait_executor: Arc<dyn ovo_tools::Executor> = executor_clone;
     let mut options = RuntimeOptions::new(
-        cwd.clone(),
+        cwd.to_path_buf(),
         models,
-        executor.clone(),
+        trait_executor,
         Arc::new(TokioSpawn),
         Arc::clone(&sources),
         package_dir(),
@@ -364,14 +457,6 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
             .map_err(|e| fatal(e.to_string()))?,
     );
 
-    if runtime.model().is_none() {
-        let message = ovo_harness::model::format_no_models_available_message(&package_dir());
-        stderr_line(&message);
-        return Ok(ExitCode::from(1));
-    }
-    if let Some(fallback) = runtime.model_fallback_message() {
-        stderr_line(&format!("Warning: {fallback}"));
-    }
     if cli_level_off {
         runtime
             .set_thinking_level(ovo_ai::types::model::ModelThinkingLevel::Off)
@@ -379,53 +464,7 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
     } else if let Some(level) = cli_thinking {
         runtime.set_thinking_level(level.into()).await;
     }
-
-    // Signals: first signal aborts the run and kills the tool process tree;
-    // a second exits immediately. SIGTERM 143, SIGHUP 129, SIGINT 130.
-    let signal_code = Arc::new(AtomicU8::new(0));
-    spawn_signal_handlers(&runtime, Arc::clone(&signal_code), &executor);
-
-    let images = if processed.images.is_empty() {
-        None
-    } else {
-        Some(processed.images)
-    };
-    let mut prompt_error: Option<String> = None;
-    let mut prompts: Vec<(String, Option<Vec<ovo_ai::types::content::ImageContent>>)> = Vec::new();
-    if let Some(initial) = initial {
-        prompts.push((initial, images));
-    }
-    for message in &messages {
-        prompts.push((message.clone(), None));
-    }
-    for (text, images) in prompts {
-        if signal_code.load(Ordering::SeqCst) != 0 {
-            break;
-        }
-        match runtime.prompt(text, images.unwrap_or_default()).await {
-            Ok(mut run) => while run.next().await.is_some() {},
-            Err(error) => {
-                prompt_error = Some(error.to_string());
-                break;
-            }
-        }
-    }
-
-    runtime.close().await;
-
-    let outcome = compute_outcome(&runtime, prompt_error.as_deref());
-    stdout_write(&outcome.stdout);
-    if !outcome.stderr.is_empty() {
-        let mut stderr = std::io::stderr().lock();
-        let _ignored = write!(stderr, "{}", outcome.stderr);
-        let _ignored = stderr.flush();
-    }
-
-    let signal = signal_code.load(Ordering::SeqCst);
-    if signal != 0 {
-        return Ok(ExitCode::from(signal));
-    }
-    Ok(ExitCode::from(outcome.exit_code))
+    Ok((runtime, sources))
 }
 
 struct Outcome {
@@ -465,7 +504,8 @@ fn compute_outcome(runtime: &SessionRuntime, prompt_error: Option<&str>) -> Outc
             _ => {
                 for block in &assistant.content {
                     if let ovo_ai::types::content::AssistantContentBlock::Text(text) = block {
-                        stdout += &format!("{}\n", text.text);
+                        stdout.push_str(&text.text);
+                        stdout.push('\n');
                     }
                 }
                 if assistant.stop_reason == ovo_ai::types::content::StopReason::Length {
@@ -484,7 +524,7 @@ fn compute_outcome(runtime: &SessionRuntime, prompt_error: Option<&str>) -> Outc
     }
 }
 
-fn stop_reason_text(reason: ovo_ai::types::content::StopReason) -> &'static str {
+const fn stop_reason_text(reason: ovo_ai::types::content::StopReason) -> &'static str {
     match reason {
         ovo_ai::types::content::StopReason::Aborted => "aborted",
         ovo_ai::types::content::StopReason::Error => "errored",
@@ -492,9 +532,23 @@ fn stop_reason_text(reason: ovo_ai::types::content::StopReason) -> &'static str 
     }
 }
 
+/// A second signal exits immediately without unwinding, like upstream's
+/// repeated-signal force exit.
+#[expect(
+    clippy::exit,
+    reason = "a repeated signal must terminate the process even mid-cleanup"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a repeated signal must terminate the process even mid-cleanup"
+)]
+fn force_exit(code: u8) -> ! {
+    std::process::exit(i32::from(code));
+}
+
 fn spawn_signal_handlers(
     runtime: &Arc<SessionRuntime>,
-    code: Arc<AtomicU8>,
+    code: &Arc<AtomicU8>,
     executor: &Arc<ovo_tools::LocalExecutor>,
 ) {
     use tokio::signal::unix::{SignalKind, signal};
@@ -506,14 +560,14 @@ fn spawn_signal_handlers(
         let Ok(mut stream) = signal(kind) else {
             continue;
         };
-        let code = Arc::clone(&code);
+        let code = Arc::clone(code);
         let runtime = Arc::clone(runtime);
         let executor = Arc::clone(executor);
         tokio::spawn(async move {
             stream.recv().await;
             let already = code.swap(exit, Ordering::SeqCst);
             if already != 0 {
-                std::process::exit(i32::from(exit));
+                force_exit(exit);
             }
             executor.kill_all();
             runtime.abort().await;
