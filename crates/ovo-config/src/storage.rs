@@ -386,10 +386,98 @@ impl Drop for FileLock {
 }
 
 #[cfg(test)]
+#[allow(
+    clippy::disallowed_methods,
+    clippy::indexing_slicing,
+    clippy::needless_pass_by_value,
+    clippy::shadow_unrelated,
+    reason = "lock-interop tests use fixed JSON shapes, process timing, and compact repeated bindings"
+)]
 mod tests {
+    use std::io::{BufRead, BufReader, Read};
     use std::os::unix::fs::PermissionsExt;
+    use std::process::{Child, Command, Stdio};
+
+    use serde_json::{Value, json};
 
     use super::*;
+    use crate::settings::{SettingsManager, SettingsWriteError};
+    use crate::{AgentDir, AuthStore, TrustStore};
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .unwrap()
+    }
+
+    fn node_available(root: &Path) -> bool {
+        root.join("node_modules/pi-coding-agent-1.7.0/package.json")
+            .exists()
+            && Command::new("node")
+                .arg("--version")
+                .output()
+                .is_ok_and(|output| output.status.success())
+    }
+
+    fn require_node() -> bool {
+        let root = repo_root();
+        if node_available(&root) {
+            return true;
+        }
+        assert!(
+            std::env::var_os("OVO_REQUIRE_NODE").is_none(),
+            "node or pi-coding-agent-1.7.0 is missing"
+        );
+        println!("skipping live lock interop: node or pi-coding-agent-1.7.0 is missing");
+        false
+    }
+
+    fn driver(command: &str, args: Value) -> (bool, String) {
+        let output = Command::new("node")
+            .arg("scripts/parity/config-driver.ts")
+            .arg(command)
+            .arg(args.to_string())
+            .current_dir(repo_root())
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        (output.status.success(), format!("{stdout}{stderr}"))
+    }
+
+    fn driver_json(command: &str, args: Value) -> Value {
+        let (ok, text) = driver(command, args);
+        assert!(ok, "{command}: {text}");
+        let line = text.lines().next().unwrap_or_default();
+        serde_json::from_str(line).unwrap()
+    }
+
+    fn hold_lock(path: &Path, realpath: bool, lockfile_path: Option<&Path>, ms: u64) -> Child {
+        let mut args = json!({"path": path, "realpath": realpath, "ms": ms, "stale": 30000});
+        if let Some(lockfile_path) = lockfile_path {
+            args["lockfilePath"] = json!(lockfile_path);
+        }
+        let mut child = Command::new("node")
+            .arg("scripts/parity/config-driver.ts")
+            .arg("hold-lock")
+            .arg(args.to_string())
+            .current_dir(repo_root())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert_eq!(line, "locked\n");
+        thread::spawn(move || {
+            let mut rest = Vec::new();
+            drop(reader.read_to_end(&mut rest));
+        });
+        child
+    }
 
     fn mode(path: &Path) -> u32 {
         fs::metadata(path).unwrap().permissions().mode() & 0o777
@@ -549,5 +637,139 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link).unwrap();
         let lock = FileLock::acquire(&link, &auth_lock_options()).unwrap();
         assert_eq!(lock.path(), &lock_path(&fs::canonicalize(&target).unwrap()));
+    }
+    #[test]
+    fn pi_writes_fail_while_ovo_holds_settings_and_trust_locks() {
+        if !require_node() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let agent_path = temp.path().join("agent");
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(&agent_path).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+        let settings_path = agent_path.join("settings.json");
+        fs::write(&settings_path, "{}").unwrap();
+        let settings_lock = FileLock::acquire(&settings_path, &settings_lock_options()).unwrap();
+        let output = driver_json(
+            "settings-write",
+            json!({"cwd": cwd, "agentDir": agent_path, "ops": [{"name": "setTheme", "args": ["pi"]}]}),
+        );
+        assert!(
+            output["errors"].as_array().unwrap().iter().any(|error| {
+                error["message"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("Lock file is already being held")
+            }),
+            "{output}"
+        );
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), "{}");
+        drop(settings_lock);
+
+        let trust_path = agent_path.join("trust.json");
+        fs::write(&trust_path, "{}").unwrap();
+        let trust_lock = FileLock::acquire(&trust_path, &trust_lock_options(&trust_path)).unwrap();
+        let output = driver_json(
+            "trust-set",
+            json!({"agentDir": agent_path, "cwd": cwd, "decision": true}),
+        );
+        assert_eq!(output["ok"], Value::Bool(false), "{output}");
+        assert!(
+            output["error"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("Lock file is already being held"),
+            "{output}"
+        );
+        assert_eq!(fs::read_to_string(&trust_path).unwrap(), "{}");
+        drop(trust_lock);
+    }
+
+    #[test]
+    fn pi_auth_write_waits_for_ovo_lock_release() {
+        if !require_node() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let auth_path = temp.path().join("auth.json");
+        fs::write(&auth_path, "{}").unwrap();
+        let lock = FileLock::acquire(&auth_path, &auth_lock_options()).unwrap();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(500));
+            drop(lock);
+        });
+        let output = driver_json(
+            "auth-modify",
+            json!({"authPath": auth_path, "provider": "pi", "credential": {"type":"api_key","key":"k"}}),
+        );
+        assert_eq!(output, json!({"ok": true}));
+        let text = fs::read_to_string(&auth_path).unwrap();
+        assert!(text.contains("\"pi\""), "{text}");
+    }
+
+    #[test]
+    fn ovo_writes_fail_while_pi_holds_settings_and_trust_locks() {
+        if !require_node() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let agent_path = temp.path().join("agent");
+        let cwd = temp.path().join("project");
+        fs::create_dir_all(&agent_path).unwrap();
+        fs::create_dir_all(&cwd).unwrap();
+        let settings_path = agent_path.join("settings.json");
+        fs::write(&settings_path, "{}").unwrap();
+        let mut settings_child = hold_lock(&settings_path, false, None, 1000);
+        let agent = AgentDir::new(agent_path.clone());
+        let mut settings = SettingsManager::load(&agent, &cwd, true);
+        let error = settings.set_theme("ovo").unwrap_err();
+        assert!(
+            matches!(error, SettingsWriteError::Lock(LockError::Held { .. })),
+            "{error:?}"
+        );
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), "{}");
+        assert!(settings_child.wait().unwrap().success());
+
+        let trust_path = agent_path.join("trust.json");
+        fs::write(&trust_path, "{}").unwrap();
+        let trust_lock_path = PathBuf::from(format!("{}.lock", trust_path.display()));
+        let mut trust_child = hold_lock(&trust_path, false, Some(&trust_lock_path), 1000);
+        let error = TrustStore::new(&agent).set(&cwd, Some(true)).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                crate::trust::TrustError::Lock {
+                    source: LockError::Held { .. },
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
+        assert_eq!(fs::read_to_string(&trust_path).unwrap(), "{}");
+        assert!(trust_child.wait().unwrap().success());
+    }
+
+    #[test]
+    fn ovo_auth_write_waits_for_pi_lock_release() {
+        if !require_node() {
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let auth_path = temp.path().join("auth.json");
+        fs::write(&auth_path, "{}").unwrap();
+        let mut child = hold_lock(&auth_path, true, None, 500);
+        AuthStore::new(&auth_path)
+            .set(
+                "ovo",
+                ovo_ai::auth::Credential::ApiKey(ovo_ai::auth::ApiKeyCredential {
+                    key: Some(secrecy::SecretString::from("k".to_owned())),
+                    env: None,
+                }),
+            )
+            .unwrap();
+        assert!(child.wait().unwrap().success());
+        let text = fs::read_to_string(&auth_path).unwrap();
+        assert!(text.contains("\"ovo\""), "{text}");
     }
 }

@@ -31,11 +31,13 @@ use ovo_config::{AgentDir, CONFIG_DIR_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR};
 
 mod auth_ai_vectors;
 mod auth_vectors;
+mod interop_live;
 mod interop_vectors;
 mod keybindings_vectors;
 mod models_overlay;
 mod models_vectors;
 mod paths_vectors;
+mod robustness;
 mod settings_vectors;
 mod trust_vectors;
 
