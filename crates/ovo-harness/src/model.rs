@@ -61,16 +61,65 @@ pub struct ResolvedModel {
     pub warning: Option<String>,
 }
 
+/// Why an ambiguous model pattern could not select a provider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AmbiguityHint {
+    /// An inline API key was supplied; it does not select a provider.
+    InlineApiKey,
+    /// No matching provider has credentials.
+    NoneAuthenticated,
+    /// Several matching providers have credentials.
+    SeveralAuthenticated,
+}
+
+impl std::fmt::Display for AmbiguityHint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::InlineApiKey => "--api-key does not choose a provider.",
+            Self::NoneAuthenticated => "No matching provider is authenticated.",
+            Self::SeveralAuthenticated => "More than one matching provider is authenticated.",
+        })
+    }
+}
+
 /// Model-selection failure.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ModelError {
-    /// User-facing resolution error, already formatted upstream-style.
-    #[error("{0}")]
-    Resolve(String),
+    /// The registry contains no models.
+    #[error("No models available. Check your installation or add models to models.json.")]
+    NoModels,
+    /// The requested provider is not in the registry.
+    #[error(
+        "Unknown provider \"{provider}\". Use --list-models to see available providers/models."
+    )]
+    UnknownProvider {
+        /// Provider text requested by the user.
+        provider: String,
+    },
+    /// One model pattern selects models from several providers.
+    #[error(
+        "Model \"{pattern}\" is ambiguous across providers: {}. {hint} Use --provider or provider/model.",
+        matches.join(", ")
+    )]
+    Ambiguous {
+        /// Model pattern requested by the user.
+        pattern: String,
+        /// Provider-qualified candidate ids, sorted at construction.
+        matches: Vec<String>,
+        /// Authentication guidance for narrowing the candidates.
+        hint: AmbiguityHint,
+    },
+    /// The pattern matched no catalog model and cannot use a provider fallback.
+    #[error("Model \"{pattern}\" not found. Use --list-models to see available models.")]
+    NotFound {
+        /// Model pattern requested by the user.
+        pattern: String,
+    },
     /// Authentication lookup failed.
-    #[error("{0}")]
-    Auth(String),
+    #[error(transparent)]
+    Auth(ovo_ai::models_error::ModelsError),
 }
 
 fn valid_thinking_level(level: &str) -> Option<ThinkingLevel> {
@@ -537,7 +586,7 @@ fn build_fallback_model(provider_models: &[Model], model_id: &str) -> Model {
 /// is async because ovo auth state is resolved asynchronously.
 ///
 /// # Errors
-/// Returns [`ModelError::Resolve`] with upstream's display text, or
+/// Returns a typed resolution error with upstream's display text, or
 /// [`ModelError::Auth`] when credential lookup fails.
 #[expect(
     clippy::shadow_unrelated,
@@ -553,9 +602,7 @@ pub async fn resolve_cli_model(
 ) -> Result<ResolvedModel, ModelError> {
     let all = models.get_models(None);
     if all.is_empty() {
-        return Err(ModelError::Resolve(
-            "No models available. Check your installation or add models to models.json.".to_owned(),
-        ));
+        return Err(ModelError::NoModels);
     }
     let provider = if let Some(requested) = provider {
         let Some(provider) = all
@@ -563,9 +610,9 @@ pub async fn resolve_cli_model(
             .find(|model| model.provider.as_str().to_lowercase() == requested.to_lowercase())
             .map(|model| model.provider.to_string())
         else {
-            return Err(ModelError::Resolve(format!(
-                "Unknown provider \"{requested}\". Use --list-models to see available providers/models."
-            )));
+            return Err(ModelError::UnknownProvider {
+                provider: requested.to_owned(),
+            });
         };
         Some(provider)
     } else {
@@ -582,7 +629,7 @@ pub async fn resolve_cli_model(
             if models
                 .check_auth(&provider_id)
                 .await
-                .map_err(|error| ModelError::Auth(error.to_string()))?
+                .map_err(|error| ModelError::Auth(error))?
                 .is_some()
             {
                 authenticated.insert(provider_id);
@@ -611,21 +658,22 @@ pub async fn resolve_cli_model(
                 .map(|model| format!("{}/{}", model.provider, model.id))
                 .collect::<Vec<_>>();
             matches.sort();
-            let auth_hint = if inline_api_key {
-                "--api-key does not choose a provider."
+            let hint = if inline_api_key {
+                AmbiguityHint::InlineApiKey
             } else if usable_count == 0 {
-                "No matching provider is authenticated."
+                AmbiguityHint::NoneAuthenticated
             } else {
-                "More than one matching provider is authenticated."
+                AmbiguityHint::SeveralAuthenticated
             };
-            Err(ModelError::Resolve(format!(
-                "Model \"{pattern}\" is ambiguous across providers: {}. {auth_hint} Use --provider or provider/model.",
-                matches.join(", ")
-            )))
+            Err(ModelError::Ambiguous {
+                pattern: pattern.to_owned(),
+                matches,
+                hint,
+            })
         }
-        ReferenceResult::NotFound { target: None } => Err(ModelError::Resolve(format!(
-            "Model \"{pattern}\" not found. Use --list-models to see available models."
-        ))),
+        ReferenceResult::NotFound { target: None } => Err(ModelError::NotFound {
+            pattern: pattern.to_owned(),
+        }),
         ReferenceResult::NotFound {
             target: Some(target),
         } => {
@@ -665,7 +713,7 @@ pub async fn find_initial_model(models: &Models) -> Result<Option<Model>, ModelE
     let available = models
         .get_available(None)
         .await
-        .map_err(|error| ModelError::Auth(error.to_string()))?;
+        .map_err(|error| ModelError::Auth(error))?;
     for (provider, id) in DEFAULT_MODEL_PER_PROVIDER {
         if let Some(model) = available
             .iter()
@@ -778,7 +826,7 @@ pub(crate) async fn initial_model_runtime(
             && models
                 .check_auth(&provider)
                 .await
-                .map_err(|error| ModelError::Auth(error.to_string()))?
+                .map_err(|error| ModelError::Auth(error))?
                 .is_some();
         if let Some(model) = restored.filter(|_| authed) {
             return Ok((Some(model), None));
@@ -830,7 +878,7 @@ mod tests {
             .await
             .expect_err("unknown provider");
         assert!(
-            matches!(error, ModelError::Resolve(message) if message.contains("Unknown provider \"missing\""))
+            matches!(error, ModelError::UnknownProvider { ref provider } if provider == "missing")
         );
     }
 

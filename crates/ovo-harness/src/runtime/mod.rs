@@ -144,11 +144,22 @@ pub enum CreateError {
 #[non_exhaustive]
 pub enum PromptError {
     /// No model is selected.
-    #[error("{0}")]
-    NoModel(String),
+    #[error("{}", crate::model::format_no_model_selected_message(package_dir))]
+    NoModel {
+        /// Package directory used in the help paths.
+        package_dir: PathBuf,
+    },
     /// The provider has no configured authentication.
-    #[error("{0}")]
-    NoAuth(String),
+    #[error(
+        "{}",
+        crate::model::format_no_api_key_found_message(provider, package_dir)
+    )]
+    NoAuth {
+        /// Provider requiring authentication.
+        provider: String,
+        /// Package directory used in the help paths.
+        package_dir: PathBuf,
+    },
     /// Another prompt is active.
     #[error(
         "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."
@@ -914,9 +925,9 @@ impl SessionRuntime {
             return Err(PromptError::AlreadyRunning);
         }
         let Some(model) = self.model() else {
-            return Err(PromptError::NoModel(
-                crate::model::format_no_model_selected_message(&self.package_dir),
-            ));
+            return Err(PromptError::NoModel {
+                package_dir: self.package_dir.clone(),
+            });
         };
         if self.api_key.is_none() {
             let auth = self
@@ -926,12 +937,10 @@ impl SessionRuntime {
                 .ok()
                 .flatten();
             if auth.is_none() {
-                return Err(PromptError::NoAuth(
-                    crate::model::format_no_api_key_found_message(
-                        model.provider.as_str(),
-                        &self.package_dir,
-                    ),
-                ));
+                return Err(PromptError::NoAuth {
+                    provider: model.provider.to_string(),
+                    package_dir: self.package_dir.clone(),
+                });
             }
         }
 
