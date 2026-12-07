@@ -35,7 +35,7 @@ thiserror             = "2"
 secrecy               = "0.10.3"
 uuid                  = { version = "1.29", default-features = false, features = ["std", "v4", "v7"] }
 tempfile              = "3.27"
-unicode-normalization = "=0.1.25"
+unicode-normalization = "=0.1.26"
 base64                = "0.22.1"
 sha2                  = "0.10.9"
 tracing               = { version = "0.1", default-features = false, features = ["std"] }
