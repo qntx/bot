@@ -28,8 +28,8 @@
 //!   [`cost`], [`estimate`], [`hash`], [`identity`] and [`models_error`].
 //! - `http` (default, implies `runtime`) — the HTTP adapters and built-in providers
 //!   (`anthropic-messages`, `openai-completions`, `openai-responses`).
-//! - `host` (default, implies `runtime`) — `auth::file` (file credential store) and
-//!   `ProcessCommandRunner` for `!command` config values. Without it
+//! - `host` (default, implies `runtime`) — host process integration,
+//!   currently `ProcessCommandRunner` for `!command` config values. Without it
 //!   `!command` values resolve exactly as a failed command does.
 //!
 /// Compiles the README's quick start as a doctest under the http

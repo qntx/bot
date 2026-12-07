@@ -28,6 +28,7 @@ path = "tests/it/main.rs"
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
 proptest    = { workspace = true }
 tempfile    = { workspace = true }
+tokio       = { workspace = true, features = ["rt"] }
 
 [lints]
 workspace = true

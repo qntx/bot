@@ -279,12 +279,6 @@ pub enum AuthError {
     /// auth.json failed validation.
     #[error("invalid auth.json: {0}")]
     InvalidData(String),
-    /// The file store performs IO on the blocking pool and needs a
-    /// running Tokio runtime.
-    #[error(
-        "no Tokio runtime is running: FileCredentialStore performs file IO on the blocking pool"
-    )]
-    NoRuntime,
 }
 
 impl AuthError {
@@ -296,10 +290,7 @@ impl AuthError {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::panic,
-    reason = "test assertions fail by panicking"
-)]
+#[expect(clippy::panic, reason = "test assertions fail by panicking")]
 mod tests {
     use secrecy::ExposeSecret;
 
@@ -339,11 +330,17 @@ mod tests {
         });
 
         let text = crate::json::to_string(&credential).unwrap();
-        assert_eq!(text, r#"{"type":"api_key","key":"secret","env":{"TOKEN":"env-value"}}"#);
+        assert_eq!(
+            text,
+            r#"{"type":"api_key","key":"secret","env":{"TOKEN":"env-value"}}"#
+        );
         let decoded: Credential = crate::json::from_str(&text).unwrap();
         let Credential::ApiKey(api_key) = decoded else {
             panic!("expected api key credential");
         };
-        assert_eq!(api_key.key.as_ref().map(ExposeSecret::expose_secret), Some("secret"));
+        assert_eq!(
+            api_key.key.as_ref().map(ExposeSecret::expose_secret),
+            Some("secret")
+        );
     }
 }

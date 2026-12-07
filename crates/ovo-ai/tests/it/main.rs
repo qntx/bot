@@ -26,7 +26,6 @@ mod anthropic;
 #[cfg(feature = "http")]
 mod anthropic_stream;
 mod auth;
-mod auth_file;
 mod catalog;
 mod constrained_sampling;
 mod construct;
