@@ -241,10 +241,6 @@ pub(crate) fn trust_lock_options(file: &Path) -> LockOptions {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by later configuration store modules")
-)]
 pub(crate) const fn auth_lock_options() -> LockOptions {
     LockOptions {
         lock_path: None,
