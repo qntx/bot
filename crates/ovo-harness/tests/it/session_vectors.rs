@@ -89,7 +89,12 @@ fn thinking_wire(level: ModelThinkingLevel) -> String {
 fn normalize_root(value: &Value, root: &str) -> Value {
     match value {
         Value::String(text) => Value::String(text.replace(root, "$ROOT")),
-        Value::Array(items) => Value::Array(items.iter().map(|item| normalize_root(item, root)).collect()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| normalize_root(item, root))
+                .collect(),
+        ),
         Value::Object(object) => Value::Object(
             object
                 .iter()
@@ -137,9 +142,7 @@ fn has_masked_field(value: &Value) -> bool {
         Value::Object(object) => {
             let role = object.get("role").and_then(Value::as_str);
             let stop = object.get("stopReason").and_then(Value::as_str);
-            let object_timestamp = object
-                .get("timestamp")
-                .is_some_and(Value::is_number)
+            let object_timestamp = object.get("timestamp").is_some_and(Value::is_number)
                 && (role == Some("toolResult")
                     || (role == Some("assistant") && matches!(stop, Some("aborted" | "error")))
                     || (role == Some("system") && !object.contains_key("sections")));
@@ -160,7 +163,10 @@ fn json_diff_path(left: &Value, right: &Value, path: &str) -> Option<String> {
     }
     match (left, right) {
         (Value::Object(a), Value::Object(b)) => {
-            let keys = a.keys().chain(b.keys()).collect::<std::collections::BTreeSet<_>>();
+            let keys = a
+                .keys()
+                .chain(b.keys())
+                .collect::<std::collections::BTreeSet<_>>();
             for key in keys {
                 if let Some(found) = json_diff_path(
                     a.get(key).unwrap_or(&Value::Null),
@@ -231,10 +237,13 @@ fn record_event(event: &SessionEvent) -> Option<Value> {
     if matches!(event, SessionEvent::MessageUpdate { .. })
         && let Some(object) = value.as_object_mut()
     {
-            object.remove("message");
-            if let Some(update) = object.get_mut("assistantMessageEvent").and_then(Value::as_object_mut) {
-                update.remove("partial");
-            }
+        object.remove("message");
+        if let Some(update) = object
+            .get_mut("assistantMessageEvent")
+            .and_then(Value::as_object_mut)
+        {
+            update.remove("partial");
+        }
     }
     Some(value)
 }
@@ -289,11 +298,24 @@ fn faux_for(input: &Value) -> FauxProvider {
         .expect("models")
         .iter()
         .map(|model| FauxModelDefinition {
-            id: model.get("id").and_then(Value::as_str).expect("model id").to_owned(),
+            id: model
+                .get("id")
+                .and_then(Value::as_str)
+                .expect("model id")
+                .to_owned(),
             name: model.get("name").and_then(Value::as_str).map(str::to_owned),
-            reasoning: model.get("reasoning").and_then(Value::as_bool).unwrap_or(false),
-            context_window: model.get("contextWindow").and_then(Value::as_u64).unwrap_or(128_000),
-            max_tokens: model.get("maxTokens").and_then(Value::as_u64).unwrap_or(16_384),
+            reasoning: model
+                .get("reasoning")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+            context_window: model
+                .get("contextWindow")
+                .and_then(Value::as_u64)
+                .unwrap_or(128_000),
+            max_tokens: model
+                .get("maxTokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(16_384),
         })
         .collect();
     faux_provider(FauxOptions {
@@ -412,7 +434,9 @@ fn adjust_expected(case: &str, expected: &mut Value) {
             .expect("prompts")
         {
             if let Some(events) = prompt.get_mut("events").and_then(Value::as_array_mut) {
-                events.retain(|event| event.get("type").and_then(Value::as_str) != Some("entry_appended"));
+                events.retain(|event| {
+                    event.get("type").and_then(Value::as_str) != Some("entry_appended")
+                });
             }
             prompt.as_object_mut().expect("prompt object").insert(
                 "print".to_owned(),
@@ -504,25 +528,19 @@ async fn run_case(case: &Value) -> usize {
         let create = phase_input.get("create").expect("create");
         let session = if phase_input.get("open").and_then(Value::as_bool) == Some(true) {
             store
-                .open(
-                    previous_file.as_ref().expect("previous session file"),
-                    {
-                        let mut options = OpenOptions::default();
-                        options.session_dir = Some(sessions.clone());
-                        options
-                    },
-                )
+                .open(previous_file.as_ref().expect("previous session file"), {
+                    let mut options = OpenOptions::default();
+                    options.session_dir = Some(sessions.clone());
+                    options
+                })
                 .expect("open session")
         } else {
             store
-                .create(
-                    &work.to_string_lossy(),
-                    {
-                        let mut options = CreateOptions::default();
-                        options.session_dir = Some(sessions.clone());
-                        options
-                    },
-                )
+                .create(&work.to_string_lossy(), {
+                    let mut options = CreateOptions::default();
+                    options.session_dir = Some(sessions.clone());
+                    options
+                })
                 .expect("create session")
         };
         let mut options = RuntimeOptions::new(
@@ -531,7 +549,12 @@ async fn run_case(case: &Value) -> usize {
             Arc::new(LocalExecutor::new()),
             Arc::new(TokioSpawn),
             sources.clone(),
-            PathBuf::from(input.get("packageDir").and_then(Value::as_str).expect("packageDir")),
+            PathBuf::from(
+                input
+                    .get("packageDir")
+                    .and_then(Value::as_str)
+                    .expect("packageDir"),
+            ),
         );
         if let Some(model_id) = create.get("model").and_then(Value::as_str) {
             options.model = Some(
@@ -578,12 +601,18 @@ async fn run_case(case: &Value) -> usize {
                 .map_or_else(Vec::new, |images| {
                     images
                         .iter()
-                        .map(|image| serde_json::from_value::<ImageContent>(image.clone()).expect("image"))
+                        .map(|image| {
+                            serde_json::from_value::<ImageContent>(image.clone()).expect("image")
+                        })
                         .collect()
                 });
             let prompt_result = runtime
                 .prompt(
-                    prompt_input.get("text").and_then(Value::as_str).expect("text").to_owned(),
+                    prompt_input
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .expect("text")
+                        .to_owned(),
                     images,
                 )
                 .await;
@@ -669,15 +698,15 @@ async fn run_case(case: &Value) -> usize {
             // while ai/utils/transcript.ts L17-L22 and L89-L95 put toolsAdded first.
             // A serde struct cannot reproduce both orders; session files are specified
             // by value, so tool-carrying system messages are parity class `key-order`.
-            let key_order_system = expected_line
-                .get("message")
-                .is_some_and(|message| {
-                    message.get("role").and_then(Value::as_str) == Some("system")
-                        && (message.get("toolsAdded").is_some() || message.get("toolsRemoved").is_some())
-                });
+            let key_order_system = expected_line.get("message").is_some_and(|message| {
+                message.get("role").and_then(Value::as_str) == Some("system")
+                    && (message.get("toolsAdded").is_some()
+                        || message.get("toolsRemoved").is_some())
+            });
             if !has_masked_field(expected_line) && !key_order_system {
-                let expected_text = ovo_ai::json::to_string(&normalize_root(expected_line, &root_text))
-                    .expect("expected line json");
+                let expected_text =
+                    ovo_ai::json::to_string(&normalize_root(expected_line, &root_text))
+                        .expect("expected line json");
                 assert_eq!(
                     raw.replace(&root_text, "$ROOT"),
                     expected_text,
@@ -725,7 +754,13 @@ fn has_abort(case: &Value) -> bool {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .flat_map(|phase| phase.get("prompts").and_then(Value::as_array).into_iter().flatten())
+        .flat_map(|phase| {
+            phase
+                .get("prompts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
         .any(|prompt| prompt.get("abort").is_some())
 }
 

@@ -245,11 +245,7 @@ impl Models {
             ));
         }
         let resolution = self
-            .resolve_provider_auth(
-                &*provider,
-                &overrides_for(options),
-                signal,
-            )
+            .resolve_provider_auth(&*provider, &overrides_for(options), signal)
             .await
             .map_err(Self::auth_wrap)?;
         let Some(resolution) = resolution else {

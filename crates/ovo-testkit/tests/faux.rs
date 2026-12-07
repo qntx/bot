@@ -1200,11 +1200,7 @@ async fn scripted_historical_timestamp_still_has_terminal_duration() {
     let mut message = faux_assistant_message(vec![faux_text("fixed")]);
     message.timestamp = 1_000;
     faux.set_responses(vec![FauxResponseStep::Message(Box::new(message))]);
-    let mut stream = models.stream_simple(
-        faux.get_model(),
-        &user_context("hi"),
-        None,
-    );
+    let mut stream = models.stream_simple(faux.get_model(), &user_context("hi"), None);
     while stream.next().await.is_some() {}
     let finished = stream.result().await;
     assert_eq!(finished.timestamp, 1_000);

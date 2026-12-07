@@ -39,7 +39,10 @@ fn lazy_stream(
             Err(error) => {
                 // lazy.ts: `signal?.aborted ? "aborted" : "error"` — a setup
                 // failure under an aborted signal is the aborted terminal.
-                let reason = if signal.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+                let reason = if signal
+                    .as_ref()
+                    .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+                {
                     crate::stream::event::ErrorReason::Aborted
                 } else {
                     crate::stream::event::ErrorReason::Error
@@ -53,9 +56,11 @@ fn lazy_stream(
 /// `lazyStream` for an immediate `ModelsError` — upstream's
 /// `async () => { throw ... }` setup.
 pub(crate) fn lazy_stream_error(model: &Model, message: String) -> AssistantStream {
-    lazy_stream(model, async move {
-        Err(ModelsError::new(ModelsErrorCode::Stream, message))
-    }, None)
+    lazy_stream(
+        model,
+        async move { Err(ModelsError::new(ModelsErrorCode::Stream, message)) },
+        None,
+    )
 }
 /// An empty `AssistantMessage` skeleton for lazy streams.
 fn empty_message(model: &Model) -> AssistantMessage {
@@ -171,21 +176,25 @@ impl Models {
         let models = Arc::clone(self);
         let request_model = model.clone();
         let signal = auth_options.as_ref().and_then(|o| o.signal.clone());
-        lazy_stream(&model, async move {
-            let (applied_model, parts) = models
-                .apply_auth(
-                    &AnyModel::Chat(Box::new(request_model)),
-                    auth_options.as_ref(),
-                )
-                .await?;
-            let AnyModel::Chat(applied) = applied_model else {
-                return Err(ModelsError::new(
-                    ModelsErrorCode::Provider,
-                    "not a chat model",
-                ));
-            };
-            Ok(call(provider, applied, transcript, parts))
-        }, signal)
+        lazy_stream(
+            &model,
+            async move {
+                let (applied_model, parts) = models
+                    .apply_auth(
+                        &AnyModel::Chat(Box::new(request_model)),
+                        auth_options.as_ref(),
+                    )
+                    .await?;
+                let AnyModel::Chat(applied) = applied_model else {
+                    return Err(ModelsError::new(
+                        ModelsErrorCode::Provider,
+                        "not a chat model",
+                    ));
+                };
+                Ok(call(provider, applied, transcript, parts))
+            },
+            signal,
+        )
     }
     /// `stream` — normalize context, resolve auth, delegate.
     #[must_use]
@@ -277,33 +286,37 @@ impl Models {
         let base_model = model_from_handle(&handle);
         let applied_input = model_from_handle(&handle);
         let signal = options.as_ref().and_then(|o| o.signal.clone());
-        lazy_stream(&base_model, async move {
-            let (applied_model, parts) = models
-                .apply_auth(&AnyModel::Chat(Box::new(applied_input)), options.as_ref())
-                .await?;
-            let AnyModel::Chat(applied) = applied_model else {
-                return Err(ModelsError::new(
-                    ModelsErrorCode::Provider,
-                    "not a chat model",
-                ));
-            };
-            let mut fetch_options = options.unwrap_or_default();
-            fetch_options.api_key = parts.api_key;
-            fetch_options.headers = parts.headers;
-            fetch_options.env = parts.env;
-            fetch_options.identity = parts.identity;
-            provider
-                .fetch_deferred(&applied, &handle, fetch_options)
-                .ok_or_else(|| {
-                    ModelsError::new(
-                        ModelsErrorCode::Stream,
-                        format!(
-                            "Provider {} does not support deferred responses",
-                            applied.provider
-                        ),
-                    )
-                })
-        }, signal)
+        lazy_stream(
+            &base_model,
+            async move {
+                let (applied_model, parts) = models
+                    .apply_auth(&AnyModel::Chat(Box::new(applied_input)), options.as_ref())
+                    .await?;
+                let AnyModel::Chat(applied) = applied_model else {
+                    return Err(ModelsError::new(
+                        ModelsErrorCode::Provider,
+                        "not a chat model",
+                    ));
+                };
+                let mut fetch_options = options.unwrap_or_default();
+                fetch_options.api_key = parts.api_key;
+                fetch_options.headers = parts.headers;
+                fetch_options.env = parts.env;
+                fetch_options.identity = parts.identity;
+                provider
+                    .fetch_deferred(&applied, &handle, fetch_options)
+                    .ok_or_else(|| {
+                        ModelsError::new(
+                            ModelsErrorCode::Stream,
+                            format!(
+                                "Provider {} does not support deferred responses",
+                                applied.provider
+                            ),
+                        )
+                    })
+            },
+            signal,
+        )
     }
     /// `cancelDeferred` — cancel a deferred response by handle.
     ///
