@@ -1,0 +1,37 @@
+[package]
+name        = "ovo-harness"
+description = "Print-mode coding-agent session harness for the ovo agent runtime"
+
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+readme = "README.md"
+
+[dependencies]
+ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
+ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = false }
+ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
+ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
+futures     = { workspace = true }
+serde       = { workspace = true }
+serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+thiserror   = { workspace = true }
+secrecy     = { workspace = true }
+tokio       = { workspace = true, features = ["sync", "time"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dev-dependencies]
+ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+proptest    = { workspace = true }
+tempfile    = { workspace = true }
+tokio       = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "test-util"] }
+
+[lints]
+workspace = true

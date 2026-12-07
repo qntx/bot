@@ -1,0 +1,428 @@
+//! Built-in tool registry, selection, modifiers, and transcript restore.
+
+#![expect(
+    clippy::excessive_nesting,
+    clippy::missing_const_for_fn,
+    clippy::derivable_impls,
+    clippy::double_must_use,
+    reason = "selection semantics mirror upstream branching and registry order"
+)]
+use std::sync::Arc;
+
+use ovo_agent::AgentTool;
+use ovo_ai::transcript::get_current_tools;
+use ovo_ai::types::message::Message;
+use ovo_session::NewEntry;
+use ovo_tools::{BashOptions, BashTool, EditTool, ReadTool, ToolContext, WriteTool};
+use serde_json::Value;
+
+/// Pi's default coding-tool names.
+pub const DEFAULT_TOOL_NAMES: [&str; 4] = ["read", "bash", "edit", "write"];
+const UNAVAILABLE: [&str; 4] = ["grep", "find", "ls", "powershell"];
+
+/// Tool selection option (`--tools` / `--no-tools`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ToolsOption {
+    /// Use the default list; a resumed transcript may restore its recorded loadout.
+    Default,
+    /// Plain names/patterns replace the default list.
+    Allow(Vec<String>),
+    /// Only `+name`/`-name` modifiers change the default list.
+    Modify(Vec<String>),
+    /// No tools (`--no-tools`).
+    None,
+}
+
+impl Default for ToolsOption {
+    fn default() -> Self {
+        Self::Default
+    }
+}
+
+/// Invalid tool-list syntax.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ToolListError {
+    /// Plain entries and modifiers were mixed.
+    #[error("tool names cannot be mixed with +name or -name entries")]
+    Mixed,
+    /// A modifier used a wildcard.
+    #[error("+name and -name entries take exact tool names, not patterns: {0}")]
+    PatternModifier(String),
+}
+
+/// Tool selection failure.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ToolsError {
+    /// The list syntax is invalid.
+    #[error("{0}")]
+    List(#[from] ToolListError),
+    /// pi knows this tool but this slice does not ship it.
+    #[error("Tool \"{name}\" is not available in ovo yet")]
+    NotAvailable {
+        /// Requested tool name.
+        name: String,
+    },
+}
+
+/// Whether an entry is a `+name` or `-name` modifier.
+#[must_use]
+pub fn is_tool_modifier(entry: &str) -> bool {
+    entry.starts_with('+') || entry.starts_with('-')
+}
+
+/// Validate a tool list (`getToolListError`).
+///
+/// # Errors
+/// Returns upstream's mixed-list or modifier-pattern error.
+pub fn validate_tool_list(entries: &[String]) -> Result<(), ToolListError> {
+    let modifiers = entries
+        .iter()
+        .filter(|entry| is_tool_modifier(entry))
+        .count();
+    if modifiers == 0 {
+        return Ok(());
+    }
+    if modifiers < entries.len() {
+        return Err(ToolListError::Mixed);
+    }
+    if let Some(pattern) = entries.iter().find(|entry| entry.contains('*')) {
+        return Err(ToolListError::PatternModifier(pattern.clone()));
+    }
+    Ok(())
+}
+
+/// Build a typed tools option from CLI-style entries. `None` means
+/// `--no-tools`; `None` entries mean the default.
+///
+/// # Errors
+/// Returns [`ToolListError`] for invalid modifier use.
+pub fn parse_tools_option(
+    entries: Option<Vec<String>>,
+    no_tools: bool,
+) -> Result<ToolsOption, ToolListError> {
+    if no_tools {
+        return Ok(ToolsOption::None);
+    }
+    let Some(entries) = entries else {
+        return Ok(ToolsOption::Default);
+    };
+    validate_tool_list(&entries)?;
+    if entries.iter().any(|entry| is_tool_modifier(entry)) {
+        Ok(ToolsOption::Modify(entries))
+    } else {
+        Ok(ToolsOption::Allow(entries))
+    }
+}
+
+/// Apply `+name`/`-name` entries to `base` in order (`applyToolModifiers`).
+#[must_use]
+pub fn apply_tool_modifiers(base: &[String], entries: &[String]) -> Vec<String> {
+    let mut tools = base.to_vec();
+    for entry in entries {
+        if !is_tool_modifier(entry) {
+            continue;
+        }
+        let name = &entry[1..];
+        let index = tools.iter().position(|tool| tool == name);
+        if entry.starts_with('+') && index.is_none() && !name.is_empty() {
+            tools.push(name.to_owned());
+        } else if entry.starts_with('-')
+            && let Some(index) = index
+        {
+            tools.remove(index);
+        }
+    }
+    tools
+}
+
+fn wildcard_match(pattern: &str, name: &str) -> bool {
+    let pattern = pattern.as_bytes();
+    let name = name.as_bytes();
+    let (mut p, mut n) = (0usize, 0usize);
+    let mut star = None;
+    while n < name.len() {
+        if p < pattern.len() && pattern.get(p) == name.get(n) {
+            p += 1;
+            n += 1;
+        } else if p < pattern.len() && pattern.get(p) == Some(&b'*') {
+            star = Some((p, n));
+            p += 1;
+        } else if let Some((star_p, star_n)) = star {
+            p = star_p + 1;
+            n = star_n + 1;
+            star = Some((star_p, star_n + 1));
+        } else {
+            return false;
+        }
+    }
+    while p < pattern.len() && pattern.get(p) == Some(&b'*') {
+        p += 1;
+    }
+    p == pattern.len()
+}
+
+/// Create an exact-or-`*`-wildcard tool-name matcher (`createToolNameMatcher`).
+#[must_use]
+pub fn create_tool_name_matcher(entries: &[String]) -> impl Fn(&str) -> bool + Send + Sync {
+    let entries = entries.to_vec();
+    move |name| {
+        entries.iter().any(|entry| {
+            if entry.contains('*') {
+                wildcard_match(entry, name)
+            } else {
+                entry == name
+            }
+        })
+    }
+}
+
+fn check_unavailable(entries: &[String]) -> Result<(), ToolsError> {
+    for entry in entries {
+        let exact = entry.strip_prefix(['+', '-']).unwrap_or(entry);
+        if !exact.contains('*') && UNAVAILABLE.contains(&exact) {
+            return Err(ToolsError::NotAvailable {
+                name: exact.to_owned(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Initial selected names for a tools option. Patterns are preserved here;
+/// the loadout resolves them against registered tools.
+///
+/// # Errors
+/// Returns [`ToolsError`] for invalid lists or unavailable pi built-ins.
+pub fn selected_tool_names(option: &ToolsOption) -> Result<Vec<String>, ToolsError> {
+    match option {
+        ToolsOption::Default => Ok(DEFAULT_TOOL_NAMES.map(str::to_owned).to_vec()),
+        ToolsOption::None => Ok(Vec::new()),
+        ToolsOption::Allow(entries) => {
+            validate_tool_list(entries)?;
+            check_unavailable(entries)?;
+            Ok(entries.clone())
+        }
+        ToolsOption::Modify(entries) => {
+            validate_tool_list(entries)?;
+            check_unavailable(entries)?;
+            Ok(apply_tool_modifiers(
+                &DEFAULT_TOOL_NAMES.map(str::to_owned),
+                entries,
+            ))
+        }
+    }
+}
+
+/// Whether the option derives from the default list and therefore restores
+/// a transcript loadout.
+#[must_use]
+pub const fn uses_default_tools(option: &ToolsOption) -> bool {
+    matches!(option, ToolsOption::Default | ToolsOption::Modify(_))
+}
+
+/// Modifier entries of a default-list selection, empty for plain defaults.
+#[must_use]
+pub fn default_tool_modifiers(option: &ToolsOption) -> Vec<String> {
+    match option {
+        ToolsOption::Modify(entries) => entries.clone(),
+        _ => Vec::new(),
+    }
+}
+
+/// Registry of the four built-in tools in upstream order.
+pub struct ToolRegistry {
+    tools: Vec<Arc<dyn AgentTool>>,
+    snippets: Vec<(String, String)>,
+    guidelines: Vec<(String, Vec<String>)>,
+}
+
+impl std::fmt::Debug for ToolRegistry {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ToolRegistry")
+            .field(
+                "tools",
+                &self
+                    .tools
+                    .iter()
+                    .map(|tool| tool.tool().name.clone())
+                    .collect::<Vec<_>>(),
+            )
+            .finish_non_exhaustive()
+    }
+}
+
+fn normalize_snippet(text: &str) -> Option<String> {
+    let one_line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!one_line.is_empty()).then_some(one_line)
+}
+
+fn normalize_guidelines(guidelines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for guideline in guidelines {
+        let normalized = guideline.trim();
+        if !normalized.is_empty() && !out.iter().any(|known| known == normalized) {
+            out.push(normalized.to_owned());
+        }
+    }
+    out
+}
+
+impl ToolRegistry {
+    /// Construct the registry for a tool context.
+    #[must_use]
+    pub fn new(context: &ToolContext) -> Self {
+        let read = ReadTool::new(context);
+        let bash = BashTool::new(context, BashOptions::default());
+        let edit = EditTool::new(context);
+        let write = WriteTool::new(context);
+        let concrete: Vec<(&str, &str, Vec<String>)> = vec![
+            (
+                "read",
+                read.prompt_snippet(),
+                read.prompt_guidelines().to_vec(),
+            ),
+            (
+                "bash",
+                bash.prompt_snippet(),
+                bash.prompt_guidelines().to_vec(),
+            ),
+            (
+                "edit",
+                edit.prompt_snippet(),
+                edit.prompt_guidelines().to_vec(),
+            ),
+            (
+                "write",
+                write.prompt_snippet(),
+                write.prompt_guidelines().to_vec(),
+            ),
+        ];
+        let snippets = concrete
+            .iter()
+            .filter_map(|(name, snippet, _)| {
+                normalize_snippet(snippet).map(|snippet| ((*name).to_owned(), snippet))
+            })
+            .collect();
+        let guidelines = concrete
+            .iter()
+            .filter_map(|(name, _, guidelines)| {
+                let normalized = normalize_guidelines(guidelines);
+                (!normalized.is_empty()).then_some(((*name).to_owned(), normalized))
+            })
+            .collect();
+        Self {
+            tools: vec![
+                Arc::new(read),
+                Arc::new(bash),
+                Arc::new(edit),
+                Arc::new(write),
+            ],
+            snippets,
+            guidelines,
+        }
+    }
+
+    /// Registered names in registry order.
+    #[must_use]
+    pub fn names(&self) -> Vec<String> {
+        self.tools
+            .iter()
+            .map(|tool| tool.tool().name.clone())
+            .collect()
+    }
+
+    /// Look up one registered tool.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<Arc<dyn AgentTool>> {
+        self.tools
+            .iter()
+            .find(|tool| tool.tool().name == name)
+            .cloned()
+    }
+
+    /// Normalized insertion-ordered snippets for every registered tool.
+    #[must_use]
+    pub fn snippets(&self) -> &[(String, String)] {
+        &self.snippets
+    }
+
+    /// Normalized insertion-ordered guidelines for every registered tool.
+    #[must_use]
+    pub fn guidelines(&self) -> &[(String, Vec<String>)] {
+        &self.guidelines
+    }
+
+    /// Apply a loadout: active tools that remain requested keep their order;
+    /// newly active tools append in requested order. Plain unknown names are
+    /// ignored; patterns match registered tools.
+    #[must_use]
+    pub fn apply_tool_loadout(
+        &self,
+        current: &[String],
+        requested: &[String],
+    ) -> Vec<Arc<dyn AgentTool>> {
+        let mut names = Vec::new();
+        for name in current {
+            if requested.iter().any(|entry| entry == name) && !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        for entry in requested {
+            if entry.contains('*') {
+                let matcher = create_tool_name_matcher(std::slice::from_ref(entry));
+                for registered in self.names() {
+                    if matcher(&registered) && !names.contains(&registered) {
+                        names.push(registered);
+                    }
+                }
+            } else if self.get(entry).is_some() && !names.contains(entry) {
+                names.push(entry.clone());
+            }
+        }
+        names.iter().filter_map(|name| self.get(name)).collect()
+    }
+}
+
+/// Names restored from all system messages of a branch, with default-tool
+/// modifiers applied (`_restoreToolsFromTranscript`; extension/MCP parts absent).
+#[must_use]
+pub fn restored_tool_names(
+    branch_entries: &[serde_json::Map<String, Value>],
+    modifiers: &[String],
+) -> Option<Vec<String>> {
+    let mut system_messages = Vec::new();
+    for entry in branch_entries {
+        if entry.get("type").and_then(Value::as_str) != Some("message") {
+            continue;
+        }
+        let Some(message) = entry.get("message") else {
+            continue;
+        };
+        if message.get("role").and_then(Value::as_str) != Some("system") {
+            continue;
+        }
+        if let Ok(parsed) =
+            serde_json::from_value::<ovo_ai::types::message::SystemMessage>(message.clone())
+        {
+            system_messages.push(Message::System(parsed));
+        }
+    }
+    if system_messages.is_empty() {
+        return None;
+    }
+    let current = get_current_tools(&system_messages)
+        .iter()
+        .map(|tool| tool.name.clone())
+        .collect::<Vec<_>>();
+    Some(apply_tool_modifiers(&current, modifiers))
+}
+
+/// Convenience constructor for a message entry, used by tests of this module.
+#[must_use]
+pub fn message_entry(message: ovo_agent::AgentMessage) -> NewEntry {
+    NewEntry::Message(message)
+}

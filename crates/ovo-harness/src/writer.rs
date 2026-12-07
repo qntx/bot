@@ -1,0 +1,232 @@
+//! Serialize session persistence on one blocking writer thread.
+
+#![expect(
+    clippy::large_enum_variant,
+    clippy::excessive_nesting,
+    clippy::type_complexity,
+    clippy::rc_buffer,
+    clippy::let_underscore_must_use,
+    clippy::significant_drop_in_scrutinee,
+    clippy::needless_pass_by_value,
+    clippy::option_if_let_else,
+    clippy::shadow_unrelated,
+    reason = "the writer thread owns and serializes upstream-shaped raw entries; ignored replies are intentional shutdown races"
+)]
+use std::sync::{Arc, mpsc as std_mpsc};
+use std::thread::JoinHandle;
+
+use futures::channel::oneshot;
+use ovo_agent::AgentMessage;
+use ovo_session::{NewEntry, SessionContext, SessionManager, SessionMessage};
+use serde_json::{Map, Value};
+
+/// Commands owned by the writer thread. Entry order is channel order.
+pub(crate) enum WriterCommand {
+    Append {
+        entry: NewEntry,
+        reply: oneshot::Sender<Result<Vec<Map<String, Value>>, Arc<String>>>,
+    },
+    BranchEntries {
+        reply: oneshot::Sender<Vec<Map<String, Value>>>,
+    },
+    #[expect(
+        dead_code,
+        reason = "the writer command set is part of the runtime persistence boundary"
+    )]
+    Context {
+        reply: oneshot::Sender<SessionContext>,
+    },
+    ProjectionMessages {
+        reply: oneshot::Sender<Vec<AgentMessage>>,
+    },
+    Shutdown {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+/// The asynchronous handle of the blocking writer thread.
+pub(crate) struct SessionWriter {
+    sender: std_mpsc::Sender<WriterCommand>,
+    join: std::sync::Mutex<Option<JoinHandle<()>>>,
+}
+
+impl std::fmt::Debug for SessionWriter {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SessionWriter")
+            .finish_non_exhaustive()
+    }
+}
+
+fn closed<T>() -> Result<T, Arc<String>> {
+    Err(Arc::new("session writer is closed".to_owned()))
+}
+
+impl SessionWriter {
+    /// Move the manager onto a named blocking writer thread.
+    ///
+    /// # Errors
+    /// Returns the thread-spawn I/O error.
+    pub(crate) fn spawn(session: SessionManager) -> std::io::Result<Self> {
+        let (sender, receiver) = std_mpsc::channel::<WriterCommand>();
+        let join = std::thread::Builder::new()
+            .name("ovo-session-writer".to_owned())
+            .spawn(move || writer_thread(session, receiver))?;
+        Ok(Self {
+            sender,
+            join: std::sync::Mutex::new(Some(join)),
+        })
+    }
+
+    /// Append one entry and await the completed filesystem write.
+    pub(crate) async fn append(
+        &self,
+        entry: NewEntry,
+    ) -> Result<Vec<Map<String, Value>>, Arc<String>> {
+        let (reply, response) = oneshot::channel();
+        if self
+            .sender
+            .send(WriterCommand::Append { entry, reply })
+            .is_err()
+        {
+            return closed();
+        }
+        response.await.unwrap_or_else(|_| closed())
+    }
+
+    /// Read branch entries, oldest to newest.
+    pub(crate) async fn branch_entries(&self) -> Option<Vec<Map<String, Value>>> {
+        let (reply, response) = oneshot::channel();
+        self.sender
+            .send(WriterCommand::BranchEntries { reply })
+            .ok()?;
+        response.await.ok()
+    }
+
+    /// Read the projection context.
+    #[expect(
+        dead_code,
+        reason = "kept for callers that need the full projection boundary"
+    )]
+    pub(crate) async fn context(&self) -> Option<SessionContext> {
+        let (reply, response) = oneshot::channel();
+        self.sender.send(WriterCommand::Context { reply }).ok()?;
+        response.await.ok()
+    }
+
+    /// Read the projected messages as typed agent messages; malformed unknown
+    /// objects cannot form a valid print context and are omitted.
+    pub(crate) async fn projection_messages(&self) -> Option<Vec<AgentMessage>> {
+        let (reply, response) = oneshot::channel();
+        self.sender
+            .send(WriterCommand::ProjectionMessages { reply })
+            .ok()?;
+        response.await.ok()
+    }
+
+    /// Drain the writer and join its thread.
+    pub(crate) async fn close(&self) {
+        let (reply, response) = oneshot::channel();
+        if self.sender.send(WriterCommand::Shutdown { reply }).is_ok() {
+            let _ = response.await;
+        }
+        self.join_thread();
+    }
+
+    /// Join a thread that has already exited; used after `close` and by `Drop`
+    /// callers that can block.
+    pub(crate) fn join_thread(&self) {
+        if let Some(join) = self
+            .join
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+        {
+            let _ = join.join();
+        }
+    }
+}
+
+impl Drop for SessionWriter {
+    fn drop(&mut self) {
+        let (reply, _response) = oneshot::channel();
+        let _ = self.sender.send(WriterCommand::Shutdown { reply });
+        // Drop must not block an executor: detach the thread here. Explicit
+        // close() is the blocking/joining flush path.
+    }
+}
+
+fn writer_thread(mut session: SessionManager, receiver: std_mpsc::Receiver<WriterCommand>) {
+    let mut poisoned: Option<Arc<String>> = None;
+    while let Ok(command) = receiver.recv() {
+        match command {
+            WriterCommand::Append { entry, reply } => {
+                let result = if let Some(error) = &poisoned {
+                    Err(Arc::clone(error))
+                } else {
+                    let before = session.session().entry_count();
+                    session
+                        .append(entry)
+                        .map_err(|error| Arc::new(error.to_string()))
+                        .map(|_| {
+                            session
+                                .session()
+                                .entries()
+                                .skip(before)
+                                .map(|entry| entry.as_map().clone())
+                                .collect()
+                        })
+                };
+                if let Err(error) = &result {
+                    poisoned = Some(Arc::clone(error));
+                }
+                let _ = reply.send(result);
+            }
+            WriterCommand::BranchEntries { reply } => {
+                let entries = session
+                    .session()
+                    .branch_path(None)
+                    .iter()
+                    .map(|entry| entry.as_map().clone())
+                    .collect();
+                let _ = reply.send(entries);
+            }
+            WriterCommand::Context { reply } => {
+                let _ = reply.send(session.session().build_session_context());
+            }
+            WriterCommand::ProjectionMessages { reply } => {
+                let context = session.session().build_session_context();
+                let messages = context
+                    .messages
+                    .iter()
+                    .filter_map(|message| message.to_agent_message().ok())
+                    .collect();
+                let _ = reply.send(messages);
+            }
+            WriterCommand::Shutdown { reply } => {
+                let _ = reply.send(());
+                return;
+            }
+        }
+    }
+}
+
+fn as_custom_entry(message: &AgentMessage) -> Option<NewEntry> {
+    let Some(Ok(SessionMessage::Custom(custom))) = SessionMessage::from_agent_message(message)
+    else {
+        return None;
+    };
+    Some(NewEntry::CustomMessage {
+        custom_type: custom.custom_type,
+        content: custom.content,
+        display: custom.display,
+        details: custom.details,
+    })
+}
+
+/// Message entries are appended exactly once; custom roles become pi's
+/// `custom_message` entries rather than typed-message entries.
+#[must_use]
+pub(crate) fn message_entry(message: &AgentMessage) -> NewEntry {
+    as_custom_entry(message).unwrap_or_else(|| NewEntry::Message(message.clone()))
+}
