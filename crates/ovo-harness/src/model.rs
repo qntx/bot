@@ -209,7 +209,7 @@ fn best_fuzzy_match(matches: &[Model]) -> Option<Model> {
 
 #[expect(
     clippy::large_enum_variant,
-    reason = "Resolved carries a full Model while the other variants carry only ids and lists, so the size imbalance is inherent to the resolution result"
+    reason = "Resolved carries a full Model; the enum is a short-lived return value built once per resolution and never stored"
 )]
 enum ReferenceResult {
     Resolved {
@@ -563,8 +563,8 @@ fn build_fallback_model(provider_models: &[Model], model_id: &str) -> Model {
     let mut model = default_id
         .and_then(|id| provider_models.iter().find(|model| model.id == id).cloned())
         .unwrap_or(first);
-    model.id.clone_from(&model_id.to_owned());
-    model.name.clone_from(&model_id.to_owned());
+    model_id.clone_into(&mut model.id);
+    model_id.clone_into(&mut model.name);
     model
 }
 
@@ -815,10 +815,8 @@ pub(crate) async fn initial_model_runtime(
     };
     if let Some(model) = find_initial_model(models).await? {
         if let Some(message) = fallback_message {
-            return Ok((
-                Some(model.clone()),
-                Some(format!("{message}. Using {}/{}", model.provider, model.id)),
-            ));
+            let message = format!("{message}. Using {}/{}", model.provider, model.id);
+            return Ok((Some(model), Some(message)));
         }
         return Ok((Some(model), None));
     }
@@ -827,7 +825,6 @@ pub(crate) async fn initial_model_runtime(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, reason = "unit tests use fixed inputs")]
     use std::sync::Arc;
 
     use ovo_ai::models::{CreateModelsOptions, create_models};

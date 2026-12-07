@@ -119,8 +119,7 @@ pub fn convert_to_llm(messages: &[AgentMessage]) -> Vec<Message> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(
-        clippy::expect_used,
+    #![expect(
         clippy::panic,
         clippy::indexing_slicing,
         reason = "unit tests use fixed inputs"

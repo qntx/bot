@@ -33,7 +33,7 @@ impl From<AppendError> for WriteError {
 /// Commands owned by the writer thread. Entry order is channel order.
 #[expect(
     clippy::large_enum_variant,
-    reason = "Append carries a full NewEntry while the other commands carry only reply senders, so the size imbalance is inherent to the queue"
+    reason = "boxing Append would add an allocation per appended entry; the command lives only in the channel"
 )]
 pub(crate) enum WriterCommand {
     Append {
@@ -256,7 +256,6 @@ pub(crate) fn message_entry(message: &AgentMessage) -> NewEntry {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, reason = "unit tests use fixed inputs")]
     use std::path::PathBuf;
 
     use ovo_session::{CreateOptions, SessionStore, SystemSources};
@@ -331,12 +330,7 @@ mod tests {
     }
 
     mod properties {
-        #![allow(
-            clippy::expect_used,
-            clippy::panic,
-            clippy::indexing_slicing,
-            reason = "property tests use fixed inputs"
-        )]
+        #![expect(clippy::indexing_slicing, reason = "property tests use fixed inputs")]
         use std::sync::Arc;
         use std::sync::atomic::{AtomicI64, Ordering};
 

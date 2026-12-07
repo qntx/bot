@@ -440,7 +440,6 @@ pub fn restored_tool_names(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::expect_used, reason = "unit tests use fixed inputs")]
     use super::*;
 
     fn owned(entries: &[&str]) -> Vec<String> {

@@ -204,12 +204,7 @@ pub fn diff_system_prompt_sections(
 
 #[cfg(test)]
 mod tests {
-    #![allow(
-        clippy::expect_used,
-        clippy::panic,
-        clippy::indexing_slicing,
-        reason = "unit tests use fixed inputs"
-    )]
+    #![expect(clippy::indexing_slicing, reason = "unit tests use fixed inputs")]
     use super::*;
 
     fn options(tool_count: usize) -> SystemPromptOptions {
