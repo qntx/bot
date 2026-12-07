@@ -235,7 +235,7 @@ pub async fn resolve_config_value(
     cache: &CommandCache,
 ) -> Option<String> {
     if is_command_config_value(config) {
-        return cache.run(runner, config).await;
+        return cache.run(runner, &config[1..]).await;
     }
     resolve_template(&parse_config_value_template(config), env)
 }
