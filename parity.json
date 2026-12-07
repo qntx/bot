@@ -1203,7 +1203,7 @@
     "packages/coding-agent/test/powershell-tool.test.ts": ["TOOLS-POWERSHELL"],
     "packages/coding-agent/test/tools-manager.test.ts": {
       "excluded": "rg/fd download manager is not ported: ovo-tools opens no network connections; lookup order is tested with TOOLS-GREP/TOOLS-FIND"
-    }
+    },
     "packages/coding-agent/test/print-mode.test.ts": ["HARNESS-PRINT"],
     "packages/coding-agent/test/initial-message.test.ts": ["HARNESS-PRINT"],
     "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts": [
