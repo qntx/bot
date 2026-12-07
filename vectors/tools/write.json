@@ -1,0 +1,746 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-tools.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+  },
+  "cases": [
+    {
+      "name": "new-file",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should write file contents"
+        ],
+        "tool": "write",
+        "setup": [],
+        "params": {
+          "path": "$ROOT/work/write-test.txt",
+          "content": "Test content"
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to $ROOT/work/write-test.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/write-test.txt",
+            "base64": "VGVzdCBjb250ZW50"
+          }
+        ]
+      }
+    },
+    {
+      "name": "nested-dirs",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should create parent directories"
+        ],
+        "tool": "write",
+        "setup": [],
+        "params": {
+          "path": "$ROOT/work/nested/dir/test.txt",
+          "content": "Nested content"
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to $ROOT/work/nested/dir/test.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/nested",
+            "dir": true
+          },
+          {
+            "path": "work/nested/dir",
+            "dir": true
+          },
+          {
+            "path": "work/nested/dir/test.txt",
+            "base64": "TmVzdGVkIGNvbnRlbnQ="
+          }
+        ]
+      }
+    },
+    {
+      "name": "relative",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: write uses ctx.cwd when provided"
+        ],
+        "tool": "write",
+        "setup": [],
+        "params": {
+          "path": "ctx-cwd-write.txt",
+          "content": "written via ctx.cwd"
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to ctx-cwd-write.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/ctx-cwd-write.txt",
+            "base64": "d3JpdHRlbiB2aWEgY3R4LmN3ZA=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "overwrite",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [
+          {
+            "path": "work/a.txt",
+            "text": "old content that is longer"
+          }
+        ],
+        "params": {
+          "path": "a.txt",
+          "content": "new"
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to a.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/a.txt",
+            "base64": "bmV3"
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-content",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [],
+        "params": {
+          "path": "empty.txt",
+          "content": ""
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to empty.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/empty.txt",
+            "base64": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "unicode-content",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [],
+        "params": {
+          "path": "u.txt",
+          "content": "é€😀\r\nline2\n﻿x"
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to u.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/u.txt",
+            "base64": "w6nigqzwn5iADQpsaW5lMgrvu794"
+          }
+        ]
+      }
+    },
+    {
+      "name": "tilde",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [],
+        "params": {
+          "path": "~/from-tool.txt",
+          "content": "home"
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to ~/from-tool.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "home/from-tool.txt",
+            "base64": "aG9tZQ=="
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "at-prefix",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [],
+        "params": {
+          "path": "@at.txt",
+          "content": "at"
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to @at.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/at.txt",
+            "base64": "YXQ="
+          }
+        ]
+      }
+    },
+    {
+      "name": "unicode-space-path",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [],
+        "params": {
+          "path": "my file.txt",
+          "content": "space"
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to my file.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/my file.txt",
+            "base64": "c3BhY2U="
+          }
+        ]
+      }
+    },
+    {
+      "name": "directory-target",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [
+          {
+            "path": "work/dir",
+            "dir": true
+          }
+        ],
+        "params": {
+          "path": "dir",
+          "content": "x"
+        }
+      },
+      "expected": {
+        "error": "EISDIR: illegal operation on a directory, open '$ROOT/work/dir'",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/dir",
+            "dir": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "parent-is-file",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [
+          {
+            "path": "work/file.txt",
+            "text": "plain"
+          }
+        ],
+        "params": {
+          "path": "file.txt/sub/x.txt",
+          "content": "x"
+        }
+      },
+      "expected": {
+        "error": "ENOTDIR: not a directory, mkdir '$ROOT/work/file.txt/sub'",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/file.txt",
+            "base64": "cGxhaW4="
+          }
+        ]
+      }
+    },
+    {
+      "name": "parent-exists-as-file",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [
+          {
+            "path": "work/file.txt",
+            "text": "plain"
+          }
+        ],
+        "params": {
+          "path": "file.txt/x.txt",
+          "content": "x"
+        }
+      },
+      "expected": {
+        "error": "EEXIST: file already exists, mkdir '$ROOT/work/file.txt'",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/file.txt",
+            "base64": "cGxhaW4="
+          }
+        ]
+      }
+    },
+    {
+      "name": "read-only-file",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [
+          {
+            "path": "work/ro.txt",
+            "text": "keep",
+            "mode": 292
+          }
+        ],
+        "params": {
+          "path": "ro.txt",
+          "content": "changed"
+        }
+      },
+      "expected": {
+        "error": "EACCES: permission denied, open '$ROOT/work/ro.txt'",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/ro.txt",
+            "base64": "a2VlcA=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "read-only-dir",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [
+          {
+            "path": "work/locked",
+            "dir": true,
+            "mode": 365
+          }
+        ],
+        "params": {
+          "path": "locked/new.txt",
+          "content": "x"
+        }
+      },
+      "expected": {
+        "error": "EACCES: permission denied, open '$ROOT/work/locked/new.txt'",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/locked",
+            "dir": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "through-symlink",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [
+          {
+            "path": "work/target.txt",
+            "text": "old"
+          },
+          {
+            "path": "work/link.txt",
+            "symlink": "target.txt"
+          }
+        ],
+        "params": {
+          "path": "link.txt",
+          "content": "via link"
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to link.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/link.txt",
+            "symlink": "target.txt"
+          },
+          {
+            "path": "work/target.txt",
+            "base64": "dmlhIGxpbms="
+          }
+        ]
+      }
+    },
+    {
+      "name": "dangling-symlink",
+      "input": {
+        "upstreamTests": [],
+        "tool": "write",
+        "setup": [
+          {
+            "path": "work/link.txt",
+            "symlink": "made.txt"
+          }
+        ],
+        "params": {
+          "path": "link.txt",
+          "content": "created"
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully wrote to link.txt"
+            }
+          ]
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/link.txt",
+            "symlink": "made.txt"
+          },
+          {
+            "path": "work/made.txt",
+            "base64": "Y3JlYXRlZA=="
+          }
+        ]
+      }
+    }
+  ]
+}

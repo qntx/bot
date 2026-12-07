@@ -1,0 +1,367 @@
+//! Process execution interfaces used by shell tools.
+
+use std::ffi::OsString;
+use std::io;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use bytes::Bytes;
+use futures::stream::BoxStream;
+use tokio_util::sync::CancellationToken;
+
+use crate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES};
+
+mod local;
+mod shell;
+
+pub use local::LocalExecutor;
+pub use shell::{CommandTransport, ShellConfig, resolve_shell_config};
+
+/// A running process as a stream of output and one terminal exit item.
+pub type ExecRun = BoxStream<'static, ExecEvent>;
+
+/// Process executor backend.
+pub trait Executor: Send + Sync + 'static {
+    /// Start one command execution.
+    fn exec(&self, request: ExecRequest) -> ExecRun;
+}
+
+/// One execution stream item. Items after `Exit` are never polled; dropping
+/// the stream before `Exit` kills the process tree.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum ExecEvent {
+    /// Bytes received on stdout or stderr in arrival order.
+    Output(Bytes),
+    /// Terminal process status or execution failure.
+    Exit(Result<ExecExit, ExecError>),
+}
+
+/// The command an executor runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ExecCommand {
+    /// Run command text through a shell.
+    Shell {
+        /// Shell selection.
+        shell: Shell,
+        /// Shell command text.
+        command: String,
+    },
+}
+
+/// One command execution request.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ExecRequest {
+    /// Command invocation.
+    pub command: ExecCommand,
+    /// Execution policy.
+    pub policy: ExecPolicy,
+    /// Cancellation token.
+    pub signal: CancellationToken,
+}
+
+impl ExecRequest {
+    /// Construct a request.
+    #[must_use]
+    pub const fn new(command: ExecCommand, policy: ExecPolicy, signal: CancellationToken) -> Self {
+        Self {
+            command,
+            policy,
+            signal,
+        }
+    }
+}
+
+/// Shell selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Shell {
+    /// Bash, optionally at an explicit path.
+    Bash {
+        /// Optional explicit executable path.
+        path: Option<PathBuf>,
+    },
+}
+
+/// Execution policy.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct ExecPolicy {
+    /// Working directory.
+    pub cwd: PathBuf,
+    /// Environment construction.
+    pub env: ExecEnv,
+    /// Optional wall-clock timeout.
+    pub timeout: Option<Duration>,
+    /// Consumer-side output retention policy.
+    pub output: OutputPolicy,
+    /// Process kill policy.
+    pub kill: KillPolicy,
+}
+
+impl ExecPolicy {
+    /// Construct a policy for `cwd` with default environment, output, and kill behavior.
+    #[must_use]
+    pub fn new(cwd: PathBuf) -> Self {
+        Self {
+            cwd,
+            env: ExecEnv::default(),
+            timeout: None,
+            output: OutputPolicy::default(),
+            kill: KillPolicy::default(),
+        }
+    }
+}
+
+/// Environment construction for a shell child.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExecEnv {
+    /// Base environment.
+    pub base: EnvBase,
+    /// Directory prepended to `PATH`.
+    pub path_prepend: Option<PathBuf>,
+    /// Keys removed after path construction.
+    pub remove: Vec<String>,
+    /// Keys set after removals.
+    pub set: Vec<(String, String)>,
+}
+
+/// Base environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EnvBase {
+    /// Inherit the current process environment.
+    #[default]
+    Inherit,
+    /// Use exactly these entries.
+    Explicit(Vec<(OsString, OsString)>),
+}
+
+impl ExecEnv {
+    /// Construct the child environment using pi's `getShellEnv` rule.
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "PATH insertion/removal keeps upstream's nested environment precedence branches in one place"
+    )]
+    pub(crate) fn build(&self) -> Vec<(OsString, OsString)> {
+        let mut entries = match &self.base {
+            EnvBase::Inherit => std::env::vars_os().collect::<Vec<_>>(),
+            EnvBase::Explicit(entries) => entries.clone(),
+        };
+        if let Some(prepend) = &self.path_prepend {
+            let delimiter = if cfg!(windows) { ';' } else { ':' };
+            let path_index = entries
+                .iter()
+                .position(|(key, _)| key.to_string_lossy().eq_ignore_ascii_case("path"));
+            let prepend = prepend.as_os_str().to_os_string();
+            if let Some(index) = path_index {
+                let value = entries
+                    .get(index)
+                    .map_or_default(|(_, value)| value.clone());
+                let already = value
+                    .to_string_lossy()
+                    .split(delimiter)
+                    .filter(|entry| !entry.is_empty())
+                    .any(|entry| entry == prepend.to_string_lossy());
+                if !already {
+                    let mut combined = prepend.to_string_lossy().into_owned();
+                    if !value.is_empty() {
+                        combined.push(delimiter);
+                        combined.push_str(&value.to_string_lossy());
+                    }
+                    if let Some((_, slot)) = entries.get_mut(index) {
+                        *slot = OsString::from(combined);
+                    }
+                }
+            } else {
+                entries.push((OsString::from("PATH"), prepend));
+            }
+        }
+        entries.retain(|(key, _)| {
+            let key = key.to_string_lossy();
+            !self.remove.iter().any(|remove| remove == &key)
+        });
+        for (key, value) in &self.set {
+            let key_os = OsString::from(key);
+            entries.retain(|(existing, _)| existing != &key_os);
+            entries.push((key_os, OsString::from(value)));
+        }
+        entries
+    }
+}
+
+/// Consumer-side output retention policy. The executor forwards every byte;
+/// consumers apply these caps and spill through the crate accumulator built
+/// from this same value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OutputPolicy {
+    /// Maximum retained lines.
+    pub max_lines: usize,
+    /// Maximum retained bytes.
+    pub max_bytes: usize,
+    /// Directory for full-output spill files.
+    pub spill_dir: PathBuf,
+    /// Spill-file name prefix.
+    pub spill_prefix: String,
+}
+
+impl Default for OutputPolicy {
+    fn default() -> Self {
+        Self {
+            max_lines: DEFAULT_MAX_LINES,
+            max_bytes: DEFAULT_MAX_BYTES,
+            spill_dir: std::env::temp_dir(),
+            spill_prefix: String::from("pi-bash"),
+        }
+    }
+}
+
+/// How a process is killed on cancellation or timeout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KillPolicy {
+    /// Kill the whole process tree. On Unix the child is a process-group
+    /// leader; on Windows `taskkill /F /T` is used (unverified on Windows).
+    #[default]
+    ProcessTree,
+}
+
+/// Process exit status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExecExit {
+    /// Exit code. Local execution always resolves one: the exit code, else
+    /// `128 + signal`, else `1`.
+    pub code: Option<i32>,
+}
+
+impl ExecExit {
+    /// Construct an exit status.
+    #[must_use]
+    pub const fn new(code: Option<i32>) -> Self {
+        Self { code }
+    }
+}
+
+/// Execution failure.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ExecError {
+    /// Cancelled before or during execution.
+    #[error("aborted")]
+    Aborted,
+    /// Execution exceeded its timeout.
+    #[error("timeout:{}", crate::exec::format_timeout_secs(*timeout))]
+    TimedOut {
+        /// Configured timeout.
+        timeout: Duration,
+        /// Shell status when it had already exited.
+        shell_exit: Option<ShellExit>,
+    },
+    /// Working directory does not exist.
+    #[error("Working directory does not exist: {cwd}\nCannot execute {shell_name} commands.")]
+    WorkingDirectoryMissing {
+        /// Missing working directory.
+        cwd: PathBuf,
+        /// Display shell name.
+        shell_name: String,
+    },
+    /// Shell resolution failed.
+    #[error(transparent)]
+    Shell(ShellError),
+    /// Spawning the shell failed.
+    #[error("spawn {program} {}", crate::node_error::errno_name(source))]
+    Spawn {
+        /// Program being spawned.
+        program: PathBuf,
+        /// Operating-system error.
+        source: io::Error,
+    },
+    /// Backend-specific failure text.
+    #[error("{0}")]
+    Backend(String),
+}
+
+pub(crate) fn format_timeout_secs(timeout: Duration) -> String {
+    ovo_ai::text::js_number_to_string(timeout.as_secs_f64())
+}
+
+/// Shell exit observed while a timeout kill was being delivered.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ShellExit {
+    /// Shell exit code.
+    pub exit_code: i32,
+    /// Seconds after execution start, `Math.round(ms / 100) / 10`.
+    pub after_seconds: f64,
+}
+
+/// Shell resolution failure.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ShellError {
+    /// Explicit shell path does not exist.
+    #[error("Custom shell path not found: {}", .0.display())]
+    CustomShellNotFound(PathBuf),
+    /// No usable bash was found on Windows.
+    #[error("No bash shell found. Options:
+  1. Install Git for Windows: https://git-scm.com/download/win
+  2. Add your bash to PATH (Cygwin, MSYS2, etc.)
+  3. Set shellPath in settings.json
+
+Searched Git Bash in:
+{}
+  the Git for Windows installation of git.exe on PATH", .searched.iter().map(|path| format!("  {path}")).collect::<Vec<_>>().join("
+"))]
+    NoBash {
+        /// Locations or commands searched.
+        searched: Vec<String>,
+    },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn environment_prepends_path_then_removes_and_sets() {
+        let env = ExecEnv {
+            base: EnvBase::Explicit(vec![
+                (OsString::from("path"), OsString::from("/one:/two")),
+                (OsString::from("DROP"), OsString::from("x")),
+                (OsString::from("SET"), OsString::from("old")),
+            ]),
+            path_prepend: Some(PathBuf::from("/bin-first")),
+            remove: vec![String::from("DROP")],
+            set: vec![(String::from("SET"), String::from("new"))],
+        };
+        let built = env.build();
+        assert!(built.contains(&(
+            OsString::from("path"),
+            OsString::from("/bin-first:/one:/two")
+        )));
+        assert!(!built.iter().any(|(key, _)| key == "DROP"));
+        assert!(built.contains(&(OsString::from("SET"), OsString::from("new"))));
+    }
+
+    #[test]
+    fn environment_does_not_duplicate_path_entry() {
+        let env = ExecEnv {
+            base: EnvBase::Explicit(vec![(
+                OsString::from("PATH"),
+                OsString::from("/bin-first:/one"),
+            )]),
+            path_prepend: Some(PathBuf::from("/bin-first")),
+            remove: Vec::new(),
+            set: Vec::new(),
+        };
+        assert_eq!(
+            env.build(),
+            vec![(OsString::from("PATH"), OsString::from("/bin-first:/one"))]
+        );
+    }
+}

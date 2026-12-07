@@ -342,6 +342,113 @@
       "rust": ["crates/ovo-session/tests/it/interop.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-SCHEMA",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/read.ts",
+        "packages/coding-agent/src/core/tools/write.ts",
+        "packages/coding-agent/src/core/tools/edit.ts",
+        "packages/coding-agent/src/core/tools/bash.ts",
+        "packages/coding-agent/src/core/tools/tool-definition-wrapper.ts",
+        "packages/coding-agent/src/core/tools/index.ts"
+      ],
+      "vectors": ["vectors/tools/schema.json"],
+      "rust": ["crates/ovo-tools/tests/it/schema_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-TRUNCATE",
+      "upstream": ["packages/coding-agent/src/core/tools/truncate.ts"],
+      "vectors": ["vectors/tools/truncate.json"],
+      "rust": ["crates/ovo-tools/tests/it/truncate_vectors.rs", "crates/ovo-tools/src/truncate.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-MIME",
+      "upstream": ["packages/coding-agent/src/utils/mime.ts"],
+      "vectors": ["vectors/tools/mime.json"],
+      "rust": ["crates/ovo-tools/src/image.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-EDIT-DIFF",
+      "upstream": ["packages/coding-agent/src/core/tools/edit-diff.ts"],
+      "vectors": ["vectors/tools/edit-diff.json"],
+      "rust": ["crates/ovo-tools/src/edit_diff.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-READ",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/read.ts",
+        "packages/coding-agent/src/core/tools/path-utils.ts",
+        "packages/coding-agent/src/utils/paths.ts",
+        "packages/coding-agent/src/utils/mime.ts",
+        "packages/coding-agent/src/utils/image-process.ts",
+        "packages/coding-agent/src/utils/exif-orientation.ts"
+      ],
+      "vectors": ["vectors/tools/read.json"],
+      "rust": ["crates/ovo-tools/tests/it/read_vectors.rs"],
+      "classes": ["image-processing"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-WRITE",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/write.ts",
+        "packages/coding-agent/src/core/tools/path-utils.ts"
+      ],
+      "vectors": ["vectors/tools/write.json"],
+      "rust": ["crates/ovo-tools/tests/it/write_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-EDIT",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/edit.ts",
+        "packages/coding-agent/src/core/tools/edit-diff.ts"
+      ],
+      "vectors": ["vectors/tools/edit.json"],
+      "rust": ["crates/ovo-tools/tests/it/edit_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-BASH",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/bash.ts",
+        "packages/coding-agent/src/core/tools/output-accumulator.ts",
+        "packages/coding-agent/src/utils/output-files.ts",
+        "packages/coding-agent/src/utils/shell.ts"
+      ],
+      "vectors": ["vectors/tools/bash.json"],
+      "rust": ["crates/ovo-tools/tests/it/bash_vectors.rs"],
+      "classes": ["wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-EXEC",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/bash.ts",
+        "packages/coding-agent/src/utils/shell.ts",
+        "packages/coding-agent/src/utils/child-process.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-tools/tests/it/exec.rs"],
+      "classes": []
+    },
+    {
+      "id": "TOOLS-MUTATION-QUEUE",
+      "upstream": ["packages/coding-agent/src/core/tools/file-mutation-queue.ts"],
+      "vectors": [],
+      "rust": ["crates/ovo-tools/tests/it/queue.rs"],
+      "classes": []
     }
   ],
   "classes": {
@@ -355,7 +462,8 @@
     "upstream-1.8.0": "Rust implements pi 1.8.0 semantics where the pinned generator package (1.5.2) differs; the replay removes the 1.8.0-only entries listed in the case input and asserts them separately.",
     "no-migrations": "Session files of version 1 or 2 (or without version) are rejected with an unsupported-version error; upstream migrates them in memory and rewrites the file.",
     "missing-cwd": "Opening a session without a usable cwd (header without a string cwd, empty or missing file) needs an explicit cwd; upstream falls back to process.cwd().",
-    "js-date-legacy": "Date strings outside the ECMAScript date-time format that V8's legacy parser accepts (e.g. \"Jan 1 2025\", \"2025/01/01\") are NaN in ovo."
+    "js-date-legacy": "Date strings outside the ECMAScript date-time format that V8's legacy parser accepts (e.g. \"Jan 1 2025\", \"2025/01/01\") are NaN in ovo.",
+    "image-processing": "Images that need decoding or re-encoding (BMP conversion, images over the inline size limits, corrupt image bodies) are not re-encoded: ovo returns upstream's result for an image Photon cannot process; dimensions are read from headers only."
   },
   "upstreamTests": {
     "packages/ai/test/abort.test.ts": {
@@ -946,7 +1054,46 @@
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_ai::schema"
     },
     "packages/agent/test/proxy.test.ts": {
-      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE \u00a71, contract agent-loop \u00a78)"
-    }
+      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE §1, contract agent-loop §8)"
+    },
+    "packages/coding-agent/test/tools.test.ts": [
+      "TOOLS-READ",
+      "TOOLS-WRITE",
+      "TOOLS-EDIT",
+      "TOOLS-BASH",
+      "TOOLS-EXEC",
+      "TOOLS-EDIT-DIFF"
+    ],
+    "packages/coding-agent/test/edit-diff-window.test.ts": ["TOOLS-EDIT-DIFF", "TOOLS-EDIT"],
+    "packages/coding-agent/test/edit-tool-diff-before-write.test.ts": ["TOOLS-EDIT-DIFF"],
+    "packages/coding-agent/test/edit-tool-legacy-input.test.ts": ["TOOLS-EDIT", "TOOLS-SCHEMA"],
+    "packages/coding-agent/test/edit-tool-no-full-redraw.test.ts": {
+      "excluded": "TUI renderer behaviour; renderers are out of scope of ovo-tools"
+    },
+    "packages/coding-agent/test/file-mutation-queue.test.ts": ["TOOLS-MUTATION-QUEUE"],
+    "packages/coding-agent/test/path-utils.test.ts": ["TOOLS-READ"],
+    "packages/coding-agent/test/read-streaming.test.ts": ["TOOLS-READ"],
+    "packages/coding-agent/test/read-line-range-display.test.ts": {
+      "excluded": "TUI, session tree and HTML renderers of read arguments; renderers are out of scope of ovo-tools"
+    },
+    "packages/coding-agent/test/truncate-surrogates.test.ts": ["TOOLS-TRUNCATE"],
+    "packages/coding-agent/test/builtin-tool-strict-mode.test.ts": ["TOOLS-SCHEMA"],
+    "packages/coding-agent/test/tool-system-prompt-contributions.test.ts": ["TOOLS-SCHEMA"],
+    "packages/coding-agent/test/shell-kill-process-tree.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/shell-path-exists.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/windows-shell-config.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/bash-close-hang-windows.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/image-process.test.ts": ["TOOLS-MIME", "TOOLS-READ"],
+    "packages/coding-agent/test/image-processing.test.ts": {
+      "excluded": "Photon image resizing and re-encoding; ovo does not re-encode images (parity class image-processing)"
+    },
+    "packages/coding-agent/test/suite/regressions/11613-bash-timeout-after-shell-exit.test.ts": [
+      "TOOLS-EXEC"
+    ],
+    "packages/coding-agent/test/suite/regressions/5208-late-bash-output.test.ts": ["TOOLS-BASH"],
+    "packages/coding-agent/test/suite/regressions/5303-bash-output-truncation.test.ts": [
+      "TOOLS-EXEC"
+    ],
+    "packages/coding-agent/test/suite/regressions/6596-taskkill-enoent.test.ts": ["TOOLS-EXEC"]
   }
 }

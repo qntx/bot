@@ -15,6 +15,7 @@ arbitrary     = { version = "1", features = ["derive"] }
 ovo-ai        = { path = "../crates/ovo-ai" }
 ovo-agent     = { path = "../crates/ovo-agent" }
 ovo-session   = { path = "../crates/ovo-session" }
+ovo-tools     = { path = "../crates/ovo-tools", features = ["fuzzing"] }
 
 [[bin]]
 name = "streaming_json"
@@ -51,5 +52,23 @@ doc  = false
 [[bin]]
 name = "session_load"
 path = "fuzz_targets/session_load.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "tools_edit"
+path = "fuzz_targets/tools_edit.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "tools_truncate"
+path = "fuzz_targets/tools_truncate.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "tools_path"
+path = "fuzz_targets/tools_path.rs"
 test = false
 doc  = false
