@@ -363,6 +363,52 @@ async fn runtime_abort_mid_tool_settles_aborted() {
     runtime.close().await;
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn two_concurrent_aborts_both_return() {
+    use ovo_ai::types::content::StopReason;
+    use ovo_testkit::faux::faux_tool_call;
+    use serde_json::{Map, Value, json};
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let mut args = Map::<String, Value>::new();
+    args.insert("command".to_owned(), json!("sleep 60"));
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message_with(
+            vec![faux_tool_call("bash", args, Some("bash-1"))],
+            &FauxMessageOptions {
+                stop_reason: Some(StopReason::ToolUse),
+                ..FauxMessageOptions::default()
+            },
+        ),
+    ))]);
+    let runtime = Arc::new(runtime(temp.path(), &faux).await);
+    let mut run = runtime
+        .prompt("run sleep".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let mut tool_started = false;
+    while let Some(event) = run.next().await {
+        if matches!(event, SessionEvent::ToolExecutionStart { .. }) {
+            tool_started = true;
+            break;
+        }
+    }
+    assert!(tool_started, "tool started before abort");
+
+    let rt1 = Arc::clone(&runtime);
+    let rt2 = Arc::clone(&runtime);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let a1 = tokio::spawn(async move { rt1.abort().await });
+        let a2 = tokio::spawn(async move { rt2.abort().await });
+        a1.await.expect("abort1 task");
+        a2.await.expect("abort2 task");
+    })
+    .await
+    .expect("both aborts returned within 5s");
+    runtime.close().await;
+}
+
 fn session_lines(root: &std::path::Path) -> Vec<serde_json::Value> {
     let mut files = Vec::new();
     let mut stack = vec![root.join("agent")];

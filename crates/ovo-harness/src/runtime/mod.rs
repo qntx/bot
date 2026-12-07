@@ -21,7 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 
 pub use events::SessionEvent;
-use futures::future::BoxFuture;
+use futures::FutureExt;
+use futures::channel::oneshot;
+use futures::future::{BoxFuture, Shared as SharedFuture};
 use futures::stream::Stream;
 use ovo_agent::{
     Agent, AgentEvent, AgentHooks, AgentListener, AgentMessage, AgentOptions, QueueMode, Spawn,
@@ -185,10 +187,29 @@ struct MutableState {
     abort_requested: bool,
     retry_attempt: u32,
     retry_cancel: Option<Arc<tokio::sync::Notify>>,
-    settled: Option<Arc<tokio::sync::Notify>>,
+    settled: Option<Settled>,
     persist_error: Option<String>,
     entries: Vec<(EntryKind, String)>,
     last_assistant: Option<AssistantMessage>,
+}
+
+/// Completion of one post-run loop; every waiter is woken.
+///
+/// Dropping the [`oneshot::Sender`] the loop holds also resolves every
+/// waiter, which is deliberate: if the loop task is dropped before it
+/// sends, `abort()` must not hang.
+#[derive(Clone)]
+struct Settled(SharedFuture<oneshot::Receiver<()>>);
+
+impl Settled {
+    fn new() -> (oneshot::Sender<()>, Self) {
+        let (sender, receiver) = oneshot::channel();
+        (sender, Self(receiver.shared()))
+    }
+
+    async fn wait(self) {
+        let _ = self.0.await;
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -841,25 +862,29 @@ impl SessionRuntime {
             .prompt(starting)
             .map_err(|_| PromptError::Agent)?;
         let (sender, receiver) = mpsc::channel(256);
+        let (settled_sender, settled) = Settled::new();
         {
             let mut state = self.shared.lock();
             state.active = true;
             state.abort_requested = false;
             state.retry_attempt = 0;
             state.retry_cancel = None;
-            state.settled = Some(Arc::new(tokio::sync::Notify::new()));
+            state.settled = Some(settled);
             state.active_sender = Some(sender.clone());
         }
         let shared = Arc::clone(&self.shared);
-        let settled = shared
-            .lock()
-            .settled
-            .clone()
-            .unwrap_or_else(|| Arc::new(tokio::sync::Notify::new()));
         let agent = Arc::clone(&self.agent);
         let model_context_window = model.context_window;
         self.spawner.spawn(Box::pin(async move {
-            post_run_loop(agent, shared, sender, handle, model_context_window, settled).await;
+            post_run_loop(
+                agent,
+                shared,
+                sender,
+                handle,
+                model_context_window,
+                settled_sender,
+            )
+            .await;
         }));
         Ok(PromptRun { receiver })
     }
@@ -881,7 +906,7 @@ impl SessionRuntime {
         let settled = self.shared.lock().settled.clone();
         self.agent.abort();
         if let Some(settled) = settled {
-            settled.notified().await;
+            settled.wait().await;
         }
     }
 
@@ -974,7 +999,7 @@ async fn post_run_loop(
     sender: mpsc::Sender<SessionEvent>,
     mut handle: ovo_agent::RunHandle,
     context_window: u64,
-    settled: Arc<tokio::sync::Notify>,
+    settled: oneshot::Sender<()>,
 ) {
     loop {
         handle.await;
@@ -1126,6 +1151,8 @@ async fn post_run_loop(
         state.active_sender = None;
         state.abort_requested = false;
     }
-    settled.notify_one();
+    // Resolving the sender wakes every `Settled` waiter (and dropping it
+    // would too, which is why `abort()` cannot hang if this task is dropped).
+    let _ = settled.send(());
     drop(sender);
 }
