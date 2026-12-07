@@ -1,12 +1,5 @@
 //! Built-in tool registry, selection, modifiers, and transcript restore.
 
-#![expect(
-    clippy::excessive_nesting,
-    clippy::missing_const_for_fn,
-    clippy::derivable_impls,
-    clippy::double_must_use,
-    reason = "selection semantics mirror upstream branching and registry order"
-)]
 use std::sync::Arc;
 
 use ovo_agent::AgentTool;
@@ -23,10 +16,11 @@ use serde_json::Value;
 pub const DEFAULT_TOOL_NAMES: [&str; 4] = ["read", "bash", "edit", "write"];
 
 /// Tool selection option (`--tools` / `--no-tools`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ToolsOption {
     /// Use the default list; a resumed transcript may restore its recorded loadout.
+    #[default]
     Default,
     /// Plain names/patterns replace the default list.
     Allow(Vec<String>),
@@ -34,12 +28,6 @@ pub enum ToolsOption {
     Modify(Vec<String>),
     /// No tools (`--no-tools`).
     None,
-}
-
-impl Default for ToolsOption {
-    fn default() -> Self {
-        Self::Default
-    }
 }
 
 /// Invalid tool-list syntax.
@@ -161,7 +149,6 @@ fn wildcard_match(pattern: &str, name: &str) -> bool {
 }
 
 /// Create an exact-or-`*`-wildcard tool-name matcher (`createToolNameMatcher`).
-#[must_use]
 pub fn create_tool_name_matcher(entries: &[String]) -> impl Fn(&str) -> bool + Send + Sync {
     let entries = entries.to_vec();
     move |name| {
@@ -366,16 +353,20 @@ impl ToolRegistry {
 
     /// Apply a loadout: active tools that remain requested keep their order;
     /// newly active tools append in requested order. Plain unknown names are
-    /// ignored; patterns match registered tools.
+    /// ignored; patterns match registered tools. Upstream order
+    /// (`_refreshToolRegistry` + `_applyToolLoadout`): exact entries resolve
+    /// at their input positions — pattern strings never resolve — and
+    /// pattern-matched tools follow in registry order.
     #[must_use]
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "_applyToolLoadout nests the exact/pattern/wildcard passes in registry order"
+    )]
     pub fn apply_tool_loadout(
         &self,
         current: &[String],
         requested: &[String],
     ) -> Vec<Arc<dyn AgentTool>> {
-        // Upstream order (`_refreshToolRegistry` + `_applyToolLoadout`): exact
-        // entries resolve at their input positions — pattern strings never
-        // resolve — and pattern-matched tools follow in registry order.
         let mut names = Vec::new();
         for name in current {
             if requested.iter().any(|entry| entry == name) && !names.contains(name) {
@@ -440,7 +431,7 @@ pub fn restored_tool_names(
 
 /// Convenience constructor for a message entry, used by tests of this module.
 #[must_use]
-pub fn message_entry(message: ovo_agent::AgentMessage) -> NewEntry {
+pub const fn message_entry(message: ovo_agent::AgentMessage) -> NewEntry {
     NewEntry::Message(message)
 }
 

@@ -1,10 +1,5 @@
 //! Conversion of session messages to model-facing messages (`core/messages.ts`).
 
-#![expect(
-    clippy::missing_const_for_fn,
-    clippy::format_push_string,
-    reason = "small direct ports of upstream string construction"
-)]
 use ovo_agent::AgentMessage;
 use ovo_ai::types::content::{TextContent, TextOrBlocksWithImages, UserContentBlock};
 use ovo_ai::types::message::{Message, UserMessage};
@@ -20,14 +15,14 @@ pub const BRANCH_SUMMARY_PREFIX: &str =
 /// Suffix of a branch summary user message.
 pub const BRANCH_SUMMARY_SUFFIX: &str = "</summary>";
 
-fn text(text: String) -> UserContentBlock {
+const fn text(text: String) -> UserContentBlock {
     UserContentBlock::Text(TextContent {
         text,
         text_signature: None,
     })
 }
 
-fn user(content: Vec<UserContentBlock>, timestamp: i64) -> Message {
+const fn user(content: Vec<UserContentBlock>, timestamp: i64) -> Message {
     Message::User(UserMessage {
         content: TextOrBlocksWithImages::Blocks(content),
         timestamp,
@@ -36,6 +31,10 @@ fn user(content: Vec<UserContentBlock>, timestamp: i64) -> Message {
 
 /// Convert a bash execution to its exact model-facing text.
 #[must_use]
+#[expect(
+    clippy::format_push_string,
+    reason = "write! into a String would add an infallible Result to discard"
+)]
 pub fn bash_execution_to_text(message: &ovo_session::BashExecutionMessage) -> String {
     let mut text = format!("Ran `{}`\n", message.command);
     if message.output.is_empty() {

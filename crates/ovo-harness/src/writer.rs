@@ -1,15 +1,5 @@
 //! Serialize session persistence on one blocking writer thread.
 
-#![expect(
-    clippy::large_enum_variant,
-    clippy::excessive_nesting,
-    clippy::let_underscore_must_use,
-    clippy::significant_drop_in_scrutinee,
-    clippy::needless_pass_by_value,
-    clippy::option_if_let_else,
-    clippy::shadow_unrelated,
-    reason = "the writer thread owns and serializes upstream-shaped raw entries; ignored replies are intentional shutdown races"
-)]
 use std::path::PathBuf;
 use std::sync::mpsc as std_mpsc;
 use std::thread::JoinHandle;
@@ -74,6 +64,10 @@ impl From<AppendError> for WriteError {
 }
 
 /// Commands owned by the writer thread. Entry order is channel order.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the command is sent once per append and held only by the mpsc channel; boxing would add an allocation per entry"
+)]
 pub(crate) enum WriterCommand {
     Append {
         entry: NewEntry,
@@ -162,7 +156,12 @@ impl SessionWriter {
     /// Drain the writer and join its thread.
     pub(crate) async fn close(&self) {
         let (reply, response) = oneshot::channel();
-        if self.sender.send(WriterCommand::Shutdown { reply }).is_ok() {
+        let sent = self.sender.send(WriterCommand::Shutdown { reply }).is_ok();
+        if sent {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the writer thread resolves the reply on shutdown; a cancellation surfaces as a recv error which has no recovery path here"
+            )]
             let _ = response.await;
         }
         self.join_thread();
@@ -171,12 +170,16 @@ impl SessionWriter {
     /// Join a thread that has already exited; used after `close` and by `Drop`
     /// callers that can block.
     pub(crate) fn join_thread(&self) {
-        if let Some(join) = self
+        let join = self
             .join
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-        {
+            .take();
+        if let Some(join) = join {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the writer thread is already exiting; a join error has no recovery path"
+            )]
             let _ = join.join();
         }
     }
@@ -185,33 +188,27 @@ impl SessionWriter {
 impl Drop for SessionWriter {
     fn drop(&mut self) {
         let (reply, _response) = oneshot::channel();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the channel may already be closed on shutdown; the drop must not block"
+        )]
         let _ = self.sender.send(WriterCommand::Shutdown { reply });
         // Drop must not block an executor: detach the thread here. Explicit
         // close() is the blocking/joining flush path.
     }
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    clippy::let_underscore_must_use,
+    reason = "the writer thread owns the session manager for its whole lifetime; the oneshot reply fails only when the awaiting caller was dropped and the writer must keep serving the queue"
+)]
 fn writer_thread(mut session: SessionManager, receiver: std_mpsc::Receiver<WriterCommand>) {
     let mut poisoned: Option<WriteError> = None;
     while let Ok(command) = receiver.recv() {
         match command {
             WriterCommand::Append { entry, reply } => {
-                let result = if let Some(error) = &poisoned {
-                    Err(error.clone())
-                } else {
-                    let before = session.session().entry_count();
-                    session.append(entry).map_err(WriteError::from).map(|_| {
-                        session
-                            .session()
-                            .entries()
-                            .skip(before)
-                            .map(|entry| entry.as_map().clone())
-                            .collect()
-                    })
-                };
-                if let Err(error) = &result {
-                    poisoned = Some(error.clone());
-                }
+                let result = append_entry(&mut session, &mut poisoned, entry);
                 let _ = reply.send(result);
             }
             WriterCommand::BranchEntries { reply } => {
@@ -238,6 +235,34 @@ fn writer_thread(mut session: SessionManager, receiver: std_mpsc::Receiver<Write
             }
         }
     }
+}
+
+/// Append one entry, returning the appended maps. Once an append fails the
+/// writer is poisoned and every subsequent append returns the stored error
+/// without touching the session.
+fn append_entry(
+    session: &mut SessionManager,
+    poisoned: &mut Option<WriteError>,
+    entry: NewEntry,
+) -> Result<Vec<Map<String, Value>>, WriteError> {
+    let result = poisoned.as_ref().map_or_else(
+        || {
+            let before = session.session().entry_count();
+            session.append(entry).map_err(WriteError::from).map(|_| {
+                session
+                    .session()
+                    .entries()
+                    .skip(before)
+                    .map(|scanned| scanned.as_map().clone())
+                    .collect()
+            })
+        },
+        |error| Err(error.clone()),
+    );
+    if let Err(error) = &result {
+        *poisoned = Some(error.clone());
+    }
+    result
 }
 
 fn as_custom_entry(message: &AgentMessage) -> Option<NewEntry> {
@@ -398,20 +423,28 @@ mod tests {
             let mut found = Vec::new();
             let mut stack = vec![agent.to_path_buf()];
             while let Some(dir) = stack.pop() {
-                let Ok(read) = std::fs::read_dir(&dir) else {
-                    continue;
-                };
-                for entry in read.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        stack.push(path);
-                    } else if path.extension().is_some_and(|e| e == "jsonl") {
-                        found.push(path);
-                    }
-                }
+                collect_session_files(&dir, &mut stack, &mut found);
             }
             assert_eq!(found.len(), 1, "exactly one session file");
             found.pop().expect("one file")
+        }
+
+        #[expect(
+            clippy::excessive_nesting,
+            reason = "the directory walk is one scripted pass over the agent tree"
+        )]
+        fn collect_session_files(dir: &Path, stack: &mut Vec<PathBuf>, found: &mut Vec<PathBuf>) {
+            let Ok(read) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in read.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "jsonl") {
+                    found.push(path);
+                }
+            }
         }
 
         use std::path::{Path, PathBuf};

@@ -1,18 +1,5 @@
 //! Model selection (`core/model-resolver.ts` and `core/auth-guidance.ts`).
 
-#![expect(
-    clippy::large_enum_variant,
-    clippy::useless_let_if_seq,
-    clippy::indexing_slicing,
-    clippy::match_wildcard_for_single_variants,
-    clippy::shadow_unrelated,
-    clippy::or_fun_call,
-    clippy::assigning_clones,
-    clippy::needless_collect,
-    clippy::too_long_first_doc_paragraph,
-    clippy::format_push_string,
-    reason = "the resolver mirrors upstream branching, ordering, and user-visible string construction"
-)]
 use std::sync::Arc;
 
 use ovo_ai::models::Models;
@@ -174,6 +161,10 @@ fn best_fuzzy_match(matches: &[Model]) -> Option<Model> {
         .max_by(|left, right| left.id.cmp(&right.id))
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "Resolved carries a Model; the enum is constructed once per resolution and never stored long-term"
+)]
 enum ReferenceResult {
     Resolved {
         model: Model,
@@ -198,6 +189,11 @@ struct ReferenceTarget {
     thinking_level: Option<ThinkingLevel>,
 }
 
+#[expect(
+    clippy::useless_let_if_seq,
+    clippy::indexing_slicing,
+    reason = "select_reference mirrors core/model-resolver.ts: the let-then-if is the named-match fallback path and the index is the post-filter max_by winner"
+)]
 fn select_reference(
     text: &str,
     pool: &[Model],
@@ -354,6 +350,10 @@ fn select_fuzzy(matches: Vec<Model>, usable: &dyn Fn(&str) -> bool) -> Option<Re
     })
 }
 
+#[expect(
+    clippy::match_wildcard_for_single_variants,
+    reason = "ReferenceResult is #[non_exhaustive]; the wildcard must repeat the Resolved/Ambiguous field rewrites"
+)]
 fn resolve_text(
     text: &str,
     strict_suffix: bool,
@@ -428,6 +428,11 @@ fn resolve_text(
     }
 }
 
+#[expect(
+    clippy::shadow_unrelated,
+    clippy::or_fun_call,
+    reason = "resolve_reference mirrors core/model-resolver.ts: `provider` is rebound per branch and `model_text.clone()` is the fallback for the suffix base"
+)]
 fn resolve_reference(
     text: &str,
     provider: Option<&str>,
@@ -487,6 +492,10 @@ fn resolve_reference(
     }
 }
 
+#[expect(
+    clippy::assigning_clones,
+    reason = "build_fallback_model mirrors core/model-resolver.ts: the fallback id/name are to_owned from the input model_id"
+)]
 fn build_fallback_model(provider_models: &[Model], model_id: &str) -> Model {
     let first = provider_models.first().cloned().unwrap_or_else(|| Model {
         id: model_id.to_owned(),
@@ -533,6 +542,11 @@ fn build_fallback_model(provider_models: &[Model], model_id: &str) -> Model {
 /// # Errors
 /// Returns [`ModelError::Resolve`] with upstream's display text, or
 /// [`ModelError::Auth`] when credential lookup fails.
+#[expect(
+    clippy::shadow_unrelated,
+    clippy::needless_collect,
+    reason = "resolve_cli_model mirrors core/model-resolver.ts: `provider` is rebound per branch and the BTreeSet collects provider ids for the auth loop"
+)]
 pub async fn resolve_cli_model(
     models: &Models,
     provider: Option<&str>,
@@ -707,9 +721,14 @@ pub fn format_no_api_key_found_message(provider: &str, package_dir: &std::path::
     )
 }
 
-/// Read the newest model-selection entry from branch order, oldest to newest,
-/// falling back to assistant-message provider/model metadata, and resolve it
-/// against the registered catalog (`getBranchSelection`; no virtual models).
+#[expect(
+    clippy::too_long_first_doc_paragraph,
+    reason = "the doc paragraph mirrors getBranchSelection's one-line description"
+)]
+/// Read the newest model-selection entry from branch order, oldest to
+/// newest, falling back to assistant-message provider/model metadata,
+/// and resolve it against the registered catalog
+/// (`getBranchSelection`; no virtual models).
 #[must_use]
 pub fn get_branch_selection(
     branch_entries: &[serde_json::Map<String, serde_json::Value>],
@@ -804,6 +823,11 @@ fn branch_model_selection(
     None
 }
 
+#[expect(
+    clippy::useless_let_if_seq,
+    clippy::format_push_string,
+    reason = "initial_model_runtime mirrors core/model-resolver.ts: the let-then-if is the restore-vs-fallback branch; write! into a String would add an infallible Result to discard"
+)]
 pub(crate) async fn initial_model_runtime(
     models: &Models,
     branch_entries: &[serde_json::Map<String, serde_json::Value>],

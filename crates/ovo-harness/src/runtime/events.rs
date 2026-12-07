@@ -153,6 +153,10 @@ pub enum SessionEvent {
 impl SessionEvent {
     /// Forward a non-`agent_end` agent event unchanged in meaning.
     #[must_use]
+    #[expect(
+        clippy::match_same_arms,
+        reason = "AgentEvent is #[non_exhaustive]; the wildcard must repeat the AgentEnd return None"
+    )]
     pub(crate) fn from_agent(event: &AgentEvent) -> Option<Self> {
         Some(match event.clone() {
             AgentEvent::AgentStart => Self::AgentStart,

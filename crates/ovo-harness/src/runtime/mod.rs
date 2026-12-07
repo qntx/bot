@@ -1,16 +1,5 @@
 //! Print-mode session runtime (`sdk.ts` + `AgentSession`).
 
-#![expect(
-    clippy::excessive_nesting,
-    clippy::shadow_unrelated,
-    clippy::assigning_clones,
-    clippy::significant_drop_tightening,
-    clippy::clone_on_ref_ptr,
-    clippy::match_same_arms,
-    clippy::missing_const_for_fn,
-    clippy::let_underscore_must_use,
-    reason = "runtime orchestration mirrors upstream AgentSession sequencing and listener ordering"
-)]
 pub mod events;
 
 use std::path::PathBuf;
@@ -209,6 +198,10 @@ impl Settled {
     }
 
     async fn wait(self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the receiver resolves on settle or cancellation; both outcomes are expected and have no recovery path"
+        )]
         let _ = self.0.await;
     }
 }
@@ -223,6 +216,10 @@ enum EntryKind {
     Other,
 }
 
+#[expect(
+    clippy::missing_const_for_fn,
+    reason = "matching on str in const fn is not yet stable"
+)]
 fn entry_kind(message: &AgentMessage) -> EntryKind {
     match message {
         AgentMessage::System(_) => EntryKind::System,
@@ -251,6 +248,10 @@ impl Shared {
     async fn emit(&self, event: SessionEvent) {
         let sender = self.lock().active_sender.clone();
         if let Some(sender) = sender {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the event channel may close when the prompt run drops its receiver mid-stream; the runtime must keep emitting"
+            )]
             let _ = sender.send(event).await;
         }
     }
@@ -301,6 +302,11 @@ impl Listener {
 }
 
 impl AgentListener for Listener {
+    #[expect(
+        clippy::excessive_nesting,
+        clippy::significant_drop_tightening,
+        reason = "AgentListener returns BoxFuture, so the whole body lives inside Box::pin(async move { … }) and pays one nesting level everywhere; the Mutex guard is scoped to its block"
+    )]
     fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let AgentEvent::AgentEnd { messages } = event {
@@ -432,7 +438,11 @@ fn thinking_from_wire(level: &str) -> ModelThinkingLevel {
     }
 }
 
-fn thinking_wire(level: ModelThinkingLevel) -> &'static str {
+#[expect(
+    clippy::match_same_arms,
+    reason = "ModelThinkingLevel is #[non_exhaustive], so the wildcard must repeat the Off wire value"
+)]
+const fn thinking_wire(level: ModelThinkingLevel) -> &'static str {
     match level {
         ModelThinkingLevel::Off => "off",
         ModelThinkingLevel::Minimal => "minimal",
@@ -446,7 +456,7 @@ fn thinking_wire(level: ModelThinkingLevel) -> &'static str {
 }
 
 fn decode_base64_lenient(data: &str) -> Vec<u8> {
-    fn value(byte: u8) -> Option<u8> {
+    const fn value(byte: u8) -> Option<u8> {
         match byte {
             b'A'..=b'Z' => Some(byte - b'A'),
             b'a'..=b'z' => Some(byte - b'a' + 26),
@@ -480,7 +490,7 @@ fn normalize_prompt_images(
     let resize = model
         .input_limits
         .and_then(|limits| limits.images)
-        .and_then(|images| images.resize);
+        .and_then(|image_limits| image_limits.resize);
     let mut normalized = Vec::new();
     let mut hints = Vec::new();
     for image in images {
@@ -650,7 +660,7 @@ fn build_agent(
     options: &RuntimeOptions,
     snapshot: &SessionSnapshot,
     thinking: ModelThinkingLevel,
-    model: Option<Model>,
+    selected_model: Option<Model>,
     shared: &Arc<Shared>,
 ) -> Arc<Agent> {
     let messages = snapshot
@@ -660,15 +670,15 @@ fn build_agent(
         .filter_map(|message| message.to_agent_message().ok())
         .collect::<Vec<_>>();
     let mut stream_options = SimpleStreamOptions::default();
-    stream_options.base.identity = options.identity.clone();
-    stream_options.base.api_key = options.api_key.clone();
+    stream_options.base.identity.clone_from(&options.identity);
+    stream_options.base.api_key.clone_from(&options.api_key);
     stream_options.base.max_retry_delay_ms = Some(60_000.0);
     stream_options.base.timeout_ms = Some(300_000);
     stream_options.base.session_id = Some(snapshot.session_id.clone());
     let models = Arc::clone(&options.models);
     let stream_fn = move |model: &Model,
                           context: ovo_ai::transcript::TranscriptContext,
-                          stream_options: SimpleStreamOptions| {
+                          per_call_options: SimpleStreamOptions| {
         models.stream_simple(
             model,
             &ovo_ai::types::context::Context {
@@ -676,12 +686,12 @@ fn build_agent(
                 messages: context.into_messages(),
                 tools: None,
             },
-            Some(stream_options),
+            Some(per_call_options),
         )
     };
     let mut agent_options = AgentOptions::new(Arc::new(stream_fn));
     agent_options.initial_state.system_prompt = None;
-    agent_options.initial_state.model = model;
+    agent_options.initial_state.model = selected_model;
     agent_options.initial_state.thinking_level = Some(thinking);
     agent_options.initial_state.tools = Vec::new();
     agent_options.initial_state.messages = messages;
@@ -875,6 +885,10 @@ impl SessionRuntime {
             return;
         }
         self.agent.set_thinking_level(clamped);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "Shared::append already records the persist error and aborts the run, so the failure surfaces at the next prompt()"
+        )]
         let _ = self
             .shared
             .append(NewEntry::ThinkingLevelChange {
@@ -1052,6 +1066,10 @@ fn retry_delay(attempt: u32) -> u64 {
         .min(MAX_AGENT_DELAY_MS)
 }
 
+#[expect(
+    clippy::excessive_nesting,
+    reason = "the recovery-omit walk scans the entry list once for the assistant id then the trailing tool results"
+)]
 async fn omit_recovery_attempt(shared: &Arc<Shared>) {
     let ids = {
         let state = shared.lock();
@@ -1105,6 +1123,11 @@ async fn post_run_loop(
 /// run should continue with `continue_run`, or `None` when the loop should
 /// stop (abort, non-retryable error, retry limit reached, cancellation, or
 /// `continue_run` rejection).
+#[expect(
+    clippy::significant_drop_tightening,
+    clippy::shadow_unrelated,
+    reason = "the Mutex guard is scoped to its block; `attempt` is rebound per retry iteration as upstream's _prepareRetry does"
+)]
 async fn post_run_step(
     agent: &Arc<Agent>,
     shared: &Arc<Shared>,
@@ -1229,7 +1252,7 @@ async fn post_run_step(
 /// backoff cancels the retry rather than continuing the run.
 async fn retry_backoff(shared: &Arc<Shared>, attempt: u32) -> bool {
     let cancel = Arc::new(tokio::sync::Notify::new());
-    shared.lock().retry_cancel = Some(cancel.clone());
+    shared.lock().retry_cancel = Some(Arc::clone(&cancel));
     // An abort that landed before the cancel was stored never reaches
     // the `Notify`; re-check the flag before sleeping.
     let pre_aborted = shared.lock().abort_requested;
@@ -1280,6 +1303,10 @@ async fn finish_post_run(
     }
     // Resolving the sender wakes every `Settled` waiter (and dropping it
     // would too, which is why `abort()` cannot hang if this task is dropped).
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the receiver may already be gone on abort; resolving a settled sender is best-effort wakeup"
+    )]
     let _ = settled.send(());
     drop(sender);
 }

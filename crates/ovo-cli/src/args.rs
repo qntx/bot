@@ -9,11 +9,6 @@
 //! consuming a following value token the way upstream's unknown-flag branch
 //! does.
 
-#![allow(
-    clippy::excessive_nesting,
-    reason = "the port mirrors parseArgs' flat branch nesting"
-)]
-
 use ovo_ai::types::model::ModelThinkingLevel;
 use ovo_harness::tools::validate_tool_list;
 use secrecy::SecretString;
@@ -691,6 +686,10 @@ mod tests {
             ]
         }
 
+        #[expect(
+            clippy::excessive_nesting,
+            reason = "the vector replay flattens every segment kind in one scripted pass"
+        )]
         fn flatten(segments: &[Segment]) -> (Vec<String>, Vec<String>) {
             let mut argv = Vec::new();
             let mut unknowns = Vec::new();
