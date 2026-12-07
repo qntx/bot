@@ -21,3 +21,4 @@ pub mod writer;
 
 pub use runtime::events::SessionEvent;
 pub use runtime::{CreateError, PromptError, PromptRun, RuntimeOptions, SessionRuntime};
+pub use writer::WriteError;

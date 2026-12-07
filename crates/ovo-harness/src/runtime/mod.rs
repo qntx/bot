@@ -142,8 +142,8 @@ pub enum CreateError {
     #[error("failed to spawn session writer: {0}")]
     WriterSpawn(#[source] std::io::Error),
     /// Initial session persistence failed.
-    #[error("session persistence failed: {0}")]
-    Persist(String),
+    #[error("{0}")]
+    Persist(#[from] crate::writer::WriteError),
     /// Model availability lookup failed.
     #[error("{0}")]
     Model(#[from] crate::model::ModelError),
@@ -165,8 +165,8 @@ pub enum PromptError {
     )]
     AlreadyRunning,
     /// A prior session write failed and the run cannot safely continue.
-    #[error("session persistence failed: {0}")]
-    Persist(String),
+    #[error("{0}")]
+    Persist(crate::writer::WriteError),
     /// The agent rejected prompt startup.
     #[error("agent prompt failed")]
     Agent,
@@ -188,7 +188,7 @@ struct MutableState {
     retry_attempt: u32,
     retry_cancel: Option<Arc<tokio::sync::Notify>>,
     settled: Option<Settled>,
-    persist_error: Option<String>,
+    persist_error: Option<crate::writer::WriteError>,
     entries: Vec<(EntryKind, String)>,
     last_assistant: Option<AssistantMessage>,
 }
@@ -257,10 +257,10 @@ impl Shared {
     async fn append(
         &self,
         entry: NewEntry,
-    ) -> Result<Vec<serde_json::Map<String, Value>>, Arc<String>> {
+    ) -> Result<Vec<serde_json::Map<String, Value>>, crate::writer::WriteError> {
         let result = self.writer.append(entry).await;
         if let Err(error) = &result {
-            self.lock().persist_error = Some((**error).clone());
+            self.lock().persist_error = Some(error.clone());
             if let Some(agent) = self
                 .agent
                 .lock()
@@ -573,7 +573,7 @@ impl SessionRuntime {
                         thinking_level: thinking_wire(thinking).to_owned(),
                     })
                     .await
-                    .map_err(|error| CreateError::Persist((*error).clone()))?;
+                    .map_err(CreateError::Persist)?;
             }
         } else {
             if let Some(model) = &model {
@@ -583,14 +583,14 @@ impl SessionRuntime {
                         model_id: model.id.clone(),
                     })
                     .await
-                    .map_err(|error| CreateError::Persist((*error).clone()))?;
+                    .map_err(CreateError::Persist)?;
             }
             writer
                 .append(NewEntry::ThinkingLevelChange {
                     thinking_level: thinking_wire(thinking).to_owned(),
                 })
                 .await
-                .map_err(|error| CreateError::Persist((*error).clone()))?;
+                .map_err(CreateError::Persist)?;
         }
 
         let messages = existing_context

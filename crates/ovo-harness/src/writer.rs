@@ -3,8 +3,6 @@
 #![expect(
     clippy::large_enum_variant,
     clippy::excessive_nesting,
-    clippy::type_complexity,
-    clippy::rc_buffer,
     clippy::let_underscore_must_use,
     clippy::significant_drop_in_scrutinee,
     clippy::needless_pass_by_value,
@@ -12,19 +10,74 @@
     clippy::shadow_unrelated,
     reason = "the writer thread owns and serializes upstream-shaped raw entries; ignored replies are intentional shutdown races"
 )]
-use std::sync::{Arc, mpsc as std_mpsc};
+use std::path::PathBuf;
+use std::sync::mpsc as std_mpsc;
 use std::thread::JoinHandle;
 
 use futures::channel::oneshot;
 use ovo_agent::AgentMessage;
-use ovo_session::{NewEntry, SessionManager, SessionMessage};
+use ovo_session::{AppendError, NewEntry, SessionManager, SessionMessage};
 use serde_json::{Map, Value};
+
+/// Why a session write failed.
+///
+/// `Display` is the model-safe projection: it never names the session file.
+/// Use [`WriteError::detail`] for the operator-facing message (stderr).
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum WriteError {
+    /// The writer thread is gone: closed, or stopped after a failed write.
+    #[error("session writer is closed")]
+    Closed,
+    /// Writing the session file failed.
+    #[error("session persistence failed")]
+    Io {
+        /// Kind of the underlying `std::io::Error`.
+        kind: std::io::ErrorKind,
+        /// The session file; operator-facing only.
+        path: PathBuf,
+    },
+    /// The session manager rejected the entry (no path involved).
+    #[error("session persistence failed: {reason}")]
+    Rejected {
+        /// The manager's own message.
+        reason: String,
+    },
+}
+
+impl WriteError {
+    /// Operator-facing detail for stderr; never put this in model-visible output.
+    #[must_use]
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Io { kind, path } => format!(
+                "session persistence failed: failed to write session file {}: {kind}",
+                path.display()
+            ),
+            Self::Closed | Self::Rejected { .. } => self.to_string(),
+        }
+    }
+}
+
+impl From<AppendError> for WriteError {
+    fn from(error: AppendError) -> Self {
+        match error {
+            AppendError::Write { path, source } => Self::Io {
+                kind: source.kind(),
+                path,
+            },
+            other => Self::Rejected {
+                reason: other.to_string(),
+            },
+        }
+    }
+}
 
 /// Commands owned by the writer thread. Entry order is channel order.
 pub(crate) enum WriterCommand {
     Append {
         entry: NewEntry,
-        reply: oneshot::Sender<Result<Vec<Map<String, Value>>, Arc<String>>>,
+        reply: oneshot::Sender<Result<Vec<Map<String, Value>>, WriteError>>,
     },
     BranchEntries {
         reply: oneshot::Sender<Vec<Map<String, Value>>>,
@@ -51,8 +104,8 @@ impl std::fmt::Debug for SessionWriter {
     }
 }
 
-fn closed<T>() -> Result<T, Arc<String>> {
-    Err(Arc::new("session writer is closed".to_owned()))
+const fn closed<T>() -> Result<T, WriteError> {
+    Err(WriteError::Closed)
 }
 
 impl SessionWriter {
@@ -75,7 +128,7 @@ impl SessionWriter {
     pub(crate) async fn append(
         &self,
         entry: NewEntry,
-    ) -> Result<Vec<Map<String, Value>>, Arc<String>> {
+    ) -> Result<Vec<Map<String, Value>>, WriteError> {
         let (reply, response) = oneshot::channel();
         if self
             .sender
@@ -139,28 +192,25 @@ impl Drop for SessionWriter {
 }
 
 fn writer_thread(mut session: SessionManager, receiver: std_mpsc::Receiver<WriterCommand>) {
-    let mut poisoned: Option<Arc<String>> = None;
+    let mut poisoned: Option<WriteError> = None;
     while let Ok(command) = receiver.recv() {
         match command {
             WriterCommand::Append { entry, reply } => {
                 let result = if let Some(error) = &poisoned {
-                    Err(Arc::clone(error))
+                    Err(error.clone())
                 } else {
                     let before = session.session().entry_count();
-                    session
-                        .append(entry)
-                        .map_err(|error| Arc::new(error.to_string()))
-                        .map(|_| {
-                            session
-                                .session()
-                                .entries()
-                                .skip(before)
-                                .map(|entry| entry.as_map().clone())
-                                .collect()
-                        })
+                    session.append(entry).map_err(WriteError::from).map(|_| {
+                        session
+                            .session()
+                            .entries()
+                            .skip(before)
+                            .map(|entry| entry.as_map().clone())
+                            .collect()
+                    })
                 };
                 if let Err(error) = &result {
-                    poisoned = Some(Arc::clone(error));
+                    poisoned = Some(error.clone());
                 }
                 let _ = reply.send(result);
             }
@@ -213,6 +263,8 @@ pub(crate) fn message_entry(message: &AgentMessage) -> NewEntry {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, reason = "unit tests use fixed inputs")]
+    use std::sync::Arc;
+
     use ovo_session::{CreateOptions, SessionStore, SystemSources};
 
     use super::*;
@@ -253,6 +305,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn write_error_io_display_omits_path_detail_names_it() {
+        let path = PathBuf::from("/tmp/ovo/secret/session.jsonl");
+        let error = WriteError::Io {
+            kind: std::io::ErrorKind::PermissionDenied,
+            path: path.clone(),
+        };
+        let display = error.to_string();
+        assert!(
+            !display.contains(path.to_str().expect("path")),
+            "Display must not name the path: {display}"
+        );
+        assert_eq!(display, "session persistence failed");
+        let detail = error.detail();
+        assert!(
+            detail.contains(path.to_str().expect("path")),
+            "detail must name the path: {detail}"
+        );
+        assert!(
+            detail.contains("permission denied"),
+            "detail must name the kind: {detail}"
+        );
+    }
+
     mod properties {
         #![allow(
             clippy::expect_used,
@@ -260,6 +336,7 @@ mod tests {
             clippy::indexing_slicing,
             reason = "property tests use fixed inputs"
         )]
+        use std::sync::Arc;
         use std::sync::atomic::{AtomicI64, Ordering};
 
         use proptest::prelude::*;

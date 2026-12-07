@@ -124,6 +124,28 @@ fn fatal(message: impl Into<String>) -> RunError {
     RunError::Message(message.into())
 }
 
+/// `CreateError` is `#[non_exhaustive]`; the persist variant carries the
+/// typed `WriteError`, whose `Display` omits the session path, so the
+/// operator-facing `detail()` is used for stderr. Every other variant falls
+/// back to its `Display`.
+fn create_error_detail(error: &ovo_harness::CreateError) -> String {
+    match error {
+        ovo_harness::CreateError::Persist(write) => write.detail(),
+        other => other.to_string(),
+    }
+}
+
+/// `PromptError` is `#[non_exhaustive]`; the persist variant carries the
+/// typed `WriteError`, whose `Display` omits the session path, so the
+/// operator-facing `detail()` is used for stderr. Every other variant falls
+/// back to its `Display`.
+fn prompt_error_detail(error: &ovo_harness::PromptError) -> String {
+    match error {
+        ovo_harness::PromptError::Persist(write) => write.detail(),
+        other => other.to_string(),
+    }
+}
+
 struct SelectedSession {
     manager: SessionManager,
 }
@@ -338,7 +360,7 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
         {
             Ok(mut run) => while run.next().await.is_some() {},
             Err(error) => {
-                prompt_error = Some(error.to_string());
+                prompt_error = Some(prompt_error_detail(&error));
                 break;
             }
         }
@@ -474,7 +496,7 @@ async fn assemble_runtime(
     let runtime = Arc::new(
         SessionRuntime::new(options, selected.manager)
             .await
-            .map_err(|e| fatal(e.to_string()))?,
+            .map_err(|e| fatal(create_error_detail(&e)))?,
     );
 
     // main.ts L939-L942: with a CLI thinking level and a model, re-set the
