@@ -114,7 +114,7 @@ async fn faux_replays_upstream_stream_vectors() {
     assert!(!cases.is_empty(), "no cases");
     for case in &cases {
         let name = case["name"].as_str().unwrap_or("?");
-        let (models, faux) = seeded_with(FauxOptions {
+        let (_models, faux) = seeded_with(FauxOptions {
             api: Some(String::from("faux")),
             token_size: Some(FauxTokenSize {
                 min: Some(2),
@@ -155,7 +155,13 @@ async fn faux_replays_upstream_stream_vectors() {
             signal.cancel();
             options.signal = Some(signal);
         }
-        let mut stream = models.stream(faux.get_model(), &ctx, Some(options));
+        // Upstream's generator drives the faux provider's own `stream` directly
+        // (generate-faux.ts `core.stream`), not through the Models layer.
+        let mut stream = faux.provider.stream(
+            faux.get_model(),
+            ovo_ai::transcript::normalize_context(&ctx),
+            options,
+        );
         let mut events = Vec::new();
         while let Some(event) = stream.next().await {
             events.push(normalized(
