@@ -567,6 +567,8 @@ pub(crate) fn make_stream_fn(
                 min: Some(6),
                 max: Some(6),
             }),
+            auth: None,
+            frozen_now_ms: None,
         })
         .expect("faux"),
     );
