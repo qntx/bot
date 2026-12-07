@@ -397,7 +397,7 @@ fn normalize_strings(value: &mut serde_json::Value, root: &Path, encoded_root: &
                 let new_key = key
                     .replace(encoded_root, "$ENCODED_ROOT")
                     .replace(&root_string, "$ROOT");
-                if let Some(mut child) = map.remove(&key) {
+                if let Some(mut child) = map.shift_remove(&key) {
                     normalize_strings(&mut child, root, encoded_root);
                     map.insert(new_key, child);
                 }

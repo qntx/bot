@@ -252,12 +252,12 @@ fn record_event(event: &SessionEvent) -> Option<Value> {
     if matches!(event, SessionEvent::MessageUpdate { .. })
         && let Some(object) = value.as_object_mut()
     {
-        object.remove("message");
+        object.shift_remove("message");
         if let Some(update) = object
             .get_mut("assistantMessageEvent")
             .and_then(Value::as_object_mut)
         {
-            update.remove("partial");
+            update.shift_remove("partial");
         }
     }
     Some(value)
