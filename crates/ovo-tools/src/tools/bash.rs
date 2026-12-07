@@ -357,7 +357,6 @@ impl AgentTool for BashTool {
                 set: session_env(&context, options.expose_session_environment),
             };
             let policy = ExecPolicy {
-                cwd: context.cwd.clone(),
                 env: environment,
                 timeout,
                 output: OutputPolicy {
@@ -365,6 +364,7 @@ impl AgentTool for BashTool {
                     ..OutputPolicy::default()
                 },
                 kill: crate::KillPolicy::ProcessTree,
+                ..ExecPolicy::new(context.cwd.clone())
             };
             let mut output = OutputAccumulator::new(
                 policy.output.max_lines,

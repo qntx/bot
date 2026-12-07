@@ -137,11 +137,11 @@ pub(crate) async fn run_program_killable(
     let request = ExecRequest::new(
         ExecCommand::Program { program, args },
         ExecPolicy {
-            cwd,
             env: child_env(context),
             timeout: None,
             output: crate::OutputPolicy::default(),
             kill: crate::KillPolicy::ProcessTree,
+            ..ExecPolicy::new(cwd)
         },
         exec_signal.clone(),
     );

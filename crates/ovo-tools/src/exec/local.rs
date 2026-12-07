@@ -19,8 +19,6 @@ use crate::exec::{
     KillPolicy, Shell, ShellExit, resolve_shell_config,
 };
 
-const EXIT_STDIO_GRACE: Duration = Duration::from_millis(100);
-
 #[expect(
     clippy::disallowed_methods,
     reason = "Windows shutdown cleanup intentionally blocks like upstream spawnSync while polling for its two-second timeout"
@@ -421,6 +419,7 @@ async fn run_local(
     let mut timed_out = false;
     let mut idle: Option<Pin<Box<tokio::time::Sleep>>> = None;
     let timeout_duration = request.policy.timeout.map(resolved_timeout);
+    let exit_stdio_grace = request.policy.exit_stdio_grace;
     let mut timeout = timeout_duration.map(|duration| Box::pin(tokio::time::sleep(duration)));
     let cancel = request.signal.cancelled();
     tokio::pin!(cancel);
@@ -437,7 +436,7 @@ async fn run_local(
                 if stdout_ended && stderr_ended {
                     break;
                 }
-                idle = Some(Box::pin(tokio::time::sleep(EXIT_STDIO_GRACE)));
+                idle = Some(Box::pin(tokio::time::sleep(exit_stdio_grace)));
             }
             result = async {
                 if let Some(pipe) = stdout.as_mut() {
@@ -451,7 +450,7 @@ async fn run_local(
                     Ok(count) => {
                         drop(sender.send(PipeBytes::Stdout(copy_read_bytes(&stdout_buffer, count))));
                         if status.is_some() {
-                            idle = Some(Box::pin(tokio::time::sleep(EXIT_STDIO_GRACE)));
+                            idle = Some(Box::pin(tokio::time::sleep(exit_stdio_grace)));
                         }
                     }
                 }
@@ -471,7 +470,7 @@ async fn run_local(
                     Ok(count) => {
                         drop(sender.send(PipeBytes::Stderr(copy_read_bytes(&stderr_buffer, count))));
                         if status.is_some() {
-                            idle = Some(Box::pin(tokio::time::sleep(EXIT_STDIO_GRACE)));
+                            idle = Some(Box::pin(tokio::time::sleep(exit_stdio_grace)));
                         }
                     }
                 }

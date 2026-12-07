@@ -106,11 +106,20 @@ pub struct ExecPolicy {
     pub env: ExecEnv,
     /// Optional wall-clock timeout.
     pub timeout: Option<Duration>,
+    /// How long to keep reading stdio after the shell itself exited while a
+    /// detached descendant still holds the pipes open. Re-armed on every
+    /// chunk, so an actively writing descendant keeps the run alive while a
+    /// quiet inherited handle still releases it (upstream
+    /// `EXIT_STDIO_GRACE_MS` in `utils/child-process.ts`).
+    pub exit_stdio_grace: Duration,
     /// Consumer-side output retention policy.
     pub output: OutputPolicy,
     /// Process kill policy.
     pub kill: KillPolicy,
 }
+
+/// Upstream `EXIT_STDIO_GRACE_MS` (`utils/child-process.ts`).
+const EXIT_STDIO_GRACE: Duration = Duration::from_millis(100);
 
 impl ExecPolicy {
     /// Construct a policy for `cwd` with default environment, output, and kill behavior.
@@ -120,6 +129,7 @@ impl ExecPolicy {
             cwd,
             env: ExecEnv::default(),
             timeout: None,
+            exit_stdio_grace: EXIT_STDIO_GRACE,
             output: OutputPolicy::default(),
             kill: KillPolicy::default(),
         }

@@ -324,7 +324,6 @@ impl AgentTool for PowerShellTool {
                 set: session_env(&context, true),
             };
             let policy = ExecPolicy {
-                cwd: context.cwd.clone(),
                 env: environment,
                 timeout,
                 output: OutputPolicy {
@@ -333,6 +332,7 @@ impl AgentTool for PowerShellTool {
                     ..OutputPolicy::default()
                 },
                 kill: crate::KillPolicy::ProcessTree,
+                ..ExecPolicy::new(context.cwd.clone())
             };
             let mut output = OutputAccumulator::new(
                 policy.output.max_lines,
