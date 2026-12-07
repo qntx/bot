@@ -29,6 +29,7 @@ tokio-util            = { workspace = true }
 unicode-normalization = { workspace = true }
 url                   = { workspace = true }
 uuid                  = { workspace = true }
+icu_collator          = { workspace = true }
 
 [[test]]
 name = "it"

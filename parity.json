@@ -351,9 +351,13 @@
         "packages/coding-agent/src/core/tools/edit.ts",
         "packages/coding-agent/src/core/tools/bash.ts",
         "packages/coding-agent/src/core/tools/tool-definition-wrapper.ts",
-        "packages/coding-agent/src/core/tools/index.ts"
+        "packages/coding-agent/src/core/tools/index.ts",
+        "packages/coding-agent/src/core/tools/grep.ts",
+        "packages/coding-agent/src/core/tools/find.ts",
+        "packages/coding-agent/src/core/tools/ls.ts",
+        "packages/coding-agent/src/core/tools/powershell.ts"
       ],
-      "vectors": ["vectors/tools/schema.json"],
+      "vectors": ["vectors/tools/schema.json", "vectors/tools/search-schema.json"],
       "rust": ["crates/ovo-tools/tests/it/schema_vectors.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
@@ -449,6 +453,47 @@
       "vectors": [],
       "rust": ["crates/ovo-tools/tests/it/queue.rs"],
       "classes": []
+    },
+    {
+      "id": "TOOLS-GREP",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/grep.ts",
+        "packages/coding-agent/src/utils/tools-manager.ts"
+      ],
+      "vectors": ["vectors/tools/grep.json"],
+      "rust": ["crates/ovo-tools/tests/it/grep_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-FIND",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/find.ts",
+        "packages/coding-agent/src/utils/tools-manager.ts"
+      ],
+      "vectors": ["vectors/tools/find.json"],
+      "rust": ["crates/ovo-tools/tests/it/find_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-LS",
+      "upstream": ["packages/coding-agent/src/core/tools/ls.ts"],
+      "vectors": ["vectors/tools/ls.json"],
+      "rust": ["crates/ovo-tools/tests/it/ls_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "TOOLS-POWERSHELL",
+      "upstream": [
+        "packages/coding-agent/src/core/tools/powershell.ts",
+        "packages/coding-agent/src/utils/shell.ts"
+      ],
+      "vectors": ["vectors/tools/powershell.json"],
+      "rust": ["crates/ovo-tools/tests/it/powershell_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     }
   ],
   "classes": {
@@ -1062,7 +1107,10 @@
       "TOOLS-EDIT",
       "TOOLS-BASH",
       "TOOLS-EXEC",
-      "TOOLS-EDIT-DIFF"
+      "TOOLS-EDIT-DIFF",
+      "TOOLS-GREP",
+      "TOOLS-FIND",
+      "TOOLS-LS"
     ],
     "packages/coding-agent/test/edit-diff-window.test.ts": ["TOOLS-EDIT-DIFF", "TOOLS-EDIT"],
     "packages/coding-agent/test/edit-tool-diff-before-write.test.ts": ["TOOLS-EDIT-DIFF"],
@@ -1094,6 +1142,22 @@
     "packages/coding-agent/test/suite/regressions/5303-bash-output-truncation.test.ts": [
       "TOOLS-EXEC"
     ],
-    "packages/coding-agent/test/suite/regressions/6596-taskkill-enoent.test.ts": ["TOOLS-EXEC"]
+    "packages/coding-agent/test/suite/regressions/6596-taskkill-enoent.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/grep-operations.test.ts": {
+      "excluded": "GrepOperations injection is not ported; ovo tools run rg through the Executor"
+    },
+    "packages/coding-agent/test/find-abort-before-spawn.test.ts": ["TOOLS-FIND"],
+    "packages/coding-agent/test/suite/regressions/3302-find-path-glob.test.ts": ["TOOLS-FIND"],
+    "packages/coding-agent/test/suite/regressions/3303-find-nested-gitignore.test.ts": [
+      "TOOLS-FIND"
+    ],
+    "packages/coding-agent/test/suite/regressions/6104-find-root-relativization.test.ts": [
+      "TOOLS-FIND"
+    ],
+    "packages/coding-agent/test/powershell-config.test.ts": ["TOOLS-POWERSHELL"],
+    "packages/coding-agent/test/powershell-tool.test.ts": ["TOOLS-POWERSHELL"],
+    "packages/coding-agent/test/tools-manager.test.ts": {
+      "excluded": "rg/fd download manager is not ported: ovo-tools opens no network connections; lookup order is tested with TOOLS-GREP/TOOLS-FIND"
+    }
   }
 }

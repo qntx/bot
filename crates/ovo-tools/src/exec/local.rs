@@ -13,6 +13,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 use tokio::sync::mpsc;
 
+use crate::exec::shell::resolve_powershell_config;
 use crate::exec::{
     CommandTransport, EnvBase, ExecError, ExecEvent, ExecExit, ExecRequest, ExecRun, Executor,
     KillPolicy, Shell, ShellExit, resolve_shell_config,
@@ -134,8 +135,23 @@ impl Drop for KillGuard {
     }
 }
 
+enum PipeBytes {
+    Stdout(Bytes),
+    Stderr(Bytes),
+}
+
+impl PipeBytes {
+    fn into_event(self, separate_stderr: bool) -> ExecEvent {
+        match self {
+            Self::Stderr(bytes) if separate_stderr => ExecEvent::Stderr(bytes),
+            Self::Stdout(bytes) | Self::Stderr(bytes) => ExecEvent::Output(bytes),
+        }
+    }
+}
+
 struct ExecRunStream {
-    receiver: mpsc::UnboundedReceiver<Bytes>,
+    receiver: mpsc::UnboundedReceiver<PipeBytes>,
+    separate_stderr: bool,
     driver: BoxFuture<'static, Result<ExecExit, ExecError>>,
     driver_done: bool,
     terminal_result: Option<Result<ExecExit, ExecError>>,
@@ -143,9 +159,9 @@ struct ExecRunStream {
 }
 
 fn receive_output(
-    receiver: &mut mpsc::UnboundedReceiver<Bytes>,
+    receiver: &mut mpsc::UnboundedReceiver<PipeBytes>,
     context: &mut Context<'_>,
-) -> Poll<Option<Bytes>> {
+) -> Poll<Option<PipeBytes>> {
     receiver.poll_recv(context)
 }
 
@@ -157,7 +173,7 @@ impl ExecRunStream {
     ) -> Poll<Option<ExecEvent>> {
         if let Poll::Ready(Some(bytes)) = receive_output(&mut self.receiver, context) {
             self.terminal_result = Some(result);
-            return Poll::Ready(Some(ExecEvent::Output(bytes)));
+            return Poll::Ready(Some(bytes.into_event(self.separate_stderr)));
         }
         self.terminal = true;
         Poll::Ready(Some(ExecEvent::Exit(result)))
@@ -172,7 +188,7 @@ impl Stream for ExecRunStream {
             return Poll::Ready(None);
         }
         if let Poll::Ready(Some(bytes)) = receive_output(&mut self.receiver, context) {
-            return Poll::Ready(Some(ExecEvent::Output(bytes)));
+            return Poll::Ready(Some(bytes.into_event(self.separate_stderr)));
         }
         if let Some(result) = self.terminal_result.take() {
             self.terminal = true;
@@ -184,7 +200,7 @@ impl Stream for ExecRunStream {
                 return self.finish_driver(result, context);
             }
             if let Poll::Ready(Some(bytes)) = receive_output(&mut self.receiver, context) {
-                return Poll::Ready(Some(ExecEvent::Output(bytes)));
+                return Poll::Ready(Some(bytes.into_event(self.separate_stderr)));
             }
             return Poll::Pending;
         }
@@ -250,9 +266,11 @@ impl Executor for LocalExecutor {
     fn exec(&self, request: ExecRequest) -> ExecRun {
         let (sender, receiver) = mpsc::unbounded_channel();
         let tracked = Arc::clone(&self.pids);
+        let separate_stderr = matches!(request.command, crate::ExecCommand::Program { .. });
         let driver = Box::pin(async move { run_local(request, sender, tracked).await });
         Box::pin(ExecRunStream {
             receiver,
+            separate_stderr,
             driver,
             driver_done: false,
             terminal_result: None,
@@ -268,34 +286,73 @@ impl Executor for LocalExecutor {
 )]
 async fn run_local(
     request: ExecRequest,
-    sender: mpsc::UnboundedSender<Bytes>,
+    sender: mpsc::UnboundedSender<PipeBytes>,
     tracked: Arc<StdMutex<HashSet<u32>>>,
 ) -> Result<ExecExit, ExecError> {
-    let crate::exec::ExecCommand::Shell { shell, command } = request.command.clone();
-    let Shell::Bash { path } = shell;
-    if request.signal.is_cancelled() {
-        return Err(ExecError::Aborted);
-    }
-    // Shell lookup uses synchronous `which`/`git` subprocesses upstream.
-    // Running it in spawn_blocking keeps those short blocking calls off the
-    // async worker while this future is being polled.
-    let config =
-        match tokio::task::spawn_blocking(move || resolve_shell_config(path.as_deref())).await {
-            Ok(Ok(config)) => config,
-            Ok(Err(error)) => return Err(ExecError::Shell(error)),
-            Err(error) => return Err(ExecError::Backend(error.to_string())),
-        };
+    let direct_program = matches!(request.command, crate::ExecCommand::Program { .. });
+    let (config, command, shell_name) = match request.command.clone() {
+        crate::exec::ExecCommand::Shell { shell, command } => {
+            if request.signal.is_cancelled() {
+                return Err(ExecError::Aborted);
+            }
+            // Shell lookup uses synchronous `which`/`git` subprocesses upstream.
+            // Running it in spawn_blocking keeps those short blocking calls off the
+            // async worker while this future is being polled.
+            let is_powershell = matches!(shell, Shell::PowerShell);
+            let result = match shell {
+                Shell::Bash { path } => (
+                    tokio::task::spawn_blocking(move || resolve_shell_config(path.as_deref()))
+                        .await,
+                    "bash",
+                ),
+                Shell::PowerShell => (
+                    tokio::task::spawn_blocking(resolve_powershell_config).await,
+                    "powershell",
+                ),
+            };
+            let (resolved, name) = result;
+            let config = match resolved {
+                Ok(Ok(config)) => config,
+                Ok(Err(error)) => return Err(ExecError::Shell(error)),
+                Err(error) => return Err(ExecError::Backend(error.to_string())),
+            };
+            let command = if is_powershell {
+                crate::exec::shell::powershell_command(&config.shell, &command)
+            } else {
+                command
+            };
+            (config, command, String::from(name))
+        }
+        crate::exec::ExecCommand::Program { program, args } => {
+            if request.signal.is_cancelled() {
+                return Err(ExecError::Aborted);
+            }
+            let name = program.to_string_lossy().into_owned();
+            (
+                crate::exec::ShellConfig {
+                    shell: program,
+                    args,
+                    transport: CommandTransport::Argv,
+                },
+                String::new(),
+                name,
+            )
+        }
+    };
     let cwd_text = request.policy.cwd.to_string_lossy().into_owned();
     if crate::fs_access::access_exists(&cwd_text).await.is_err() {
         return Err(ExecError::WorkingDirectoryMissing {
             cwd: request.policy.cwd.clone(),
-            shell_name: String::from("bash"),
+            shell_name,
         });
     }
     let mut process = Command::new(&config.shell);
     match config.transport {
         CommandTransport::Argv => {
-            process.args(&config.args).arg(&command);
+            process.args(&config.args);
+            if !direct_program {
+                process.arg(&command);
+            }
             process.stdin(std::process::Stdio::null());
         }
         CommandTransport::Stdin => {
@@ -393,7 +450,7 @@ async fn run_local(
                 match result {
                     Ok(0) | Err(_) => stdout_ended = true,
                     Ok(count) => {
-                        drop(sender.send(copy_read_bytes(&stdout_buffer, count)));
+                        drop(sender.send(PipeBytes::Stdout(copy_read_bytes(&stdout_buffer, count))));
                         if status.is_some() {
                             idle = Some(Box::pin(tokio::time::sleep(EXIT_STDIO_GRACE)));
                         }
@@ -413,7 +470,7 @@ async fn run_local(
                 match result {
                     Ok(0) | Err(_) => stderr_ended = true,
                     Ok(count) => {
-                        drop(sender.send(copy_read_bytes(&stderr_buffer, count)));
+                        drop(sender.send(PipeBytes::Stderr(copy_read_bytes(&stderr_buffer, count))));
                         if status.is_some() {
                             idle = Some(Box::pin(tokio::time::sleep(EXIT_STDIO_GRACE)));
                         }

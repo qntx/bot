@@ -76,6 +76,25 @@ jobs:
       - run: bun run vectors:generate
       - run: git diff --exit-code vectors/
 
+  search-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: search-tools
+      - run: node scripts/parity/fetch-search-tools.ts
+      - run: OVO_REQUIRE_SEARCH_TOOLS=1 cargo test -p ovo-tools --test it grep_vectors
+      - run: OVO_REQUIRE_SEARCH_TOOLS=1 cargo test -p ovo-tools --test it find_vectors
+
   toolchain:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -128,7 +147,7 @@ jobs:
 
   gate:
     if: always()
-    needs: [ci, rust, no-default-features, vectors, toolchain, nightly-lint, fuzz]
+    needs: [ci, rust, no-default-features, vectors, search-tools, toolchain, nightly-lint, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
