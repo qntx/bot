@@ -19,6 +19,7 @@ use tempfile as _;
 
 pub mod auth;
 mod dir;
+pub mod keybindings;
 pub mod models;
 mod paths;
 pub mod settings;
