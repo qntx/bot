@@ -6,10 +6,38 @@
     clippy::unwrap_used,
     clippy::expect_used,
     clippy::tests_outside_test_module,
-    reason = "integration tests use only part of the dependency set and fail by panicking"
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::excessive_nesting,
+    clippy::if_not_else,
+    clippy::indexing_slicing,
+    clippy::ignored_unit_patterns,
+    clippy::let_underscore_must_use,
+    clippy::many_single_char_names,
+    clippy::map_unwrap_or,
+    clippy::match_same_arms,
+    clippy::missing_const_for_fn,
+    clippy::needless_pass_by_value,
+    clippy::panic_in_result_fn,
+    clippy::possible_missing_else,
+    clippy::semicolon_if_nothing_returned,
+    clippy::shadow_unrelated,
+    clippy::too_many_lines,
+    clippy::cognitive_complexity,
+    reason = "vector replay tests use only part of the dependency set, index fixed-shape case tables, and fail by panicking"
 )]
 
 use ovo_config::{AgentDir, CONFIG_DIR_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR};
+
+mod auth_ai_vectors;
+mod auth_vectors;
+mod interop_vectors;
+mod keybindings_vectors;
+mod models_overlay;
+mod models_vectors;
+mod paths_vectors;
+mod settings_vectors;
+mod trust_vectors;
 
 #[test]
 fn agent_dir_round_trips_through_a_temp_home() {

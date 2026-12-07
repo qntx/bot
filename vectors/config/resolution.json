@@ -1,0 +1,483 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-config.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+  },
+  "format": "ModelRuntime over $ROOT/agent/{auth,models}.json with env and runtime keys; per query getApiKeyAndHeaders and getProviderAuthStatus; envVars are the provider's key variables in priority order",
+  "cases": [
+    {
+      "name": "order/runtime-over-stored-over-models-over-env",
+      "upstream": "lane (provider-composer.ts composeApiKeyAuth, pi-ai auth/resolve.ts)",
+      "input": {
+        "auth": {
+          "groq": {
+            "type": "api_key",
+            "key": "sk-fixture-anthropic"
+          }
+        },
+        "models": {
+          "providers": {
+            "groq": {
+              "apiKey": "sk-fixture-models"
+            },
+            "cerebras": {
+              "apiKey": "sk-fixture-models"
+            }
+          }
+        },
+        "env": {
+          "GROQ_API_KEY": "sk-fixture-env",
+          "CEREBRAS_API_KEY": "sk-fixture-env",
+          "XAI_API_KEY": "sk-fixture-env"
+        },
+        "runtime": {
+          "mistral": "sk-fixture-runtime"
+        },
+        "queries": [
+          {
+            "provider": "groq",
+            "envVars": [
+              "GROQ_API_KEY"
+            ]
+          },
+          {
+            "provider": "cerebras",
+            "envVars": [
+              "CEREBRAS_API_KEY"
+            ]
+          },
+          {
+            "provider": "xai",
+            "envVars": [
+              "XAI_API_KEY"
+            ]
+          },
+          {
+            "provider": "mistral",
+            "envVars": [
+              "MISTRAL_API_KEY"
+            ]
+          },
+          {
+            "provider": "openrouter",
+            "envVars": [
+              "OPENROUTER_API_KEY"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "error": null,
+        "results": [
+          {
+            "provider": "groq",
+            "model": "openai/gpt-oss-120b",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:ANTHROPIC>"
+            },
+            "status": {
+              "configured": true,
+              "source": "stored"
+            }
+          },
+          {
+            "provider": "cerebras",
+            "model": "gpt-oss-120b",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:MODELS>"
+            },
+            "status": {
+              "configured": true,
+              "source": "models_json_key"
+            }
+          },
+          {
+            "provider": "xai",
+            "model": "grok-4.3",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:ENV>"
+            },
+            "status": {
+              "configured": true,
+              "source": "environment",
+              "label": "XAI_API_KEY"
+            }
+          },
+          {
+            "provider": "mistral",
+            "model": "codestral-2508",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:RUNTIME>"
+            },
+            "status": {
+              "configured": true,
+              "source": "runtime"
+            }
+          },
+          {
+            "provider": "openrouter",
+            "model": "~anthropic/claude-fable-latest",
+            "request": {
+              "ok": true
+            },
+            "status": {
+              "configured": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "stored/templates-commands-and-env-overlay",
+      "upstream": "lane",
+      "input": {
+        "auth": {
+          "groq": {
+            "type": "api_key",
+            "key": "$SCOPED",
+            "env": {
+              "SCOPED": "sk-fixture-anthropic"
+            }
+          },
+          "cerebras": {
+            "type": "api_key",
+            "key": "!printf 'command-key'"
+          },
+          "xai": {
+            "type": "api_key",
+            "key": "${OVO_ABSENT_VAR}"
+          },
+          "mistral": {
+            "type": "api_key",
+            "env": {
+              "MISTRAL_API_KEY": "sk-fixture-openai"
+            }
+          }
+        },
+        "models": {
+          "providers": {
+            "mistral": {
+              "apiKey": "sk-fixture-models"
+            }
+          }
+        },
+        "env": {
+          "SCOPED": "sk-fixture-env"
+        },
+        "queries": [
+          {
+            "provider": "groq",
+            "envVars": [
+              "GROQ_API_KEY"
+            ]
+          },
+          {
+            "provider": "cerebras",
+            "envVars": [
+              "CEREBRAS_API_KEY"
+            ]
+          },
+          {
+            "provider": "xai",
+            "envVars": [
+              "XAI_API_KEY"
+            ]
+          },
+          {
+            "provider": "mistral",
+            "envVars": [
+              "MISTRAL_API_KEY"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "error": null,
+        "results": [
+          {
+            "provider": "groq",
+            "model": "openai/gpt-oss-120b",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:ANTHROPIC>",
+              "env": {
+                "SCOPED": "<secret:ANTHROPIC>"
+              }
+            },
+            "status": {
+              "configured": true,
+              "source": "stored"
+            }
+          },
+          {
+            "provider": "cerebras",
+            "model": "gpt-oss-120b",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:COMMAND>"
+            },
+            "status": {
+              "configured": true,
+              "source": "stored"
+            }
+          },
+          {
+            "provider": "xai",
+            "model": "grok-4.3",
+            "request": {
+              "ok": true
+            },
+            "status": {
+              "configured": false,
+              "source": "stored"
+            }
+          },
+          {
+            "provider": "mistral",
+            "model": "codestral-2508",
+            "request": {
+              "ok": true
+            },
+            "status": {
+              "configured": false,
+              "source": "stored"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "stored/key-less-api-key-credential",
+      "upstream": "lane",
+      "input": {
+        "auth": {
+          "mistral": {
+            "type": "api_key",
+            "env": {
+              "MISTRAL_API_KEY": "sk-fixture-openai"
+            }
+          },
+          "groq": {
+            "type": "api_key"
+          }
+        },
+        "models": {
+          "providers": {
+            "groq": {
+              "apiKey": "sk-fixture-models"
+            }
+          }
+        },
+        "env": {
+          "MISTRAL_API_KEY": "sk-fixture-env",
+          "GROQ_API_KEY": "sk-fixture-env"
+        },
+        "queries": [
+          {
+            "provider": "mistral",
+            "envVars": [
+              "MISTRAL_API_KEY"
+            ]
+          },
+          {
+            "provider": "groq",
+            "envVars": [
+              "GROQ_API_KEY"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "error": null,
+        "results": [
+          {
+            "provider": "mistral",
+            "model": "codestral-2508",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:ENV>"
+            },
+            "status": {
+              "configured": true,
+              "source": "stored"
+            }
+          },
+          {
+            "provider": "groq",
+            "model": "openai/gpt-oss-120b",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:ENV>"
+            },
+            "status": {
+              "configured": true,
+              "source": "stored"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "models-json/key-forms",
+      "upstream": "lane",
+      "input": {
+        "models": {
+          "providers": {
+            "groq": {
+              "apiKey": "$OVO_MODELS_KEY"
+            },
+            "cerebras": {
+              "apiKey": "!printf 'command-key'"
+            },
+            "xai": {
+              "apiKey": "${OVO_ABSENT_VAR}"
+            },
+            "custom": {
+              "baseUrl": "https://custom.test/v1",
+              "api": "openai-completions",
+              "apiKey": "sk-fixture-models",
+              "models": [
+                {
+                  "id": "c1"
+                }
+              ]
+            }
+          }
+        },
+        "env": {
+          "OVO_MODELS_KEY": "sk-fixture-env",
+          "XAI_API_KEY": "sk-fixture-openai"
+        },
+        "queries": [
+          {
+            "provider": "groq",
+            "envVars": [
+              "GROQ_API_KEY"
+            ]
+          },
+          {
+            "provider": "cerebras",
+            "envVars": [
+              "CEREBRAS_API_KEY"
+            ]
+          },
+          {
+            "provider": "xai",
+            "envVars": [
+              "XAI_API_KEY"
+            ]
+          },
+          {
+            "provider": "custom",
+            "model": "c1",
+            "envVars": []
+          }
+        ]
+      },
+      "expected": {
+        "error": null,
+        "results": [
+          {
+            "provider": "groq",
+            "model": "openai/gpt-oss-120b",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:ENV>"
+            },
+            "status": {
+              "configured": true,
+              "source": "environment",
+              "label": "OVO_MODELS_KEY"
+            }
+          },
+          {
+            "provider": "cerebras",
+            "model": "gpt-oss-120b",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:COMMAND>"
+            },
+            "status": {
+              "configured": true,
+              "source": "models_json_command"
+            }
+          },
+          {
+            "provider": "xai",
+            "model": "grok-4.3",
+            "request": {
+              "ok": false,
+              "error": "Failed to resolve API key for provider \"xai\" from environment variable: OVO_ABSENT_VAR"
+            },
+            "status": {
+              "configured": false
+            }
+          },
+          {
+            "provider": "custom",
+            "model": "c1",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:MODELS>"
+            },
+            "status": {
+              "configured": true,
+              "source": "models_json_key"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "oauth/stored-credential",
+      "upstream": "lane",
+      "input": {
+        "auth": {
+          "github-copilot": {
+            "type": "oauth",
+            "access": "access-fixture",
+            "refresh": "refresh-fixture",
+            "expires": 4102444800000
+          }
+        },
+        "queries": [
+          {
+            "provider": "github-copilot",
+            "envVars": [
+              "COPILOT_GITHUB_TOKEN"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "error": null,
+        "results": [
+          {
+            "provider": "github-copilot",
+            "model": "claude-fable-5",
+            "request": {
+              "ok": true,
+              "apiKey": "<secret:ACCESS>",
+              "headers": {
+                "User-Agent": "GitHubCopilotChat/0.35.0",
+                "Editor-Version": "vscode/1.107.0",
+                "Editor-Plugin-Version": "copilot-chat/0.35.0",
+                "Copilot-Integration-Id": "vscode-chat"
+              },
+              "baseUrl": "https://api.individual.githubcopilot.com"
+            },
+            "status": {
+              "configured": true,
+              "source": "stored"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

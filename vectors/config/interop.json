@@ -1,0 +1,180 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-config.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+  },
+  "format": "pi-written: files pi wrote and pi's view; ovo-written: pi's view of ovo's fixture files and the files after pi writes",
+  "cases": [
+    {
+      "name": "pi-written/view",
+      "upstream": "lane (interop)",
+      "input": {},
+      "expected": {
+        "files": {
+          "agent/settings.json": {
+            "text": "{\n  \"futureTopLevel\": {\n    \"nested\": [\n      1,\n      2,\n      3\n    ]\n  },\n  \"terminal\": {\n    \"futureTerminalKnob\": \"x\",\n    \"showImages\": false\n  },\n  \"defaultProvider\": \"anthropic\",\n  \"defaultModel\": \"claude\",\n  \"compaction\": {\n    \"enabled\": false\n  },\n  \"notices\": {\n    \"cacheMisses\": true\n  }\n}"
+          },
+          "agent/auth.json": {
+            "text": "{\n  \"zeta\": {\n    \"type\": \"api_key\",\n    \"key\": \"k\",\n    \"futureField\": 1\n  },\n  \"anthropic\": {\n    \"type\": \"api_key\",\n    \"key\": \"<secret:ANTHROPIC>\"\n  },\n  \"openai-codex\": {\n    \"type\": \"oauth\",\n    \"refresh\": \"<secret:REFRESH>\",\n    \"access\": \"<secret:ACCESS>\",\n    \"expires\": 1730000000000,\n    \"futureOauthField\": \"kept\"\n  }\n}",
+            "mode": "644"
+          },
+          "agent/trust.json": {
+            "text": "{\n  \"$ROOT/other\": false,\n  \"$ROOT/project\": true\n}\n"
+          },
+          "project/.pi/settings.json": {
+            "text": "{\n  \"packages\": [\n    \"npm:p\"\n  ]\n}"
+          }
+        },
+        "view": {
+          "settings": {
+            "futureTopLevel": {
+              "nested": [
+                1,
+                2,
+                3
+              ]
+            },
+            "terminal": {
+              "futureTerminalKnob": "x",
+              "showImages": false
+            },
+            "defaultProvider": "anthropic",
+            "defaultModel": "claude",
+            "compaction": {
+              "enabled": false
+            },
+            "notices": {
+              "cacheMisses": true
+            },
+            "packages": [
+              "npm:p"
+            ]
+          },
+          "compactionSettings": {
+            "enabled": false,
+            "reserveTokens": 16384,
+            "keepRecentTokens": 20000
+          },
+          "showImages": false,
+          "notices": {
+            "cacheMisses": true,
+            "cacheWarming": false,
+            "compactionCosts": false,
+            "reasoningDrops": false
+          },
+          "packages": [
+            "npm:p"
+          ],
+          "credentials": [
+            {
+              "providerId": "zeta",
+              "type": "api_key"
+            },
+            {
+              "providerId": "anthropic",
+              "type": "api_key"
+            },
+            {
+              "providerId": "openai-codex",
+              "type": "oauth"
+            }
+          ],
+          "anthropic": {
+            "type": "api_key",
+            "key": "<secret:ANTHROPIC>"
+          },
+          "codex": {
+            "type": "oauth",
+            "refresh": "<secret:REFRESH>",
+            "access": "<secret:ACCESS>",
+            "expires": 1730000000000,
+            "futureOauthField": "kept"
+          },
+          "trustProject": true,
+          "trustOther": false
+        }
+      }
+    },
+    {
+      "name": "ovo-written/pi-view-and-pi-writes",
+      "upstream": "lane (interop)",
+      "input": {
+        "files": {
+          "agent/settings.json": "{\n  \"futureOvoKey\": {\n    \"nested\": [\n      1,\n      2\n    ]\n  },\n  \"terminal\": {\n    \"futureOvoTerminalKey\": \"kept\"\n  },\n  \"defaultProvider\": \"anthropic\",\n  \"defaultModel\": \"claude\",\n  \"compaction\": {\n    \"enabled\": false\n  },\n  \"notices\": {\n    \"cacheMisses\": true\n  }\n}",
+          "agent/auth.json": "{\n  \"anthropic\": {\n    \"type\": \"api_key\",\n    \"key\": \"<secret:ANTHROPIC>\"\n  },\n  \"openai-codex\": {\n    \"type\": \"oauth\",\n    \"access\": \"<secret:ACCESS>\",\n    \"refresh\": \"<secret:REFRESH>\",\n    \"expires\": 1730000000000,\n    \"futureOvoAuthField\": {\n      \"kept\": true\n    }\n  }\n}",
+          "agent/trust.json": "{\n  \"$ROOT/project\": true\n}\n",
+          "project/.ovo/settings.json": "{\n  \"skills\": [\n    \"./ovo-skill\"\n  ]\n}"
+        }
+      },
+      "expected": {
+        "view": {
+          "settings": {
+            "futureOvoKey": {
+              "nested": [
+                1,
+                2
+              ]
+            },
+            "terminal": {
+              "futureOvoTerminalKey": "kept"
+            },
+            "defaultProvider": "anthropic",
+            "defaultModel": "claude",
+            "compaction": {
+              "enabled": false
+            },
+            "notices": {
+              "cacheMisses": true
+            },
+            "skills": [
+              "./ovo-skill"
+            ]
+          },
+          "defaultModel": "claude",
+          "compactionSettings": {
+            "enabled": false,
+            "reserveTokens": 16384,
+            "keepRecentTokens": 20000
+          },
+          "notices": {
+            "cacheMisses": true,
+            "cacheWarming": false,
+            "compactionCosts": false,
+            "reasoningDrops": false
+          },
+          "credentials": [
+            {
+              "providerId": "anthropic",
+              "type": "api_key"
+            },
+            {
+              "providerId": "openai-codex",
+              "type": "oauth"
+            }
+          ],
+          "anthropic": {
+            "type": "api_key",
+            "key": "<secret:ANTHROPIC>"
+          },
+          "trustProject": true
+        },
+        "after": {
+          "agent/settings.json": {
+            "text": "{\n  \"futureOvoKey\": {\n    \"nested\": [\n      1,\n      2\n    ]\n  },\n  \"terminal\": {\n    \"futureOvoTerminalKey\": \"kept\"\n  },\n  \"defaultProvider\": \"anthropic\",\n  \"defaultModel\": \"claude\",\n  \"compaction\": {\n    \"enabled\": false\n  },\n  \"notices\": {\n    \"cacheMisses\": true\n  },\n  \"theme\": \"pi-theme\"\n}"
+          },
+          "agent/auth.json": {
+            "text": "{\n  \"anthropic\": {\n    \"type\": \"api_key\",\n    \"key\": \"<secret:ANTHROPIC>\"\n  },\n  \"openai-codex\": {\n    \"type\": \"oauth\",\n    \"access\": \"<secret:ACCESS>\",\n    \"refresh\": \"<secret:REFRESH>\",\n    \"expires\": 1730000000000,\n    \"futureOvoAuthField\": {\n      \"kept\": true\n    }\n  },\n  \"openai\": {\n    \"type\": \"api_key\",\n    \"key\": \"<secret:OPENAI>\"\n  }\n}",
+            "mode": "600"
+          },
+          "agent/trust.json": {
+            "text": "{\n  \"$ROOT/project\": true,\n  \"$ROOT/later\": true\n}\n"
+          },
+          "project/.pi/settings.json": {
+            "text": "{\n  \"skills\": [\n    \"./pi-skill\"\n  ]\n}"
+          }
+        }
+      }
+    }
+  ]
+}

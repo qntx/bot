@@ -338,3 +338,137 @@ mod tests {
         }
     }
 }
+
+// parity: CONFIG-PATHS
+
+#[cfg(test)]
+#[allow(
+    clippy::panic,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    reason = "vector replay assertions use fixed-shape case tables"
+)]
+mod parity_vectors {
+    use std::fs;
+
+    use ovo_testkit::support::{js_value_eq, vector_cases};
+    use serde_json::Value;
+
+    use super::*;
+
+    fn slash(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    fn mask(text: &str, root: &Path, home: &Path) -> String {
+        let canonical = fs::canonicalize(root)
+            .unwrap_or_else(|_| root.to_path_buf())
+            .to_string_lossy()
+            .into_owned();
+        text.replace(&home.to_string_lossy().into_owned(), "$HOME")
+            .replace(&canonical, "$ROOT")
+            .replace(&root.to_string_lossy().into_owned(), "$ROOT")
+    }
+
+    #[test]
+    fn config_paths_posix_helper_vectors() {
+        for case in vector_cases("vectors/config/paths.json") {
+            if case["name"].as_str() != Some("helpers/posix") {
+                continue;
+            }
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().join("home");
+            fs::create_dir_all(&home).unwrap();
+            fs::create_dir_all(root.path().join("real/dir")).unwrap();
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(root.path().join("real"), root.path().join("link"))
+                    .unwrap();
+                std::os::unix::fs::symlink("real/dir", root.path().join("rel")).unwrap();
+                std::os::unix::fs::symlink(root.path().join("loop-b"), root.path().join("loop-a"))
+                    .unwrap();
+                std::os::unix::fs::symlink(root.path().join("loop-a"), root.path().join("loop-b"))
+                    .unwrap();
+            }
+            let expected = &case["expected"];
+            let normalize = expected["normalize"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    let input = entry["input"].as_str().unwrap();
+                    serde_json::json!({
+                        "input": input,
+                        "value": mask(&slash(&normalize(input, &home)), root.path(), &home),
+                    })
+                })
+                .collect::<Vec<_>>();
+            let actual_normalize = Value::Array(normalize);
+            assert!(
+                js_value_eq(&actual_normalize, &expected["normalize"]),
+                "normalize differs\nactual: {actual_normalize}\nexpected: {}",
+                expected["normalize"]
+            );
+
+            let resolve_values = expected["resolve"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    let input = entry["input"].as_str().unwrap();
+                    let base = root.path().join("base");
+                    serde_json::json!({
+                        "input": input,
+                        "base": "$ROOT/base",
+                        "value": mask(&slash(&resolve(input, &base, &home)), root.path(), &home),
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert!(js_value_eq(
+                &Value::Array(resolve_values),
+                &expected["resolve"]
+            ));
+
+            let canonical = expected["canonical"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    let input = entry["input"].as_str().unwrap();
+                    let path = lexical(
+                        &root
+                            .path()
+                            .join(input.strip_prefix("$ROOT/").unwrap_or(input)),
+                    );
+                    serde_json::json!({
+                        "input": input,
+                        "value": mask(&slash(&canonicalize(&path)), root.path(), &home),
+                    })
+                })
+                .collect::<Vec<_>>();
+            let actual_canonical = Value::Array(canonical);
+            assert!(
+                js_value_eq(&actual_canonical, &expected["canonical"]),
+                "canonical differs\nactual: {actual_canonical}\nexpected: {}",
+                expected["canonical"]
+            );
+
+            let equal = expected["equal"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|entry| {
+                    let left = entry["left"].as_str().unwrap();
+                    let right = entry["right"].as_str().unwrap();
+                    serde_json::json!({
+                        "left": left,
+                        "right": right,
+                        "value": paths_equal(Path::new(left), Path::new(right)),
+                        "key": comparison_key(Path::new(left)),
+                    })
+                })
+                .collect::<Vec<_>>();
+            assert!(js_value_eq(&Value::Array(equal), &expected["equal"]));
+        }
+    }
+}
