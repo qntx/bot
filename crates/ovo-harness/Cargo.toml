@@ -12,8 +12,8 @@ authors.workspace      = true
 readme = "README.md"
 
 [dependencies]
-ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
-ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = false }
+ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["runtime"] }
+ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = false, features = ["runtime"] }
 ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
 ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
 futures     = { workspace = true }

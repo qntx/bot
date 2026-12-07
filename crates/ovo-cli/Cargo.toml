@@ -17,7 +17,7 @@ readme = "README.md"
 test-faux = ["dep:ovo-testkit"]
 
 [dependencies]
-ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", features = ["http", "host"] }
+ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["http", "host"] }
 ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = false }
 ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
 ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
