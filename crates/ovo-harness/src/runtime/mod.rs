@@ -873,7 +873,9 @@ impl SessionRuntime {
             }
             state.abort_requested = true;
             if let Some(cancel) = state.retry_cancel.take() {
-                cancel.notify_waiters();
+                // `notify_one` stores a permit: the wake-up survives the
+                // post-run loop not yet polling `notified()`.
+                cancel.notify_one();
             }
         }
         let settled = self.shared.lock().settled.clone();
@@ -1083,13 +1085,20 @@ async fn post_run_loop(
         }
         let cancel = Arc::new(tokio::sync::Notify::new());
         shared.lock().retry_cancel = Some(cancel.clone());
+        // An abort that landed before the cancel was stored never reaches
+        // the `Notify`; re-check the flag before sleeping.
+        let pre_aborted = shared.lock().abort_requested;
         let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
         tokio::pin!(sleep);
-        let cancelled = tokio::select! {
-            () = &mut sleep => false,
-            () = cancel.notified() => true,
-        };
+        let mut cancelled = pre_aborted
+            || tokio::select! {
+                () = &mut sleep => false,
+                () = cancel.notified() => true,
+            };
         shared.lock().retry_cancel = None;
+        // An abort that lands after the backoff completes must still cancel
+        // the retry rather than continue the run.
+        cancelled = cancelled || shared.lock().abort_requested;
         if cancelled {
             {
                 let mut state = shared.lock();

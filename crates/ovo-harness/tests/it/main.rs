@@ -362,3 +362,183 @@ async fn runtime_abort_mid_tool_settles_aborted() {
     assert!(last.is_some());
     runtime.close().await;
 }
+
+fn session_lines(root: &std::path::Path) -> Vec<serde_json::Value> {
+    let mut files = Vec::new();
+    let mut stack = vec![root.join("agent")];
+    while let Some(dir) = stack.pop() {
+        if let Ok(read) = std::fs::read_dir(&dir) {
+            for entry in read.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|e| e == "jsonl") {
+                    files.push(path);
+                }
+            }
+        }
+    }
+    assert_eq!(files.len(), 1, "exactly one session file");
+    std::fs::read_to_string(&files[0])
+        .expect("session file")
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).expect("line json"))
+        .collect()
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_while_active_is_already_running() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    // The first response pends long enough that the run is still active when
+    // the second prompt arrives.
+    faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+        |_context, _options, _state, _model| {
+            Box::pin(async {
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                Ok(faux_assistant_message_with(
+                    vec![faux_text("late")],
+                    &FauxMessageOptions::default(),
+                ))
+            })
+        },
+    ))]);
+    let runtime = runtime(temp.path(), &faux).await;
+    let _run = runtime
+        .prompt("first".to_owned(), Vec::new())
+        .await
+        .expect("first prompt starts");
+    // Yield so the spawned run marks itself active before the second prompt.
+    tokio::task::yield_now().await;
+    let error = runtime
+        .prompt("second".to_owned(), Vec::new())
+        .await
+        .expect_err("second prompt is rejected");
+    assert_eq!(
+        error.to_string(),
+        "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."
+    );
+    runtime.abort().await;
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn prompt_without_any_model_is_no_model() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    // An empty registry: no provider registered, no model anywhere.
+    let empty_models = create_models(CreateModelsOptions::default());
+    let options = RuntimeOptions::new(
+        temp.path().to_path_buf(),
+        empty_models,
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        temp.path().to_path_buf(),
+    );
+    let runtime = SessionRuntime::new(options, session)
+        .await
+        .expect("runtime");
+    assert!(runtime.model().is_none());
+    let fallback = runtime.model_fallback_message().expect("fallback message");
+    assert!(
+        fallback.starts_with("No models available."),
+        "fallback: {fallback}"
+    );
+    let error = runtime
+        .prompt("hi".to_owned(), Vec::new())
+        .await
+        .expect_err("no model selected");
+    assert!(
+        error.to_string().starts_with("No model selected."),
+        "error: {error}"
+    );
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn abort_during_retry_backoff_cancels_the_retry() {
+    use ovo_ai::types::content::StopReason;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            Vec::new(),
+            &FauxMessageOptions {
+                stop_reason: Some(StopReason::Error),
+                error_message: Some("529 overloaded_error: Overloaded".to_owned()),
+                ..FauxMessageOptions::default()
+            },
+        ))),
+        text_message("retried"),
+    ]);
+    let runtime = runtime(temp.path(), &faux).await;
+    let mut run = runtime
+        .prompt("try".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+
+    // Drive events; abort the moment the backoff starts.
+    let mut events: Vec<SessionEvent> = Vec::new();
+    let mut abort_at = None;
+    while let Some(event) = run.next().await {
+        if matches!(event, SessionEvent::AutoRetryStart { .. }) && abort_at.is_none() {
+            abort_at = Some(std::time::Instant::now());
+            runtime.abort().await;
+        }
+        events.push(event);
+    }
+    let elapsed = abort_at.expect("retry started").elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_secs(1),
+        "run ended {elapsed:?} after the abort, the backoff slept out"
+    );
+
+    let retry_end = events.iter().find_map(|event| match event {
+        SessionEvent::AutoRetryEnd {
+            success,
+            attempt,
+            final_error,
+        } => Some((*success, *attempt, final_error.clone())),
+        _ => None,
+    });
+    assert_eq!(
+        retry_end,
+        Some((false, 1, Some("Retry cancelled".to_owned()))),
+        "events: {events:?}"
+    );
+    let settled = events.iter().find_map(|event| match event {
+        SessionEvent::AgentSettled { aborted } => Some(*aborted),
+        _ => None,
+    });
+    assert_eq!(settled, Some(true), "events: {events:?}");
+    // AutoRetryEnd comes before AgentSettled.
+    let end_index = events
+        .iter()
+        .position(|event| matches!(event, SessionEvent::AutoRetryEnd { .. }));
+    let settled_index = events
+        .iter()
+        .position(|event| matches!(event, SessionEvent::AgentSettled { .. }));
+    assert!(end_index < settled_index, "order: {events:?}");
+
+    assert_eq!(
+        faux.state.lock().expect("state").call_count,
+        1,
+        "exactly one provider request"
+    );
+
+    let lines = session_lines(temp.path());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["type"].as_str() == Some("context_edit")),
+        "the failed attempt's context_edit is persisted"
+    );
+    runtime.close().await;
+}
