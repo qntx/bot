@@ -55,6 +55,7 @@ mod edit_vectors;
 mod exec;
 mod find_vectors;
 mod grep_vectors;
+mod image_api;
 mod ls_vectors;
 mod powershell_vectors;
 mod properties;
