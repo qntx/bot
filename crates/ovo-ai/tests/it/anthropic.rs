@@ -22,7 +22,7 @@ fn patched_body(
     let mut params = params.clone();
     if let Some(keys) = case["payloadPatch"]["delete"].as_array() {
         for key in keys {
-            params.remove(key.as_str().unwrap_or_default());
+            params.shift_remove(key.as_str().unwrap_or_default());
         }
     }
     if let Some(set) = case["payloadPatch"]["set"].as_object() {

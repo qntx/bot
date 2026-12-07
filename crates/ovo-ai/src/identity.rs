@@ -54,7 +54,7 @@ impl<'de> Deserialize<'de> for UserAgentMode {
             serde_json::Value::String(mode) if mode == "short" => Ok(Self::Short),
             serde_json::Value::String(mode) if mode == "detailed" => Ok(Self::Detailed),
             serde_json::Value::Object(mut object) => object
-                .remove("custom")
+                .swap_remove("custom")
                 .and_then(|v| v.as_str().map(str::to_owned))
                 .map_or_else(
                     || {

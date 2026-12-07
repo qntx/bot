@@ -28,6 +28,13 @@ fn schema_coerce() {
             case.expected,
             name = case.name
         );
+        // The vector file keeps `JSON.stringify`'s key order: compare bytes too.
+        assert_eq!(
+            ovo_ai::json::to_string(&got).ok(),
+            ovo_ai::json::to_string(&case.expected).ok(),
+            "{name}: key order differs",
+            name = case.name
+        );
     }
 }
 

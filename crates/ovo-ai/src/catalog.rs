@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 use serde_json::{Map, Value};
 
+use crate::json::array_index;
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::provider::{ModelType, model_ids, model_type};
 use crate::types::model::AnyModel;
@@ -138,38 +139,4 @@ fn flatten(models: &[AnyModel], kind: ModelType) -> Vec<AnyModel> {
         .chain(named)
         .map(|(_, model)| model.clone())
         .collect()
-}
-
-/// The numeric value of a canonical array-index key (`0` to `2^32 - 2`, no
-/// leading zeros).
-fn array_index(key: &str) -> Option<u32> {
-    key.parse::<u32>()
-        .ok()
-        .filter(|index| *index != u32::MAX && index.to_string() == key)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recognizes_canonical_array_indices() {
-        let indices: Vec<Option<u32>> = ["b", "10", "0", "02", "4294967294", "4294967295", "-1"]
-            .iter()
-            .map(|key| array_index(key))
-            .collect();
-        assert_eq!(
-            indices,
-            [
-                None,
-                Some(10),
-                Some(0),
-                None,
-                Some(4_294_967_294),
-                None,
-                None
-            ]
-            .to_vec()
-        );
-    }
 }

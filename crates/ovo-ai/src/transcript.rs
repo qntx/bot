@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::Map;
+use serde_json::{Map, Value};
 
 use crate::text::{get_system_message_text, system_content_text};
 use crate::types::context::Context;
@@ -126,14 +126,13 @@ pub fn get_current_tools(messages: &[Message]) -> Vec<Tool> {
         .collect()
 }
 
-/// Patch a section map by one message's `sections` (`null` removes).
-fn apply_sections(
-    sections: &mut Map<String, serde_json::Value>,
-    message_sections: &Map<String, serde_json::Value>,
-) {
+/// Patch a section map by one message's `sections` (`null` removes) with
+/// upstream's `Map` semantics: a patched name keeps its position, a removed
+/// one shifts the later names down.
+fn apply_sections(sections: &mut Map<String, Value>, message_sections: &Map<String, Value>) {
     for (name, value) in message_sections {
         if value.is_null() {
-            sections.remove(name);
+            sections.shift_remove(name);
         } else {
             sections.insert(name.clone(), value.clone());
         }
@@ -148,7 +147,7 @@ fn apply_sections(
 #[must_use]
 pub fn get_current_system_message(messages: &[Message]) -> Option<SystemMessage> {
     let mut content = Vec::new();
-    let mut sections: Map<String, serde_json::Value> = Map::new();
+    let mut sections: Map<String, Value> = Map::new();
     let mut timestamp = None;
     for message in messages {
         let Message::System(message) = message else {
@@ -180,6 +179,98 @@ pub fn get_current_system_message(messages: &[Message]) -> Option<SystemMessage>
         tools_removed: None,
         timestamp: timestamp.unwrap_or(0),
     })
+}
+
+/// `getCurrentSystemMessage` on raw message objects, upstream's
+/// `TranscriptMessages` (any list of `{ role }` objects, custom roles
+/// included), for persisted transcripts such as session files.
+///
+/// Like upstream, the result is a new object (`role`, `content`,
+/// `sections`, `toolsAdded`, `timestamp`) but tool objects, section values
+/// and the first non-null `timestamp` are carried over verbatim, so fields
+/// the typed [`get_current_system_message`] cannot represent survive.
+/// Tools are keyed by their string `name`; `content` contributes its text
+/// (a string, or the `text` of its `text` blocks joined by `"\n"`).
+#[must_use]
+pub fn get_current_system_message_raw<'a>(
+    messages: impl IntoIterator<Item = &'a Map<String, Value>>,
+) -> Option<Map<String, Value>> {
+    let mut content = Vec::new();
+    let mut sections = Map::new();
+    let mut tools = Map::new();
+    let mut timestamp = None;
+    for message in messages {
+        if message.get("role").and_then(Value::as_str) != Some("system") {
+            continue;
+        }
+        if timestamp.is_none() {
+            timestamp = message
+                .get("timestamp")
+                .filter(|value| !value.is_null())
+                .cloned();
+        }
+        let text = message.get("content").map_or_default(raw_content_text);
+        if !text.is_empty() {
+            content.push(text);
+        }
+        if let Some(Value::Object(message_sections)) = message.get("sections") {
+            apply_sections(&mut sections, message_sections);
+        }
+        for tool in raw_tools(message, "toolsRemoved") {
+            if let Some(name) = tool.get("name").and_then(Value::as_str) {
+                tools.shift_remove(name);
+            }
+        }
+        for tool in raw_tools(message, "toolsAdded") {
+            if let Some(name) = tool.get("name").and_then(Value::as_str) {
+                tools.insert(name.to_owned(), tool.clone());
+            }
+        }
+    }
+    if timestamp.is_none() && tools.is_empty() {
+        return None;
+    }
+    let mut result = Map::new();
+    result.insert("role".to_owned(), Value::from("system"));
+    result.insert("content".to_owned(), Value::from(content.join("\n\n")));
+    if !sections.is_empty() {
+        result.insert("sections".to_owned(), Value::Object(sections));
+    }
+    if !tools.is_empty() {
+        result.insert("toolsAdded".to_owned(), tools.into_values().collect());
+    }
+    result.insert(
+        "timestamp".to_owned(),
+        timestamp.unwrap_or_else(|| Value::from(0)),
+    );
+    Some(result)
+}
+
+/// The array under `key` of a raw system message, empty when absent.
+fn raw_tools<'a>(message: &'a Map<String, Value>, key: &str) -> &'a [Value] {
+    message
+        .get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// `contentText` of a raw `content` value.
+fn raw_content_text(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .map(|block| {
+                block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
 }
 
 /// `getCurrentSystemPrompt`: the current system prompt text after

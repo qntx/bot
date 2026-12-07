@@ -325,6 +325,273 @@
       }
     },
     {
+      "name": "current-system-message-section-order",
+      "kind": "getCurrentSystemMessage",
+      "args": [
+        {
+          "role": "system",
+          "content": "base",
+          "timestamp": 0,
+          "sections": {
+            "a": "A",
+            "b": "B",
+            "c": "C"
+          }
+        },
+        {
+          "role": "system",
+          "content": "",
+          "timestamp": 1,
+          "sections": {
+            "a": null
+          }
+        },
+        {
+          "role": "system",
+          "content": "",
+          "timestamp": 2,
+          "sections": {
+            "d": "D",
+            "b": "B2"
+          }
+        },
+        {
+          "role": "system",
+          "content": "",
+          "timestamp": 3,
+          "sections": {
+            "7": "seven",
+            "a": "A2"
+          }
+        }
+      ],
+      "result": {
+        "role": "system",
+        "content": "base",
+        "sections": {
+          "7": "seven",
+          "b": "B2",
+          "c": "C",
+          "d": "D",
+          "a": "A2"
+        },
+        "timestamp": 0
+      }
+    },
+    {
+      "name": "current-system-prompt-section-order",
+      "kind": "getCurrentSystemPrompt",
+      "args": [
+        {
+          "role": "system",
+          "content": "base",
+          "timestamp": 0,
+          "sections": {
+            "a": "A",
+            "b": "B",
+            "c": "C"
+          }
+        },
+        {
+          "role": "system",
+          "content": "",
+          "timestamp": 1,
+          "sections": {
+            "a": null
+          }
+        },
+        {
+          "role": "system",
+          "content": "",
+          "timestamp": 2,
+          "sections": {
+            "d": "D",
+            "b": "B2"
+          }
+        },
+        {
+          "role": "system",
+          "content": "",
+          "timestamp": 3,
+          "sections": {
+            "7": "seven",
+            "a": "A2"
+          }
+        }
+      ],
+      "result": "base\n\nseven\n\nB2\n\nC\n\nD\n\nA2"
+    },
+    {
+      "name": "collapse-section-order",
+      "kind": "collapseSystemMessages",
+      "args": [
+        {
+          "role": "system",
+          "content": "base",
+          "timestamp": 0,
+          "sections": {
+            "a": "A",
+            "b": "B",
+            "c": "C"
+          }
+        },
+        {
+          "role": "system",
+          "content": "",
+          "timestamp": 1,
+          "sections": {
+            "a": null
+          }
+        },
+        {
+          "role": "system",
+          "content": "",
+          "timestamp": 2,
+          "sections": {
+            "d": "D",
+            "b": "B2"
+          }
+        },
+        {
+          "role": "system",
+          "content": "",
+          "timestamp": 3,
+          "sections": {
+            "7": "seven",
+            "a": "A2"
+          }
+        }
+      ],
+      "result": {
+        "messages": [
+          {
+            "role": "system",
+            "content": "base",
+            "sections": {
+              "7": "seven",
+              "b": "B2",
+              "c": "C",
+              "d": "D",
+              "a": "A2"
+            },
+            "timestamp": 0
+          }
+        ]
+      }
+    },
+    {
+      "name": "current-system-message-raw-fields",
+      "kind": "getCurrentSystemMessage",
+      "args": [
+        {
+          "role": "custom",
+          "content": "ignored",
+          "timestamp": 5
+        },
+        {
+          "role": "system",
+          "content": [
+            {
+              "type": "text",
+              "text": "one"
+            },
+            {
+              "type": "image",
+              "data": "AAAA",
+              "mimeType": "image/png"
+            },
+            {
+              "type": "text",
+              "text": "two"
+            }
+          ],
+          "timestamp": null,
+          "extra": true
+        },
+        {
+          "role": "system",
+          "content": "three",
+          "sections": {
+            "s": {
+              "nested": 1
+            },
+            "t": "T",
+            "u": 5
+          },
+          "toolsAdded": [
+            {
+              "name": "x",
+              "description": "x tool",
+              "outputSchema": {
+                "type": "string"
+              },
+              "parameters": {}
+            },
+            {
+              "name": "y",
+              "description": "y tool",
+              "parameters": {},
+              "label": "Y"
+            }
+          ],
+          "timestamp": "2025-01-01T00:00:00.000Z"
+        },
+        {
+          "role": "system",
+          "content": "",
+          "sections": {
+            "s": null
+          },
+          "toolsRemoved": [
+            {
+              "name": "x"
+            }
+          ],
+          "timestamp": 9
+        },
+        {
+          "role": "system",
+          "content": "",
+          "toolsAdded": [
+            {
+              "name": "x",
+              "description": "x2",
+              "parameters": {},
+              "outputSchema": {
+                "type": "number"
+              }
+            }
+          ]
+        }
+      ],
+      "raw": true,
+      "result": {
+        "role": "system",
+        "content": "one\ntwo\n\nthree",
+        "sections": {
+          "t": "T",
+          "u": 5
+        },
+        "toolsAdded": [
+          {
+            "name": "y",
+            "description": "y tool",
+            "parameters": {},
+            "label": "Y"
+          },
+          {
+            "name": "x",
+            "description": "x2",
+            "parameters": {},
+            "outputSchema": {
+              "type": "number"
+            }
+          }
+        ],
+        "timestamp": "2025-01-01T00:00:00.000Z"
+      }
+    },
+    {
       "name": "current-system-prompt",
       "kind": "getCurrentSystemPrompt",
       "args": [

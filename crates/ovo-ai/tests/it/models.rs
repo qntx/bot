@@ -1843,6 +1843,21 @@ fn merge_headers_case_insensitive() {
     );
 }
 
+/// models.ts `mergeHeaders` deletes the replaced key (`delete merged[k]`),
+/// so the other headers keep their order and the override goes last.
+#[test]
+fn merge_headers_keeps_order_of_the_rest() {
+    let base: Map<String, Value> = ["a", "b", "c", "d"]
+        .iter()
+        .map(|name| ((*name).to_owned(), json!(name)))
+        .collect();
+    let mut override_ = Map::new();
+    override_.insert(String::from("A"), json!("x"));
+    let merged = merge_headers(Some(&base), Some(&override_)).expect("merged");
+    let names: Vec<&str> = merged.keys().map(String::as_str).collect();
+    assert_eq!(names, ["b", "c", "d", "A"], "header order");
+}
+
 #[tokio::test]
 async fn stream_queued_response() {
     let (models, faux) = seeded_models();

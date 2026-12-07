@@ -44,6 +44,27 @@ pub fn is_truthy(value: &serde_json::Value) -> bool {
     }
 }
 
+/// The entries of `map` in JavaScript property order (`Object.entries`,
+/// `Object.values`): canonical array-index keys ascending, then the other
+/// keys in insertion order.
+pub(crate) fn js_entries(
+    map: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<(&String, &serde_json::Value)> {
+    let (mut entries, named): (Vec<_>, Vec<_>) =
+        map.iter().partition(|(key, _)| array_index(key).is_some());
+    entries.sort_by_key(|(key, _)| array_index(key));
+    entries.extend(named);
+    entries
+}
+
+/// The numeric value of a canonical array-index key (`0` to `2^32 - 2`, no
+/// leading zeros).
+pub(crate) fn array_index(key: &str) -> Option<u32> {
+    key.parse::<u32>()
+        .ok()
+        .filter(|index| *index != u32::MAX && index.to_string() == key)
+}
+
 /// Serialize `value` into the exact bytes `JSON.stringify(value)` produces.
 ///
 /// # Errors
@@ -115,5 +136,44 @@ pub fn from_str<T: DeserializeOwned>(text: &str) -> Result<T, JsonError> {
             || Err(JsonError(error)),
             |repaired| serde_json::from_str(&repaired).map_err(JsonError),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_canonical_array_indices() {
+        let indices: Vec<Option<u32>> = ["b", "10", "0", "02", "4294967294", "4294967295", "-1"]
+            .iter()
+            .map(|key| array_index(key))
+            .collect();
+        assert_eq!(
+            indices,
+            [
+                None,
+                Some(10),
+                Some(0),
+                None,
+                Some(4_294_967_294),
+                None,
+                None
+            ]
+            .to_vec()
+        );
+    }
+
+    #[test]
+    fn js_entries_put_array_indices_first() {
+        let map: serde_json::Map<String, serde_json::Value> = ["b", "10", "a", "02", "2"]
+            .iter()
+            .map(|key| ((*key).to_owned(), (*key).into()))
+            .collect();
+        let keys: Vec<&str> = js_entries(&map)
+            .into_iter()
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert_eq!(keys, ["2", "10", "b", "a", "02"], "Object.keys order");
     }
 }

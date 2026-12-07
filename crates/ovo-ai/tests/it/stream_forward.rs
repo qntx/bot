@@ -40,8 +40,8 @@ fn masked(message: &ovo_ai::types::message::AssistantMessage) -> serde_json::Val
     let mut value = serde_json::to_value(message).unwrap_or_default();
     if let Some(object) = value.as_object_mut() {
         // Wall-clock fields — the vectors strip them the same way.
-        object.remove("timestamp");
-        object.remove("durationMs");
+        object.shift_remove("timestamp");
+        object.shift_remove("durationMs");
     }
     value
 }

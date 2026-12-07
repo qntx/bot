@@ -248,6 +248,32 @@
       "expected": {}
     },
     {
+      "name": "optional-null-drop-keeps-order",
+      "schema": {
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string"
+          },
+          "b": {
+            "type": "string"
+          },
+          "c": {
+            "type": "string"
+          }
+        }
+      },
+      "input": {
+        "a": null,
+        "b": "x",
+        "c": "y"
+      },
+      "expected": {
+        "b": "x",
+        "c": "y"
+      }
+    },
+    {
       "name": "required-null-kept",
       "schema": {
         "type": "object",

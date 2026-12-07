@@ -109,6 +109,15 @@ coerce(
   { type: "object", properties: { a: { type: "string" } } },
   { a: null },
 );
+// Dropping a null keeps the order of the remaining keys (`delete`).
+coerce(
+  "optional-null-drop-keeps-order",
+  {
+    type: "object",
+    properties: { a: { type: "string" }, b: { type: "string" }, c: { type: "string" } },
+  },
+  { a: null, b: "x", c: "y" },
+);
 coerce(
   "required-null-kept",
   { type: "object", properties: { a: { type: "string" } }, required: ["a"] },
