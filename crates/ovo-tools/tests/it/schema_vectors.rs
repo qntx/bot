@@ -29,6 +29,9 @@ fn declaration_json(
             ovo_agent::ToolExecutionMode::Parallel => "parallel",
             _ => "parallel",
         })).expect("execution mode"),
+        "outputSchema": tool
+            .output_schema()
+            .map(|schema| ovo_ai::json::to_string(schema).expect("output schema")),
     })
 }
 

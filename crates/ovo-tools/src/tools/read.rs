@@ -18,6 +18,8 @@ use crate::truncate::{
 
 const DESCRIPTION: &str = "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.";
 const SCHEMA: &str = r#"{"type":"object","required":["path"],"properties":{"path":{"type":"string","description":"Path to the file to read (relative or absolute)"},"offset":{"type":"number","description":"Line number to start reading from (1-indexed)"},"limit":{"type":"number","description":"Maximum number of lines to read"}}}"#;
+/// `readOutputSchema`: codemode's result type (text, or an image block).
+const OUTPUT_SCHEMA: &str = r#"{"anyOf":[{"type":"string"},{"type":"object","required":["type","data","mimeType","note"],"properties":{"type":{"type":"string","const":"image"},"data":{"type":"string"},"mimeType":{"type":"string"},"note":{"type":"string"}}}]}"#;
 const SNIPPET: &str = "Read file contents";
 const GUIDELINE: &str = "Use read to examine files instead of cat or sed.";
 
@@ -25,6 +27,7 @@ const GUIDELINE: &str = "Use read to examine files instead of cat or sed.";
 pub struct ReadTool {
     context: ToolContext,
     declaration: Tool,
+    output_schema: Map<String, Value>,
     guidelines: Vec<String>,
 }
 
@@ -41,6 +44,7 @@ impl ReadTool {
         Self {
             context: context.clone(),
             declaration: super::tool_declaration("read", DESCRIPTION, SCHEMA),
+            output_schema: super::schema_map(OUTPUT_SCHEMA),
             guidelines: vec![GUIDELINE.to_owned()],
         }
     }
@@ -345,6 +349,10 @@ fn image_structured(data: &str, mime: &str, note: &str) -> Value {
 impl AgentTool for ReadTool {
     fn tool(&self) -> &Tool {
         &self.declaration
+    }
+
+    fn output_schema(&self) -> Option<&Map<String, Value>> {
+        Some(&self.output_schema)
     }
 
     fn label(&self) -> &'static str {

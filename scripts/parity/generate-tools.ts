@@ -328,6 +328,9 @@ function schemaCases(): Case[] {
       promptGuidelines: toJson(definition.promptGuidelines),
       constrainedSampling: toJson(definition.constrainedSampling),
       executionMode: toJson(definition.executionMode),
+      // Codemode's result type; never part of a provider request.
+      outputSchema:
+        definition.outputSchema === undefined ? null : JSON.stringify(definition.outputSchema),
     },
   }));
 }
