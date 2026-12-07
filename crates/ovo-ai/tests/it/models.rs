@@ -688,6 +688,32 @@ async fn streams_through_the_provider() {
     assert_eq!(message.stop_reason, StopReason::Stop);
 }
 
+/// `lazyStream`'s aborted setup (api/lazy.ts): an already-aborted signal fails
+/// auth resolution before the provider is ever called; the terminal message is
+/// the zero-usage `aborted` skeleton carrying the signal's default reason.
+#[tokio::test]
+async fn pre_aborted_signal_never_reaches_the_provider() {
+    let models = models();
+    let provider = TestProvider::new("p1");
+    let calls = Arc::clone(&provider.calls);
+    provider.set(&models);
+    let model = test_model("p1", "model-a");
+    let signal = tokio_util::sync::CancellationToken::new();
+    signal.cancel();
+    let mut options = SimpleStreamOptions::default();
+    options.base.signal = Some(signal);
+    let stream = models.stream_simple(&model, &context(), Some(options));
+    let message = stream.result().await;
+    assert_eq!(message.stop_reason, StopReason::Aborted);
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("This operation was aborted")
+    );
+    assert_eq!(message.usage.total_tokens, 0);
+    assert!(message.content.is_empty());
+    assert!(calls.lock().expect("calls").is_empty());
+}
+
 #[tokio::test]
 async fn work_through_a_handwritten_provider_without_get_all_models() {
     let faux = faux_provider(FauxOptions {

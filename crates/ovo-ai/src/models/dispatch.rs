@@ -27,6 +27,7 @@ use crate::types::model::{ClassifierModel, ImageModel};
 fn lazy_stream(
     model: &Model,
     setup: impl Future<Output = Result<AssistantStream, ModelsError>> + Send + 'static,
+    signal: Option<tokio_util::sync::CancellationToken>,
 ) -> AssistantStream {
     let base = empty_message(model);
     let fallback = base.clone();
@@ -36,10 +37,14 @@ fn lazy_stream(
                 AssistantStream::forward(stream, &mut sender).await;
             }
             Err(error) => {
-                sender
-                    .error(crate::stream::event::ErrorReason::Error, format!("{error}"))
-                    .await
-                    .ok();
+                // lazy.ts: `signal?.aborted ? "aborted" : "error"` — a setup
+                // failure under an aborted signal is the aborted terminal.
+                let reason = if signal.as_ref().is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
+                    crate::stream::event::ErrorReason::Aborted
+                } else {
+                    crate::stream::event::ErrorReason::Error
+                };
+                sender.error(reason, format!("{error}")).await.ok();
             }
         }
     })
@@ -50,7 +55,7 @@ fn lazy_stream(
 pub(crate) fn lazy_stream_error(model: &Model, message: String) -> AssistantStream {
     lazy_stream(model, async move {
         Err(ModelsError::new(ModelsErrorCode::Stream, message))
-    })
+    }, None)
 }
 /// An empty `AssistantMessage` skeleton for lazy streams.
 fn empty_message(model: &Model) -> AssistantMessage {
@@ -165,6 +170,7 @@ impl Models {
         };
         let models = Arc::clone(self);
         let request_model = model.clone();
+        let signal = auth_options.as_ref().and_then(|o| o.signal.clone());
         lazy_stream(&model, async move {
             let (applied_model, parts) = models
                 .apply_auth(
@@ -179,7 +185,7 @@ impl Models {
                 ));
             };
             Ok(call(provider, applied, transcript, parts))
-        })
+        }, signal)
     }
     /// `stream` — normalize context, resolve auth, delegate.
     #[must_use]
@@ -270,6 +276,7 @@ impl Models {
         let handle = handle.clone();
         let base_model = model_from_handle(&handle);
         let applied_input = model_from_handle(&handle);
+        let signal = options.as_ref().and_then(|o| o.signal.clone());
         lazy_stream(&base_model, async move {
             let (applied_model, parts) = models
                 .apply_auth(&AnyModel::Chat(Box::new(applied_input)), options.as_ref())
@@ -296,7 +303,7 @@ impl Models {
                         ),
                     )
                 })
-        })
+        }, signal)
     }
     /// `cancelDeferred` — cancel a deferred response by handle.
     ///

@@ -235,11 +235,20 @@ impl Models {
         let provider_id = model_ids(model).0;
         let provider = self.require_provider(model)?;
         let fresh = CancellationToken::new();
+        let signal = options.and_then(|o| o.signal.as_ref()).unwrap_or(&fresh);
+        // `signal.throwIfAborted()` — an aborted signal fails the setup before
+        // any provider call, with the signal's default reason (models.ts getAuth).
+        if signal.is_cancelled() {
+            return Err(ModelsError::new(
+                ModelsErrorCode::Auth,
+                "This operation was aborted",
+            ));
+        }
         let resolution = self
             .resolve_provider_auth(
                 &*provider,
                 &overrides_for(options),
-                options.and_then(|o| o.signal.as_ref()).unwrap_or(&fresh),
+                signal,
             )
             .await
             .map_err(Self::auth_wrap)?;
