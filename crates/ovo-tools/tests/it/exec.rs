@@ -1,7 +1,9 @@
 //! Behaviour tests for local process execution.
 
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
@@ -12,6 +14,11 @@ use ovo_tools::{
 };
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
+
+/// Upper bound for blocking event waits. The loops return as soon as the event
+/// happens, so this is only a hang guard: keeping it generous makes them
+/// independent of host load.
+const EVENT_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn request(
     command: &str,
@@ -118,6 +125,47 @@ async fn drain(mut run: ovo_tools::ExecRun) -> Result<ovo_tools::ExecExit, ExecE
         }
     }
     panic!("exec stream ended without exit")
+}
+
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the sleep runs inside spawn_blocking, where an outstanding blocking task holds tokio's paused clock while the file is awaited"
+)]
+fn wait_for_file_blocking(path: &Path) {
+    let started = Instant::now();
+    while !path.exists() {
+        assert!(
+            started.elapsed() < EVENT_TIMEOUT,
+            "file appeared: {}",
+            path.display()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+async fn drive_until_blocking<S, T, F>(stream: &mut S, wait: F) -> T
+where
+    S: futures::Stream + Unpin,
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let mut waiting = tokio::task::spawn_blocking(wait);
+    futures::future::poll_fn(|context| {
+        let _ = Pin::new(&mut *stream).poll_next(context);
+        match std::future::Future::poll(Pin::new(&mut waiting), context) {
+            Poll::Ready(joined) => Poll::Ready(joined.expect("blocking wait panicked")),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await
+}
+
+async fn drive_until_file_exists<S>(stream: &mut S, path: &Path)
+where
+    S: futures::Stream + Unpin,
+{
+    let path = path.to_path_buf();
+    drive_until_blocking(stream, move || wait_for_file_blocking(&path)).await;
 }
 
 /// parity: TOOLS-EXEC
@@ -239,6 +287,44 @@ async fn partial_output_updates_are_throttled() {
         updates.last().map(|(_, text)| text.as_str()),
         final_text.as_deref()
     );
+}
+
+/// parity: TOOLS-EXEC
+#[tokio::test(start_paused = true)]
+async fn shell_exit_seen_after_the_deadline_is_not_reported() {
+    for _ in 0..8 {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().to_path_buf();
+        let executor = LocalExecutor::new();
+        let mut run = executor.exec(request(
+            &format!(
+                "sleep 1000 & touch {dir}/ready; while [ ! -e {dir}/go ]; do sleep 0.01; done; exit 0",
+                dir = dir.display()
+            ),
+            std::env::temp_dir(),
+            CancellationToken::new(),
+            Some(Duration::from_millis(300)),
+        ));
+
+        // Synchronise on the shell having started its polling loop while a
+        // blocking wait holds the paused clock before the deadline.
+        drive_until_file_exists(&mut run, &dir.join("ready")).await;
+        std::fs::write(dir.join("go"), b"").expect("go file");
+
+        // Give the shell real time to observe `go` and exit while the run is
+        // not polled; the outstanding blocking task still holds the paused clock.
+        tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(300)))
+            .await
+            .expect("shell-exit wait panicked");
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let result = drain(run).await;
+        let Err(ExecError::TimedOut {
+            shell_exit: None, ..
+        }) = result
+        else {
+            panic!("expected timeout without a reported shell exit: {result:?}")
+        };
+    }
 }
 
 /// parity: TOOLS-EXEC

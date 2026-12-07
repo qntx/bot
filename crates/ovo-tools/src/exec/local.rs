@@ -414,12 +414,11 @@ async fn run_local(
     let mut stdout_ended = stdout.is_none();
     let mut stderr_ended = stderr.is_none();
 
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let mut status = None;
     let mut shell_exit_after = None::<Duration>;
     let mut cancelled = false;
     let mut timed_out = false;
-    let mut shell_exit_at_timeout = None::<ShellExit>;
     let mut idle: Option<Pin<Box<tokio::time::Sleep>>> = None;
     let timeout_duration = request.policy.timeout.map(resolved_timeout);
     let mut timeout = timeout_duration.map(|duration| Box::pin(tokio::time::sleep(duration)));
@@ -493,12 +492,6 @@ async fn run_local(
                 if let Some(timeout) = &mut timeout { timeout.as_mut().await } else { std::future::pending::<()>().await }
             }, if !timed_out => {
                 timed_out = true;
-                if let (Some(after), Some(exit)) = (shell_exit_after, status) {
-                    shell_exit_at_timeout = Some(ShellExit {
-                        exit_code: exit_code(exit),
-                        after_seconds: (after.as_secs_f64() * 10.0).round() / 10.0,
-                    });
-                }
                 if let Some(active) = &guard {
                     active.kill();
                 }
@@ -521,9 +514,22 @@ async fn run_local(
         };
         let code = exit_code(status);
         if timed_out {
+            let deadline = timeout_duration.unwrap_or_default();
+            // A shell exit counts only if it was observed before the deadline.
+            // Recording it in the timeout branch left that to `select!`, which
+            // picks at random among ready branches: a shell whose exit was
+            // observed in the same wake-up as the deadline was reported as
+            // exited or not by chance, and when reported, with an
+            // `after_seconds` past the deadline.
+            let shell_exit = shell_exit_after
+                .filter(|after| *after < deadline)
+                .map(|after| ShellExit {
+                    exit_code: code,
+                    after_seconds: (after.as_secs_f64() * 10.0).round() / 10.0,
+                });
             Err(ExecError::TimedOut {
-                timeout: timeout_duration.unwrap_or_default(),
-                shell_exit: shell_exit_at_timeout,
+                timeout: deadline,
+                shell_exit,
             })
         } else {
             Ok(ExecExit { code: Some(code) })
