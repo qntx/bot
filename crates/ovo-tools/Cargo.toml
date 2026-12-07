@@ -1,0 +1,48 @@
+[package]
+name        = "ovo-tools"
+description = "Built-in coding tools for the ovo agent harness"
+
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+readme = "README.md"
+
+[features]
+default = []
+fuzzing = []
+
+[dependencies]
+ovo-ai                = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
+ovo-agent             = { path = "../ovo-agent", version = "=0.10.0" }
+base64                = { workspace = true }
+bytes                 = { workspace = true }
+futures               = { workspace = true }
+serde                 = { workspace = true }
+serde_json            = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+thiserror             = { workspace = true }
+tokio                 = { workspace = true, features = ["process", "fs", "io-util", "time", "rt", "sync", "macros", "net"] }
+tokio-util            = { workspace = true }
+unicode-normalization = { workspace = true }
+url                   = { workspace = true }
+uuid                  = { workspace = true }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dev-dependencies]
+ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+proptest    = { workspace = true }
+sha2        = { workspace = true }
+tempfile    = { workspace = true }
+tokio       = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync", "test-util"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["process", "fs"] }
+
+[lints]
+workspace = true

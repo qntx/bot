@@ -1,0 +1,235 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-tools.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+  },
+  "cases": [
+    {
+      "name": "mime/png",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGD4DwABBAEAX+XDSwAAAABJRU5ErkJggg=="
+      },
+      "expected": {
+        "mimeType": "image/png"
+      }
+    },
+    {
+      "name": "mime/png-animated",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAACGFjVEwAAAABAAAAALQt6aAAAAAOSURBVHicY2gAAwYIBQAqDgYBFZ5C1wAAAABJRU5ErkJggg=="
+      },
+      "expected": {
+        "mimeType": null
+      }
+    },
+    {
+      "name": "mime/png-truncated-header",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "iVBORw0KGgoAAAANSUhE"
+      },
+      "expected": {
+        "mimeType": null
+      }
+    },
+    {
+      "name": "mime/jpeg",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "/9j/4AAQSkZJRgABAQAASABIAAD/4QBMRXhpZgAATU0AKgAAAAgAAYdpAAQAAAABAAAAGgAAAAAAA6ABAAMAAAABAAEAAKACAAQAAAABAAAAA6ADAAQAAAABAAAAAgAAAAD/7QA4UGhvdG9zaG9wIDMuMAA4QklNBAQAAAAAAAA4QklNBCUAAAAAABDUHYzZjwCyBOmACZjs+EJ+/8AAEQgAAgADAwEiAAIRAQMRAf/EAB8AAAEFAQEBAQEBAAAAAAAAAAABAgMEBQYHCAkKC//EALUQAAIBAwMCBAMFBQQEAAABfQECAwAEEQUSITFBBhNRYQcicRQygZGhCCNCscEVUtHwJDNicoIJChYXGBkaJSYnKCkqNDU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6g4SFhoeIiYqSk5SVlpeYmZqio6Slpqeoqaqys7S1tre4ubrCw8TFxsfIycrS09TV1tfY2drh4uPk5ebn6Onq8fLz9PX29/j5+v/EAB8BAAMBAQEBAQEBAQEAAAAAAAABAgMEBQYHCAkKC//EALURAAIBAgQEAwQHBQQEAAECdwABAgMRBAUhMQYSQVEHYXETIjKBCBRCkaGxwQkjM1LwFWJy0QoWJDThJfEXGBkaJicoKSo1Njc4OTpDREVGR0hJSlNUVVZXWFlaY2RlZmdoaWpzdHV2d3h5eoKDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uLj5OXm5+jp6vLz9PX29/j5+v/bAEMAAgICAgICAwICAwUDAwMFBgUFBQUGCAYGBgYGCAoICAgICAgKCgoKCgoKCgwMDAwMDA4ODg4ODw8PDw8PDw8PD//bAEMBAgICBAQEBwQEBxALCQsQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEP/dAAQAAf/aAAwDAQACEQMRAD8A/n/ooooA/9k="
+      },
+      "expected": {
+        "mimeType": "image/jpeg"
+      }
+    },
+    {
+      "name": "mime/jpeg-f7",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "/9j/9wAA"
+      },
+      "expected": {
+        "mimeType": null
+      }
+    },
+    {
+      "name": "mime/jpeg-3-bytes",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "/9j/"
+      },
+      "expected": {
+        "mimeType": "image/jpeg"
+      }
+    },
+    {
+      "name": "mime/gif87a",
+      "input": {
+        "upstreamTests": [
+          "image-process.test.ts: detects the complete %s signature"
+        ],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "R0lGODdhAQABAA=="
+      },
+      "expected": {
+        "mimeType": "image/gif"
+      }
+    },
+    {
+      "name": "mime/gif89a",
+      "input": {
+        "upstreamTests": [
+          "image-process.test.ts: detects the complete %s signature"
+        ],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw=="
+      },
+      "expected": {
+        "mimeType": "image/gif"
+      }
+    },
+    {
+      "name": "mime/gif-short",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "R0lGOA=="
+      },
+      "expected": {
+        "mimeType": null
+      }
+    },
+    {
+      "name": "mime/webp",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA="
+      },
+      "expected": {
+        "mimeType": "image/webp"
+      }
+    },
+    {
+      "name": "mime/riff-not-webp",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "UklGRgAAAABXQVZF"
+      },
+      "expected": {
+        "mimeType": null
+      }
+    },
+    {
+      "name": "mime/bmp",
+      "input": {
+        "upstreamTests": [
+          "image-process.test.ts: detects BMP files from magic bytes"
+        ],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAAABABgAAAAAAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAD/AA=="
+      },
+      "expected": {
+        "mimeType": "image/bmp"
+      }
+    },
+    {
+      "name": "mime/bmp-short",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "Qk06AAAAAAAAADYAAAAoAAAAAQAAAAEAAA=="
+      },
+      "expected": {
+        "mimeType": null
+      }
+    },
+    {
+      "name": "mime/bmp-core-header",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "Qk08AAAAAAAAABoAAAAMAAAAAAAAAAEAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": {
+        "mimeType": "image/bmp"
+      }
+    },
+    {
+      "name": "mime/bmp-bad-bpp",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "Qk08AAAAAAAAADYAAAAoAAAAAAAAAAAAAAABAAcAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": {
+        "mimeType": null
+      }
+    },
+    {
+      "name": "mime/bmp-bad-offset",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "Qk08AAAAAAAAABQAAAAoAAAAAAAAAAAAAAABABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": {
+        "mimeType": null
+      }
+    },
+    {
+      "name": "mime/bmp-zero-size",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "Qk0AAAAAAAAAADYAAAAoAAAAAAAAAAAAAAABABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": {
+        "mimeType": "image/bmp"
+      }
+    },
+    {
+      "name": "mime/bmp-dib-200",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "Qk08AAAAAAAAANYAAADIAAAAAAAAAAAAAAABABgAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      },
+      "expected": {
+        "mimeType": null
+      }
+    },
+    {
+      "name": "mime/text",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": "ZGVmaW5pdGVseSBub3QgYSBwbmc="
+      },
+      "expected": {
+        "mimeType": null
+      }
+    },
+    {
+      "name": "mime/empty",
+      "input": {
+        "upstreamTests": [],
+        "fn": "detectSupportedImageMimeType",
+        "base64": ""
+      },
+      "expected": {
+        "mimeType": null
+      }
+    }
+  ]
+}

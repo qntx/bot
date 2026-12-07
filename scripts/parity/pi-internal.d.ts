@@ -156,3 +156,44 @@ export declare class AuthStorage {
   ): Promise<unknown>;
   delete(providerId: string, options?: unknown): Promise<void>;
 }
+
+export interface TextReplacementLike {
+  matchIndex: number;
+  matchLength: number;
+  newText: string;
+}
+
+export declare function applyEditsToNormalizedContent(
+  normalizedContent: string,
+  edits: ReadonlyArray<{ oldText: string; newText: string }>,
+  path: string,
+): { baseContent: string; newContent: string; replacements: TextReplacementLike[] };
+
+export declare function applyReplacementsToOriginal(
+  originalContent: string,
+  replacements: ReadonlyArray<TextReplacementLike>,
+): string;
+
+export declare function generateEditDiff(
+  path: string,
+  baseContent: string,
+  newContent: string,
+  replacements: ReadonlyArray<TextReplacementLike>,
+  contextLines?: number,
+): { diff: string; patch: string; firstChangedLine: number | undefined };
+
+export declare function normalizeForFuzzyMatch(text: string): string;
+
+export declare function normalizeToLF(text: string): string;
+
+export declare function sliceHead(text: string, maxUnits: number): string;
+
+export declare function sliceTail(text: string, maxUnits: number): string;
+
+export declare function expandPath(filePath: string): string;
+
+export declare function resolveReadPath(filePath: string, cwd: string): string;
+
+export declare function resolveToCwd(filePath: string, cwd: string): string;
+
+export declare function detectSupportedImageMimeType(buffer: Uint8Array): string | null;

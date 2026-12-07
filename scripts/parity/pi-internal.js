@@ -52,3 +52,22 @@ export {
   AuthStorage,
   ReadOnlyAuthStorage,
 } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
+// Built-in tool internals of @earendil-works/pi-coding-agent@1.7.0 (alias pi-coding-agent-1.7.0),
+// used by generate-tools.ts.
+export {
+  applyEditsToNormalizedContent,
+  applyReplacementsToOriginal,
+  generateEditDiff,
+  normalizeForFuzzyMatch,
+  normalizeToLF,
+} from "../../node_modules/pi-coding-agent-1.7.0/dist/core/tools/edit-diff.js";
+export {
+  sliceHead,
+  sliceTail,
+} from "../../node_modules/pi-coding-agent-1.7.0/dist/core/tools/truncate.js";
+export {
+  expandPath,
+  resolveReadPath,
+  resolveToCwd,
+} from "../../node_modules/pi-coding-agent-1.7.0/dist/core/tools/path-utils.js";
+export { detectSupportedImageMimeType } from "../../node_modules/pi-coding-agent-1.7.0/dist/utils/mime.js";

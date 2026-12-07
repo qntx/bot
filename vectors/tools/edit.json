@@ -1,0 +1,4344 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-tools.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+  },
+  "cases": [
+    {
+      "name": "replace",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should replace text in file"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "Hello, world!"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "world",
+              "newText": "testing"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 Hello, world!\n+1 Hello, testing!",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-Hello, world!\n\\ No newline at end of file\n+Hello, testing!\n\\ No newline at end of file\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "SGVsbG8sIHRlc3Rpbmch"
+          }
+        ]
+      }
+    },
+    {
+      "name": "absolute-path",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "Hello, world!"
+          }
+        ],
+        "params": {
+          "path": "$ROOT/work/f.txt",
+          "edits": [
+            {
+              "oldText": "world",
+              "newText": "there"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in $ROOT/work/f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 Hello, world!\n+1 Hello, there!",
+            "patch": "--- $ROOT/work/f.txt\n+++ $ROOT/work/f.txt\n@@ -1,1 +1,1 @@\n-Hello, world!\n\\ No newline at end of file\n+Hello, there!\n\\ No newline at end of file\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "SGVsbG8sIHRoZXJlIQ=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "not-found",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should fail if text not found"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "Hello, world!"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "nonexistent",
+              "newText": "testing"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "Could not find the exact text in f.txt. The old text must match exactly including all whitespace and newlines.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "SGVsbG8sIHdvcmxkIQ=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "missing-file",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should include ENOENT when the edit target does not exist"
+        ],
+        "tool": "edit",
+        "setup": [],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "hello",
+              "newText": "world"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "Could not edit file: f.txt. Error code: ENOENT.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should fail if text appears multiple times"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "foo foo foo"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "foo",
+              "newText": "bar"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "Found 3 occurrences of the text in f.txt. The text must be unique. Please provide more context to make it unique.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Zm9vIGZvbyBmb28="
+          }
+        ]
+      }
+    },
+    {
+      "name": "multi-disjoint",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should replace multiple disjoint regions in one call"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "alpha\nbeta\ngamma\ndelta\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "alpha\n",
+              "newText": "ALPHA\n"
+            },
+            {
+              "oldText": "gamma\n",
+              "newText": "GAMMA\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 2 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 alpha\n+1 ALPHA\n 2 beta\n-3 gamma\n+3 GAMMA\n 4 delta",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,4 +1,4 @@\n-alpha\n+ALPHA\n beta\n-gamma\n+GAMMA\n delta\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "QUxQSEEKYmV0YQpHQU1NQQpkZWx0YQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "multi-large-gap",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should collapse large unchanged gaps in multi-edit diffs"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "lines": {
+              "template": "line {n}",
+              "count": 600,
+              "pad": 3,
+              "suffix": "\n"
+            }
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "line 100\n",
+              "newText": "LINE 100\n"
+            },
+            {
+              "oldText": "line 300\n",
+              "newText": "LINE 300\n"
+            },
+            {
+              "oldText": "line 500\n",
+              "newText": "LINE 500\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 3 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "     ...\n  96 line 096\n  97 line 097\n  98 line 098\n  99 line 099\n-100 line 100\n+100 LINE 100\n 101 line 101\n 102 line 102\n 103 line 103\n 104 line 104\n     ...\n 296 line 296\n 297 line 297\n 298 line 298\n 299 line 299\n-300 line 300\n+300 LINE 300\n 301 line 301\n 302 line 302\n 303 line 303\n 304 line 304\n     ...\n 496 line 496\n 497 line 497\n 498 line 498\n 499 line 499\n-500 line 500\n+500 LINE 500\n 501 line 501\n 502 line 502\n 503 line 503\n 504 line 504\n     ...",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -96,9 +96,9 @@\n line 096\n line 097\n line 098\n line 099\n-line 100\n+LINE 100\n line 101\n line 102\n line 103\n line 104\n@@ -296,9 +296,9 @@\n line 296\n line 297\n line 298\n line 299\n-line 300\n+LINE 300\n line 301\n line 302\n line 303\n line 304\n@@ -496,9 +496,9 @@\n line 496\n line 497\n line 498\n line 499\n-line 500\n+LINE 500\n line 501\n line 502\n line 503\n line 504\n",
+            "firstChangedLine": 100
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": {
+              "$large": {
+                "bytes": 7200,
+                "sha256": "d510f43083304fc766956f1496d408953b2611fc08596549191c8b764c8009bb",
+                "head": "bGluZSAwMDEKbGluZSAwMDIKbGluZSAwMDMKbGluZSAwMDQKbGluZSAwMDUKbGluZSAwMDYKbGluZSAwMDcKbGluZSAwMDgKbGluZSAwMDkKbGluZSAwMTAKbGluZSAwMTEKbGluZSAwMTIKbGluZSAwMTMKbGluZSAwMTQKbGluZSAwMTUKbGluZSAwMTYKbGluZSAw",
+                "tail": "ZSA1ODQKbGluZSA1ODUKbGluZSA1ODYKbGluZSA1ODcKbGluZSA1ODgKbGluZSA1ODkKbGluZSA1OTAKbGluZSA1OTEKbGluZSA1OTIKbGluZSA1OTMKbGluZSA1OTQKbGluZSA1OTUKbGluZSA1OTYKbGluZSA1OTcKbGluZSA1OTgKbGluZSA1OTkKbGluZSA2MDAK"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "multi-close-windows",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "lines": {
+              "template": "line {n}",
+              "count": 600,
+              "pad": 3,
+              "suffix": "\n"
+            }
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "line 100\n",
+              "newText": "LINE 100\n"
+            },
+            {
+              "oldText": "line 140\n",
+              "newText": "LINE 140\n"
+            },
+            {
+              "oldText": "line 150\n",
+              "newText": ""
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 3 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "     ...\n  96 line 096\n  97 line 097\n  98 line 098\n  99 line 099\n-100 line 100\n+100 LINE 100\n 101 line 101\n 102 line 102\n 103 line 103\n 104 line 104\n     ...\n 136 line 136\n 137 line 137\n 138 line 138\n 139 line 139\n-140 line 140\n+140 LINE 140\n 141 line 141\n 142 line 142\n 143 line 143\n 144 line 144\n     ...\n 146 line 146\n 147 line 147\n 148 line 148\n 149 line 149\n-150 line 150\n 151 line 151\n 152 line 152\n 153 line 153\n 154 line 154\n     ...",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -96,9 +96,9 @@\n line 096\n line 097\n line 098\n line 099\n-line 100\n+LINE 100\n line 101\n line 102\n line 103\n line 104\n@@ -136,9 +136,9 @@\n line 136\n line 137\n line 138\n line 139\n-line 140\n+LINE 140\n line 141\n line 142\n line 143\n line 144\n@@ -146,9 +146,8 @@\n line 146\n line 147\n line 148\n line 149\n-line 150\n line 151\n line 152\n line 153\n line 154\n",
+            "firstChangedLine": 100
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": {
+              "$large": {
+                "bytes": 7188,
+                "sha256": "02c2d57b3990ef57ed3e37c10b53ec3b534eb41f7139acbf99d9a73db38e8090",
+                "head": "bGluZSAwMDEKbGluZSAwMDIKbGluZSAwMDMKbGluZSAwMDQKbGluZSAwMDUKbGluZSAwMDYKbGluZSAwMDcKbGluZSAwMDgKbGluZSAwMDkKbGluZSAwMTAKbGluZSAwMTEKbGluZSAwMTIKbGluZSAwMTMKbGluZSAwMTQKbGluZSAwMTUKbGluZSAwMTYKbGluZSAw",
+                "tail": "ZSA1ODQKbGluZSA1ODUKbGluZSA1ODYKbGluZSA1ODcKbGluZSA1ODgKbGluZSA1ODkKbGluZSA1OTAKbGluZSA1OTEKbGluZSA1OTIKbGluZSA1OTMKbGluZSA1OTQKbGluZSA1OTUKbGluZSA1OTYKbGluZSA1OTcKbGluZSA1OTgKbGluZSA1OTkKbGluZSA2MDAK"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "not-incremental",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should match edits against the original file, not incrementally"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "foo\nbar\nbaz\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "foo\n",
+              "newText": "foo bar\n"
+            },
+            {
+              "oldText": "bar\n",
+              "newText": "BAR\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 2 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 foo\n-2 bar\n+1 foo bar\n+2 BAR\n 3 baz",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n-foo\n-bar\n+foo bar\n+BAR\n baz\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Zm9vIGJhcgpCQVIKYmF6Cg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-edits",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should fail when edits is empty"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "hello\nworld\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": []
+        }
+      },
+      "expected": {
+        "error": "Edit tool input is invalid. edits must contain at least one replacement.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "aGVsbG8Kd29ybGQK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "overlap",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should fail when multi-edit regions overlap"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "one\ntwo\nthree\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "one\ntwo\n",
+              "newText": "ONE\nTWO\n"
+            },
+            {
+              "oldText": "two\nthree\n",
+              "newText": "TWO\nTHREE\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "edits[0] and edits[1] overlap in f.txt. Merge them into one edit or target disjoint regions.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "b25lCnR3bwp0aHJlZQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "overlap-reversed",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "one\ntwo\nthree\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "two\nthree\n",
+              "newText": "X"
+            },
+            {
+              "oldText": "one\ntwo",
+              "newText": "Y"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "edits[1] and edits[0] overlap in f.txt. Merge them into one edit or target disjoint regions.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "b25lCnR3bwp0aHJlZQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "nested",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abcdef\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "abcdef",
+              "newText": "X"
+            },
+            {
+              "oldText": "cd",
+              "newText": "Y"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "edits[0] and edits[1] overlap in f.txt. Merge them into one edit or target disjoint regions.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YWJjZGVmCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "adjacent",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abcdef\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "abc",
+              "newText": "1"
+            },
+            {
+              "oldText": "def",
+              "newText": "2"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 2 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 abcdef\n+1 12",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-abcdef\n+12\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "MTIK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-partial",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should not partially apply edits when one edit fails"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "alpha\nbeta\ngamma\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "alpha\n",
+              "newText": "ALPHA\n"
+            },
+            {
+              "oldText": "missing\n",
+              "newText": "MISSING\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "Could not find edits[1] in f.txt. The oldText must match exactly including all whitespace and newlines.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YWxwaGEKYmV0YQpnYW1tYQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate-multi",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "x\ny\nx\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "y",
+              "newText": "Y"
+            },
+            {
+              "oldText": "x",
+              "newText": "X"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "Found 2 occurrences of edits[1] in f.txt. Each oldText must be unique. Please provide more context to make it unique.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "eAp5CngK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-old-text",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abc"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "",
+              "newText": "x"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "oldText must not be empty in f.txt.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YWJj"
+          }
+        ]
+      }
+    },
+    {
+      "name": "empty-old-text-multi",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abc"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "a",
+              "newText": "b"
+            },
+            {
+              "oldText": "",
+              "newText": "x"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "edits[1].oldText must not be empty in f.txt.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YWJj"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-change",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abc"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "b",
+              "newText": "b"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "No changes made to f.txt. The replacement produced identical content. This might indicate an issue with special characters or the text not existing as expected.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YWJj"
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-change-multi",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abc"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "a",
+              "newText": "a"
+            },
+            {
+              "oldText": "c",
+              "newText": "c"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "No changes made to f.txt. The replacements produced identical content.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YWJj"
+          }
+        ]
+      }
+    },
+    {
+      "name": "read-only",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should include EACCES for read-only files"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "hello\n",
+            "mode": 292
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "hello",
+              "newText": "world"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "Could not edit file: f.txt. Error code: EACCES.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "aGVsbG8K"
+          }
+        ]
+      }
+    },
+    {
+      "name": "write-only",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: should include EACCES in diff preview for unreadable files"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "hello\n",
+            "mode": 146
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "hello",
+              "newText": "world"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "Could not edit file: f.txt. Error code: EACCES.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "aGVsbG8K"
+          }
+        ]
+      }
+    },
+    {
+      "name": "directory",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "dir": true
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "a",
+              "newText": "b"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "EISDIR: illegal operation on a directory, read '$ROOT/work/f.txt'",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "dir": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "delete-all",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "only\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "only\n",
+              "newText": ""
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 only",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +0,0 @@\n-only\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": ""
+          }
+        ]
+      }
+    },
+    {
+      "name": "insert-lines",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a\nb\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "a\n",
+              "newText": "a\nx\ny\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a\n+2 x\n+3 y\n 2 b",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,4 @@\n a\n+x\n+y\n b\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YQp4CnkKYgo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "no-trailing-newline",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a\nb"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "b",
+              "newText": "c\nd"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a\n-2 b\n+2 c\n+3 d",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,3 @@\n a\n-b\n\\ No newline at end of file\n+c\n+d\n\\ No newline at end of file\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YQpjCmQ="
+          }
+        ]
+      }
+    },
+    {
+      "name": "add-trailing-newline",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a\nb"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "b",
+              "newText": "b\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a\n-2 b\n+2 b",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n a\n-b\n\\ No newline at end of file\n+b\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YQpiCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "utf16-indices",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "😀😀 é one\n😀 two\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "one",
+              "newText": "1"
+            },
+            {
+              "oldText": "two",
+              "newText": "2"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 2 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 😀😀 é one\n-2 😀 two\n+1 😀😀 é 1\n+2 😀 2",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-😀😀 é one\n-😀 two\n+😀😀 é 1\n+😀 2\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "8J+YgPCfmIAgw6kgMQrwn5iAIDIK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "invalid-utf8",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "base64": "Yf8KYgo="
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "b",
+              "newText": "c"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a�\n-2 b\n+2 c",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n a�\n-b\n+c\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Ye+/vQpjCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "many-lines-replacement",
+      "input": {
+        "upstreamTests": [
+          "edit-diff-window.test.ts: handles a replacement of many lines"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "lines": {
+              "template": "row {n}",
+              "count": 300,
+              "suffix": "\n"
+            }
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "row 10\n",
+              "newText": "new 1\nnew 2\nnew 3\nnew 4\nnew 5\nnew 6\nnew 7\nnew 8\nnew 9\nnew 10\nnew 11\nnew 12\nnew 13\nnew 14\nnew 15\nnew 16\nnew 17\nnew 18\nnew 19\nnew 20\nnew 21\nnew 22\nnew 23\nnew 24\nnew 25\nnew 26\nnew 27\nnew 28\nnew 29\nnew 30\nnew 31\nnew 32\nnew 33\nnew 34\nnew 35\nnew 36\nnew 37\nnew 38\nnew 39\nnew 40\nnew 41\nnew 42\nnew 43\nnew 44\nnew 45\nnew 46\nnew 47\nnew 48\nnew 49\nnew 50\nnew 51\nnew 52\nnew 53\nnew 54\nnew 55\nnew 56\nnew 57\nnew 58\nnew 59\nnew 60\nnew 61\nnew 62\nnew 63\nnew 64\nnew 65\nnew 66\nnew 67\nnew 68\nnew 69\nnew 70\nnew 71\nnew 72\nnew 73\nnew 74\nnew 75\nnew 76\nnew 77\nnew 78\nnew 79\nnew 80\nnew 81\nnew 82\nnew 83\nnew 84\nnew 85\nnew 86\nnew 87\nnew 88\nnew 89\nnew 90\nnew 91\nnew 92\nnew 93\nnew 94\nnew 95\nnew 96\nnew 97\nnew 98\nnew 99\nnew 100\nnew 101\nnew 102\nnew 103\nnew 104\nnew 105\nnew 106\nnew 107\nnew 108\nnew 109\nnew 110\nnew 111\nnew 112\nnew 113\nnew 114\nnew 115\nnew 116\nnew 117\nnew 118\nnew 119\nnew 120\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "     ...\n   6 row 6\n   7 row 7\n   8 row 8\n   9 row 9\n- 10 row 10\n+ 10 new 1\n+ 11 new 2\n+ 12 new 3\n+ 13 new 4\n+ 14 new 5\n+ 15 new 6\n+ 16 new 7\n+ 17 new 8\n+ 18 new 9\n+ 19 new 10\n+ 20 new 11\n+ 21 new 12\n+ 22 new 13\n+ 23 new 14\n+ 24 new 15\n+ 25 new 16\n+ 26 new 17\n+ 27 new 18\n+ 28 new 19\n+ 29 new 20\n+ 30 new 21\n+ 31 new 22\n+ 32 new 23\n+ 33 new 24\n+ 34 new 25\n+ 35 new 26\n+ 36 new 27\n+ 37 new 28\n+ 38 new 29\n+ 39 new 30\n+ 40 new 31\n+ 41 new 32\n+ 42 new 33\n+ 43 new 34\n+ 44 new 35\n+ 45 new 36\n+ 46 new 37\n+ 47 new 38\n+ 48 new 39\n+ 49 new 40\n+ 50 new 41\n+ 51 new 42\n+ 52 new 43\n+ 53 new 44\n+ 54 new 45\n+ 55 new 46\n+ 56 new 47\n+ 57 new 48\n+ 58 new 49\n+ 59 new 50\n+ 60 new 51\n+ 61 new 52\n+ 62 new 53\n+ 63 new 54\n+ 64 new 55\n+ 65 new 56\n+ 66 new 57\n+ 67 new 58\n+ 68 new 59\n+ 69 new 60\n+ 70 new 61\n+ 71 new 62\n+ 72 new 63\n+ 73 new 64\n+ 74 new 65\n+ 75 new 66\n+ 76 new 67\n+ 77 new 68\n+ 78 new 69\n+ 79 new 70\n+ 80 new 71\n+ 81 new 72\n+ 82 new 73\n+ 83 new 74\n+ 84 new 75\n+ 85 new 76\n+ 86 new 77\n+ 87 new 78\n+ 88 new 79\n+ 89 new 80\n+ 90 new 81\n+ 91 new 82\n+ 92 new 83\n+ 93 new 84\n+ 94 new 85\n+ 95 new 86\n+ 96 new 87\n+ 97 new 88\n+ 98 new 89\n+ 99 new 90\n+100 new 91\n+101 new 92\n+102 new 93\n+103 new 94\n+104 new 95\n+105 new 96\n+106 new 97\n+107 new 98\n+108 new 99\n+109 new 100\n+110 new 101\n+111 new 102\n+112 new 103\n+113 new 104\n+114 new 105\n+115 new 106\n+116 new 107\n+117 new 108\n+118 new 109\n+119 new 110\n+120 new 111\n+121 new 112\n+122 new 113\n+123 new 114\n+124 new 115\n+125 new 116\n+126 new 117\n+127 new 118\n+128 new 119\n+129 new 120\n  11 row 11\n  12 row 12\n  13 row 13\n  14 row 14\n     ...",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -6,9 +6,128 @@\n row 6\n row 7\n row 8\n row 9\n-row 10\n+new 1\n+new 2\n+new 3\n+new 4\n+new 5\n+new 6\n+new 7\n+new 8\n+new 9\n+new 10\n+new 11\n+new 12\n+new 13\n+new 14\n+new 15\n+new 16\n+new 17\n+new 18\n+new 19\n+new 20\n+new 21\n+new 22\n+new 23\n+new 24\n+new 25\n+new 26\n+new 27\n+new 28\n+new 29\n+new 30\n+new 31\n+new 32\n+new 33\n+new 34\n+new 35\n+new 36\n+new 37\n+new 38\n+new 39\n+new 40\n+new 41\n+new 42\n+new 43\n+new 44\n+new 45\n+new 46\n+new 47\n+new 48\n+new 49\n+new 50\n+new 51\n+new 52\n+new 53\n+new 54\n+new 55\n+new 56\n+new 57\n+new 58\n+new 59\n+new 60\n+new 61\n+new 62\n+new 63\n+new 64\n+new 65\n+new 66\n+new 67\n+new 68\n+new 69\n+new 70\n+new 71\n+new 72\n+new 73\n+new 74\n+new 75\n+new 76\n+new 77\n+new 78\n+new 79\n+new 80\n+new 81\n+new 82\n+new 83\n+new 84\n+new 85\n+new 86\n+new 87\n+new 88\n+new 89\n+new 90\n+new 91\n+new 92\n+new 93\n+new 94\n+new 95\n+new 96\n+new 97\n+new 98\n+new 99\n+new 100\n+new 101\n+new 102\n+new 103\n+new 104\n+new 105\n+new 106\n+new 107\n+new 108\n+new 109\n+new 110\n+new 111\n+new 112\n+new 113\n+new 114\n+new 115\n+new 116\n+new 117\n+new 118\n+new 119\n+new 120\n row 11\n row 12\n row 13\n row 14\n",
+            "firstChangedLine": 10
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": {
+              "$large": {
+                "bytes": 4184,
+                "sha256": "ce1beccbe6cfbdccb8c82f543499e126387d0fa2e447c18f0bae73876625d4b1",
+                "head": "cm93IDEKcm93IDIKcm93IDMKcm93IDQKcm93IDUKcm93IDYKcm93IDcKcm93IDgKcm93IDkKbmV3IDEKbmV3IDIKbmV3IDMKbmV3IDQKbmV3IDUKbmV3IDYKbmV3IDcKbmV3IDgKbmV3IDkKbmV3IDEwCm5ldyAxMQpuZXcgMTIKbmV3IDEzCm5ldyAxNApuZXcgMTUK",
+                "tail": "IDI4Mgpyb3cgMjgzCnJvdyAyODQKcm93IDI4NQpyb3cgMjg2CnJvdyAyODcKcm93IDI4OApyb3cgMjg5CnJvdyAyOTAKcm93IDI5MQpyb3cgMjkyCnJvdyAyOTMKcm93IDI5NApyb3cgMjk1CnJvdyAyOTYKcm93IDI5Nwpyb3cgMjk4CnJvdyAyOTkKcm93IDMwMAo="
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "repeated-lines",
+      "input": {
+        "upstreamTests": [
+          "edit-diff-window.test.ts: produces a patch that applies when lines repeat"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "lines": {
+              "template": "same",
+              "count": 80,
+              "suffix": "\nunique\n"
+            }
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "unique",
+              "newText": "changed"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "    ...\n 77 same\n 78 same\n 79 same\n 80 same\n-81 unique\n+81 changed",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -77,5 +77,5 @@\n same\n same\n same\n same\n-unique\n+changed\n",
+            "firstChangedLine": 81
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "c2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCnNhbWUKc2FtZQpzYW1lCmNoYW5nZWQK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "relative-cwd",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts: edit uses ctx.cwd when provided"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "old text"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "old text",
+              "newText": "new text"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 old text\n+1 new text",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-old text\n\\ No newline at end of file\n+new text\n\\ No newline at end of file\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "bmV3IHRleHQ="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-trailing-whitespace",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should match text with trailing whitespace stripped"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "line one   \nline two  \nline three\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "line one\nline two\n",
+              "newText": "replaced\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 line one   \n-2 line two  \n+1 replaced\n 3 line three",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,2 @@\n-line one   \n-line two  \n+replaced\n line three\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "cmVwbGFjZWQKbGluZSB0aHJlZQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-fullwidth",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should match fullwidth punctuation in Chinese text"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "你好，世界！\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "你好,世界!",
+              "newText": "再见"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 你好，世界！\n+1 再见",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-你好，世界！\n+再见\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "5YaN6KeBCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-nfkc",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should match compatibility-equivalent Unicode forms"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "ﬁle ① x²\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "file 1 x2",
+              "newText": "done"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 ﬁle ① x²\n+1 done",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-ﬁle ① x²\n+done\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "ZG9uZQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-single-quotes",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should match smart single quotes to ASCII quotes"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "console.log(‘hello’);\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "console.log('hello');",
+              "newText": "console.log('world');"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 console.log(‘hello’);\n+1 console.log('world');",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-console.log(‘hello’);\n+console.log('world');\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Y29uc29sZS5sb2coJ3dvcmxkJyk7Cg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-double-quotes",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should match smart double quotes to ASCII quotes"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "const s = “hello”;\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "const s = \"hello\";",
+              "newText": "const s = \"world\";"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 const s = “hello”;\n+1 const s = \"world\";",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-const s = “hello”;\n+const s = \"world\";\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Y29uc3QgcyA9ICJ3b3JsZCI7Cg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-dashes",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should match Unicode dashes to ASCII hyphen"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "range: 1–5 — a−b\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "range: 1-5 - a-b",
+              "newText": "range: 1-9"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 range: 1–5 — a−b\n+1 range: 1-9",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-range: 1–5 — a−b\n+range: 1-9\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "cmFuZ2U6IDEtOQo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-nbsp",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should match non-breaking space to regular space"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "hello world\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "hello world",
+              "newText": "hello universe"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 hello world\n+1 hello universe",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-hello world\n+hello universe\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "aGVsbG8gdW5pdmVyc2UK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-prefer-exact",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should prefer exact match over fuzzy match"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "const x = 'exact';\nconst y = ‘fuzzy’;\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "const x = 'exact';",
+              "newText": "const x = 'changed';"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 const x = 'exact';\n+1 const x = 'changed';\n 2 const y = ‘fuzzy’;",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-const x = 'exact';\n+const x = 'changed';\n const y = ‘fuzzy’;\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Y29uc3QgeCA9ICdjaGFuZ2VkJzsKY29uc3QgeSA9IOKAmGZ1enp54oCZOwo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-not-found",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should still fail when text is not found even with fuzzy matching"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "completely different content\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "this does not exist",
+              "newText": "replacement"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "Could not find the exact text in f.txt. The old text must match exactly including all whitespace and newlines.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Y29tcGxldGVseSBkaWZmZXJlbnQgY29udGVudAo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-duplicate",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should detect duplicates after fuzzy normalization"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "hello world   \nhello world\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "hello world",
+              "newText": "replaced"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "Found 2 occurrences of the text in f.txt. The text must be unique. Please provide more context to make it unique.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "aGVsbG8gd29ybGQgICAKaGVsbG8gd29ybGQK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-multi",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should support fuzzy matching in multi-edit mode"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "console.log(‘hello’);\nhello world\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "console.log('hello');\n",
+              "newText": "console.log('world');\n"
+            },
+            {
+              "oldText": "hello world\n",
+              "newText": "hello universe\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 2 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 console.log(‘hello’);\n-2 hello world\n+1 console.log('world');\n+2 hello universe",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-console.log(‘hello’);\n-hello world\n+console.log('world');\n+hello universe\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Y29uc29sZS5sb2coJ3dvcmxkJyk7CmhlbGxvIHVuaXZlcnNlCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-preserve-duplicate-line",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should preserve the correct occurrence when fuzzy replacement equals a nearby line"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "replace me   \nafter   \n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "replace me\n",
+              "newText": "after\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 replace me   \n+1 after\n 2 after   ",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-replace me   \n+after\n after   \n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YWZ0ZXIKYWZ0ZXIgICAK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-preserve-multi",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool fuzzy matching): should preserve untouched lines and produce an applicable patch for fuzzy multi-edits"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "keep before  \nfirst target  \nfirst after\nkeep middle   \nsecond target  \nsecond after\nkeep after  \n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "first target\nfirst after",
+              "newText": "FIRST\nFIRST2"
+            },
+            {
+              "oldText": "second target\nsecond after",
+              "newText": "SECOND\nSECOND2"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 2 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 keep before  \n-2 first target  \n-3 first after\n+2 FIRST\n+3 FIRST2\n 4 keep middle   \n-5 second target  \n-6 second after\n+5 SECOND\n+6 SECOND2\n 7 keep after  ",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,7 +1,7 @@\n keep before  \n-first target  \n-first after\n+FIRST\n+FIRST2\n keep middle   \n-second target  \n-second after\n+SECOND\n+SECOND2\n keep after  \n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "a2VlcCBiZWZvcmUgIApGSVJTVApGSVJTVDIKa2VlcCBtaWRkbGUgICAKU0VDT05EClNFQ09ORDIKa2VlcCBhZnRlciAgCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-mixed-with-exact",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "exact line\nsmart “q”  \ntail\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "exact line",
+              "newText": "EXACT"
+            },
+            {
+              "oldText": "smart \"q\"",
+              "newText": "SMART"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 2 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 exact line\n-2 smart “q”  \n+1 EXACT\n+2 SMART\n 3 tail",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n-exact line\n-smart “q”  \n+EXACT\n+SMART\n tail\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "RVhBQ1QKU01BUlQKdGFpbAo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-bom-trim",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a﻿\nb\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "a\nb",
+              "newText": "c"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 a﻿\n-2 b\n+1 c",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,1 @@\n-a﻿\n-b\n+c\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Ywo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "fuzzy-trailing-tab",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "x\t\t\ny\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "x\ny",
+              "newText": "z"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 x\t\t\n-2 y\n+1 z",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,1 @@\n-x\t\t\n-y\n+z\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "ego="
+          }
+        ]
+      }
+    },
+    {
+      "name": "crlf-match-lf",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should match LF oldText against CRLF file content"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "line one\r\nline two\r\nline three\r\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "line two\n",
+              "newText": "replaced line\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 line one\n-2 line two\n+2 replaced line\n 3 line three",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n line one\n-line two\n+replaced line\n line three\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "bGluZSBvbmUNCnJlcGxhY2VkIGxpbmUNCmxpbmUgdGhyZWUNCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "crlf-preserve",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should preserve CRLF line endings after edit"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "first\r\nsecond\r\nthird\r\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "second\n",
+              "newText": "REPLACED\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 first\n-2 second\n+2 REPLACED\n 3 third",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n first\n-second\n+REPLACED\n third\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Zmlyc3QNClJFUExBQ0VEDQp0aGlyZA0K"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lf-preserve",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should preserve LF line endings for LF files"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "first\nsecond\nthird\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "second\n",
+              "newText": "REPLACED\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 first\n-2 second\n+2 REPLACED\n 3 third",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n first\n-second\n+REPLACED\n third\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Zmlyc3QKUkVQTEFDRUQKdGhpcmQK"
+          }
+        ]
+      }
+    },
+    {
+      "name": "crlf-duplicate",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should detect duplicates across CRLF/LF variants"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "hello\r\nworld\r\n---\r\nhello\nworld\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "hello\nworld\n",
+              "newText": "replaced\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "error": "Found 2 occurrences of the text in f.txt. The text must be unique. Please provide more context to make it unique.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "aGVsbG8NCndvcmxkDQotLS0NCmhlbGxvCndvcmxkCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "bom-preserve",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should preserve UTF-8 BOM after edit"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "﻿first\r\nsecond\r\nthird\r\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "second\n",
+              "newText": "REPLACED\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 first\n-2 second\n+2 REPLACED\n 3 third",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n first\n-second\n+REPLACED\n third\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "77u/Zmlyc3QNClJFUExBQ0VEDQp0aGlyZA0K"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bom-crlf-multi",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should preserve CRLF line endings and BOM in multi-edit mode"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "﻿first\r\nsecond\r\nthird\r\nfourth\r\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "second\n",
+              "newText": "SECOND\n"
+            },
+            {
+              "oldText": "fourth\n",
+              "newText": "FOURTH\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 2 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 first\n-2 second\n+2 SECOND\n 3 third\n-4 fourth\n+4 FOURTH",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,4 +1,4 @@\n first\n-second\n+SECOND\n third\n-fourth\n+FOURTH\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "77u/Zmlyc3QNClNFQ09ORA0KdGhpcmQNCkZPVVJUSA0K"
+          }
+        ]
+      }
+    },
+    {
+      "name": "bom-lf",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "﻿a\nb\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "a",
+              "newText": "A"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 a\n+1 A\n 2 b",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,2 +1,2 @@\n-a\n+A\n b\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "77u/QQpiCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "crlf-inserted",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should write CRLF for inserted lines in CRLF files"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "first\r\nsecond\r\nthird"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "second\nthird",
+              "newText": "2a\r\n2b\nthird!"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 first\n-2 second\n-3 third\n+2 2a\n+3 2b\n+4 third!",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,4 @@\n first\n-second\n-third\n\\ No newline at end of file\n+2a\n+2b\n+third!\n\\ No newline at end of file\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Zmlyc3QNCjJhDQoyYg0KdGhpcmQh"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lf-inserted",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should write LF for inserted lines in LF files"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "first\nsecond\nthird"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "second\nthird",
+              "newText": "2a\r\n2b\nthird!"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 first\n-2 second\n-3 third\n+2 2a\n+3 2b\n+4 third!",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,4 @@\n first\n-second\n-third\n\\ No newline at end of file\n+2a\n+2b\n+third!\n\\ No newline at end of file\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Zmlyc3QKMmEKMmIKdGhpcmQh"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mixed-lf-first",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should keep CRLF lines when the first line ends with LF"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a\nb\r\nX = 1\r\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "X = 1",
+              "newText": "X = 2"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a\n 2 b\n-3 X = 1\n+3 X = 2",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n a\n b\n-X = 1\n+X = 2\n",
+            "firstChangedLine": 3
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YQpiDQpYID0gMg0K"
+          }
+        ]
+      }
+    },
+    {
+      "name": "mixed-crlf-first",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should keep LF lines when the first line ends with CRLF"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a\r\nb\nc"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "c",
+              "newText": "C"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a\n 2 b\n-3 c\n+3 C",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n a\n b\n-c\n\\ No newline at end of file\n+C\n\\ No newline at end of file\n",
+            "firstChangedLine": 3
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YQ0KYgpD"
+          }
+        ]
+      }
+    },
+    {
+      "name": "lone-cr-untouched",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should keep a lone CR in an untouched line"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a\rb\nX = 1\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "X = 1",
+              "newText": "X = 2"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a\n 2 b\n-3 X = 1\n+3 X = 2",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n a\n b\n-X = 1\n+X = 2\n",
+            "firstChangedLine": 3
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YQ1iClggPSAyCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "mixed-multi",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should give inserted lines the line ending of the line they replace in multi-edit mode"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "lf1\nlf2\ncr1\r\ncr2\r\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "lf1\n",
+              "newText": "A\nB\n"
+            },
+            {
+              "oldText": "cr1\n",
+              "newText": "C\nD\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 2 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 lf1\n+1 A\n+2 B\n 2 lf2\n-3 cr1\n+4 C\n+5 D\n 4 cr2",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,4 +1,6 @@\n-lf1\n+A\n+B\n lf2\n-cr1\n+C\n+D\n cr2\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "QQpCCmxmMgpDDQpEDQpjcjINCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "mixed-fuzzy",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should keep untouched line endings when fuzzy matching widens the edit to whole lines"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a\r\nfoo   \r\nb\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "foo\n",
+              "newText": "FOO\n"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a\n-2 foo   \n+2 FOO\n 3 b",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n a\n-foo   \n+FOO\n b\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YQ0KRk9PDQpiCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "cr-seam-insert",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should not merge a kept lone CR with a line feed after it"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a\rb\nc"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "b",
+              "newText": "\nB"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a\n-2 b\n+2 \n+3 B\n 3 c",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,4 @@\n a\n-b\n+\n+B\n c\n\\ No newline at end of file\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YQ0KCkIKYw=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "cr-seam-delete",
+      "input": {
+        "upstreamTests": [
+          "tools.test.ts (edit tool CRLF handling): should not merge a kept lone CR with a line feed after it"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a\rb\nc"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "b",
+              "newText": ""
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a\n-2 b\n+2 \n 3 c",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+\n c\n\\ No newline at end of file\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YQ0KCmM="
+          }
+        ]
+      }
+    },
+    {
+      "name": "classic-mac",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "a\rb\rc"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "b\nc",
+              "newText": "B\nC"
+            }
+          ]
+        }
+      },
+      "expected": {
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": " 1 a\n-2 b\n-3 c\n+2 B\n+3 C",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,3 +1,3 @@\n a\n-b\n-c\n\\ No newline at end of file\n+B\n+C\n\\ No newline at end of file\n",
+            "firstChangedLine": 2
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YQ1CDUM="
+          }
+        ]
+      }
+    },
+    {
+      "name": "prepare-legacy-fields",
+      "input": {
+        "upstreamTests": [
+          "edit-tool-legacy-input.test.ts: folds top-level oldText/newText into edits",
+          "edit-tool-legacy-input.test.ts: prepared args execute correctly"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "hello world\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "oldText": "hello",
+          "newText": "goodbye"
+        },
+        "prepare": true
+      },
+      "expected": {
+        "prepared": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "hello",
+              "newText": "goodbye"
+            }
+          ]
+        },
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 hello world\n+1 goodbye world",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-hello world\n+goodbye world\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "Z29vZGJ5ZSB3b3JsZAo="
+          }
+        ]
+      }
+    },
+    {
+      "name": "prepare-legacy-appended",
+      "input": {
+        "upstreamTests": [
+          "edit-tool-legacy-input.test.ts: appends legacy replacement to existing edits"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "one two\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "one",
+              "newText": "1"
+            }
+          ],
+          "oldText": "two",
+          "newText": "2"
+        },
+        "prepare": true
+      },
+      "expected": {
+        "prepared": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "one",
+              "newText": "1"
+            },
+            {
+              "oldText": "two",
+              "newText": "2"
+            }
+          ]
+        },
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 2 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 one two\n+1 1 2",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-one two\n+1 2\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "MSAyCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "prepare-valid-unchanged",
+      "input": {
+        "upstreamTests": [
+          "edit-tool-legacy-input.test.ts: passes through valid input unchanged"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abc\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "b",
+              "newText": "B"
+            }
+          ]
+        },
+        "prepare": true
+      },
+      "expected": {
+        "prepared": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "b",
+              "newText": "B"
+            }
+          ]
+        },
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 abc\n+1 aBc",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-abc\n+aBc\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YUJjCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "prepare-stringified",
+      "input": {
+        "upstreamTests": [
+          "edit-tool-legacy-input.test.ts: parses edits from a JSON string"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abc\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": "[{\"oldText\":\"b\",\"newText\":\"B\"}]"
+        },
+        "prepare": true
+      },
+      "expected": {
+        "prepared": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "b",
+              "newText": "B"
+            }
+          ]
+        },
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 abc\n+1 aBc",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-abc\n+aBc\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YUJjCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "prepare-stringified-single",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abc\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": "{\"oldText\":\"c\",\"newText\":\"C\"}"
+        },
+        "prepare": true
+      },
+      "expected": {
+        "prepared": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "c",
+              "newText": "C"
+            }
+          ]
+        },
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 abc\n+1 abC",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-abc\n+abC\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YWJDCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "prepare-invalid-json",
+      "input": {
+        "upstreamTests": [
+          "edit-tool-legacy-input.test.ts: leaves edits alone when the string is not valid JSON"
+        ],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abc\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": "[{oldText"
+        },
+        "prepare": true
+      },
+      "expected": {
+        "prepared": {
+          "path": "f.txt",
+          "edits": "[{oldText"
+        },
+        "error": "Edit tool input is invalid. edits must contain at least one replacement.",
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "YWJjCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "prepare-single-object",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abc\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": {
+            "oldText": "a",
+            "newText": "A"
+          }
+        },
+        "prepare": true
+      },
+      "expected": {
+        "prepared": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "a",
+              "newText": "A"
+            }
+          ]
+        },
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 abc\n+1 Abc",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-abc\n+Abc\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "QWJjCg=="
+          }
+        ]
+      }
+    },
+    {
+      "name": "prepare-legacy-non-string",
+      "input": {
+        "upstreamTests": [],
+        "tool": "edit",
+        "setup": [
+          {
+            "path": "work/f.txt",
+            "text": "abc\n"
+          }
+        ],
+        "params": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "a",
+              "newText": "A"
+            }
+          ],
+          "oldText": 1,
+          "newText": "x"
+        },
+        "prepare": true
+      },
+      "expected": {
+        "prepared": {
+          "path": "f.txt",
+          "edits": [
+            {
+              "oldText": "a",
+              "newText": "A"
+            }
+          ],
+          "oldText": 1,
+          "newText": "x"
+        },
+        "result": {
+          "content": [
+            {
+              "type": "text",
+              "text": "Successfully replaced 1 block(s) in f.txt."
+            }
+          ],
+          "details": {
+            "diff": "-1 abc\n+1 Abc",
+            "patch": "--- f.txt\n+++ f.txt\n@@ -1,1 +1,1 @@\n-abc\n+Abc\n",
+            "firstChangedLine": 1
+          }
+        },
+        "files": [
+          {
+            "path": "agent",
+            "dir": true
+          },
+          {
+            "path": "home",
+            "dir": true
+          },
+          {
+            "path": "tmp",
+            "dir": true
+          },
+          {
+            "path": "work",
+            "dir": true
+          },
+          {
+            "path": "work/f.txt",
+            "base64": "QWJjCg=="
+          }
+        ]
+      }
+    }
+  ]
+}
