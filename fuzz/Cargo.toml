@@ -17,6 +17,8 @@ ovo-schema    = { path = "../crates/ovo-schema" }
 ovo-agent     = { path = "../crates/ovo-agent" }
 ovo-session   = { path = "../crates/ovo-session" }
 ovo-tools     = { path = "../crates/ovo-tools", features = ["fuzzing"] }
+ovo-config    = { path = "../crates/ovo-config" }
+tempfile      = "3"
 
 [[bin]]
 name = "streaming_json"
@@ -71,5 +73,35 @@ doc  = false
 [[bin]]
 name = "tools_path"
 path = "fuzz_targets/tools_path.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "config_settings"
+path = "fuzz_targets/config_settings.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "config_auth"
+path = "fuzz_targets/config_auth.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "config_models"
+path = "fuzz_targets/config_models.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "config_trust"
+path = "fuzz_targets/config_trust.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "config_keybindings"
+path = "fuzz_targets/config_keybindings.rs"
 test = false
 doc  = false
