@@ -74,7 +74,8 @@ type ChatModelConfig = Extract<
 // - Environment: provider credentials are removed from `process.env`; HOME is `$ROOT/home`, TMPDIR
 //   `$ROOT/tmp`, PI_CODING_AGENT_DIR `$ROOT/agent`, PI_PACKAGE_DIR the fixed `/pi-package` (the
 //   docs paths of the system prompt and of the login help).
-// - Filesystem: one temporary root per scenario, written as `$ROOT` in inputs and outputs (and as
+// - Filesystem: one temporary root per scenario, exactly ROOT_LENGTH (128) characters long on every
+//   machine (faux usage counts prompt characters and the cwd is in the prompt), written as `$ROOT` in inputs and outputs (and as
 //   `$ENCODED_ROOT` inside encoded session directory names); the
 //   working directory is `$ROOT/work`, sessions live in `$ROOT/sessions`.
 // - Events: `message_update` keeps only `assistantMessageEvent` without `partial` (the live partial
@@ -97,6 +98,29 @@ const PACKAGE_DIR = "/pi-package";
 const T0 = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
 const RealDate = Date;
 const BASE_TMP = realpathSync(tmpdir());
+// Faux usage counts the prompt's characters and the cwd is part of the prompt, so every scenario
+// root has the same length on every machine: a fresh temporary directory, then a padding directory
+// inside it so the root path is exactly ROOT_LENGTH characters long.
+const ROOT_LENGTH = 128;
+
+/** A fresh scenario root of exactly ROOT_LENGTH characters; remove it with `removeRoot`. */
+function scenarioRoot(prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(BASE_TMP, prefix)));
+  const padding = ROOT_LENGTH - dir.length - 1;
+  if (padding < 1) {
+    throw new Error(
+      `generator: temporary directory ${dir} is too long for ${String(ROOT_LENGTH)} characters`,
+    );
+  }
+  const root = join(dir, "r".repeat(padding));
+  mkdirSync(root);
+  return root;
+}
+
+/** Remove a root made by `scenarioRoot` together with its temporary parent. */
+function removeRoot(root: string): void {
+  rmSync(dirname(root), { recursive: true, force: true });
+}
 
 class FakeDate extends RealDate {
   constructor(...args: unknown[]) {
@@ -728,7 +752,7 @@ function sessionFiles(dir: string): string[] {
 
 async function runScenario(scenario: Scenario): Promise<Case> {
   uuidCounter = 0;
-  const root = realpathSync(mkdtempSync(join(BASE_TMP, "ovo-harness-")));
+  const root = scenarioRoot("ovo-harness-");
   const cwd = join(root, "work");
   const agentDir = join(root, "agent");
   const sessionDir = join(root, "sessions");
@@ -919,7 +943,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   for (const name of readdirSync(cwd).toSorted()) {
     workFiles[name] = readFileSync(join(cwd, name), "utf8");
   }
-  rmSync(root, { recursive: true, force: true });
+  removeRoot(root);
   const input: JsonObject = {
     upstreamTests: scenario.upstreamTests,
     t0: T0,
@@ -1339,7 +1363,7 @@ async function runCliStep(
 let currentModels: Json = [];
 
 async function runCliScenario(scenario: CliScenario): Promise<Case> {
-  const root = realpathSync(mkdtempSync(join(BASE_TMP, "ovo-print-")));
+  const root = scenarioRoot("ovo-print-");
   for (const dir of ["work", "agent", "home", "tmp"]) {
     mkdirSync(join(root, dir), { recursive: true });
   }
@@ -1364,7 +1388,7 @@ async function runCliScenario(scenario: CliScenario): Promise<Case> {
       workFiles[name] = readFileSync(join(root, "work", name), "utf8");
     }
   }
-  rmSync(root, { recursive: true, force: true });
+  removeRoot(root);
   return {
     name: scenario.name,
     input: {
@@ -1501,7 +1525,7 @@ async function interopCases(): Promise<Case[]> {
     .toSorted();
   const cases: Case[] = [];
   for (const name of names) {
-    const root = realpathSync(mkdtempSync(join(BASE_TMP, "ovo-interop-")));
+    const root = scenarioRoot("ovo-interop-");
     for (const dir of ["work", "agent", "home", "tmp"]) {
       mkdirSync(join(root, dir), { recursive: true });
     }
@@ -1529,7 +1553,7 @@ async function interopCases(): Promise<Case[]> {
       root,
       undefined,
     );
-    rmSync(root, { recursive: true, force: true });
+    removeRoot(root);
     cases.push({
       name,
       input: {

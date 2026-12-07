@@ -551,8 +551,8 @@
                         "input": 0,
                         "output": 2,
                         "cacheRead": 0,
-                        "cacheWrite": 1298,
-                        "totalTokens": 1300,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1314,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -605,8 +605,8 @@
                         "input": 0,
                         "output": 2,
                         "cacheRead": 0,
-                        "cacheWrite": 1298,
-                        "totalTokens": 1300,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1314,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -638,8 +638,8 @@
                         "input": 0,
                         "output": 2,
                         "cacheRead": 0,
-                        "cacheWrite": 1298,
-                        "totalTokens": 1300,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1314,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -816,8 +816,8 @@
                           "input": 0,
                           "output": 2,
                           "cacheRead": 0,
-                          "cacheWrite": 1298,
-                          "totalTokens": 1300,
+                          "cacheWrite": 1312,
+                          "totalTokens": 1314,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -1057,8 +1057,8 @@
                     "input": 0,
                     "output": 2,
                     "cacheRead": 0,
-                    "cacheWrite": 1298,
-                    "totalTokens": 1300,
+                    "cacheWrite": 1312,
+                    "totalTokens": 1314,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -1629,8 +1629,8 @@
                         "input": 0,
                         "output": 2,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1301,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1314,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -1683,8 +1683,8 @@
                         "input": 0,
                         "output": 2,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1301,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1314,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -1716,8 +1716,8 @@
                         "input": 0,
                         "output": 2,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1301,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1314,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -1894,8 +1894,8 @@
                           "input": 0,
                           "output": 2,
                           "cacheRead": 0,
-                          "cacheWrite": 1299,
-                          "totalTokens": 1301,
+                          "cacheWrite": 1312,
+                          "totalTokens": 1314,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -2135,8 +2135,8 @@
                     "input": 0,
                     "output": 2,
                     "cacheRead": 0,
-                    "cacheWrite": 1299,
-                    "totalTokens": 1301,
+                    "cacheWrite": 1312,
+                    "totalTokens": 1314,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -2714,8 +2714,8 @@
                         "input": 0,
                         "output": 5,
                         "cacheRead": 0,
-                        "cacheWrite": 1300,
-                        "totalTokens": 1305,
+                        "cacheWrite": 1313,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -2795,8 +2795,8 @@
                         "input": 0,
                         "output": 5,
                         "cacheRead": 0,
-                        "cacheWrite": 1300,
-                        "totalTokens": 1305,
+                        "cacheWrite": 1313,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -2832,8 +2832,8 @@
                         "input": 0,
                         "output": 5,
                         "cacheRead": 0,
-                        "cacheWrite": 1300,
-                        "totalTokens": 1305,
+                        "cacheWrite": 1313,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -3014,8 +3014,8 @@
                           "input": 0,
                           "output": 5,
                           "cacheRead": 0,
-                          "cacheWrite": 1300,
-                          "totalTokens": 1305,
+                          "cacheWrite": 1313,
+                          "totalTokens": 1318,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -3259,8 +3259,8 @@
                     "input": 0,
                     "output": 5,
                     "cacheRead": 0,
-                    "cacheWrite": 1300,
-                    "totalTokens": 1305,
+                    "cacheWrite": 1313,
+                    "totalTokens": 1318,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -3835,8 +3835,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1304,
-                        "totalTokens": 1311,
+                        "cacheWrite": 1317,
+                        "totalTokens": 1324,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -3924,8 +3924,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1304,
-                        "totalTokens": 1311,
+                        "cacheWrite": 1317,
+                        "totalTokens": 1324,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -3961,8 +3961,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1304,
-                        "totalTokens": 1311,
+                        "cacheWrite": 1317,
+                        "totalTokens": 1324,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -4143,8 +4143,8 @@
                           "input": 0,
                           "output": 7,
                           "cacheRead": 0,
-                          "cacheWrite": 1304,
-                          "totalTokens": 1311,
+                          "cacheWrite": 1317,
+                          "totalTokens": 1324,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -4388,8 +4388,8 @@
                     "input": 0,
                     "output": 7,
                     "cacheRead": 0,
-                    "cacheWrite": 1304,
-                    "totalTokens": 1311,
+                    "cacheWrite": 1317,
+                    "totalTokens": 1324,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -4958,8 +4958,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1297,
-                        "totalTokens": 1298,
+                        "cacheWrite": 1310,
+                        "totalTokens": 1311,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -5012,8 +5012,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1297,
-                        "totalTokens": 1298,
+                        "cacheWrite": 1310,
+                        "totalTokens": 1311,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -5045,8 +5045,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1297,
-                        "totalTokens": 1298,
+                        "cacheWrite": 1310,
+                        "totalTokens": 1311,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -5223,8 +5223,8 @@
                           "input": 0,
                           "output": 1,
                           "cacheRead": 0,
-                          "cacheWrite": 1297,
-                          "totalTokens": 1298,
+                          "cacheWrite": 1310,
+                          "totalTokens": 1311,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -5464,8 +5464,8 @@
                     "input": 0,
                     "output": 1,
                     "cacheRead": 0,
-                    "cacheWrite": 1297,
-                    "totalTokens": 1298,
+                    "cacheWrite": 1310,
+                    "totalTokens": 1311,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -5986,8 +5986,8 @@
                             "input": 0,
                             "output": 7,
                             "cacheRead": 0,
-                            "cacheWrite": 1309,
-                            "totalTokens": 1316,
+                            "cacheWrite": 1322,
+                            "totalTokens": 1329,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -6186,8 +6186,8 @@
                             "input": 0,
                             "output": 7,
                             "cacheRead": 0,
-                            "cacheWrite": 1309,
-                            "totalTokens": 1316,
+                            "cacheWrite": 1322,
+                            "totalTokens": 1329,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -6239,9 +6239,9 @@
                           "usage": {
                             "input": 0,
                             "output": 19,
-                            "cacheRead": 1309,
+                            "cacheRead": 1322,
                             "cacheWrite": 18,
-                            "totalTokens": 1346,
+                            "totalTokens": 1359,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -6445,8 +6445,8 @@
                             "input": 0,
                             "output": 7,
                             "cacheRead": 0,
-                            "cacheWrite": 1309,
-                            "totalTokens": 1316,
+                            "cacheWrite": 1322,
+                            "totalTokens": 1329,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -6498,9 +6498,9 @@
                           "usage": {
                             "input": 0,
                             "output": 19,
-                            "cacheRead": 1309,
+                            "cacheRead": 1322,
                             "cacheWrite": 18,
-                            "totalTokens": 1346,
+                            "totalTokens": 1359,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -6551,9 +6551,9 @@
                           "usage": {
                             "input": 0,
                             "output": 9,
-                            "cacheRead": 1327,
+                            "cacheRead": 1340,
                             "cacheWrite": 38,
-                            "totalTokens": 1374,
+                            "totalTokens": 1387,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -6905,8 +6905,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1309,
-                        "totalTokens": 1316,
+                        "cacheWrite": 1322,
+                        "totalTokens": 1329,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -6978,8 +6978,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1309,
-                        "totalTokens": 1316,
+                        "cacheWrite": 1322,
+                        "totalTokens": 1329,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7073,8 +7073,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1309,
-                        "totalTokens": 1316,
+                        "cacheWrite": 1322,
+                        "totalTokens": 1329,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7119,9 +7119,9 @@
                       "usage": {
                         "input": 0,
                         "output": 19,
-                        "cacheRead": 1309,
+                        "cacheRead": 1322,
                         "cacheWrite": 18,
-                        "totalTokens": 1346,
+                        "totalTokens": 1359,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7228,9 +7228,9 @@
                       "usage": {
                         "input": 0,
                         "output": 19,
-                        "cacheRead": 1309,
+                        "cacheRead": 1322,
                         "cacheWrite": 18,
-                        "totalTokens": 1346,
+                        "totalTokens": 1359,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7349,9 +7349,9 @@
                       "usage": {
                         "input": 0,
                         "output": 19,
-                        "cacheRead": 1309,
+                        "cacheRead": 1322,
                         "cacheWrite": 18,
-                        "totalTokens": 1346,
+                        "totalTokens": 1359,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7401,9 +7401,9 @@
                       "usage": {
                         "input": 0,
                         "output": 9,
-                        "cacheRead": 1327,
+                        "cacheRead": 1340,
                         "cacheWrite": 38,
-                        "totalTokens": 1374,
+                        "totalTokens": 1387,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7474,9 +7474,9 @@
                       "usage": {
                         "input": 0,
                         "output": 9,
-                        "cacheRead": 1327,
+                        "cacheRead": 1340,
                         "cacheWrite": 38,
-                        "totalTokens": 1374,
+                        "totalTokens": 1387,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7574,9 +7574,9 @@
                       "usage": {
                         "input": 0,
                         "output": 9,
-                        "cacheRead": 1327,
+                        "cacheRead": 1340,
                         "cacheWrite": 38,
-                        "totalTokens": 1374,
+                        "totalTokens": 1387,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7621,9 +7621,9 @@
                       "usage": {
                         "input": 0,
                         "output": 8,
-                        "cacheRead": 1365,
+                        "cacheRead": 1378,
                         "cacheWrite": 18,
-                        "totalTokens": 1391,
+                        "totalTokens": 1404,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7683,9 +7683,9 @@
                       "usage": {
                         "input": 0,
                         "output": 8,
-                        "cacheRead": 1365,
+                        "cacheRead": 1378,
                         "cacheWrite": 18,
-                        "totalTokens": 1391,
+                        "totalTokens": 1404,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7716,9 +7716,9 @@
                       "usage": {
                         "input": 0,
                         "output": 8,
-                        "cacheRead": 1365,
+                        "cacheRead": 1378,
                         "cacheWrite": 18,
-                        "totalTokens": 1391,
+                        "totalTokens": 1404,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -7899,8 +7899,8 @@
                           "input": 0,
                           "output": 7,
                           "cacheRead": 0,
-                          "cacheWrite": 1309,
-                          "totalTokens": 1316,
+                          "cacheWrite": 1322,
+                          "totalTokens": 1329,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -7952,9 +7952,9 @@
                         "usage": {
                           "input": 0,
                           "output": 19,
-                          "cacheRead": 1309,
+                          "cacheRead": 1322,
                           "cacheWrite": 18,
-                          "totalTokens": 1346,
+                          "totalTokens": 1359,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -8005,9 +8005,9 @@
                         "usage": {
                           "input": 0,
                           "output": 9,
-                          "cacheRead": 1327,
+                          "cacheRead": 1340,
                           "cacheWrite": 38,
-                          "totalTokens": 1374,
+                          "totalTokens": 1387,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -8049,9 +8049,9 @@
                         "usage": {
                           "input": 0,
                           "output": 8,
-                          "cacheRead": 1365,
+                          "cacheRead": 1378,
                           "cacheWrite": 18,
-                          "totalTokens": 1391,
+                          "totalTokens": 1404,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -8295,8 +8295,8 @@
                     "input": 0,
                     "output": 7,
                     "cacheRead": 0,
-                    "cacheWrite": 1309,
-                    "totalTokens": 1316,
+                    "cacheWrite": 1322,
+                    "totalTokens": 1329,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -8360,9 +8360,9 @@
                   "usage": {
                     "input": 0,
                     "output": 19,
-                    "cacheRead": 1309,
+                    "cacheRead": 1322,
                     "cacheWrite": 18,
-                    "totalTokens": 1346,
+                    "totalTokens": 1359,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -8425,9 +8425,9 @@
                   "usage": {
                     "input": 0,
                     "output": 9,
-                    "cacheRead": 1327,
+                    "cacheRead": 1340,
                     "cacheWrite": 38,
-                    "totalTokens": 1374,
+                    "totalTokens": 1387,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -8481,9 +8481,9 @@
                   "usage": {
                     "input": 0,
                     "output": 8,
-                    "cacheRead": 1365,
+                    "cacheRead": 1378,
                     "cacheWrite": 18,
-                    "totalTokens": 1391,
+                    "totalTokens": 1404,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -8966,8 +8966,8 @@
                             "input": 0,
                             "output": 12,
                             "cacheRead": 0,
-                            "cacheWrite": 1306,
-                            "totalTokens": 1318,
+                            "cacheWrite": 1320,
+                            "totalTokens": 1332,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -9167,8 +9167,8 @@
                             "input": 0,
                             "output": 12,
                             "cacheRead": 0,
-                            "cacheWrite": 1306,
-                            "totalTokens": 1318,
+                            "cacheWrite": 1320,
+                            "totalTokens": 1332,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -9214,9 +9214,9 @@
                           "usage": {
                             "input": 0,
                             "output": 8,
-                            "cacheRead": 1306,
+                            "cacheRead": 1320,
                             "cacheWrite": 27,
-                            "totalTokens": 1341,
+                            "totalTokens": 1355,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -9568,8 +9568,8 @@
                         "input": 0,
                         "output": 12,
                         "cacheRead": 0,
-                        "cacheWrite": 1306,
-                        "totalTokens": 1318,
+                        "cacheWrite": 1320,
+                        "totalTokens": 1332,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -9651,8 +9651,8 @@
                         "input": 0,
                         "output": 12,
                         "cacheRead": 0,
-                        "cacheWrite": 1306,
-                        "totalTokens": 1318,
+                        "cacheWrite": 1320,
+                        "totalTokens": 1332,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -9747,8 +9747,8 @@
                         "input": 0,
                         "output": 12,
                         "cacheRead": 0,
-                        "cacheWrite": 1306,
-                        "totalTokens": 1318,
+                        "cacheWrite": 1320,
+                        "totalTokens": 1332,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -9793,9 +9793,9 @@
                       "usage": {
                         "input": 0,
                         "output": 8,
-                        "cacheRead": 1306,
+                        "cacheRead": 1320,
                         "cacheWrite": 27,
-                        "totalTokens": 1341,
+                        "totalTokens": 1355,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -9866,9 +9866,9 @@
                       "usage": {
                         "input": 0,
                         "output": 8,
-                        "cacheRead": 1306,
+                        "cacheRead": 1320,
                         "cacheWrite": 27,
-                        "totalTokens": 1341,
+                        "totalTokens": 1355,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -9966,9 +9966,9 @@
                       "usage": {
                         "input": 0,
                         "output": 8,
-                        "cacheRead": 1306,
+                        "cacheRead": 1320,
                         "cacheWrite": 27,
-                        "totalTokens": 1341,
+                        "totalTokens": 1355,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -10013,9 +10013,9 @@
                       "usage": {
                         "input": 0,
                         "output": 4,
-                        "cacheRead": 1333,
-                        "cacheWrite": 16,
-                        "totalTokens": 1353,
+                        "cacheRead": 1347,
+                        "cacheWrite": 15,
+                        "totalTokens": 1366,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -10067,9 +10067,9 @@
                       "usage": {
                         "input": 0,
                         "output": 4,
-                        "cacheRead": 1333,
-                        "cacheWrite": 16,
-                        "totalTokens": 1353,
+                        "cacheRead": 1347,
+                        "cacheWrite": 15,
+                        "totalTokens": 1366,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -10100,9 +10100,9 @@
                       "usage": {
                         "input": 0,
                         "output": 4,
-                        "cacheRead": 1333,
-                        "cacheWrite": 16,
-                        "totalTokens": 1353,
+                        "cacheRead": 1347,
+                        "cacheWrite": 15,
+                        "totalTokens": 1366,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -10284,8 +10284,8 @@
                           "input": 0,
                           "output": 12,
                           "cacheRead": 0,
-                          "cacheWrite": 1306,
-                          "totalTokens": 1318,
+                          "cacheWrite": 1320,
+                          "totalTokens": 1332,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -10331,9 +10331,9 @@
                         "usage": {
                           "input": 0,
                           "output": 8,
-                          "cacheRead": 1306,
+                          "cacheRead": 1320,
                           "cacheWrite": 27,
-                          "totalTokens": 1341,
+                          "totalTokens": 1355,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -10375,9 +10375,9 @@
                         "usage": {
                           "input": 0,
                           "output": 4,
-                          "cacheRead": 1333,
-                          "cacheWrite": 16,
-                          "totalTokens": 1353,
+                          "cacheRead": 1347,
+                          "cacheWrite": 15,
+                          "totalTokens": 1366,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -10622,8 +10622,8 @@
                     "input": 0,
                     "output": 12,
                     "cacheRead": 0,
-                    "cacheWrite": 1306,
-                    "totalTokens": 1318,
+                    "cacheWrite": 1320,
+                    "totalTokens": 1332,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -10681,9 +10681,9 @@
                   "usage": {
                     "input": 0,
                     "output": 8,
-                    "cacheRead": 1306,
+                    "cacheRead": 1320,
                     "cacheWrite": 27,
-                    "totalTokens": 1341,
+                    "totalTokens": 1355,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -10737,9 +10737,9 @@
                   "usage": {
                     "input": 0,
                     "output": 4,
-                    "cacheRead": 1333,
-                    "cacheWrite": 16,
-                    "totalTokens": 1353,
+                    "cacheRead": 1347,
+                    "cacheWrite": 15,
+                    "totalTokens": 1366,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -11220,8 +11220,8 @@
                             "input": 0,
                             "output": 7,
                             "cacheRead": 0,
-                            "cacheWrite": 1300,
-                            "totalTokens": 1307,
+                            "cacheWrite": 1313,
+                            "totalTokens": 1320,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -11421,8 +11421,8 @@
                             "input": 0,
                             "output": 7,
                             "cacheRead": 0,
-                            "cacheWrite": 1300,
-                            "totalTokens": 1307,
+                            "cacheWrite": 1313,
+                            "totalTokens": 1320,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -11469,9 +11469,9 @@
                           "usage": {
                             "input": 0,
                             "output": 10,
-                            "cacheRead": 1300,
-                            "cacheWrite": 48,
-                            "totalTokens": 1358,
+                            "cacheRead": 1313,
+                            "cacheWrite": 62,
+                            "totalTokens": 1385,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -11823,8 +11823,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1300,
-                        "totalTokens": 1307,
+                        "cacheWrite": 1313,
+                        "totalTokens": 1320,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -11896,8 +11896,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1300,
-                        "totalTokens": 1307,
+                        "cacheWrite": 1313,
+                        "totalTokens": 1320,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -11993,8 +11993,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1300,
-                        "totalTokens": 1307,
+                        "cacheWrite": 1313,
+                        "totalTokens": 1320,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -12040,9 +12040,9 @@
                       "usage": {
                         "input": 0,
                         "output": 10,
-                        "cacheRead": 1300,
-                        "cacheWrite": 48,
-                        "totalTokens": 1358,
+                        "cacheRead": 1313,
+                        "cacheWrite": 62,
+                        "totalTokens": 1385,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -12121,9 +12121,9 @@
                       "usage": {
                         "input": 0,
                         "output": 10,
-                        "cacheRead": 1300,
-                        "cacheWrite": 48,
-                        "totalTokens": 1358,
+                        "cacheRead": 1313,
+                        "cacheWrite": 62,
+                        "totalTokens": 1385,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -12222,9 +12222,9 @@
                       "usage": {
                         "input": 0,
                         "output": 10,
-                        "cacheRead": 1300,
-                        "cacheWrite": 48,
-                        "totalTokens": 1358,
+                        "cacheRead": 1313,
+                        "cacheWrite": 62,
+                        "totalTokens": 1385,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -12269,9 +12269,9 @@
                       "usage": {
                         "input": 0,
                         "output": 12,
-                        "cacheRead": 1348,
+                        "cacheRead": 1375,
                         "cacheWrite": 26,
-                        "totalTokens": 1386,
+                        "totalTokens": 1413,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -12339,9 +12339,9 @@
                       "usage": {
                         "input": 0,
                         "output": 12,
-                        "cacheRead": 1348,
+                        "cacheRead": 1375,
                         "cacheWrite": 26,
-                        "totalTokens": 1386,
+                        "totalTokens": 1413,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -12372,9 +12372,9 @@
                       "usage": {
                         "input": 0,
                         "output": 12,
-                        "cacheRead": 1348,
+                        "cacheRead": 1375,
                         "cacheWrite": 26,
-                        "totalTokens": 1386,
+                        "totalTokens": 1413,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -12555,8 +12555,8 @@
                           "input": 0,
                           "output": 7,
                           "cacheRead": 0,
-                          "cacheWrite": 1300,
-                          "totalTokens": 1307,
+                          "cacheWrite": 1313,
+                          "totalTokens": 1320,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -12603,9 +12603,9 @@
                         "usage": {
                           "input": 0,
                           "output": 10,
-                          "cacheRead": 1300,
-                          "cacheWrite": 48,
-                          "totalTokens": 1358,
+                          "cacheRead": 1313,
+                          "cacheWrite": 62,
+                          "totalTokens": 1385,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -12647,9 +12647,9 @@
                         "usage": {
                           "input": 0,
                           "output": 12,
-                          "cacheRead": 1348,
+                          "cacheRead": 1375,
                           "cacheWrite": 26,
-                          "totalTokens": 1386,
+                          "totalTokens": 1413,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -12893,8 +12893,8 @@
                     "input": 0,
                     "output": 7,
                     "cacheRead": 0,
-                    "cacheWrite": 1300,
-                    "totalTokens": 1307,
+                    "cacheWrite": 1313,
+                    "totalTokens": 1320,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -12953,9 +12953,9 @@
                   "usage": {
                     "input": 0,
                     "output": 10,
-                    "cacheRead": 1300,
-                    "cacheWrite": 48,
-                    "totalTokens": 1358,
+                    "cacheRead": 1313,
+                    "cacheWrite": 62,
+                    "totalTokens": 1385,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -13009,9 +13009,9 @@
                   "usage": {
                     "input": 0,
                     "output": 12,
-                    "cacheRead": 1348,
+                    "cacheRead": 1375,
                     "cacheWrite": 26,
-                    "totalTokens": 1386,
+                    "totalTokens": 1413,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -13479,8 +13479,8 @@
                             "input": 0,
                             "output": 16,
                             "cacheRead": 0,
-                            "cacheWrite": 1305,
-                            "totalTokens": 1321,
+                            "cacheWrite": 1318,
+                            "totalTokens": 1334,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -13846,8 +13846,8 @@
                         "input": 0,
                         "output": 16,
                         "cacheRead": 0,
-                        "cacheWrite": 1305,
-                        "totalTokens": 1321,
+                        "cacheWrite": 1318,
+                        "totalTokens": 1334,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -13965,8 +13965,8 @@
                         "input": 0,
                         "output": 16,
                         "cacheRead": 0,
-                        "cacheWrite": 1305,
-                        "totalTokens": 1321,
+                        "cacheWrite": 1318,
+                        "totalTokens": 1334,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -14131,8 +14131,8 @@
                         "input": 0,
                         "output": 16,
                         "cacheRead": 0,
-                        "cacheWrite": 1305,
-                        "totalTokens": 1321,
+                        "cacheWrite": 1318,
+                        "totalTokens": 1334,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -14191,9 +14191,9 @@
                       "usage": {
                         "input": 0,
                         "output": 4,
-                        "cacheRead": 1305,
+                        "cacheRead": 1318,
                         "cacheWrite": 30,
-                        "totalTokens": 1339,
+                        "totalTokens": 1352,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -14245,9 +14245,9 @@
                       "usage": {
                         "input": 0,
                         "output": 4,
-                        "cacheRead": 1305,
+                        "cacheRead": 1318,
                         "cacheWrite": 30,
-                        "totalTokens": 1339,
+                        "totalTokens": 1352,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -14278,9 +14278,9 @@
                       "usage": {
                         "input": 0,
                         "output": 4,
-                        "cacheRead": 1305,
+                        "cacheRead": 1318,
                         "cacheWrite": 30,
-                        "totalTokens": 1339,
+                        "totalTokens": 1352,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -14469,8 +14469,8 @@
                           "input": 0,
                           "output": 16,
                           "cacheRead": 0,
-                          "cacheWrite": 1305,
-                          "totalTokens": 1321,
+                          "cacheWrite": 1318,
+                          "totalTokens": 1334,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -14526,9 +14526,9 @@
                         "usage": {
                           "input": 0,
                           "output": 4,
-                          "cacheRead": 1305,
+                          "cacheRead": 1318,
                           "cacheWrite": 30,
-                          "totalTokens": 1339,
+                          "totalTokens": 1352,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -14780,8 +14780,8 @@
                     "input": 0,
                     "output": 16,
                     "cacheRead": 0,
-                    "cacheWrite": 1305,
-                    "totalTokens": 1321,
+                    "cacheWrite": 1318,
+                    "totalTokens": 1334,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -14855,9 +14855,9 @@
                   "usage": {
                     "input": 0,
                     "output": 4,
-                    "cacheRead": 1305,
+                    "cacheRead": 1318,
                     "cacheWrite": 30,
-                    "totalTokens": 1339,
+                    "totalTokens": 1352,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -15157,8 +15157,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 575,
-                        "totalTokens": 578,
+                        "cacheWrite": 589,
+                        "totalTokens": 592,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -15211,8 +15211,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 575,
-                        "totalTokens": 578,
+                        "cacheWrite": 589,
+                        "totalTokens": 592,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -15244,8 +15244,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 575,
-                        "totalTokens": 578,
+                        "cacheWrite": 589,
+                        "totalTokens": 592,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -15331,8 +15331,8 @@
                           "input": 0,
                           "output": 3,
                           "cacheRead": 0,
-                          "cacheWrite": 575,
-                          "totalTokens": 578,
+                          "cacheWrite": 589,
+                          "totalTokens": 592,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -15478,8 +15478,8 @@
                     "input": 0,
                     "output": 3,
                     "cacheRead": 0,
-                    "cacheWrite": 575,
-                    "totalTokens": 578,
+                    "cacheWrite": 589,
+                    "totalTokens": 592,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -15853,8 +15853,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 714,
-                        "totalTokens": 717,
+                        "cacheWrite": 728,
+                        "totalTokens": 731,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -15907,8 +15907,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 714,
-                        "totalTokens": 717,
+                        "cacheWrite": 728,
+                        "totalTokens": 731,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -15940,8 +15940,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 714,
-                        "totalTokens": 717,
+                        "cacheWrite": 728,
+                        "totalTokens": 731,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -16052,8 +16052,8 @@
                           "input": 0,
                           "output": 3,
                           "cacheRead": 0,
-                          "cacheWrite": 714,
-                          "totalTokens": 717,
+                          "cacheWrite": 728,
+                          "totalTokens": 731,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -16225,8 +16225,8 @@
                     "input": 0,
                     "output": 3,
                     "cacheRead": 0,
-                    "cacheWrite": 714,
-                    "totalTokens": 717,
+                    "cacheWrite": 728,
+                    "totalTokens": 731,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -16598,8 +16598,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 713,
-                        "totalTokens": 716,
+                        "cacheWrite": 727,
+                        "totalTokens": 730,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -16652,8 +16652,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 713,
-                        "totalTokens": 716,
+                        "cacheWrite": 727,
+                        "totalTokens": 730,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -16685,8 +16685,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 713,
-                        "totalTokens": 716,
+                        "cacheWrite": 727,
+                        "totalTokens": 730,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -16797,8 +16797,8 @@
                           "input": 0,
                           "output": 3,
                           "cacheRead": 0,
-                          "cacheWrite": 713,
-                          "totalTokens": 716,
+                          "cacheWrite": 727,
+                          "totalTokens": 730,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -16970,8 +16970,8 @@
                     "input": 0,
                     "output": 3,
                     "cacheRead": 0,
-                    "cacheWrite": 713,
-                    "totalTokens": 716,
+                    "cacheWrite": 727,
+                    "totalTokens": 730,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -17172,8 +17172,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 375,
-                        "totalTokens": 378,
+                        "cacheWrite": 388,
+                        "totalTokens": 391,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -17226,8 +17226,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 375,
-                        "totalTokens": 378,
+                        "cacheWrite": 388,
+                        "totalTokens": 391,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -17259,8 +17259,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 375,
-                        "totalTokens": 378,
+                        "cacheWrite": 388,
+                        "totalTokens": 391,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -17316,8 +17316,8 @@
                           "input": 0,
                           "output": 3,
                           "cacheRead": 0,
-                          "cacheWrite": 375,
-                          "totalTokens": 378,
+                          "cacheWrite": 388,
+                          "totalTokens": 391,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -17431,8 +17431,8 @@
                     "input": 0,
                     "output": 3,
                     "cacheRead": 0,
-                    "cacheWrite": 375,
-                    "totalTokens": 378,
+                    "cacheWrite": 388,
+                    "totalTokens": 391,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -18044,8 +18044,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 1302,
-                        "totalTokens": 1305,
+                        "cacheWrite": 1315,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -18098,8 +18098,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 1302,
-                        "totalTokens": 1305,
+                        "cacheWrite": 1315,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -18131,8 +18131,8 @@
                         "input": 0,
                         "output": 3,
                         "cacheRead": 0,
-                        "cacheWrite": 1302,
-                        "totalTokens": 1305,
+                        "cacheWrite": 1315,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -18309,8 +18309,8 @@
                           "input": 0,
                           "output": 3,
                           "cacheRead": 0,
-                          "cacheWrite": 1302,
-                          "totalTokens": 1305,
+                          "cacheWrite": 1315,
+                          "totalTokens": 1318,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -18550,8 +18550,8 @@
                     "input": 0,
                     "output": 3,
                     "cacheRead": 0,
-                    "cacheWrite": 1302,
-                    "totalTokens": 1305,
+                    "cacheWrite": 1315,
+                    "totalTokens": 1318,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -18745,8 +18745,8 @@
                             "input": 0,
                             "output": 3,
                             "cacheRead": 0,
-                            "cacheWrite": 1302,
-                            "totalTokens": 1305,
+                            "cacheWrite": 1315,
+                            "totalTokens": 1318,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -18822,9 +18822,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1302,
+                        "cacheRead": 1315,
                         "cacheWrite": 10,
-                        "totalTokens": 1313,
+                        "totalTokens": 1326,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -18876,9 +18876,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1302,
+                        "cacheRead": 1315,
                         "cacheWrite": 10,
-                        "totalTokens": 1313,
+                        "totalTokens": 1326,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -18909,9 +18909,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1302,
+                        "cacheRead": 1315,
                         "cacheWrite": 10,
-                        "totalTokens": 1313,
+                        "totalTokens": 1326,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -18954,9 +18954,9 @@
                         "usage": {
                           "input": 0,
                           "output": 1,
-                          "cacheRead": 1302,
+                          "cacheRead": 1315,
                           "cacheWrite": 10,
-                          "totalTokens": 1313,
+                          "totalTokens": 1326,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -19196,8 +19196,8 @@
                     "input": 0,
                     "output": 3,
                     "cacheRead": 0,
-                    "cacheWrite": 1302,
-                    "totalTokens": 1305,
+                    "cacheWrite": 1315,
+                    "totalTokens": 1318,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -19247,9 +19247,9 @@
                   "usage": {
                     "input": 0,
                     "output": 1,
-                    "cacheRead": 1302,
+                    "cacheRead": 1315,
                     "cacheWrite": 10,
-                    "totalTokens": 1313,
+                    "totalTokens": 1326,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -19861,8 +19861,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1300,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1313,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -19915,8 +19915,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1300,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1313,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -19948,8 +19948,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1300,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1313,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -20126,8 +20126,8 @@
                           "input": 0,
                           "output": 1,
                           "cacheRead": 0,
-                          "cacheWrite": 1299,
-                          "totalTokens": 1300,
+                          "cacheWrite": 1312,
+                          "totalTokens": 1313,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -20367,8 +20367,8 @@
                     "input": 0,
                     "output": 1,
                     "cacheRead": 0,
-                    "cacheWrite": 1299,
-                    "totalTokens": 1300,
+                    "cacheWrite": 1312,
+                    "totalTokens": 1313,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -20560,8 +20560,8 @@
                             "input": 0,
                             "output": 1,
                             "cacheRead": 0,
-                            "cacheWrite": 1299,
-                            "totalTokens": 1300,
+                            "cacheWrite": 1312,
+                            "totalTokens": 1313,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -20693,9 +20693,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 101,
-                        "totalTokens": 1401,
+                        "totalTokens": 1414,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -20747,9 +20747,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 101,
-                        "totalTokens": 1401,
+                        "totalTokens": 1414,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -20780,9 +20780,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 101,
-                        "totalTokens": 1401,
+                        "totalTokens": 1414,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -20842,9 +20842,9 @@
                         "usage": {
                           "input": 0,
                           "output": 1,
-                          "cacheRead": 1299,
+                          "cacheRead": 1312,
                           "cacheWrite": 101,
-                          "totalTokens": 1401,
+                          "totalTokens": 1414,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -21082,8 +21082,8 @@
                     "input": 0,
                     "output": 1,
                     "cacheRead": 0,
-                    "cacheWrite": 1299,
-                    "totalTokens": 1300,
+                    "cacheWrite": 1312,
+                    "totalTokens": 1313,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -21156,9 +21156,9 @@
                   "usage": {
                     "input": 0,
                     "output": 1,
-                    "cacheRead": 1299,
+                    "cacheRead": 1312,
                     "cacheWrite": 101,
-                    "totalTokens": 1401,
+                    "totalTokens": 1414,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -21699,8 +21699,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1107,
-                        "totalTokens": 1108,
+                        "cacheWrite": 1120,
+                        "totalTokens": 1121,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -21753,8 +21753,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1107,
-                        "totalTokens": 1108,
+                        "cacheWrite": 1120,
+                        "totalTokens": 1121,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -21786,8 +21786,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1107,
-                        "totalTokens": 1108,
+                        "cacheWrite": 1120,
+                        "totalTokens": 1121,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -21940,8 +21940,8 @@
                           "input": 0,
                           "output": 1,
                           "cacheRead": 0,
-                          "cacheWrite": 1107,
-                          "totalTokens": 1108,
+                          "cacheWrite": 1120,
+                          "totalTokens": 1121,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -22156,8 +22156,8 @@
                     "input": 0,
                     "output": 1,
                     "cacheRead": 0,
-                    "cacheWrite": 1107,
-                    "totalTokens": 1108,
+                    "cacheWrite": 1120,
+                    "totalTokens": 1121,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -22327,8 +22327,8 @@
                             "input": 0,
                             "output": 1,
                             "cacheRead": 0,
-                            "cacheWrite": 1107,
-                            "totalTokens": 1108,
+                            "cacheWrite": 1120,
+                            "totalTokens": 1121,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -22514,9 +22514,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1107,
-                        "cacheWrite": 372,
-                        "totalTokens": 1480,
+                        "cacheRead": 1120,
+                        "cacheWrite": 373,
+                        "totalTokens": 1494,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -22568,9 +22568,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1107,
-                        "cacheWrite": 372,
-                        "totalTokens": 1480,
+                        "cacheRead": 1120,
+                        "cacheWrite": 373,
+                        "totalTokens": 1494,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -22601,9 +22601,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1107,
-                        "cacheWrite": 372,
-                        "totalTokens": 1480,
+                        "cacheRead": 1120,
+                        "cacheWrite": 373,
+                        "totalTokens": 1494,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -22681,9 +22681,9 @@
                         "usage": {
                           "input": 0,
                           "output": 1,
-                          "cacheRead": 1107,
-                          "cacheWrite": 372,
-                          "totalTokens": 1480,
+                          "cacheRead": 1120,
+                          "cacheWrite": 373,
+                          "totalTokens": 1494,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -22899,8 +22899,8 @@
                     "input": 0,
                     "output": 1,
                     "cacheRead": 0,
-                    "cacheWrite": 1107,
-                    "totalTokens": 1108,
+                    "cacheWrite": 1120,
+                    "totalTokens": 1121,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -22991,9 +22991,9 @@
                   "usage": {
                     "input": 0,
                     "output": 1,
-                    "cacheRead": 1107,
-                    "cacheWrite": 372,
-                    "totalTokens": 1480,
+                    "cacheRead": 1120,
+                    "cacheWrite": 373,
+                    "totalTokens": 1494,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -23594,8 +23594,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1297,
-                        "totalTokens": 1298,
+                        "cacheWrite": 1311,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -23648,8 +23648,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1297,
-                        "totalTokens": 1298,
+                        "cacheWrite": 1311,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -23681,8 +23681,8 @@
                         "input": 0,
                         "output": 1,
                         "cacheRead": 0,
-                        "cacheWrite": 1297,
-                        "totalTokens": 1298,
+                        "cacheWrite": 1311,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -23859,8 +23859,8 @@
                           "input": 0,
                           "output": 1,
                           "cacheRead": 0,
-                          "cacheWrite": 1297,
-                          "totalTokens": 1298,
+                          "cacheWrite": 1311,
+                          "totalTokens": 1312,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -24060,8 +24060,8 @@
                             "input": 0,
                             "output": 1,
                             "cacheRead": 0,
-                            "cacheWrite": 1297,
-                            "totalTokens": 1298,
+                            "cacheWrite": 1311,
+                            "totalTokens": 1312,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -24136,9 +24136,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1297,
+                        "cacheRead": 1311,
                         "cacheWrite": 7,
-                        "totalTokens": 1305,
+                        "totalTokens": 1319,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -24190,9 +24190,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1297,
+                        "cacheRead": 1311,
                         "cacheWrite": 7,
-                        "totalTokens": 1305,
+                        "totalTokens": 1319,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -24223,9 +24223,9 @@
                       "usage": {
                         "input": 0,
                         "output": 1,
-                        "cacheRead": 1297,
+                        "cacheRead": 1311,
                         "cacheWrite": 7,
-                        "totalTokens": 1305,
+                        "totalTokens": 1319,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -24268,9 +24268,9 @@
                         "usage": {
                           "input": 0,
                           "output": 1,
-                          "cacheRead": 1297,
+                          "cacheRead": 1311,
                           "cacheWrite": 7,
-                          "totalTokens": 1305,
+                          "totalTokens": 1319,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -24510,8 +24510,8 @@
                     "input": 0,
                     "output": 1,
                     "cacheRead": 0,
-                    "cacheWrite": 1297,
-                    "totalTokens": 1298,
+                    "cacheWrite": 1311,
+                    "totalTokens": 1312,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -24561,9 +24561,9 @@
                   "usage": {
                     "input": 0,
                     "output": 1,
-                    "cacheRead": 1297,
+                    "cacheRead": 1311,
                     "cacheWrite": 7,
-                    "totalTokens": 1305,
+                    "totalTokens": 1319,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -25309,8 +25309,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1301,
-                        "totalTokens": 1301,
+                        "cacheWrite": 1315,
+                        "totalTokens": 1315,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -25336,8 +25336,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1301,
-                        "totalTokens": 1301,
+                        "cacheWrite": 1315,
+                        "totalTokens": 1315,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -25365,8 +25365,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1301,
-                        "totalTokens": 1301,
+                        "cacheWrite": 1315,
+                        "totalTokens": 1315,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -25539,8 +25539,8 @@
                           "input": 0,
                           "output": 0,
                           "cacheRead": 0,
-                          "cacheWrite": 1301,
-                          "totalTokens": 1301,
+                          "cacheWrite": 1315,
+                          "totalTokens": 1315,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -25593,9 +25593,9 @@
                       "usage": {
                         "input": 0,
                         "output": 3,
-                        "cacheRead": 1301,
+                        "cacheRead": 1315,
                         "cacheWrite": 0,
-                        "totalTokens": 1304,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -25647,9 +25647,9 @@
                       "usage": {
                         "input": 0,
                         "output": 3,
-                        "cacheRead": 1301,
+                        "cacheRead": 1315,
                         "cacheWrite": 0,
-                        "totalTokens": 1304,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -25685,9 +25685,9 @@
                       "usage": {
                         "input": 0,
                         "output": 3,
-                        "cacheRead": 1301,
+                        "cacheRead": 1315,
                         "cacheWrite": 0,
-                        "totalTokens": 1304,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -25720,9 +25720,9 @@
                         "usage": {
                           "input": 0,
                           "output": 3,
-                          "cacheRead": 1301,
+                          "cacheRead": 1315,
                           "cacheWrite": 0,
-                          "totalTokens": 1304,
+                          "totalTokens": 1318,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -25957,8 +25957,8 @@
                     "input": 0,
                     "output": 0,
                     "cacheRead": 0,
-                    "cacheWrite": 1301,
-                    "totalTokens": 1301,
+                    "cacheWrite": 1315,
+                    "totalTokens": 1315,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -26001,9 +26001,9 @@
                   "usage": {
                     "input": 0,
                     "output": 3,
-                    "cacheRead": 1301,
+                    "cacheRead": 1315,
                     "cacheWrite": 0,
-                    "totalTokens": 1304,
+                    "totalTokens": 1318,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -26483,8 +26483,8 @@
                             "input": 0,
                             "output": 6,
                             "cacheRead": 0,
-                            "cacheWrite": 1299,
-                            "totalTokens": 1305,
+                            "cacheWrite": 1312,
+                            "totalTokens": 1318,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -26683,8 +26683,8 @@
                             "input": 0,
                             "output": 6,
                             "cacheRead": 0,
-                            "cacheWrite": 1299,
-                            "totalTokens": 1305,
+                            "cacheWrite": 1312,
+                            "totalTokens": 1318,
                             "cost": {
                               "input": 0,
                               "output": 0,
@@ -27036,8 +27036,8 @@
                         "input": 0,
                         "output": 6,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1305,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -27101,8 +27101,8 @@
                         "input": 0,
                         "output": 6,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1305,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -27196,8 +27196,8 @@
                         "input": 0,
                         "output": 6,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1305,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1318,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -27242,9 +27242,9 @@
                       "usage": {
                         "input": 0,
                         "output": 2,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 14,
-                        "totalTokens": 1315,
+                        "totalTokens": 1328,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -27297,9 +27297,9 @@
                       "usage": {
                         "input": 0,
                         "output": 2,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 14,
-                        "totalTokens": 1315,
+                        "totalTokens": 1328,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -27331,9 +27331,9 @@
                       "usage": {
                         "input": 0,
                         "output": 2,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 14,
-                        "totalTokens": 1315,
+                        "totalTokens": 1328,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -27515,8 +27515,8 @@
                           "input": 0,
                           "output": 6,
                           "cacheRead": 0,
-                          "cacheWrite": 1299,
-                          "totalTokens": 1305,
+                          "cacheWrite": 1312,
+                          "totalTokens": 1318,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -27558,9 +27558,9 @@
                         "usage": {
                           "input": 0,
                           "output": 2,
-                          "cacheRead": 1299,
+                          "cacheRead": 1312,
                           "cacheWrite": 14,
-                          "totalTokens": 1315,
+                          "totalTokens": 1328,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -27613,9 +27613,9 @@
                       "usage": {
                         "input": 0,
                         "output": 2,
-                        "cacheRead": 1313,
+                        "cacheRead": 1326,
                         "cacheWrite": 0,
-                        "totalTokens": 1315,
+                        "totalTokens": 1328,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -27667,9 +27667,9 @@
                       "usage": {
                         "input": 0,
                         "output": 2,
-                        "cacheRead": 1313,
+                        "cacheRead": 1326,
                         "cacheWrite": 0,
-                        "totalTokens": 1315,
+                        "totalTokens": 1328,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -27705,9 +27705,9 @@
                       "usage": {
                         "input": 0,
                         "output": 2,
-                        "cacheRead": 1313,
+                        "cacheRead": 1326,
                         "cacheWrite": 0,
-                        "totalTokens": 1315,
+                        "totalTokens": 1328,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -27740,9 +27740,9 @@
                         "usage": {
                           "input": 0,
                           "output": 2,
-                          "cacheRead": 1313,
+                          "cacheRead": 1326,
                           "cacheWrite": 0,
-                          "totalTokens": 1315,
+                          "totalTokens": 1328,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -27986,8 +27986,8 @@
                     "input": 0,
                     "output": 6,
                     "cacheRead": 0,
-                    "cacheWrite": 1299,
-                    "totalTokens": 1305,
+                    "cacheWrite": 1312,
+                    "totalTokens": 1318,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -28041,9 +28041,9 @@
                   "usage": {
                     "input": 0,
                     "output": 2,
-                    "cacheRead": 1299,
+                    "cacheRead": 1312,
                     "cacheWrite": 14,
-                    "totalTokens": 1315,
+                    "totalTokens": 1328,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -28086,9 +28086,9 @@
                   "usage": {
                     "input": 0,
                     "output": 2,
-                    "cacheRead": 1313,
+                    "cacheRead": 1326,
                     "cacheWrite": 0,
-                    "totalTokens": 1315,
+                    "totalTokens": 1328,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -29184,8 +29184,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1299,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29211,8 +29211,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1299,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29240,8 +29240,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1299,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29414,8 +29414,8 @@
                           "input": 0,
                           "output": 0,
                           "cacheRead": 0,
-                          "cacheWrite": 1299,
-                          "totalTokens": 1299,
+                          "cacheWrite": 1312,
+                          "totalTokens": 1312,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -29468,9 +29468,9 @@
                       "usage": {
                         "input": 0,
                         "output": 0,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 0,
-                        "totalTokens": 1299,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29495,9 +29495,9 @@
                       "usage": {
                         "input": 0,
                         "output": 0,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 0,
-                        "totalTokens": 1299,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29524,9 +29524,9 @@
                       "usage": {
                         "input": 0,
                         "output": 0,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 0,
-                        "totalTokens": 1299,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29555,9 +29555,9 @@
                         "usage": {
                           "input": 0,
                           "output": 0,
-                          "cacheRead": 1299,
+                          "cacheRead": 1312,
                           "cacheWrite": 0,
-                          "totalTokens": 1299,
+                          "totalTokens": 1312,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -29610,9 +29610,9 @@
                       "usage": {
                         "input": 0,
                         "output": 0,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 0,
-                        "totalTokens": 1299,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29637,9 +29637,9 @@
                       "usage": {
                         "input": 0,
                         "output": 0,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 0,
-                        "totalTokens": 1299,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29666,9 +29666,9 @@
                       "usage": {
                         "input": 0,
                         "output": 0,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 0,
-                        "totalTokens": 1299,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29697,9 +29697,9 @@
                         "usage": {
                           "input": 0,
                           "output": 0,
-                          "cacheRead": 1299,
+                          "cacheRead": 1312,
                           "cacheWrite": 0,
-                          "totalTokens": 1299,
+                          "totalTokens": 1312,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -29752,9 +29752,9 @@
                       "usage": {
                         "input": 0,
                         "output": 0,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 0,
-                        "totalTokens": 1299,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29779,9 +29779,9 @@
                       "usage": {
                         "input": 0,
                         "output": 0,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 0,
-                        "totalTokens": 1299,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29808,9 +29808,9 @@
                       "usage": {
                         "input": 0,
                         "output": 0,
-                        "cacheRead": 1299,
+                        "cacheRead": 1312,
                         "cacheWrite": 0,
-                        "totalTokens": 1299,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -29839,9 +29839,9 @@
                         "usage": {
                           "input": 0,
                           "output": 0,
-                          "cacheRead": 1299,
+                          "cacheRead": 1312,
                           "cacheWrite": 0,
-                          "totalTokens": 1299,
+                          "totalTokens": 1312,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -30083,8 +30083,8 @@
                     "input": 0,
                     "output": 0,
                     "cacheRead": 0,
-                    "cacheWrite": 1299,
-                    "totalTokens": 1299,
+                    "cacheWrite": 1312,
+                    "totalTokens": 1312,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -30122,9 +30122,9 @@
                   "usage": {
                     "input": 0,
                     "output": 0,
-                    "cacheRead": 1299,
+                    "cacheRead": 1312,
                     "cacheWrite": 0,
-                    "totalTokens": 1299,
+                    "totalTokens": 1312,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -30162,9 +30162,9 @@
                   "usage": {
                     "input": 0,
                     "output": 0,
-                    "cacheRead": 1299,
+                    "cacheRead": 1312,
                     "cacheWrite": 0,
-                    "totalTokens": 1299,
+                    "totalTokens": 1312,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -30202,9 +30202,9 @@
                   "usage": {
                     "input": 0,
                     "output": 0,
-                    "cacheRead": 1299,
+                    "cacheRead": 1312,
                     "cacheWrite": 0,
-                    "totalTokens": 1299,
+                    "totalTokens": 1312,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -30769,8 +30769,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1299,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -30796,8 +30796,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1299,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -30825,8 +30825,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1299,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1312,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -30999,8 +30999,8 @@
                           "input": 0,
                           "output": 0,
                           "cacheRead": 0,
-                          "cacheWrite": 1299,
-                          "totalTokens": 1299,
+                          "cacheWrite": 1312,
+                          "totalTokens": 1312,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -31236,8 +31236,8 @@
                     "input": 0,
                     "output": 0,
                     "cacheRead": 0,
-                    "cacheWrite": 1299,
-                    "totalTokens": 1299,
+                    "cacheWrite": 1312,
+                    "totalTokens": 1312,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -31806,8 +31806,8 @@
                         "input": 0,
                         "output": 2,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1301,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1314,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -31860,8 +31860,8 @@
                         "input": 0,
                         "output": 2,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1301,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1314,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -31893,8 +31893,8 @@
                         "input": 0,
                         "output": 2,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1301,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1314,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -32071,8 +32071,8 @@
                           "input": 0,
                           "output": 2,
                           "cacheRead": 0,
-                          "cacheWrite": 1299,
-                          "totalTokens": 1301,
+                          "cacheWrite": 1312,
+                          "totalTokens": 1314,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -32323,8 +32323,8 @@
                     "input": 0,
                     "output": 2,
                     "cacheRead": 0,
-                    "cacheWrite": 1299,
-                    "totalTokens": 1301,
+                    "cacheWrite": 1312,
+                    "totalTokens": 1314,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -32718,8 +32718,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1300,
-                        "totalTokens": 1300,
+                        "cacheWrite": 1313,
+                        "totalTokens": 1313,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -32747,8 +32747,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1300,
-                        "totalTokens": 1300,
+                        "cacheWrite": 1313,
+                        "totalTokens": 1313,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -32776,8 +32776,8 @@
                         "input": 0,
                         "output": 0,
                         "cacheRead": 0,
-                        "cacheWrite": 1300,
-                        "totalTokens": 1300,
+                        "cacheWrite": 1313,
+                        "totalTokens": 1313,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -32950,8 +32950,8 @@
                           "input": 0,
                           "output": 0,
                           "cacheRead": 0,
-                          "cacheWrite": 1300,
-                          "totalTokens": 1300,
+                          "cacheWrite": 1313,
+                          "totalTokens": 1313,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -33187,8 +33187,8 @@
                     "input": 0,
                     "output": 0,
                     "cacheRead": 0,
-                    "cacheWrite": 1300,
-                    "totalTokens": 1300,
+                    "cacheWrite": 1313,
+                    "totalTokens": 1313,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -33761,8 +33761,8 @@
                         "input": 0,
                         "output": 12,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1311,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1324,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -33807,8 +33807,8 @@
                         "input": 0,
                         "output": 12,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1311,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1324,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -33841,8 +33841,8 @@
                         "input": 0,
                         "output": 12,
                         "cacheRead": 0,
-                        "cacheWrite": 1299,
-                        "totalTokens": 1311,
+                        "cacheWrite": 1312,
+                        "totalTokens": 1324,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -34020,8 +34020,8 @@
                           "input": 0,
                           "output": 12,
                           "cacheRead": 0,
-                          "cacheWrite": 1299,
-                          "totalTokens": 1311,
+                          "cacheWrite": 1312,
+                          "totalTokens": 1324,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -34262,8 +34262,8 @@
                     "input": 0,
                     "output": 12,
                     "cacheRead": 0,
-                    "cacheWrite": 1299,
-                    "totalTokens": 1311,
+                    "cacheWrite": 1312,
+                    "totalTokens": 1324,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -34868,8 +34868,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1301,
-                        "totalTokens": 1308,
+                        "cacheWrite": 1314,
+                        "totalTokens": 1321,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -34941,8 +34941,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1301,
-                        "totalTokens": 1308,
+                        "cacheWrite": 1314,
+                        "totalTokens": 1321,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -35038,8 +35038,8 @@
                         "input": 0,
                         "output": 7,
                         "cacheRead": 0,
-                        "cacheWrite": 1301,
-                        "totalTokens": 1308,
+                        "cacheWrite": 1314,
+                        "totalTokens": 1321,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -35327,8 +35327,8 @@
                           "input": 0,
                           "output": 7,
                           "cacheRead": 0,
-                          "cacheWrite": 1301,
-                          "totalTokens": 1308,
+                          "cacheWrite": 1314,
+                          "totalTokens": 1321,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -35613,8 +35613,8 @@
                     "input": 0,
                     "output": 7,
                     "cacheRead": 0,
-                    "cacheWrite": 1301,
-                    "totalTokens": 1308,
+                    "cacheWrite": 1314,
+                    "totalTokens": 1321,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -36263,8 +36263,8 @@
                         "input": 0,
                         "output": 4,
                         "cacheRead": 0,
-                        "cacheWrite": 1307,
-                        "totalTokens": 1311,
+                        "cacheWrite": 1320,
+                        "totalTokens": 1324,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -36317,8 +36317,8 @@
                         "input": 0,
                         "output": 4,
                         "cacheRead": 0,
-                        "cacheWrite": 1307,
-                        "totalTokens": 1311,
+                        "cacheWrite": 1320,
+                        "totalTokens": 1324,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -36350,8 +36350,8 @@
                         "input": 0,
                         "output": 4,
                         "cacheRead": 0,
-                        "cacheWrite": 1307,
-                        "totalTokens": 1311,
+                        "cacheWrite": 1320,
+                        "totalTokens": 1324,
                         "cost": {
                           "input": 0,
                           "output": 0,
@@ -36533,8 +36533,8 @@
                           "input": 0,
                           "output": 4,
                           "cacheRead": 0,
-                          "cacheWrite": 1307,
-                          "totalTokens": 1311,
+                          "cacheWrite": 1320,
+                          "totalTokens": 1324,
                           "cost": {
                             "input": 0,
                             "output": 0,
@@ -36779,8 +36779,8 @@
                     "input": 0,
                     "output": 4,
                     "cacheRead": 0,
-                    "cacheWrite": 1307,
-                    "totalTokens": 1311,
+                    "cacheWrite": 1320,
+                    "totalTokens": 1324,
                     "cost": {
                       "input": 0,
                       "output": 0,

@@ -764,8 +764,8 @@
                     "input": 0,
                     "output": 3,
                     "cacheRead": 0,
-                    "cacheWrite": 1309,
-                    "totalTokens": 1312,
+                    "cacheWrite": 1322,
+                    "totalTokens": 1325,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -1532,8 +1532,8 @@
                     "input": 0,
                     "output": 7,
                     "cacheRead": 0,
-                    "cacheWrite": 1315,
-                    "totalTokens": 1322,
+                    "cacheWrite": 1328,
+                    "totalTokens": 1335,
                     "cost": {
                       "input": 0,
                       "output": 0,
@@ -2764,8 +2764,8 @@
                     "input": 0,
                     "output": 4,
                     "cacheRead": 0,
-                    "cacheWrite": 1386,
-                    "totalTokens": 1390,
+                    "cacheWrite": 1399,
+                    "totalTokens": 1403,
                     "cost": {
                       "input": 0,
                       "output": 0,
