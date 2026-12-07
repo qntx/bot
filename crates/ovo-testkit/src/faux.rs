@@ -1212,6 +1212,15 @@ async fn finish_message(
     mut sender: ovo_ai::stream::AssistantStreamSender,
     message: AssistantMessage,
 ) {
+    // Vector-grade faux messages carry deterministic historical timestamps.
+    // Upstream's frozen clock makes those timestamps current, so terminal
+    // messages still have durationMs. A nonzero wall value is meaningless in
+    // the deterministic provider; presence is the observable contract here.
+    let mut terminal = message.clone();
+    if terminal.duration_ms.is_none() {
+        terminal.duration_ms = Some(0);
+    }
+    sender.replace(terminal).await.ok();
     sender
         .metadata(ovo_ai::stream::Metadata::Usage(message.usage))
         .await
