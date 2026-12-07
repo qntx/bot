@@ -73,6 +73,7 @@ type ToolSpec = {
   description: string;
   parameters: Record<string, Json>;
   executionMode?: ToolExecutionMode;
+  outputSchema?: Record<string, Json>;
   prepareArguments?: "editCompat";
   steps?: Record<string, Step[]>;
 };
@@ -354,6 +355,7 @@ function buildTool(spec: ToolSpec, driver: Driver): AgentTool {
     description: spec.description,
     parameters: spec.parameters,
     ...(spec.executionMode === undefined ? {} : { executionMode: spec.executionMode }),
+    ...(spec.outputSchema === undefined ? {} : { outputSchema: spec.outputSchema }),
     ...(spec.prepareArguments === "editCompat" ? { prepareArguments: editCompat } : {}),
     async execute(toolCallId, params, signal, onUpdate) {
       driver.executed.push(toolCallId);
@@ -1078,6 +1080,26 @@ const loopCases: Array<[string, LoopInput]> = [
       prompts: [user("hi", 1)],
       context: { messages: [], tools: [echo()] },
       responses: [reply("no tools needed")],
+    }),
+  ],
+  [
+    // `outputSchema` is for programmatic callers (codemode): toToolDeclaration
+    // drops it, so neither the system message nor the request carries it.
+    "tool-output-schema-not-declared",
+    loop({
+      prompts: [user("echo something", 1)],
+      context: {
+        messages: [],
+        tools: [
+          echo(
+            {
+              "tool-1": [{ return: result("echoed", { structuredContent: { value: "echoed" } }) }],
+            },
+            { outputSchema: stringSchema },
+          ),
+        ],
+      },
+      responses: [toolUse(call("tool-1", "echo", { value: "hello" })), reply("done")],
     }),
   ],
   [

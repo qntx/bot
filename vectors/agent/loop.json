@@ -1897,6 +1897,1067 @@
       ]
     },
     {
+      "name": "tool-output-schema-not-declared",
+      "input": {
+        "mode": "loop",
+        "context": {
+          "messages": [],
+          "tools": [
+            {
+              "name": "echo",
+              "label": "Echo",
+              "description": "echo tool",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "value"
+                ]
+              },
+              "steps": {
+                "tool-1": [
+                  {
+                    "return": {
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "echoed"
+                        }
+                      ],
+                      "details": {
+                        "value": "echoed"
+                      },
+                      "structuredContent": {
+                        "value": "echoed"
+                      }
+                    }
+                  }
+                ]
+              },
+              "outputSchema": {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "value"
+                ]
+              }
+            }
+          ]
+        },
+        "prompts": [
+          {
+            "role": "user",
+            "content": "echo something",
+            "timestamp": 1
+          }
+        ],
+        "responses": [
+          {
+            "faux": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "toolCall",
+                  "id": "tool-1",
+                  "name": "echo",
+                  "arguments": {
+                    "value": "hello"
+                  }
+                }
+              ],
+              "api": "faux",
+              "provider": "faux",
+              "model": "faux-1",
+              "usage": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 0,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "toolUse",
+              "timestamp": 0
+            }
+          },
+          {
+            "faux": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "done"
+                }
+              ],
+              "api": "faux",
+              "provider": "faux",
+              "model": "faux-1",
+              "usage": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "totalTokens": 0,
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "total": 0
+                }
+              },
+              "stopReason": "stop",
+              "timestamp": 0
+            }
+          }
+        ]
+      },
+      "expected": {
+        "trace": [
+          {
+            "event": {
+              "type": "agent_start"
+            }
+          },
+          {
+            "event": {
+              "type": "turn_start"
+            }
+          },
+          {
+            "event": {
+              "type": "message_start",
+              "message": {
+                "role": "system",
+                "content": "",
+                "timestamp": 0,
+                "toolsAdded": [
+                  {
+                    "name": "echo",
+                    "description": "echo tool",
+                    "parameters": {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "value"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_end",
+              "message": {
+                "role": "system",
+                "content": "",
+                "timestamp": 0,
+                "toolsAdded": [
+                  {
+                    "name": "echo",
+                    "description": "echo tool",
+                    "parameters": {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "value"
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_start",
+              "message": {
+                "role": "user",
+                "content": "echo something",
+                "timestamp": 1
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_end",
+              "message": {
+                "role": "user",
+                "content": "echo something",
+                "timestamp": 1
+              }
+            }
+          },
+          {
+            "hook": "getSteeringMessages",
+            "count": 0
+          },
+          {
+            "hook": "convertToLlm",
+            "roles": [
+              "system",
+              "user"
+            ],
+            "out": [
+              "system",
+              "user"
+            ]
+          },
+          {
+            "request": {
+              "model": "faux-1",
+              "messages": [
+                {
+                  "role": "system",
+                  "content": "",
+                  "timestamp": 0,
+                  "toolsAdded": [
+                    {
+                      "name": "echo",
+                      "description": "echo tool",
+                      "parameters": {
+                        "type": "object",
+                        "properties": {
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "value"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "role": "user",
+                  "content": "echo something",
+                  "timestamp": 1
+                }
+              ],
+              "reasoning": null,
+              "apiKey": null,
+              "sessionId": null
+            }
+          },
+          {
+            "event": {
+              "type": "message_start",
+              "message": {
+                "role": "assistant",
+                "content": [],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 42,
+                  "output": 6,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 48,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "pending",
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_update",
+              "assistantMessageEvent": {
+                "type": "toolcall_start",
+                "contentIndex": 0
+              },
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "toolCall",
+                    "id": "tool-1",
+                    "name": "echo",
+                    "arguments": {}
+                  }
+                ],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 42,
+                  "output": 6,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 48,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "pending",
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_update",
+              "assistantMessageEvent": {
+                "type": "toolcall_delta",
+                "contentIndex": 0,
+                "delta": "{\"value\":\"hello\"}"
+              },
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "toolCall",
+                    "id": "tool-1",
+                    "name": "echo",
+                    "arguments": {
+                      "value": "hello"
+                    }
+                  }
+                ],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 42,
+                  "output": 6,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 48,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "pending",
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_update",
+              "assistantMessageEvent": {
+                "type": "toolcall_end",
+                "contentIndex": 0,
+                "toolCall": {
+                  "type": "toolCall",
+                  "id": "tool-1",
+                  "name": "echo",
+                  "arguments": {
+                    "value": "hello"
+                  }
+                }
+              },
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "toolCall",
+                    "id": "tool-1",
+                    "name": "echo",
+                    "arguments": {
+                      "value": "hello"
+                    }
+                  }
+                ],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 42,
+                  "output": 6,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 48,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "pending",
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_end",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "toolCall",
+                    "id": "tool-1",
+                    "name": "echo",
+                    "arguments": {
+                      "value": "hello"
+                    }
+                  }
+                ],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 42,
+                  "output": 6,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 48,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "toolUse",
+                "timestamp": 0,
+                "durationMs": 0,
+                "thinkingLevel": "off"
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "tool_execution_start",
+              "toolCallId": "tool-1",
+              "toolName": "echo",
+              "args": {
+                "value": "hello"
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "tool_execution_end",
+              "toolCallId": "tool-1",
+              "toolName": "echo",
+              "result": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "echoed"
+                  }
+                ],
+                "details": {
+                  "value": "echoed"
+                },
+                "structuredContent": {
+                  "value": "echoed"
+                }
+              },
+              "isError": false,
+              "durationMs": 0
+            }
+          },
+          {
+            "event": {
+              "type": "message_start",
+              "message": {
+                "role": "toolResult",
+                "toolCallId": "tool-1",
+                "toolName": "echo",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "echoed"
+                  }
+                ],
+                "details": {
+                  "value": "echoed"
+                },
+                "isError": false,
+                "durationMs": 0,
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_end",
+              "message": {
+                "role": "toolResult",
+                "toolCallId": "tool-1",
+                "toolName": "echo",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "echoed"
+                  }
+                ],
+                "details": {
+                  "value": "echoed"
+                },
+                "isError": false,
+                "durationMs": 0,
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "turn_end",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "toolCall",
+                    "id": "tool-1",
+                    "name": "echo",
+                    "arguments": {
+                      "value": "hello"
+                    }
+                  }
+                ],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 42,
+                  "output": 6,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 48,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "toolUse",
+                "timestamp": 0,
+                "durationMs": 0,
+                "thinkingLevel": "off"
+              },
+              "toolResults": [
+                {
+                  "role": "toolResult",
+                  "toolCallId": "tool-1",
+                  "toolName": "echo",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "echoed"
+                    }
+                  ],
+                  "details": {
+                    "value": "echoed"
+                  },
+                  "isError": false,
+                  "durationMs": 0,
+                  "timestamp": 0
+                }
+              ]
+            }
+          },
+          {
+            "hook": "getSteeringMessages",
+            "count": 0
+          },
+          {
+            "hook": "getSteeringMessages",
+            "count": 0
+          },
+          {
+            "event": {
+              "type": "turn_start"
+            }
+          },
+          {
+            "hook": "convertToLlm",
+            "roles": [
+              "system",
+              "user",
+              "assistant",
+              "toolResult"
+            ],
+            "out": [
+              "system",
+              "user",
+              "assistant",
+              "toolResult"
+            ]
+          },
+          {
+            "request": {
+              "model": "faux-1",
+              "messages": [
+                {
+                  "role": "system",
+                  "content": "",
+                  "timestamp": 0,
+                  "toolsAdded": [
+                    {
+                      "name": "echo",
+                      "description": "echo tool",
+                      "parameters": {
+                        "type": "object",
+                        "properties": {
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "value"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "role": "user",
+                  "content": "echo something",
+                  "timestamp": 1
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "tool-1",
+                      "name": "echo",
+                      "arguments": {
+                        "value": "hello"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 42,
+                    "output": 6,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 48,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0,
+                  "durationMs": 0,
+                  "thinkingLevel": "off"
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "tool-1",
+                  "toolName": "echo",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "echoed"
+                    }
+                  ],
+                  "details": {
+                    "value": "echoed"
+                  },
+                  "isError": false,
+                  "durationMs": 0,
+                  "timestamp": 0
+                }
+              ],
+              "reasoning": null,
+              "apiKey": null,
+              "sessionId": null
+            }
+          },
+          {
+            "event": {
+              "type": "message_start",
+              "message": {
+                "role": "assistant",
+                "content": [],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 57,
+                  "output": 1,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 58,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "pending",
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_update",
+              "assistantMessageEvent": {
+                "type": "text_start",
+                "contentIndex": 0
+              },
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": ""
+                  }
+                ],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 57,
+                  "output": 1,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 58,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "pending",
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_update",
+              "assistantMessageEvent": {
+                "type": "text_delta",
+                "contentIndex": 0,
+                "delta": "done"
+              },
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "done"
+                  }
+                ],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 57,
+                  "output": 1,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 58,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "pending",
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_update",
+              "assistantMessageEvent": {
+                "type": "text_end",
+                "contentIndex": 0,
+                "content": "done"
+              },
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "done"
+                  }
+                ],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 57,
+                  "output": 1,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 58,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "pending",
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_end",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "done"
+                  }
+                ],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 57,
+                  "output": 1,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 58,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "stop",
+                "timestamp": 0,
+                "durationMs": 0,
+                "thinkingLevel": "off"
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "turn_end",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "done"
+                  }
+                ],
+                "api": "faux",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 57,
+                  "output": 1,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 58,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "stop",
+                "timestamp": 0,
+                "durationMs": 0,
+                "thinkingLevel": "off"
+              },
+              "toolResults": []
+            }
+          },
+          {
+            "hook": "getSteeringMessages",
+            "count": 0
+          },
+          {
+            "hook": "getFollowUpMessages",
+            "count": 0
+          },
+          {
+            "event": {
+              "type": "agent_end",
+              "messages": [
+                {
+                  "role": "system",
+                  "content": "",
+                  "timestamp": 0,
+                  "toolsAdded": [
+                    {
+                      "name": "echo",
+                      "description": "echo tool",
+                      "parameters": {
+                        "type": "object",
+                        "properties": {
+                          "value": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "value"
+                        ]
+                      }
+                    }
+                  ]
+                },
+                {
+                  "role": "user",
+                  "content": "echo something",
+                  "timestamp": 1
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "tool-1",
+                      "name": "echo",
+                      "arguments": {
+                        "value": "hello"
+                      }
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 42,
+                    "output": 6,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 48,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0,
+                  "durationMs": 0,
+                  "thinkingLevel": "off"
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "tool-1",
+                  "toolName": "echo",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "echoed"
+                    }
+                  ],
+                  "details": {
+                    "value": "echoed"
+                  },
+                  "isError": false,
+                  "durationMs": 0,
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "done"
+                    }
+                  ],
+                  "api": "faux",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 57,
+                    "output": 1,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 58,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 0,
+                  "durationMs": 0,
+                  "thinkingLevel": "off"
+                }
+              ]
+            }
+          }
+        ],
+        "executed": [
+          "tool-1"
+        ]
+      },
+      "classes": [
+        "wall-clock",
+        "key-order"
+      ]
+    },
+    {
       "name": "one-tool-call-parallel",
       "input": {
         "mode": "loop",
@@ -46946,7 +48007,7 @@
                 }
               },
               "stopReason": "stop",
-              "timestamp": 1000082
+              "timestamp": 1000084
             },
             {
               "role": "user",
@@ -46979,7 +48040,7 @@
                 }
               },
               "stopReason": "stop",
-              "timestamp": 1000083
+              "timestamp": 1000085
             }
           ],
           "tools": []
@@ -47120,7 +48181,7 @@
                     }
                   },
                   "stopReason": "stop",
-                  "timestamp": 1000083
+                  "timestamp": 1000085
                 },
                 {
                   "role": "user",
@@ -60042,7 +61103,7 @@
                 }
               },
               "stopReason": "toolUse",
-              "timestamp": 1000113
+              "timestamp": 1000115
             },
             {
               "role": "toolResult",
@@ -60234,7 +61295,7 @@
                     }
                   },
                   "stopReason": "toolUse",
-                  "timestamp": 1000113
+                  "timestamp": 1000115
                 },
                 {
                   "role": "toolResult",
@@ -61013,7 +62074,7 @@
                 }
               },
               "stopReason": "stop",
-              "timestamp": 1000116
+              "timestamp": 1000118
             }
           ],
           "tools": []
