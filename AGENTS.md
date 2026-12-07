@@ -32,7 +32,7 @@ cargo +"$(cat .github/nightly-toolchain)" fmt --all -- --check   # group_imports
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo +"$(cat .github/nightly-toolchain)" clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
-cargo hack clippy --each-feature --no-dev-deps -p ovo-ai -p ovo-schema -p ovo-agent -p ovo-session -p ovo-tools -- -D warnings
+cargo hack clippy --each-feature --no-dev-deps -p ovo-ai -p ovo-schema -p ovo-agent -p ovo-session -p ovo-tools -p ovo-config -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
 
