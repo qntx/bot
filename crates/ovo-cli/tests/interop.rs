@@ -134,6 +134,28 @@ fn run_scenario(name: &str) {
     let encoded = encoded_inner(&root);
     let mut content = std::fs::read_to_string(&sessions[0]).expect("session");
     content = content.replace(&encoded, "$ENCODED_ROOT").replace(&root_text, "$ROOT");
+    // Wall-clock fields are not reproducible byte-equal: zero the tool-result
+    // timestamps and durations exactly like the vector wall-clock mask.
+    let mut normalised = String::new();
+    for line in content.lines().filter(|line| !line.is_empty()) {
+        let mut json: serde_json::Value = serde_json::from_str(line).expect("line");
+        if json["message"]["role"].as_str() == Some("toolResult") {
+            if json["message"].get("timestamp").is_some() {
+                json["message"]["timestamp"] = serde_json::Value::from(0);
+            }
+            if json["message"].get("durationMs").is_some() {
+                json["message"]["durationMs"] = serde_json::Value::from(0);
+            }
+            if let Some(details) = json["message"].get_mut("details") {
+                if details.get("wall_time_seconds").is_some() {
+                    details["wall_time_seconds"] = serde_json::Value::from(0);
+                }
+            }
+        }
+        normalised.push_str(&ovo_ai::json::to_string(&json).expect("line json"));
+        normalised.push('\n');
+    }
+    content = normalised;
 
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/interop/ovo-written");
     let fixture = fixtures.join(format!("{name}.jsonl"));
