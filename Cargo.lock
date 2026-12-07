@@ -2754,8 +2754,10 @@ name = "ovo-config"
 version = "0.10.0"
 dependencies = [
  "ovo-ai",
+ "ovo-schema",
  "ovo-testkit",
  "proptest",
+ "regex",
  "rustix",
  "secrecy",
  "serde_json",

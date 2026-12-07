@@ -13,6 +13,8 @@ readme = "README.md"
 
 [dependencies]
 ovo-ai     = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
+ovo-schema = { path = "../ovo-schema", version = "=0.10.0" }
+regex      = { workspace = true }
 secrecy    = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 thiserror  = { workspace = true }
@@ -25,6 +27,7 @@ name = "it"
 path = "tests/it/main.rs"
 
 [dev-dependencies]
+ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["host"] }
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
 proptest    = { workspace = true }
 tempfile    = { workspace = true }
