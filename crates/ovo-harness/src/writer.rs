@@ -1,6 +1,6 @@
 //! Serialize session persistence on one blocking writer thread.
 
-use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use std::thread::JoinHandle;
 
@@ -12,8 +12,8 @@ use serde_json::{Map, Value};
 /// Why a session write failed.
 ///
 /// `Display` is the model-safe projection: it never names the session file.
-/// Use [`WriteError::detail`] for the operator-facing message (stderr).
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+/// The path and I/O error stay in the source chain for operator-facing stderr.
+#[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum WriteError {
     /// The writer thread is gone: closed, or stopped after a failed write.
@@ -21,45 +21,12 @@ pub enum WriteError {
     Closed,
     /// Writing the session file failed.
     #[error("session persistence failed")]
-    Io {
-        /// Kind of the underlying `std::io::Error`.
-        kind: std::io::ErrorKind,
-        /// The session file; operator-facing only.
-        path: PathBuf,
-    },
-    /// The session manager rejected the entry (no path involved).
-    #[error("session persistence failed: {reason}")]
-    Rejected {
-        /// The manager's own message.
-        reason: String,
-    },
-}
-
-impl WriteError {
-    /// Operator-facing detail for stderr; never put this in model-visible output.
-    #[must_use]
-    pub fn detail(&self) -> String {
-        match self {
-            Self::Io { kind, path } => format!(
-                "session persistence failed: failed to write session file {}: {kind}",
-                path.display()
-            ),
-            Self::Closed | Self::Rejected { .. } => self.to_string(),
-        }
-    }
+    Append(#[source] Arc<AppendError>),
 }
 
 impl From<AppendError> for WriteError {
     fn from(error: AppendError) -> Self {
-        match error {
-            AppendError::Write { path, source } => Self::Io {
-                kind: source.kind(),
-                path,
-            },
-            other => Self::Rejected {
-                reason: other.to_string(),
-            },
-        }
+        Self::Append(Arc::new(error))
     }
 }
 
@@ -167,9 +134,8 @@ impl SessionWriter {
         self.join_thread();
     }
 
-    /// Join a thread that has already exited; used after `close` and by `Drop`
-    /// callers that can block.
-    pub(crate) fn join_thread(&self) {
+    /// Join a thread that has already exited after `close`.
+    fn join_thread(&self) {
         let join = self
             .join
             .lock()
@@ -288,9 +254,8 @@ pub(crate) fn message_entry(message: &AgentMessage) -> NewEntry {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, reason = "unit tests use fixed inputs")]
-    use std::sync::Arc;
-
     use ovo_session::{CreateOptions, SessionStore, SystemSources};
+    use std::path::PathBuf;
 
     use super::*;
 
@@ -333,24 +298,31 @@ mod tests {
     #[test]
     fn write_error_io_display_omits_path_detail_names_it() {
         let path = PathBuf::from("/tmp/ovo/secret/session.jsonl");
-        let error = WriteError::Io {
-            kind: std::io::ErrorKind::PermissionDenied,
+        let error = WriteError::Append(Arc::new(AppendError::Write {
             path: path.clone(),
-        };
+            source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        }));
         let display = error.to_string();
         assert!(
             !display.contains(path.to_str().expect("path")),
             "Display must not name the path: {display}"
         );
         assert_eq!(display, "session persistence failed");
-        let detail = error.detail();
+
+        let mut chain = vec![display];
+        let mut source = std::error::Error::source(&error);
+        while let Some(error) = source {
+            chain.push(error.to_string());
+            source = error.source();
+        }
+        let chain = chain.join(": ");
         assert!(
-            detail.contains(path.to_str().expect("path")),
-            "detail must name the path: {detail}"
+            chain.contains(path.to_str().expect("path")),
+            "source chain must name the path: {chain}"
         );
         assert!(
-            detail.contains("permission denied"),
-            "detail must name the kind: {detail}"
+            chain.contains("permission denied"),
+            "source chain must name the kind: {chain}"
         );
     }
 

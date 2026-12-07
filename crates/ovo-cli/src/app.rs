@@ -125,26 +125,18 @@ fn fatal(message: impl Into<String>) -> RunError {
     RunError::Message(message.into())
 }
 
-/// `CreateError` is `#[non_exhaustive]`; the persist variant carries the
-/// typed `WriteError`, whose `Display` omits the session path, so the
-/// operator-facing `detail()` is used for stderr. Every other variant falls
-/// back to its `Display`.
-fn create_error_detail(error: &ovo_harness::CreateError) -> String {
-    match error {
-        ovo_harness::CreateError::Persist(write) => write.detail(),
-        other => other.to_string(),
+/// Render the model-safe write error with the operator-facing details kept in
+/// its source chain. Only persistence errors are chained: the other harness
+/// variants already embed their source text in `Display`.
+fn write_error_detail(error: &ovo_harness::WriteError) -> String {
+    let mut detail = error.to_string();
+    let mut source = std::error::Error::source(error);
+    while let Some(error) = source {
+        detail.push_str(": ");
+        detail.push_str(&error.to_string());
+        source = error.source();
     }
-}
-
-/// `PromptError` is `#[non_exhaustive]`; the persist variant carries the
-/// typed `WriteError`, whose `Display` omits the session path, so the
-/// operator-facing `detail()` is used for stderr. Every other variant falls
-/// back to its `Display`.
-fn prompt_error_detail(error: &ovo_harness::PromptError) -> String {
-    match error {
-        ovo_harness::PromptError::Persist(write) => write.detail(),
-        other => other.to_string(),
-    }
+    detail
 }
 
 struct SelectedSession {
@@ -361,7 +353,10 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
         {
             Ok(mut run) => while run.next().await.is_some() {},
             Err(error) => {
-                prompt_error = Some(prompt_error_detail(&error));
+                prompt_error = Some(match &error {
+                    ovo_harness::PromptError::Persist(write) => write_error_detail(write),
+                    other => other.to_string(),
+                });
                 break;
             }
         }
@@ -560,11 +555,12 @@ async fn build_runtime(
     options.tools = tools;
     options.api_key = args.api_key.clone();
 
-    let runtime = Arc::new(
-        SessionRuntime::new(options, manager)
-            .await
-            .map_err(|e| fatal(create_error_detail(&e)))?,
-    );
+    let runtime = Arc::new(SessionRuntime::new(options, manager).await.map_err(|e| {
+        fatal(match e {
+            ovo_harness::CreateError::Persist(write) => write_error_detail(&write),
+            other => other.to_string(),
+        })
+    })?);
     if resolved.thinking.is_some() && runtime.model().is_some() {
         let level = runtime.thinking_level();
         runtime.set_thinking_level(level).await;

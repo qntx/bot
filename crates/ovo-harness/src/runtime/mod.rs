@@ -140,7 +140,7 @@ pub enum CreateError {
 }
 
 /// Prompt preflight failure.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum PromptError {
     /// No model is selected.
