@@ -928,6 +928,17 @@ impl ChatApi for FauxChatApi {
         context: TranscriptContext,
         options: StreamOptions,
     ) -> AssistantStream {
+        let mut simple = SimpleStreamOptions::default();
+        simple.base = options;
+        self.stream_simple(model, context, simple)
+    }
+
+    fn stream_simple(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: SimpleStreamOptions,
+    ) -> AssistantStream {
         let model = model.clone();
         let step = self
             .responses
@@ -944,14 +955,14 @@ impl ChatApi for FauxChatApi {
         let deferred_options = self.deferred_options;
         let api = self.api.clone();
         let provider = self.provider.clone();
-        let signal = options.signal.clone();
+        let signal = options.base.signal.clone();
         let min_token_size = self.min_token_size;
         let max_token_size = self.max_token_size;
         let tokens_per_second = self.tokens_per_second;
         let base = base_message(&model);
         let fallback = base.clone();
         AssistantStream::spawn(base, 16, move |sender| async move {
-            if let Some(on_response) = &options.on_response {
+            if let Some(on_response) = &options.base.on_response {
                 let metadata = ovo_ai::options::ResponseMetadata {
                     status: 200,
                     headers: Map::new(),
@@ -965,7 +976,7 @@ impl ChatApi for FauxChatApi {
                     &provider,
                     &model.id,
                 );
-                message = with_usage_estimate(message, &context, &options, &prompt_cache);
+                message = with_usage_estimate(message, &context, &options.base, &prompt_cache);
                 send_error_message(sender, message).await;
                 return;
             };
@@ -995,7 +1006,7 @@ impl ChatApi for FauxChatApi {
                         },
                     );
             }
-            message = with_usage_estimate(message, &context, &options, &prompt_cache);
+            message = with_usage_estimate(message, &context, &options.base, &prompt_cache);
             stream_with_deltas(
                 sender,
                 &message,
@@ -1260,17 +1271,13 @@ async fn finish_message(
 async fn resolve_step(
     step: &FauxResponseStep,
     context: &TranscriptContext,
-    options: &StreamOptions,
+    options: &SimpleStreamOptions,
     state: &FauxState,
     model: &Model,
 ) -> Result<AssistantMessage, String> {
     match step {
         FauxResponseStep::Message(m) => Ok(m.as_ref().clone()),
-        FauxResponseStep::Factory(f) => {
-            let mut simple = SimpleStreamOptions::default();
-            simple.base = options.clone();
-            f(context, &simple, state, model).await
-        }
+        FauxResponseStep::Factory(f) => f(context, options, state, model).await,
         FauxResponseStep::Deferred { id, then } => {
             let mut message = then.as_ref().clone();
             message.deferred = Some(DeferredHandle {
