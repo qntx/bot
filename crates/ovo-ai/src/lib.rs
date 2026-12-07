@@ -21,9 +21,14 @@
 //!
 //! # Features
 //!
-//! - `http` (default) — the HTTP adapters and built-in providers
+//! - `runtime` (default) — everything that needs an async runtime (tokio,
+//!   futures): streams, providers, the models registry, auth resolution,
+//!   retries and the HTTP layer. Without it the crate is pi-ai's
+//!   runtime-free half: [`types`], [`json`], [`text`], [`transcript`],
+//!   [`cost`], [`estimate`], [`hash`], [`identity`] and [`models_error`].
+//! - `http` (default, implies `runtime`) — the HTTP adapters and built-in providers
 //!   (`anthropic-messages`, `openai-completions`, `openai-responses`).
-//! - `host` (default) — `auth::file` (file credential store) and
+//! - `host` (default, implies `runtime`) — `auth::file` (file credential store) and
 //!   `ProcessCommandRunner` for `!command` config values. Without it
 //!   `!command` values resolve exactly as a failed command does.
 //!
@@ -40,27 +45,38 @@ use tempfile as _;
 #[cfg(test)]
 use wiremock as _;
 
+#[cfg(feature = "runtime")]
 pub mod api;
+#[cfg(feature = "runtime")]
 pub mod auth;
+#[cfg(feature = "runtime")]
 pub mod catalog;
 pub mod cost;
 pub mod estimate;
 pub mod hash;
+#[cfg(feature = "runtime")]
 pub mod http;
 pub mod identity;
 pub mod json;
+#[cfg(feature = "runtime")]
 pub mod models;
 pub mod models_error;
+#[cfg(feature = "runtime")]
 pub mod options;
+#[cfg(feature = "runtime")]
 pub mod overflow;
+#[cfg(feature = "runtime")]
 pub mod provider;
 #[cfg(feature = "http")]
 pub mod providers;
+#[cfg(feature = "runtime")]
 pub mod retry;
-pub mod schema;
+#[cfg(feature = "runtime")]
 pub mod simple_options;
+#[cfg(feature = "runtime")]
 pub mod stream;
 pub mod text;
 pub mod transcript;
+#[cfg(feature = "runtime")]
 pub mod transform;
 pub mod types;

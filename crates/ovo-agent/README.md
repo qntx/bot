@@ -6,6 +6,8 @@
 - `run_tool_call` for direct tool execution with the same preparation and hook pipeline;
 - the stateful `Agent` runtime with steering/follow-up queues, cancellation, subscriptions, and run handles.
 
+All of that is the default `runtime` feature. Without it (`default-features = false`) the crate is only the transcript message types `AgentMessage` and `CustomMessage`, with no async runtime in the dependency tree; `ovo-session` uses it that way.
+
 ## Events
 
 Every run emits `agent_start`, then one or more turns. A turn starts with `turn_start`, contains message and tool execution events, and ends with `turn_end`. The run ends with `agent_end`; no event follows it. Assistant streaming is surfaced as `message_start`, zero or more `message_update` events, and `message_end`. Tool calls are bracketed by `tool_execution_start` and `tool_execution_end`; partial tool output uses `tool_execution_update`.

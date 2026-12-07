@@ -26,7 +26,7 @@ jobs:
       contents: read
     with:
       # bun run lint → vp check + taplo + version lockstep +
-      # scripts/check-layers.ts (cargo tree on ovo-ai --no-default-features)
+      # scripts/check-layers.ts (per-package cargo tree layer rules)
       rust: true
     # bun run typecheck / build / test → vp run -r across the workspace
 
@@ -41,7 +41,7 @@ jobs:
       # Tauri dev-time system libraries (Linux runner).
       apt-packages: libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
 
-  no-default-features:
+  features:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -54,7 +54,13 @@ jobs:
       # first cargo invocation; no toolchain action needed.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          key: no-default-features
+          key: features
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-hack@0.6.46
+      # Each feature alone, per package and without dev-dependencies, so
+      # neither the workspace nor ovo-testkit unifies a feature back in.
+      - run: cargo hack clippy --each-feature --no-dev-deps -p ovo-ai -p ovo-schema -p ovo-agent -p ovo-session -p ovo-tools -- -D warnings
       - run: cargo test -p ovo-ai --no-default-features
       - run: cargo clippy -p ovo-ai --no-default-features --all-targets -- -D warnings
 
@@ -147,7 +153,7 @@ jobs:
 
   gate:
     if: always()
-    needs: [ci, rust, no-default-features, vectors, search-tools, toolchain, nightly-lint, fuzz]
+    needs: [ci, rust, features, vectors, search-tools, toolchain, nightly-lint, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}

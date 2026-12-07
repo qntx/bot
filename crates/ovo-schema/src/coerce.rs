@@ -9,10 +9,10 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+use ovo_ai::text::js_trim;
 use serde_json::{Map, Value};
 
 use super::{ToolSchemaValidator, is_schema_object, js_object_is, js_strict_eq};
-use crate::text::js_trim;
 
 const CHARS_UNDEFINED: &str = "undefined";
 
@@ -604,7 +604,7 @@ fn convert_literal<'a>(literal: &Value, value: &'a Value) -> Cow<'a, Value> {
 fn try_string(value: &Value) -> Cow<'_, Value> {
     match value {
         Value::Bool(b) => Cow::Owned(Value::from(if *b { "true" } else { "false" })),
-        Value::Number(n) => Cow::Owned(Value::from(crate::text::js_number_to_string(
+        Value::Number(n) => Cow::Owned(Value::from(ovo_ai::text::js_number_to_string(
             n.as_f64().unwrap_or_default(),
         ))),
         Value::Null => Cow::Owned(Value::from("null")),
@@ -618,7 +618,7 @@ fn try_number(value: &Value) -> Cow<'_, Value> {
         Value::Number(n) if n.as_f64().is_some_and(f64::is_finite) => Cow::Borrowed(value),
         Value::Null => Cow::Owned(Value::from(0)),
         Value::String(s) => {
-            let coerced = crate::text::js_number_from_str(s);
+            let coerced = ovo_ai::text::js_number_from_str(s);
             if coerced.is_finite() {
                 return Cow::Owned(Value::from(coerced));
             }
@@ -733,7 +733,7 @@ fn coerce_primitive<'a>(value: &'a Value, type_name: &str) -> Cow<'a, Value> {
         "number" | "integer" => match value {
             Value::Null => Cow::Owned(Value::from(0)),
             Value::String(s) if !js_trim(s).is_empty() => {
-                let parsed = crate::text::js_number_from_str(s);
+                let parsed = ovo_ai::text::js_number_from_str(s);
                 let ok = if type_name == "number" {
                     parsed.is_finite()
                 } else {
@@ -758,7 +758,7 @@ fn coerce_primitive<'a>(value: &'a Value, type_name: &str) -> Cow<'a, Value> {
         },
         "string" => match value {
             Value::Null => Cow::Owned(Value::from("")),
-            Value::Number(n) => Cow::Owned(Value::from(crate::text::js_number_to_string(
+            Value::Number(n) => Cow::Owned(Value::from(ovo_ai::text::js_number_to_string(
                 n.as_f64().unwrap_or_default(),
             ))),
             Value::Bool(b) => Cow::Owned(Value::from(if *b { "true" } else { "false" })),

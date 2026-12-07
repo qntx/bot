@@ -7,7 +7,8 @@
   stays at the 1.99 MSRV).
 - **Rust nightly** — the toolchain pinned in `.github/nightly-toolchain`,
   for `cargo fmt` (`group_imports` is nightly-only) and cargo-fuzz.
-- **cargo-deny** for the supply-chain check (`cargo install cargo-deny`).
+- **cargo-deny** for the supply-chain check (`cargo install cargo-deny`) and
+  **cargo-hack** for the per-feature check (`cargo install cargo-hack`).
 - **cargo-fuzz** for the fuzz targets (`cargo install cargo-fuzz --locked`).
 - **Tauri Linux prerequisites** — only needed on Linux:
 
@@ -36,6 +37,7 @@ bun run lint && bun run typecheck && bun run build && bun run test
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
+cargo hack clippy --each-feature --no-dev-deps -p ovo-ai -p ovo-schema -p ovo-agent -p ovo-session -p ovo-tools -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
 ```

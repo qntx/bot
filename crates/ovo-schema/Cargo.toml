@@ -1,0 +1,30 @@
+[package]
+name        = "ovo-schema"
+description = "JSON Schema coercion and tool-argument validation for the ovo agent harness"
+
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+readme = "README.md"
+
+[dependencies]
+ovo-ai                = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
+serde_json            = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+regex.workspace       = true
+jsonschema.workspace  = true
+referencing.workspace = true
+
+[dev-dependencies]
+ovo-testkit     = { path = "../ovo-testkit", version = "=0.10.0" }
+serde.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[lints]
+workspace = true
