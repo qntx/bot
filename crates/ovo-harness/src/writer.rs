@@ -257,8 +257,9 @@ pub(crate) fn message_entry(message: &AgentMessage) -> NewEntry {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::expect_used, reason = "unit tests use fixed inputs")]
-    use ovo_session::{CreateOptions, SessionStore, SystemSources};
     use std::path::PathBuf;
+
+    use ovo_session::{CreateOptions, SessionStore, SystemSources};
 
     use super::*;
 
