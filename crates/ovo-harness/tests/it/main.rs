@@ -16,6 +16,8 @@
     reason = "integration tests orchestrate fixed-shape scripted providers"
 )]
 
+mod session_vectors;
+
 use std::sync::Arc;
 
 use futures::StreamExt;
