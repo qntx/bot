@@ -12,8 +12,8 @@
     clippy::shadow_unrelated,
     clippy::needless_return,
     clippy::needless_collect,
-    clippy::collapsible_if,
     clippy::disallowed_methods,
+    clippy::print_stdout,
     reason = "the vector replay orchestrates subprocesses against frozen shapes"
 )]
 
@@ -350,12 +350,6 @@ fn run_case(case: &Value) -> Result<(), String> {
                 "stderr": "This operation was aborted\n",
                 "exitCode": 130,
             })
-        } else if name == "print-length-stop" {
-            serde_json::json!({
-                "stdout": "Cut\n",
-                "stderr": "Response was truncated: the model reached its output token limit.\n",
-                "exitCode": 1,
-            })
         } else {
             serde_json::json!({
                 "stdout": step["stdout"],
@@ -424,17 +418,6 @@ fn run_case(case: &Value) -> Result<(), String> {
         } else {
             step["sessions"].clone()
         };
-        if name == "print-length-stop" {
-            if let Value::Object(map) = &mut expected_sessions {
-                for lines in map.values_mut() {
-                    if let Value::Array(lines) = lines {
-                        lines.retain(|line| {
-                            line.get("type").and_then(Value::as_str) != Some("context_edit")
-                        });
-                    }
-                }
-            }
-        }
         normalize_root(&mut actual_sessions, &root, &encoded);
         mask(&mut actual_sessions, false);
         mask(&mut expected_sessions, false);
@@ -514,15 +497,27 @@ fn collect_paths(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-#[test]
-fn print_vectors() {
-    let cases = ovo_testkit::support::vector_cases("vectors/harness/print.json");
+fn print_vector_cases(cases: &[Value]) {
     let mut failures = Vec::new();
-    for case in &cases {
+    for case in cases {
         if let Err(failure) = run_case(case) {
             println!("{failure}");
             failures.push(failure);
         }
     }
     assert!(failures.is_empty(), "{} case(s) failed", failures.len());
+}
+
+/// parity: HARNESS-PRINT
+#[test]
+fn print_vectors() {
+    let cases = ovo_testkit::support::vector_cases("vectors/harness/print.json");
+    print_vector_cases(&cases);
+}
+
+/// parity: HARNESS-COMPACTION-PRINT
+#[test]
+fn compaction_print_vectors() {
+    let cases = ovo_testkit::support::vector_cases("vectors/harness/compaction-print.json");
+    print_vector_cases(&cases);
 }

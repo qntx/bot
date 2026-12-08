@@ -197,3 +197,40 @@ export declare function resolveReadPath(filePath: string, cwd: string): string;
 export declare function resolveToCwd(filePath: string, cwd: string): string;
 
 export declare function detectSupportedImageMimeType(buffer: Uint8Array): string | null;
+
+// Compaction internals of pi-coding-agent-1.7.0 (generate-compaction.ts).
+export declare function completeSummarization(
+  model: unknown,
+  context: unknown,
+  options: unknown,
+  streamFn?: unknown,
+  retry?: unknown,
+  callbacks?: unknown,
+): Promise<unknown>;
+
+export declare function estimateCompactionContextTokens(messages: unknown): unknown;
+
+export declare function estimateProjectedContextTokens(
+  projection: unknown,
+  branchEntries: unknown,
+): unknown;
+
+export declare function getSummarizationFailure(
+  response: unknown,
+  label: string,
+): string | undefined;
+
+export declare function prepareCompaction(pathEntries: unknown, settings: unknown): unknown;
+
+export type FileOps = { read: Set<string>; written: Set<string>; edited: Set<string> };
+
+export declare function createFileOps(): FileOps;
+
+export declare function extractFileOpsFromMessage(message: unknown, fileOps: FileOps): void;
+
+export declare function computeFileLists(fileOps: FileOps): {
+  readFiles: string[];
+  modifiedFiles: string[];
+};
+
+export declare function formatFileOperations(readFiles: string[], modifiedFiles: string[]): string;

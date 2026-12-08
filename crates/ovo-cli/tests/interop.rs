@@ -2,7 +2,8 @@
 //! (byte-equal against `fixtures/interop/ovo-written/`;
 //! `OVO_UPDATE_FIXTURES=1` rewrites them), and replay
 //! `/// parity: HARNESS-INTEROP`: pi continues ovo's files exactly as ovo
-//! does, and ovo continues pi-written files.
+//! does, and ovo continues pi-written files. The `compaction` fixture reuses
+//! the `print-threshold-compaction` script (`/// parity: HARNESS-COMPACTION-PRINT`).
 
 #![expect(
     clippy::panic,
@@ -179,10 +180,48 @@ fn run_scenario(name: &str) {
     for dir in ["work", "home", "tmp", "agent"] {
         std::fs::create_dir_all(root.join(dir)).expect("mkdir");
     }
-    std::fs::write(root.join("work/greeting.txt"), "hello world\n").expect("seed");
-    let (argv, responses, _unused, prompt) = scenario(name);
+    let (argv, responses, models, prompt) = if name == "compaction" {
+        let case = ovo_testkit::support::vector_cases("vectors/harness/compaction-print.json")
+            .into_iter()
+            .find(|case| case["name"].as_str() == Some("print-threshold-compaction"))
+            .expect("compaction print case");
+        let input = &case["input"];
+        for (file, text) in input["files"].as_object().expect("files") {
+            std::fs::write(root.join("work").join(file), text.as_str().expect("file"))
+                .expect("write work file");
+        }
+        let step1 = &case["expected"]["steps"][0];
+        let step2 = &case["expected"]["steps"][1];
+        let argv: Vec<String> = step1["argv"]
+            .as_array()
+            .expect("argv")
+            .iter()
+            .map(|arg| arg.as_str().expect("arg").to_owned())
+            .collect();
+        (
+            argv,
+            step1["responses"].as_array().expect("responses").clone(),
+            input["models"].clone(),
+            step2["argv"]
+                .as_array()
+                .expect("argv")
+                .last()
+                .and_then(|arg| arg.as_str())
+                .unwrap_or("What was in b.txt?")
+                .to_owned(),
+        )
+    } else {
+        std::fs::write(root.join("work/greeting.txt"), "hello world\n").expect("seed");
+        let (argv, responses, _unused, prompt) = scenario(name);
+        (
+            argv,
+            responses,
+            serde_json::from_str::<serde_json::Value>(MODELS).expect("models"),
+            prompt.to_owned(),
+        )
+    };
     let script = serde_json::json!({
-        "models": serde_json::from_str::<serde_json::Value>(MODELS).expect("models"),
+        "models": models,
         "responses": responses.clone(),
     });
     std::fs::write(root.join("script.json"), script.to_string()).expect("script");
@@ -256,10 +295,22 @@ fn run_scenario(name: &str) {
 
     // The continuation script + prompt for the pi side.
     let next = fixtures.join(format!("{name}.next.json"));
+    let continuation_responses = if name == "compaction" {
+        let case = ovo_testkit::support::vector_cases("vectors/harness/compaction-print.json")
+            .into_iter()
+            .find(|case| case["name"].as_str() == Some("print-threshold-compaction"))
+            .expect("compaction print case");
+        case["expected"]["steps"][1]["responses"]
+            .as_array()
+            .expect("responses")
+            .clone()
+    } else {
+        vec![responses.last().expect("one response").clone()]
+    };
     let continuation = serde_json::json!({
         "prompt": prompt,
-        "models": serde_json::from_str::<serde_json::Value>(MODELS).expect("models"),
-        "responses": [responses.last().expect("one response")],
+        "models": models,
+        "responses": continuation_responses,
     });
     let continuation_text = format!(
         "{}\n",
@@ -288,7 +339,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn interop_fixtures() {
-    for name in ["tool-task", "retry", "thinking"] {
+    for name in ["tool-task", "retry", "thinking", "compaction"] {
         run_scenario(name);
     }
 }
