@@ -81,12 +81,20 @@ default tools, retry, shell, image, queue-mode, proxy and timeout settings;
 `auth.json` API-key credentials with `!command`/`$VAR` indirection;
 `models.json` custom providers and overlays), the project trust store
 (untrusted project settings are never read; `--approve`/`--no-approve`
-override), and the legacy-layout warning for pi's old `~/.pi` paths. Not yet
-implemented (absent, not stubbed): interactive mode, JSON and RPC modes,
-resource loading (AGENTS.md, SYSTEM.md, skills, prompt templates — next
-milestone), compaction (a context overflow ends the run with the provider's
-error), extensions, MCP, OAuth login/refresh (a stored OAuth credential
-reads as unconfigured), slash commands, HTML export.
+override), and the legacy-layout warning for pi's old `~/.pi` paths.
+Resource loading is pi-compatible: project context files
+(`AGENTS.override.md`/`AGENTS.md`/`CLAUDE.md` discovery up the tree with
+git-worktree shadowing), `SYSTEM.md`/`APPEND_SYSTEM.md` plus the
+`--system-prompt`/`--append-system-prompt` flags, skills expanding
+`/skill:name` and prompt templates expanding `/name args` — everything
+gated by project trust, stricter than pi in one place: an untrusted
+project yields only the agent-dir context file where pi still reads the
+tree. Every resource file is capped at 4 MiB. Not yet implemented
+(absent, not stubbed): interactive mode, JSON and RPC modes, compaction
+(a context overflow ends the run with the provider's error), extensions,
+packages, themes, MCP, OAuth login/refresh (a stored OAuth credential
+reads as unconfigured), slash commands other than template/skill
+expansion, HTML export.
 
 ## Repository layout
 

@@ -21,8 +21,15 @@ credentials, including `!command` and `$VAR` indirection) and `models.json`
 (custom providers and overlays over the built-in catalog), resolves project
 trust before touching any project file (untrusted project settings are
 never read), and warns about pi's legacy `~/.pi` layout without migrating
-it. Resource loading (AGENTS.md, SYSTEM.md, skills, prompt templates),
-compaction, extensions and OAuth login/refresh are not implemented yet.
+it. Resource loading is implemented: project context files
+(`AGENTS.override.md`/`AGENTS.md`/`CLAUDE.md` up the tree with worktree
+shadowing), `SYSTEM.md`/`APPEND_SYSTEM.md` and the
+`--system-prompt`/`--append-system-prompt` flags, skills (`/skill:name`)
+and prompt templates (`/name args`), all trust-gated (stricter than pi:
+an untrusted project yields only the agent-dir context file) with a
+4 MiB per-file cap. Compaction, extensions, packages, themes, slash
+commands other than template/skill expansion, OAuth login/refresh and
+the interactive/JSON/RPC modes are not implemented yet.
 
 Security note: a key passed with `--api-key` is visible in `ps` output;
 prefer the provider's environment variable.
