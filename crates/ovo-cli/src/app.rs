@@ -319,6 +319,122 @@ fn select_session(
     Ok(SelectedSession { manager })
 }
 
+/// `formatTokenCount` (list-models.ts): 200000 → `200K`, 16384 → `16.4K`.
+fn format_token_count(count: u64) -> String {
+    if count >= 1_000_000 {
+        let millions = count as f64 / 1_000_000.0;
+        if (millions % 1.0).abs() < f64::EPSILON {
+            return format!("{}M", millions as u64);
+        }
+        return format!("{millions:.1}M");
+    }
+    if count >= 1_000 {
+        let thousands = count as f64 / 1_000.0;
+        if (thousands % 1.0).abs() < f64::EPSILON {
+            return format!("{}K", thousands as u64);
+        }
+        return format!("{thousands:.1}K");
+    }
+    count.to_string()
+}
+
+/// `fuzzyFilter`'s match predicate (tui fuzzy.ts): every query character
+/// appears in order, case-insensitive. The rows are re-sorted by
+/// provider/id afterwards, so the scoring never influences the output.
+fn fuzzy_matches(text: &str, query: &str) -> bool {
+    let text = text.to_lowercase();
+    let query = query.to_lowercase();
+    let mut chars = text.chars();
+    query
+        .chars()
+        .all(|needle| chars.by_ref().any(|c| c == needle))
+}
+
+/// `listModels` (cli/list-models.ts): the available models as a padded
+/// table on stdout, the no-models guidance when empty, or
+/// `No models matching "<s>"` for a fruitless search.
+async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>) {
+    let available = models.get_available(None).await.unwrap_or_default();
+    if available.is_empty() {
+        stdout_write(&format!(
+            "{}\n",
+            ovo_harness::model::format_no_models_available_message(&package_dir())
+        ));
+        return;
+    }
+    let mut filtered: Vec<&Model> = available.iter().collect();
+    if let Some(search) = search {
+        filtered.retain(|model| fuzzy_matches(&format!("{} {}", model.provider, model.id), search));
+    }
+    if filtered.is_empty() {
+        // `available` is non-empty here, so an empty filtered list means a
+        // search was given.
+        if let Some(search) = search {
+            stdout_write(&format!("No models matching \"{search}\"\n"));
+        }
+        return;
+    }
+    filtered.sort_by(|a, b| {
+        a.provider
+            .as_str()
+            .cmp(b.provider.as_str())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let rows: Vec<[String; 6]> = filtered
+        .iter()
+        .map(|model| {
+            [
+                model.provider.to_string(),
+                model.id.clone(),
+                format_token_count(model.context_window),
+                format_token_count(model.max_tokens),
+                if model.reasoning {
+                    "yes".into()
+                } else {
+                    "no".into()
+                },
+                if model
+                    .input
+                    .contains(&ovo_ai::types::model::ModelInputModality::Image)
+                {
+                    "yes".into()
+                } else {
+                    "no".into()
+                },
+            ]
+        })
+        .collect();
+    let headers = [
+        "provider", "model", "context", "max-out", "thinking", "images",
+    ];
+    let mut widths = [0usize; 6];
+    for (index, header) in headers.iter().enumerate() {
+        widths[index] = header.len();
+    }
+    for row in &rows {
+        for (index, cell) in row.iter().enumerate() {
+            widths[index] = widths[index].max(cell.len());
+        }
+    }
+    let mut out = String::new();
+    let line = |cells: &[String; 6], widths: &[usize; 6]| -> String {
+        cells
+            .iter()
+            .enumerate()
+            .map(|(index, cell)| format!("{cell:<width$}", width = widths[index]))
+            .collect::<Vec<_>>()
+            .join("  ")
+    };
+    let header_cells: [String; 6] = headers.map(str::to_owned);
+    out.push_str(&line(&header_cells, &widths));
+    out.push('\n');
+    for row in &rows {
+        out.push_str(&line(row, &widths));
+        out.push('\n');
+    }
+    stdout_write(&out);
+}
+
 async fn run_print(
     args: &Args,
     stdin_is_terminal: bool,
@@ -349,10 +465,18 @@ async fn run_print(
     #[cfg(not(feature = "test-faux"))]
     let frozen_ms: Option<i64> = None;
     let executor = Arc::new(ovo_tools::LocalExecutor::new());
-    let (runtime, sources) = assemble_runtime(args, &cwd, frozen_ms, &executor, agent).await?;
+    let (runtime, sources, models) =
+        assemble_runtime(args, &cwd, frozen_ms, &executor, agent).await?;
     let Some(runtime) = runtime else {
         return Ok(ExitCode::from(1));
     };
+
+    // `--list-models` runs after runtime creation exactly like upstream
+    // (main.ts L955-L968) and exits 0 regardless of model availability.
+    if let Some(search) = &args.list_models {
+        list_models(&models, search.as_deref()).await;
+        return Ok(ExitCode::SUCCESS);
+    }
 
     if runtime.model().is_none() {
         let message = ovo_harness::model::format_no_models_available_message(&package_dir());
@@ -459,7 +583,14 @@ async fn assemble_runtime(
     frozen_ms: Option<i64>,
     executor: &Arc<ovo_tools::LocalExecutor>,
     agent: &ovo_config::AgentDir,
-) -> Result<(Option<Arc<SessionRuntime>>, Arc<dyn ovo_session::Sources>), RunError> {
+) -> Result<
+    (
+        Option<Arc<SessionRuntime>>,
+        Arc<dyn ovo_session::Sources>,
+        Arc<ovo_ai::models::Models>,
+    ),
+    RunError,
+> {
     let sources = build_sources(frozen_ms);
     let store = SessionStore::new(agent.path(), Arc::clone(&sources));
     let cwd_string = cwd.to_string_lossy().into_owned();
@@ -473,10 +604,8 @@ async fn assemble_runtime(
 
     let mut startup_settings = ovo_config::SettingsManager::load(agent, cwd, trusted);
     let mut diagnostics = settings_diagnostics(&mut startup_settings);
-    let startup_session_dir = startup_settings.session_dir(&home_dir());
 
     let session_dir = session_dir(args, cwd, &store, &startup_settings);
-    let _ = startup_session_dir;
     let selected = select_session(args, &store, &cwd_string, session_dir.as_deref(), &sources)?;
     let session_cwd = selected.manager.session().cwd().to_owned();
 
@@ -491,15 +620,15 @@ async fn assemble_runtime(
         ovo_config::SettingsManager::load(agent, Path::new(&session_cwd), session_trusted);
     diagnostics.extend(settings_diagnostics(&mut settings));
 
-    if let Some(message) = stored_cwd_missing_message(&selected.manager, &session_cwd, &cwd_string)
-    {
-        stderr_line(&message);
-        return Ok((None, sources));
-    }
-
     validate_flag_combinations(args)?;
 
     let (models, runtime_credentials) = build_models(frozen_ms, agent, &mut diagnostics)?;
+
+    if let Some(message) = stored_cwd_missing_message(&selected.manager, &session_cwd, &cwd_string)
+    {
+        stderr_line(&message);
+        return Ok((None, sources, models));
+    }
 
     let resolved = resolve_cli_model(args, &models).await?;
 
@@ -528,7 +657,7 @@ async fn assemble_runtime(
         &session_cwd,
         executor,
         &sources,
-        models,
+        Arc::clone(&models),
         resolved,
         selected.manager,
         &settings,
@@ -547,7 +676,7 @@ async fn assemble_runtime(
         stderr_line(&format!("{prefix}: {}", diagnostic.message));
     }
 
-    Ok((runtime, sources))
+    Ok((runtime, sources, models))
 }
 
 /// Frozen-clock test environment or the wall clock.
