@@ -13,6 +13,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { findPackageJSON, syncBuiltinESMExports } from "node:module";
@@ -999,6 +1000,10 @@ type CliScenario = {
   // The faux extension's own provider `apiKey`; `null` registers the provider without one.
   fauxApiKey?: string | null;
   env?: Record<string, string>;
+  // Files relative to the scenario root (ancestors of the project, `home/...`), and symbolic links
+  // (link path → target, both relative to the root).
+  tree?: Record<string, string>;
+  links?: Record<string, string>;
   models?: FauxModel[];
   steps: CliStep[];
 };
@@ -1578,6 +1583,231 @@ function configScenarios(): CliScenario[] {
   ];
 }
 
+/** A skill or prompt-template file: YAML frontmatter fields, then the body. */
+const markdown = (fields: Record<string, string>, body: string): string =>
+  `---\n${Object.entries(fields)
+    .map(([key, value]) => `${key}: ${value}\n`)
+    .join("")}---\n${body}`;
+
+// Print-mode scenarios with resources (context files, SYSTEM.md/APPEND_SYSTEM.md, skills, prompt
+// templates) in the agent directory, the project, its ancestors and the home directory. The
+// request's system message carries every resource section; prompts starting with `/` expand.
+function resourceScenarios(): CliScenario[] {
+  const faux1 = ["--provider", "faux", "--model", "faux-1"];
+  const hi = (argv: string[] = [], prompt = "Hi."): CliStep => ({
+    argv: [...faux1, ...argv, "-p", prompt],
+    responses: [reply([text("Hello.")])],
+  });
+  const skill = (name: string, description: string, body = `Use ${name}.\n`): string =>
+    markdown({ name, description }, body);
+  const review = markdown(
+    { description: "Review files", "argument-hint": "<file> [focus]" },
+    // oxlint-disable-next-line no-template-curly-in-string -- upstream's template placeholder syntax
+    "Review $1 focusing on ${@:2}. All: $ARGUMENTS. Default: ${3:-none}.\n",
+  );
+  const trust = { "trust.json": settings({ "$ROOT/work": true }) };
+  return [
+    {
+      name: "resources-context-files",
+      upstreamTests: ["packages/coding-agent/test/resource-loader.test.ts"],
+      agentFiles: { "AGENTS.md": "Global rules.\n" },
+      tree: { "AGENTS.md": "Ancestor rules.\n" },
+      files: { "AGENTS.md": "\uFEFFProject rules.\n", "sub/CLAUDE.md": "Not an ancestor.\n" },
+      steps: [hi()],
+    },
+    {
+      name: "resources-context-claude-fallback-and-override",
+      upstreamTests: ["packages/coding-agent/test/resource-loader.test.ts"],
+      tree: { "CLAUDE.md": "Claude ancestor.\n" },
+      files: { "AGENTS.override.md": "Override wins.\n", "AGENTS.md": "Shadowed by override.\n" },
+      steps: [hi()],
+    },
+    {
+      name: "resources-context-symlink-dedupe",
+      upstreamTests: [],
+      tree: { "shared/AGENTS.md": "Shared rules.\n" },
+      links: { "agent/AGENTS.md": "shared/AGENTS.md", "work/AGENTS.md": "shared/AGENTS.md" },
+      agentFiles: {},
+      steps: [hi()],
+    },
+    {
+      name: "resources-context-git-worktree-shadow",
+      upstreamTests: ["packages/coding-agent/test/resource-loader.test.ts"],
+      tree: {
+        "AGENTS.md": "Main repo rules.\n",
+        ".git/HEAD": "ref: refs/heads/main\n",
+        ".git/worktrees/work/commondir": "../..\n",
+        ".git/worktrees/work/gitdir": "$ROOT/work/.git\n",
+        ".git/worktrees/work/HEAD": "ref: refs/heads/feature\n",
+      },
+      files: { ".git": "gitdir: $ROOT/.git/worktrees/work\n", "AGENTS.md": "Worktree rules.\n" },
+      steps: [hi()],
+    },
+    {
+      name: "resources-no-context-files",
+      upstreamTests: [],
+      agentFiles: { "AGENTS.md": "Global rules.\n" },
+      files: { "AGENTS.md": "Project rules.\n" },
+      steps: [hi(["--no-context-files"]), hi(["-nc"])],
+    },
+    {
+      name: "resources-system-md-global",
+      upstreamTests: ["packages/coding-agent/test/system-prompt.test.ts"],
+      agentFiles: {
+        "SYSTEM.md": "Custom global prompt.\n",
+        "APPEND_SYSTEM.md": "Global addendum.\n",
+      },
+      files: { "AGENTS.md": "Project rules.\n" },
+      steps: [hi()],
+    },
+    {
+      name: "resources-system-md-project-untrusted",
+      upstreamTests: [],
+      agentFiles: { "SYSTEM.md": "Custom global prompt.\n" },
+      files: {
+        ".pi/SYSTEM.md": "Project prompt.\n",
+        ".pi/APPEND_SYSTEM.md": "Project addendum.\n",
+      },
+      steps: [hi()],
+    },
+    {
+      name: "resources-system-md-project-trusted",
+      upstreamTests: [],
+      agentFiles: { "SYSTEM.md": "Custom global prompt.\n", ...trust },
+      files: {
+        ".pi/SYSTEM.md": "Project prompt.\n",
+        ".pi/APPEND_SYSTEM.md": "Project addendum.\n",
+      },
+      steps: [hi()],
+    },
+    {
+      name: "resources-system-prompt-flags",
+      upstreamTests: ["packages/coding-agent/test/system-prompt.test.ts"],
+      agentFiles: {
+        "SYSTEM.md": "Ignored global prompt.\n",
+        "APPEND_SYSTEM.md": "Ignored addendum.\n",
+      },
+      files: { "prompt.txt": "Prompt from a file.\n", "extra.txt": "Addendum from a file.\n" },
+      steps: [
+        hi(["--system-prompt", "Inline prompt.", "--append-system-prompt", "First."]),
+        hi([
+          "--system-prompt",
+          "prompt.txt",
+          "--append-system-prompt",
+          "extra.txt",
+          "--append-system-prompt",
+          "Second.",
+        ]),
+        hi(["--system-prompt", "", "--append-system-prompt", ""]),
+      ],
+    },
+    {
+      name: "resources-skills-discovery",
+      upstreamTests: ["packages/coding-agent/test/skills.test.ts"],
+      agentFiles: {
+        "skills/alpha/SKILL.md": skill("alpha", 'Alpha <skill> & "quotes".'),
+        "skills/loose.md": skill("loose", "A root markdown skill."),
+        "skills/nested/deeper/gamma/SKILL.md": skill("gamma", "Nested skill."),
+        "skills/bad/SKILL.md": skill("Bad_Name", "Invalid name still loads."),
+        "skills/nodesc/SKILL.md": markdown({ name: "nodesc" }, "No description.\n"),
+        "skills/ignored/SKILL.md": skill("ignored", "Ignored by .gitignore."),
+        "skills/.gitignore": "ignored/\n",
+      },
+      tree: {
+        "home/.agents/skills/delta/SKILL.md": skill("delta", "From ~/.agents."),
+        ".agents/skills/epsilon/SKILL.md": skill(
+          "epsilon",
+          "From an ancestor .agents (untrusted).",
+        ),
+      },
+      steps: [hi(), hi(["--no-skills"]), hi(["-ns", "--skill", "$ROOT/agent/skills/alpha"])],
+    },
+    {
+      name: "resources-skills-project-trusted",
+      upstreamTests: ["packages/coding-agent/test/skills.test.ts"],
+      agentFiles: { "skills/alpha/SKILL.md": skill("alpha", "Global alpha."), ...trust },
+      files: {
+        ".pi/skills/alpha/SKILL.md": skill("alpha", "Project alpha wins."),
+        ".pi/skills/beta/SKILL.md": skill("beta", "Project beta."),
+        ".agents/skills/zeta/SKILL.md": skill("zeta", "From the project's .agents."),
+      },
+      steps: [hi()],
+    },
+    {
+      name: "resources-skills-project-untrusted",
+      upstreamTests: [],
+      agentFiles: { "skills/alpha/SKILL.md": skill("alpha", "Global alpha.") },
+      files: { ".pi/skills/beta/SKILL.md": skill("beta", "Project beta (untrusted).") },
+      steps: [hi()],
+    },
+    {
+      name: "resources-skills-settings-entries",
+      upstreamTests: ["packages/coding-agent/test/package-manager.test.ts"],
+      agentFiles: {
+        "settings.json": settings({ skills: ["extra-skills", "!extra-skills/skip/**"] }),
+        "extra-skills/keep/SKILL.md": skill("keep", "Kept by the settings entry."),
+        "extra-skills/skip/SKILL.md": skill("skip", "Excluded by the pattern."),
+      },
+      steps: [hi()],
+    },
+    {
+      name: "resources-skill-command",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-prompt.test.ts"],
+      agentFiles: {
+        "skills/alpha/SKILL.md": skill("alpha", "Alpha skill.", "Alpha body line.\n"),
+      },
+      steps: [
+        hi([], "/skill:alpha  focus on tests "),
+        hi([], "/skill:alpha"),
+        hi([], "/skill:missing do it"),
+      ],
+    },
+    {
+      name: "resources-prompt-templates",
+      upstreamTests: ["packages/coding-agent/test/prompt-templates.test.ts"],
+      agentFiles: {
+        "prompts/review.md": review,
+        "prompts/plain.md": "First line describes it.\nBody of plain.\n",
+      },
+      files: { "local.md": markdown({ description: "Local" }, "Local $@.\n") },
+      steps: [
+        hi([], '/review src/main.rs "error handling" style'),
+        hi([], "/plain ignored args"),
+        hi([], "/unknown stays"),
+        hi(["--prompt-template", "local.md"], "/local a b"),
+        hi(["--no-prompt-templates"], "/review x"),
+        hi(["-np", "--prompt-template", "local.md"], "/local c"),
+      ],
+    },
+    {
+      name: "resources-prompt-templates-project",
+      upstreamTests: [],
+      agentFiles: { "prompts/review.md": review, ...trust },
+      files: {
+        ".pi/prompts/review.md": markdown({ description: "Project" }, "Project review $1.\n"),
+      },
+      steps: [hi([], "/review a")],
+    },
+    {
+      name: "resources-prompt-templates-project-untrusted",
+      upstreamTests: [],
+      agentFiles: { "prompts/review.md": review },
+      files: {
+        ".pi/prompts/review.md": markdown({ description: "Project" }, "Project review $1.\n"),
+      },
+      steps: [hi([], "/review a")],
+    },
+    {
+      name: "resources-untrusted-project-context-files",
+      upstreamTests: [],
+      tree: { "AGENTS.md": "Ancestor rules.\n" },
+      agentFiles: { "AGENTS.md": "Global rules.\n" },
+      files: { "AGENTS.md": "Project rules.\n", ".pi/settings.json": "{}\n" },
+      steps: [hi(), hi(["--approve"])],
+    },
+  ];
+}
+
 function parseJsonLines(text: string): Json[] {
   return text
     .split("\n")
@@ -1691,6 +1921,7 @@ async function runCliStep(
       ? {}
       : {
           PI_FAUX_LOG_API_KEY: "1",
+          HARNESS_SORTED_READDIR: "1",
           PI_FAUX_API_KEY: currentConfig.fauxApiKey ?? "",
           ...currentConfig.env,
         }),
@@ -1793,8 +2024,17 @@ async function runCliScenario(scenario: CliScenario): Promise<Case> {
   for (const [name, content] of Object.entries(scenario.agentFiles ?? {})) {
     place(join(root, "agent", name), content);
   }
-  // The plain print scenarios (no configuration inputs) keep their original runs.
-  const plain = scenario.agentFiles === undefined && scenario.fauxApiKey === undefined;
+  for (const [name, content] of Object.entries(scenario.tree ?? {})) {
+    place(join(root, name), content);
+  }
+  for (const [link, target] of Object.entries(scenario.links ?? {})) {
+    mkdirSync(dirname(join(root, link)), { recursive: true });
+    symlinkSync(join(root, target), join(root, link));
+  }
+  // The plain print scenarios (no configuration or resource inputs) keep their original runs.
+  const plain = [scenario.agentFiles, scenario.fauxApiKey, scenario.tree, scenario.links].every(
+    (field) => field === undefined,
+  );
   currentConfig = plain
     ? undefined
     : {
@@ -1827,6 +2067,8 @@ async function runCliScenario(scenario: CliScenario): Promise<Case> {
       files: toJson(scenario.files ?? {}),
       binaryFiles: toJson(scenario.binaryFiles ?? {}),
       ...(scenario.executables === undefined ? {} : { executables: scenario.executables }),
+      ...(scenario.tree === undefined ? {} : { tree: toJson(scenario.tree) }),
+      ...(scenario.links === undefined ? {} : { links: toJson(scenario.links) }),
       ...(currentConfig === undefined
         ? {}
         : {
@@ -1917,6 +2159,18 @@ function argsCases(): Case[] {
     { name: "exclude-tools-list", argv: ["--exclude-tools", "bash, read,,"] },
     { name: "exclude-tools-short", argv: ["-xt", "bash"] },
     { name: "exclude-tools-missing-value", argv: ["-xt"] },
+    {
+      name: "system-prompt-and-appends",
+      argv: ["--system-prompt", "S", "--append-system-prompt", "A", "--append-system-prompt", "B"],
+    },
+    { name: "system-prompt-missing-value", argv: ["--system-prompt"] },
+    { name: "skills-flags", argv: ["--skill", "a", "--skill", "./b", "-ns"] },
+    { name: "no-skills-long", argv: ["--no-skills"] },
+    {
+      name: "prompt-template-flags",
+      argv: ["--prompt-template", "t.md", "-np", "--no-prompt-templates"],
+    },
+    { name: "no-context-files", argv: ["--no-context-files", "-nc", "-p", "q"] },
   ];
   return argvs.map(({ name, argv, upstreamTests }) => {
     const parsed = parseArgs(argv);
@@ -1952,6 +2206,19 @@ function argsCases(): Case[] {
           ...(parsed.models === undefined ? {} : { models: parsed.models }),
           ...(parsed.listModels === undefined ? {} : { listModels: parsed.listModels }),
           ...(parsed.excludeTools === undefined ? {} : { excludeTools: parsed.excludeTools }),
+          ...(parsed.systemPrompt === undefined ? {} : { systemPrompt: parsed.systemPrompt }),
+          ...(parsed.appendSystemPrompt === undefined
+            ? {}
+            : { appendSystemPrompt: parsed.appendSystemPrompt }),
+          ...(parsed.skills === undefined ? {} : { skills: parsed.skills }),
+          ...(parsed.noSkills === undefined ? {} : { noSkills: parsed.noSkills }),
+          ...(parsed.promptTemplates === undefined
+            ? {}
+            : { promptTemplates: parsed.promptTemplates }),
+          ...(parsed.noPromptTemplates === undefined
+            ? {}
+            : { noPromptTemplates: parsed.noPromptTemplates }),
+          ...(parsed.noContextFiles === undefined ? {} : { noContextFiles: parsed.noContextFiles }),
           unknownFlags: [...parsed.unknownFlags.entries()],
           diagnostics: parsed.diagnostics,
         }),
@@ -2077,4 +2344,9 @@ for (const scenario of configScenarios()) {
   printConfigCases.push(await runCliScenario(scenario));
 }
 writeVectors("vectors/harness/print-config.json", printConfigCases);
+const printResourceCases: Case[] = [];
+for (const scenario of resourceScenarios()) {
+  printResourceCases.push(await runCliScenario(scenario));
+}
+writeVectors("vectors/harness/print-resources.json", printResourceCases);
 writeVectors("vectors/harness/interop.json", await interopCases());

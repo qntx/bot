@@ -1734,6 +1734,254 @@
         ]
       },
       "classes": []
+    },
+    {
+      "name": "system-prompt-and-appends",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--system-prompt",
+          "S",
+          "--append-system-prompt",
+          "A",
+          "--append-system-prompt",
+          "B"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "systemPrompt": "S",
+        "appendSystemPrompt": [
+          "A",
+          "B"
+        ],
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "system-prompt-missing-value",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--system-prompt"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [
+          [
+            "system-prompt",
+            true
+          ]
+        ],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "skills-flags",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--skill",
+          "a",
+          "--skill",
+          "./b",
+          "-ns"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "skills": [
+          "a",
+          "./b"
+        ],
+        "noSkills": true,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "no-skills-long",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--no-skills"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "noSkills": true,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "prompt-template-flags",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--prompt-template",
+          "t.md",
+          "-np",
+          "--no-prompt-templates"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "promptTemplates": [
+          "t.md"
+        ],
+        "noPromptTemplates": true,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "no-context-files",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--no-context-files",
+          "-nc",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "noContextFiles": true,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
     }
   ]
 }

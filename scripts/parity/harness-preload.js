@@ -3,6 +3,7 @@
 // `crypto.randomUUID` counts from 1, and `crypto.getRandomValues` fills zeros (UUIDv7 session ids
 // become a function of the frozen clock). A .js shim so `tsc --noEmit` never type-checks it.
 import crypto from "node:crypto";
+import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 
 const T0 = Number(process.env.HARNESS_T0 ?? Date.UTC(2026, 0, 2, 3, 4, 5, 678));
@@ -30,6 +31,23 @@ let counter = 0;
  * @returns {string}
  */
 const hex = (value, width) => value.toString(16).padStart(width, "0");
+/** @param {string | Buffer | { name: string }} entry */
+const nameOf = (entry) =>
+  typeof entry === "object" && "name" in entry ? entry.name : String(entry);
+// With HARNESS_SORTED_READDIR set, directory listings come back sorted by name (UTF-16 order,
+// byte order for the ASCII names the scenarios use): resource discovery iterates `readdirSync`
+// order, which is file-system dependent (APFS vs ext4), and ovo lists directories sorted.
+if (process.env.HARNESS_SORTED_READDIR !== undefined) {
+  const { readdirSync } = fs;
+  fs.readdirSync = /** @type {typeof fs.readdirSync} */ (
+    (/** @type {Parameters<typeof fs.readdirSync>} */ ...args) =>
+      readdirSync(...args).toSorted((a, b) => {
+        const left = nameOf(a);
+        const right = nameOf(b);
+        return left < right ? -1 : left > right ? 1 : 0;
+      })
+  );
+}
 crypto.randomUUID = () => {
   counter += 1;
   return `${hex(counter, 8)}-0000-4000-8000-${hex(counter, 12)}`;
