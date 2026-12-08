@@ -669,7 +669,13 @@
         "crates/ovo-harness/tests/it/resources_vectors.rs",
         "crates/ovo-cli/tests/print_resources_vectors.rs"
       ],
-      "classes": ["engine-error-text", "lone-surrogates", "untrusted-context-files", "wall-clock"],
+      "classes": [
+        "config-dir-name",
+        "engine-error-text",
+        "lone-surrogates",
+        "untrusted-context-files",
+        "wall-clock"
+      ],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     }
   ],
@@ -696,7 +702,8 @@
     "untrusted-project-settings": "upstream reads project settings before resolving project trust and warns about invalid files; ovo resolves trust first and never reads untrusted project settings, so the warning line is absent.",
     "missing-value-error": "upstream reports a missing option value as an unknown-flag parse artifact; ovo rejects it with a deliberate `--x requires a value` error naming the flag.",
     "minimatch-extglob": "minimatch extglob patterns (`*(a)`, `+(a)`, `?(a)`, `@(a)`, `!(a)`) are unsupported in ovo's globset-based model scope matching.",
-    "untrusted-context-files": "An untrusted project yields only the agent-dir context file; upstream reads project context files regardless of trust."
+    "untrusted-context-files": "An untrusted project yields only the agent-dir context file; upstream reads project context files regardless of trust.",
+    "config-dir-name": "ovo's project directory is `.ovo`, pi's `.pi`; paths are mapped, and faux usage counts of prompts that embed such a path or the untrusted reduction differ, so usage is zeroed on both sides for exactly those lines."
   },
   "upstreamTests": {
     "packages/ai/test/abort.test.ts": {
