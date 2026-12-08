@@ -1081,7 +1081,7 @@ mod tests {
     use std::sync::Arc;
 
     use ovo_ai::models::{CreateModelsOptions, create_models};
-    use ovo_testkit::faux::{FauxOptions, faux_provider};
+    use ovo_testkit::faux::{FauxModelDefinition, FauxOptions, faux_provider};
 
     use super::*;
 
@@ -1125,6 +1125,205 @@ mod tests {
             resolved.warning.as_deref(),
             Some("Model \"custom\" not found for provider \"faux\". Using custom model id.")
         );
+    }
+
+    fn scope_model(provider: &str, id: &str) -> Model {
+        Model {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            api: ovo_ai::types::api::Api::from("anthropic-messages"),
+            provider: ovo_ai::types::api::ProviderId::from(provider.to_owned()),
+            base_url: String::from("https://example.invalid"),
+            input: vec![ovo_ai::types::model::ModelInputModality::Text],
+            input_limits: None,
+            cost: ovo_ai::types::model::ModelCost {
+                input: 0.0,
+                output: 0.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+                tiers: None,
+            },
+            headers: None,
+            kind: None,
+            reasoning: true,
+            thinking_level_map: None,
+            prompt_cache: None,
+            context_window: 128_000,
+            max_tokens: 8192,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            compat: None,
+            extra: serde_json::Map::new(),
+        }
+    }
+
+    /// The upstream resolver suite's `allModels`: the two `mockModels`
+    /// plus the colon-id `OpenRouter` entries.
+    fn scope_catalog() -> Vec<Model> {
+        vec![
+            scope_model("anthropic", "claude-sonnet-4-5"),
+            scope_model("openai", "gpt-4o"),
+            scope_model("openrouter", "qwen/qwen3-coder:exacto"),
+            scope_model("openrouter", "openai/gpt-4o:extended"),
+        ]
+    }
+
+    fn scoped_pairs(result: &ScopeResult) -> Vec<(String, Option<ThinkingLevel>)> {
+        result
+            .scoped_models
+            .iter()
+            .map(|scoped| {
+                (
+                    format!("{}/{}", scoped.model.provider, scoped.model.id),
+                    scoped.thinking_level,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn resolve_model_scope_returns_scoped_models_and_structured_diagnostics() {
+        // Upstream model-resolver.test.ts `resolveModelScopeWithDiagnostics`:
+        // "returns scoped models and structured diagnostics without writing
+        // console warnings".
+        let patterns: Vec<String> = ["sonnet:high", "gpt-4o:invalid", "missing"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let result = resolve_model_scope(&patterns, &scope_catalog());
+        let ids: Vec<&str> = result
+            .scoped_models
+            .iter()
+            .map(|scoped| scoped.model.id.as_str())
+            .collect();
+        assert_eq!(ids, ["claude-sonnet-4-5", "gpt-4o"]);
+        let thinking: Vec<Option<ThinkingLevel>> = result
+            .scoped_models
+            .iter()
+            .map(|scoped| scoped.thinking_level)
+            .collect();
+        assert_eq!(thinking, [Some(ThinkingLevel::High), None]);
+        assert_eq!(
+            result.diagnostics,
+            vec![
+                ScopeDiagnostic {
+                    code: ScopeDiagnosticCode::InvalidThinkingLevel,
+                    message: String::from(
+                        "Invalid thinking level \"invalid\" in pattern \"gpt-4o:invalid\". Using default instead."
+                    ),
+                    pattern: String::from("gpt-4o:invalid"),
+                },
+                ScopeDiagnostic {
+                    code: ScopeDiagnosticCode::NoMatch,
+                    message: String::from("No models match pattern \"missing\""),
+                    pattern: String::from("missing"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_model_scope_adds_every_provider_for_a_shared_id_with_a_warning() {
+        // Upstream: "adds every provider for a pattern matching the same id
+        // on several providers, with a warning".
+        let mut catalog = scope_catalog();
+        catalog.push(scope_model("azure", "gpt-4o"));
+        catalog.push(scope_model("openai-codex", "gpt-4o-mini"));
+        for (pattern, thinking) in [("gpt-4o:high", Some(ThinkingLevel::High)), ("GPT-4o", None)] {
+            let patterns: Vec<String> = vec![pattern.to_owned()];
+            let result = resolve_model_scope(&patterns, &catalog);
+            let mut pairs = scoped_pairs(&result);
+            pairs.sort_by(|left, right| left.0.cmp(&right.0));
+            assert_eq!(
+                pairs,
+                vec![
+                    (String::from("azure/gpt-4o"), thinking),
+                    (String::from("openai/gpt-4o"), thinking),
+                ]
+            );
+            assert_eq!(
+                result.diagnostics,
+                vec![ScopeDiagnostic {
+                    code: ScopeDiagnosticCode::Ambiguous,
+                    message: format!(
+                        "Pattern \"{pattern}\" matches several providers: azure, openai. Use provider/id to choose one."
+                    ),
+                    pattern: pattern.to_owned(),
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_model_scope_resolves_bracketed_ids_as_exact_references() {
+        // Upstream: "resolves bracketed model ids as exact references
+        // before glob matching".
+        let mut catalog = scope_catalog();
+        catalog.push(scope_model("custom", "bracketed-model[1m]"));
+        let patterns: Vec<String> = vec![String::from("custom/bracketed-model[1m]")];
+        let result = resolve_model_scope(&patterns, &catalog);
+        let ids: Vec<&str> = result
+            .scoped_models
+            .iter()
+            .map(|scoped| scoped.model.id.as_str())
+            .collect();
+        assert_eq!(ids, ["bracketed-model[1m]"]);
+        assert_eq!(result.diagnostics, Vec::new());
+    }
+
+    #[test]
+    fn resolve_model_scope_resolves_bracketed_ids_with_thinking_levels() {
+        // Upstream: "resolves bracketed model ids with thinking levels as
+        // exact references before glob matching".
+        let mut catalog = scope_catalog();
+        catalog.push(scope_model("custom", "bracketed-model[1m]"));
+        let patterns: Vec<String> = vec![String::from("custom/bracketed-model[1m]:high")];
+        let result = resolve_model_scope(&patterns, &catalog);
+        let pairs = scoped_pairs(&result);
+        assert_eq!(
+            pairs,
+            vec![(
+                String::from("custom/bracketed-model[1m]"),
+                Some(ThinkingLevel::High)
+            )]
+        );
+        assert_eq!(result.diagnostics, Vec::new());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn find_initial_model_ignores_an_unauthenticated_saved_default() {
+        // Upstream model-resolver.test.ts: "findInitialModel ignores an
+        // unauthenticated saved default".
+        let definition = || FauxModelDefinition {
+            id: String::from("deepseek-v4-flash"),
+            name: None,
+            reasoning: true,
+            context_window: 128_000,
+            max_tokens: 8192,
+            input: None,
+        };
+        let deepseek = faux_provider(FauxOptions {
+            provider: Some(String::from("deepseek")),
+            models: vec![definition()],
+            auth: Some(false),
+            ..FauxOptions::default()
+        })
+        .expect("deepseek provider");
+        let spark = faux_provider(FauxOptions {
+            provider: Some(String::from("spark-two")),
+            models: vec![definition()],
+            ..FauxOptions::default()
+        })
+        .expect("spark-two provider");
+        let models = create_models(CreateModelsOptions::default());
+        models.set_provider(deepseek.provider);
+        models.set_provider(spark.provider);
+        let model = find_initial_model(&models, Some("deepseek"), Some("deepseek-v4-flash"))
+            .await
+            .expect("model")
+            .expect("some");
+        assert_eq!(model.provider.as_str(), "spark-two");
+        assert_eq!(model.id, "deepseek-v4-flash");
     }
 
     #[tokio::test(flavor = "current_thread")]

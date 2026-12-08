@@ -1082,6 +1082,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn agent_dir_flag_resolves_to_an_absolute_path() {
+        // Upstream agent-dir-arg.test.ts `applyAgentDirArg`: "sets an
+        // absolute path, so a resume command does not depend on the
+        // directory it runs in".
+        let cwd = std::env::current_dir().expect("cwd");
+        let relative = resolve_agent_dir(Some("relative/agent"), &cwd);
+        assert_eq!(relative.path(), cwd.join("relative/agent"));
+        let tilde = resolve_agent_dir(Some("~/custom-agent"), &cwd);
+        assert_eq!(tilde.path(), home_dir().join("custom-agent"));
+    }
+
+    #[test]
     fn proxy_env_snapshot_fills_only_unset_proxy_variables() {
         let snapshot = proxy_env_snapshot(
             "http://proxy:8080",

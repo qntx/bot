@@ -406,6 +406,7 @@ fn parse_fallback(
     clippy::shadow_unrelated,
     reason = "independent parser assertions reuse the binding name across cases"
 )]
+#[expect(clippy::panic, reason = "test assertions fail by panicking")]
 #[allow(
     clippy::indexing_slicing,
     reason = "vector replay helpers index fixed shapes; the lint fires only with the test-faux feature"
@@ -438,6 +439,68 @@ mod tests {
         assert_eq!(parsed.file_args, ["notes.md"]);
         assert_eq!(parsed.messages, ["-p"]);
         assert!(!parsed.print);
+    }
+
+    fn take(argv: &[&str]) -> AgentDirArg {
+        take_agent_dir_arg(&argv.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn agent_dir_arg_returns_arguments_unchanged_without_the_flag() {
+        // Upstream agent-dir-arg.test.ts `applyAgentDirArg`: "returns the
+        // arguments unchanged and leaves the variable alone without
+        // --agent-dir".
+        let AgentDirArg::Ok { args, agent_dir } = take(&["--session", "abc"]) else {
+            panic!("expected ok");
+        };
+        assert_eq!(args, ["--session", "abc"]);
+        assert_eq!(agent_dir, None);
+    }
+
+    #[test]
+    fn agent_dir_arg_takes_the_flag_out_in_any_position() {
+        // Upstream: "takes the flag out in any position, so subcommands
+        // still come first".
+        let AgentDirArg::Ok { args, agent_dir } =
+            take(&["--agent-dir", "/tmp/agent", "install", "npm:foo"])
+        else {
+            panic!("expected ok");
+        };
+        assert_eq!(args, ["install", "npm:foo"]);
+        assert_eq!(agent_dir.as_deref(), Some("/tmp/agent"));
+        let AgentDirArg::Ok { args, agent_dir } =
+            take(&["--session", "abc", "--agent-dir", "/tmp/agent"])
+        else {
+            panic!("expected ok");
+        };
+        assert_eq!(args, ["--session", "abc"]);
+        assert_eq!(agent_dir.as_deref(), Some("/tmp/agent"));
+    }
+
+    #[test]
+    fn agent_dir_arg_last_wins() {
+        // Upstream: "sets the variable to the last --agent-dir".
+        let AgentDirArg::Ok { agent_dir, .. } = take(&["--agent-dir", "/a", "--agent-dir", "/b"])
+        else {
+            panic!("expected ok");
+        };
+        assert_eq!(agent_dir.as_deref(), Some("/b"));
+    }
+
+    #[test]
+    fn agent_dir_arg_leaves_arguments_after_end_of_options() {
+        // Upstream: "leaves arguments after -- as messages".
+        let AgentDirArg::Ok { args, agent_dir } = take(&["-p", "--", "--agent-dir", "/a"]) else {
+            panic!("expected ok");
+        };
+        assert_eq!(args, ["-p", "--", "--agent-dir", "/a"]);
+        assert_eq!(agent_dir, None);
+    }
+
+    #[test]
+    fn agent_dir_arg_reports_a_missing_directory() {
+        // Upstream: "reports a missing directory".
+        assert!(matches!(take(&["--agent-dir"]), AgentDirArg::Error));
     }
 
     #[test]
