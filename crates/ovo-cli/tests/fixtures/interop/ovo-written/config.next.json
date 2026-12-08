@@ -1,0 +1,48 @@
+{
+  "prompt": "Again.",
+  "models": [
+    {
+      "id": "faux-1"
+    },
+    {
+      "id": "faux-think",
+      "reasoning": true
+    }
+  ],
+  "responses": [
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "text",
+          "text": "Hello."
+        }
+      ],
+      "api": "faux",
+      "provider": "faux",
+      "model": "faux-1",
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 0,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        }
+      },
+      "stopReason": "stop",
+      "timestamp": 1767323045678
+    }
+  ],
+  "agentFiles": {
+    "settings.json": "{\n  \"defaultProvider\": \"faux\",\n  \"defaultModel\": \"faux-think\",\n  \"defaultThinkingLevel\": \"low\",\n  \"defaultTools\": [\n    \"read\",\n    \"bash\"\n  ]\n}\n",
+    "auth.json": "{\n  \"faux\": {\n    \"type\": \"api_key\",\n    \"key\": \"stored-key\"\n  }\n}\n",
+    "models.json": "{\n  \"providers\": {\n    \"faux\": {\n      \"apiKey\": \"!printf command-key\"\n    }\n  }\n}\n"
+  },
+  "fauxApiKey": null
+}
