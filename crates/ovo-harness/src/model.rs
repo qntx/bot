@@ -879,69 +879,6 @@ pub(crate) async fn initial_model_runtime(
     Ok((None, Some(format_no_models_available_message(package_dir))))
 }
 
-#[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use ovo_ai::models::{CreateModelsOptions, create_models};
-    use ovo_testkit::faux::{FauxOptions, faux_provider};
-
-    use super::*;
-
-    fn models() -> Arc<Models> {
-        let faux = faux_provider(FauxOptions::default()).expect("faux");
-        let models = create_models(CreateModelsOptions::default());
-        models.set_provider(faux.provider);
-        models
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn model_resolution_exact_match_and_thinking_suffix() {
-        let models = models();
-        let resolved = resolve_cli_model(&models, Some("faux"), "faux-1:high", None, false)
-            .await
-            .expect("resolved");
-        assert_eq!(resolved.model.id, "faux-1");
-        assert_eq!(resolved.thinking_level, Some(ThinkingLevel::High));
-        assert!(resolved.warning.is_none());
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn model_resolution_unknown_provider_errors() {
-        let models = models();
-        let error = resolve_cli_model(&models, Some("missing"), "x", None, false)
-            .await
-            .expect_err("unknown provider");
-        assert!(
-            matches!(error, ModelError::UnknownProvider { ref provider } if provider == "missing")
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn model_resolution_missing_provider_model_uses_custom_fallback() {
-        let models = models();
-        let resolved = resolve_cli_model(&models, Some("faux"), "custom", None, false)
-            .await
-            .expect("fallback");
-        assert_eq!(resolved.model.id, "custom");
-        assert_eq!(
-            resolved.warning.as_deref(),
-            Some("Model \"custom\" not found for provider \"faux\". Using custom model id.")
-        );
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn find_initial_model_uses_first_available_model() {
-        let models = models();
-        let model = find_initial_model(&models, None, None)
-            .await
-            .expect("model")
-            .expect("some");
-        assert_eq!(model.provider.as_str(), "faux");
-        assert_eq!(model.id, "faux-1");
-    }
-}
-
 /// A model selected by a scope pattern, with the pattern's explicit
 /// thinking level when present (`ScopedModel`).
 #[derive(Clone, Debug, PartialEq)]
@@ -1137,4 +1074,67 @@ pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ovo_ai::models::{CreateModelsOptions, create_models};
+    use ovo_testkit::faux::{FauxOptions, faux_provider};
+
+    use super::*;
+
+    fn models() -> Arc<Models> {
+        let faux = faux_provider(FauxOptions::default()).expect("faux");
+        let models = create_models(CreateModelsOptions::default());
+        models.set_provider(faux.provider);
+        models
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_resolution_exact_match_and_thinking_suffix() {
+        let models = models();
+        let resolved = resolve_cli_model(&models, Some("faux"), "faux-1:high", None, false)
+            .await
+            .expect("resolved");
+        assert_eq!(resolved.model.id, "faux-1");
+        assert_eq!(resolved.thinking_level, Some(ThinkingLevel::High));
+        assert!(resolved.warning.is_none());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_resolution_unknown_provider_errors() {
+        let models = models();
+        let error = resolve_cli_model(&models, Some("missing"), "x", None, false)
+            .await
+            .expect_err("unknown provider");
+        assert!(
+            matches!(error, ModelError::UnknownProvider { ref provider } if provider == "missing")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn model_resolution_missing_provider_model_uses_custom_fallback() {
+        let models = models();
+        let resolved = resolve_cli_model(&models, Some("faux"), "custom", None, false)
+            .await
+            .expect("fallback");
+        assert_eq!(resolved.model.id, "custom");
+        assert_eq!(
+            resolved.warning.as_deref(),
+            Some("Model \"custom\" not found for provider \"faux\". Using custom model id.")
+        );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn find_initial_model_uses_first_available_model() {
+        let models = models();
+        let model = find_initial_model(&models, None, None)
+            .await
+            .expect("model")
+            .expect("some");
+        assert_eq!(model.provider.as_str(), "faux");
+        assert_eq!(model.id, "faux-1");
+    }
 }
