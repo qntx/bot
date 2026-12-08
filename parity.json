@@ -617,8 +617,6 @@
         "crates/ovo-cli/tests/cli.rs",
         "crates/ovo-cli/tests/common/mod.rs"
       ],
-      "classes": ["wall-clock", "key-order", "no-compaction", "sigint-handled", "product-identity"],
-      "rust": ["crates/ovo-cli/tests/print_vectors.rs", "crates/ovo-cli/tests/cli.rs"],
       "classes": ["wall-clock", "key-order", "sigint-handled", "product-identity"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -639,7 +637,6 @@
       "classes": [
         "wall-clock",
         "key-order",
-        "no-compaction",
         "product-identity",
         "models-store",
         "untrusted-project-settings",
