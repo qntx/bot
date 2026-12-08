@@ -27,33 +27,21 @@ pub(crate) enum RunError {
     Message(String),
 }
 
-/// Agent directory resolution: the `--agent-dir` value is fed through the
-/// same env-value rules as `OVO_CODING_AGENT_DIR` (upstream applies the flag
-/// by setting the variable).
-fn resolve_agent_dir(flag: Option<&str>) -> ovo_config::AgentDir {
-    let home = std::env::var_os("HOME").map_or_default(PathBuf::from);
+/// Agent directory resolution: upstream applies `--agent-dir` by setting the
+/// variable to `resolve(expandTildePath(value))` — an absolute path, so the
+/// resume command does not depend on the directory it runs in — and the
+/// variable itself is fed through the env-value rules of
+/// `OVO_CODING_AGENT_DIR`.
+fn resolve_agent_dir(flag: Option<&str>, cwd: &Path) -> ovo_config::AgentDir {
+    let home = home_dir();
     if let Some(flag) = flag {
-        return ovo_config::AgentDir::resolve(Some(std::ffi::OsStr::new(flag)), &home);
+        return ovo_config::AgentDir::new(ovo_config::paths::resolve(flag, cwd, &home));
     }
     ovo_config::AgentDir::resolve(std::env::var_os("OVO_CODING_AGENT_DIR").as_deref(), &home)
 }
 
 fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map_or_default(PathBuf::from)
-}
-
-fn expand_tilde(path: &str) -> PathBuf {
-    if (path == "~" || path.starts_with("~/"))
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        let home = PathBuf::from(home);
-        return if path == "~" {
-            home
-        } else {
-            home.join(&path[2..])
-        };
-    }
-    PathBuf::from(path)
 }
 
 fn stderr_line(message: &str) {
@@ -101,7 +89,7 @@ pub(crate) async fn run() -> ExitCode {
         }
     };
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let agent = resolve_agent_dir(agent_dir_flag.as_deref());
+    let agent = resolve_agent_dir(agent_dir_flag.as_deref(), &cwd);
     // The legacy-layout warning precedes every other diagnostic; ovo never
     // migrates (deviation `no-migrations`).
     if let Err(legacy) = agent.check_layout(&cwd) {
@@ -181,12 +169,12 @@ fn session_dir(
     settings: &ovo_config::SettingsManager,
 ) -> Option<PathBuf> {
     if let Some(dir) = &args.session_dir {
-        return Some(expand_tilde(dir));
+        return Some(ovo_config::paths::normalize(dir, &home_dir()));
     }
     if let Ok(dir) = std::env::var("OVO_CODING_AGENT_SESSION_DIR")
         && !dir.is_empty()
     {
-        return Some(expand_tilde(&dir));
+        return Some(ovo_config::paths::normalize(&dir, &home_dir()));
     }
     if let Some(dir) = settings.session_dir(&home_dir()) {
         return Some(PathBuf::from(dir));
@@ -226,14 +214,7 @@ fn open_session_arg(
     let mut options = OpenOptions::default();
     options.session_dir = session_dir.map(Path::to_path_buf);
     if looks_like_path(session_arg) {
-        let path = expand_tilde(session_arg);
-        let path = if path.is_absolute() {
-            path
-        } else {
-            std::env::current_dir()
-                .map_err(|e| fatal(e.to_string()))?
-                .join(path)
-        };
+        let path = ovo_config::paths::resolve(session_arg, Path::new(cwd), &home_dir());
         let manager = store
             .open(&path, options)
             .map_err(|e| fatal(e.to_string()))?;
@@ -1169,6 +1150,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn agent_dir_flag_resolves_to_an_absolute_path() {
+        // Upstream agent-dir-arg.test.ts `applyAgentDirArg`: "sets an
+        // absolute path, so a resume command does not depend on the
+        // directory it runs in".
+        let cwd = std::env::current_dir().expect("cwd");
+        let relative = resolve_agent_dir(Some("relative/agent"), &cwd);
+        assert_eq!(relative.path(), cwd.join("relative/agent"));
+        let tilde = resolve_agent_dir(Some("~/custom-agent"), &cwd);
+        assert_eq!(tilde.path(), home_dir().join("custom-agent"));
+    }
 
     #[test]
     fn proxy_env_snapshot_fills_only_unset_proxy_variables() {

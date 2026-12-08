@@ -1439,6 +1439,13 @@
     },
     "packages/coding-agent/test/print-mode.test.ts": ["HARNESS-PRINT"],
     "packages/coding-agent/test/initial-message.test.ts": ["HARNESS-PRINT"],
+    "packages/coding-agent/test/agent-dir-arg.test.ts": ["HARNESS-ARGS", "HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/args.test.ts": ["HARNESS-ARGS"],
+    "packages/coding-agent/test/model-resolver.test.ts": ["HARNESS-PRINT", "HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/default-tools-setting.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/block-images.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/sdk-stream-options.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/http-dispatcher.test.ts": ["HARNESS-PRINT-CONFIG"],
     "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts": [
       "HARNESS-ARGS"
     ],
