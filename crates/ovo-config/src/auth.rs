@@ -159,6 +159,66 @@ fn replacement_preserving_existing_order(previous: Option<&Value>, serialized: V
     }
 }
 
+pub(crate) fn parse_document(
+    path: &Path,
+    text: &str,
+) -> Result<Map<String, Value>, AuthStoreError> {
+    if text.is_empty() {
+        return Ok(Map::new());
+    }
+    let value = from_str::<Value>(text).map_err(|source| AuthStoreError::Parse {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let Value::Object(document) = value else {
+        return Err(AuthStoreError::NotAnObject {
+            path: path.to_path_buf(),
+        });
+    };
+    Ok(document)
+}
+
+pub(crate) fn read_credential(
+    document: &Map<String, Value>,
+    provider: &str,
+) -> Result<Option<Credential>, AuthStoreError> {
+    document
+        .get(provider)
+        .map(|value| credential(provider, value))
+        .transpose()
+}
+
+pub(crate) fn list_credentials(
+    document: &Map<String, Value>,
+) -> Result<Vec<CredentialInfo>, AuthStoreError> {
+    let mut out = Vec::new();
+    for (provider, value) in document {
+        let credential = credential(provider, value)?;
+        out.push(CredentialInfo {
+            provider_id: provider.clone(),
+            type_: credential.type_tag(),
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) fn insert_credential(
+    document: &mut Map<String, Value>,
+    provider: &str,
+    next: &Credential,
+) -> Result<(), serde_json::Error> {
+    let value = serde_json::to_value(next)?;
+    let value = replacement_preserving_existing_order(document.get(provider), value);
+    document.insert(provider.to_owned(), value);
+    Ok(())
+}
+
+pub(crate) fn serialize_document(
+    document: &Map<String, Value>,
+) -> Result<String, ovo_ai::json::JsonError> {
+    to_string_pretty(&Value::Object(document.clone()))
+}
+
 impl AuthStore {
     /// Creates a store for `path`.
     #[must_use]
@@ -205,23 +265,12 @@ impl AuthStore {
         let text = read_text(&self.path)
             .map_err(|source| self.io(source))?
             .unwrap_or_default();
-        if text.is_empty() {
-            return Ok((Map::new(), lock));
-        }
-        let value = from_str::<Value>(&text).map_err(|source| AuthStoreError::Parse {
-            path: self.path.clone(),
-            source,
-        })?;
-        let Value::Object(document) = value else {
-            return Err(AuthStoreError::NotAnObject {
-                path: self.path.clone(),
-            });
-        };
+        let document = parse_document(&self.path, &text)?;
         Ok((document, lock))
     }
 
     fn write_document(&self, document: &Map<String, Value>) -> Result<(), AuthStoreError> {
-        let text = to_string_pretty(&Value::Object(document.clone())).map_err(|error| {
+        let text = serialize_document(document).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
         write_atomic(&self.path, &text, Create::Private).map_err(|source| self.io(source))
@@ -233,10 +282,7 @@ impl AuthStore {
     /// Returns an error when the file or credential is invalid or cannot be accessed.
     pub fn read(&self, provider: &str) -> Result<Option<Credential>, AuthStoreError> {
         let (document, _lock) = self.load_locked()?;
-        document
-            .get(provider)
-            .map(|value| credential(provider, value))
-            .transpose()
+        read_credential(&document, provider)
     }
 
     /// Lists credential metadata in file order.
@@ -245,15 +291,7 @@ impl AuthStore {
     /// Returns an error when the file or any credential is invalid or cannot be accessed.
     pub fn list(&self) -> Result<Vec<CredentialInfo>, AuthStoreError> {
         let (document, _lock) = self.load_locked()?;
-        let mut out = Vec::new();
-        for (provider, value) in &document {
-            let credential = credential(provider, value)?;
-            out.push(CredentialInfo {
-                provider_id: provider.clone(),
-                type_: credential.type_tag(),
-            });
-        }
-        Ok(out)
+        list_credentials(&document)
     }
 
     /// Whether a credential exists and is valid.
@@ -281,11 +319,9 @@ impl AuthStore {
         let Some(next) = f(current.clone()) else {
             return Ok(current);
         };
-        let value = serde_json::to_value(&next).map_err(|error| {
+        insert_credential(&mut document, provider, &next).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
-        let value = replacement_preserving_existing_order(document.get(provider), value);
-        document.insert(provider.to_owned(), value);
         self.write_document(&document)?;
         Ok(Some(next))
     }
