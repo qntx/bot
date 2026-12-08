@@ -7,9 +7,26 @@ use ovo_ai::types::model::ModelImageResizeOptions;
 const IMAGE_TYPE_SNIFF_BYTES: usize = 4100;
 const PNG_SIGNATURE: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
 
-pub(crate) enum ProcessedImage {
-    Pass { data: String, mime_type: String },
-    Failed { message: String },
+/// Result of preparing an image for a model request (upstream `ProcessImageResult`).
+///
+/// Unlike upstream, conversion of unsupported formats and re-encoding/resizing are
+/// deliberately not implemented; oversized or unsupported images are omitted with
+/// upstream's message instead of a Photon-produced derivative.
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ProcessedImage {
+    /// The image can be sent inline unchanged.
+    Pass {
+        /// Base64-encoded image bytes.
+        data: String,
+        /// Normalized image MIME type.
+        mime_type: String,
+    },
+    /// The image cannot be represented inline; the message is model-facing text.
+    Failed {
+        /// Upstream's omission message.
+        message: String,
+    },
 }
 
 #[expect(
@@ -17,7 +34,14 @@ pub(crate) enum ProcessedImage {
     clippy::cast_sign_loss,
     reason = "image dimensions and byte counts are bounded by fixed header widths and the input length"
 )]
-pub(crate) fn process_image(
+/// Prepare image bytes for a model request (upstream `processImage`).
+///
+/// This ports upstream's supported-type normalization and inline-size checks.
+/// The deliberate deviation from upstream (and its Photon/image pipeline) is
+/// documented on [`ProcessedImage`]: unsupported or oversized images are omitted
+/// rather than converted or re-encoded.
+#[must_use]
+pub fn process_image(
     bytes: &[u8],
     mime_type: &str,
     auto_resize: bool,
@@ -78,8 +102,9 @@ fn normalize_supported_image_mime_type(mime_type: &str) -> Option<String> {
     }
 }
 
-/// Sniff the first bytes of a file for pi's supported image types.
-pub(crate) async fn detect_supported_image_mime_type_from_file(path: &str) -> Option<String> {
+/// Sniff the first bytes of a file for pi's supported image types (upstream
+/// `detectSupportedImageMimeTypeFromFile`).
+pub async fn detect_supported_image_mime_type_from_file(path: &str) -> Option<String> {
     let mut file = crate::async_file::AsyncReadFile::open(path).await.ok()?;
     let mut buffer = vec![0u8; IMAGE_TYPE_SNIFF_BYTES];
     let read = file.read(&mut buffer).await.ok()?;
@@ -87,8 +112,10 @@ pub(crate) async fn detect_supported_image_mime_type_from_file(path: &str) -> Op
     detect_supported_image_mime_type(&buffer)
 }
 
-/// Sniff a byte prefix for pi's supported image types.
-pub(crate) fn detect_supported_image_mime_type(buffer: &[u8]) -> Option<String> {
+/// Sniff a byte prefix for pi's supported image types (upstream
+/// `detectSupportedImageMimeType`).
+#[must_use]
+pub fn detect_supported_image_mime_type(buffer: &[u8]) -> Option<String> {
     if starts_with(buffer, &[0xff, 0xd8, 0xff]) {
         return if buffer.get(3) == Some(&0xf7) {
             None

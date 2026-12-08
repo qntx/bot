@@ -10,6 +10,16 @@ Changes are tracked in [CHANGELOG.md](CHANGELOG.md); contributor invariants and 
   (providers, streaming, auth, retries, schema validation), checked against
   upstream byte for byte through the frozen parity vectors in `vectors/`
   (`parity.json` maps each capability to its vectors and Rust tests).
+- **`crates/ovo-agent`** — the agent loop (turns, tool calls, steering and
+  follow-up queues, events) and the stateful `Agent`.
+- **`crates/ovo-session`** — the session store: pi's JSONL session tree,
+  projection, listing and resume; files are interchangeable with pi 1.8.
+- **`crates/ovo-tools`** — the built-in tools `read`, `bash`, `powershell`,
+  `edit`, `write`, `grep`, `find`, `ls` and the process `Executor`.
+- **`crates/ovo-harness`** — the coding-agent session runtime used by print
+  mode: system prompt, tool selection, model selection, session persistence,
+  resume and automatic retry.
+- **`crates/ovo-cli`** — the `ovo` binary (print mode, see Quick start).
 - **`crates/ovo-testkit`** — test infrastructure: the faux provider (a
   deterministic in-memory model used by tests) and the shared vector-loading
   helpers.
@@ -20,12 +30,59 @@ Changes are tracked in [CHANGELOG.md](CHANGELOG.md); contributor invariants and 
   the `ovo-desktop` bin crate over typed tauri-specta commands (today the
   shell wires up the window and reports app name/version).
 
+## Quick start: `ovo -p`
+
+`ovo` runs one non-interactive coding task, prints the final answer on stdout
+and saves the session where pi can open it:
+
+```bash
+cargo install --path crates/ovo-cli          # or: cargo run -p ovo-cli -- …
+export ANTHROPIC_API_KEY=…                   # or OPENAI_API_KEY, XAI_API_KEY,
+                                             # DEEPSEEK_API_KEY, GROQ_API_KEY,
+                                             # OPENROUTER_API_KEY
+cd my-project
+ovo -p "Create hello.py that prints hi, then run it"
+ovo --continue -p "Now make it print hello"  # resume the newest session here
+git diff | ovo -p "Review this diff"         # piped stdin joins the prompt
+ovo -p @notes.md @screenshot.png "Summarize"  # @file text and images
+```
+
+Flags (same names and semantics as pi's `cli/args.ts`): `-p/--print`,
+positional messages, `@file`, `--`, `--model <pattern>` (`provider/id`,
+`:<thinking>` suffix), `--provider`, `--api-key`, `--thinking <level>`,
+`--tools/-t <list>` (names, `*` patterns, or only `+name`/`-name`),
+`--no-tools/-nt`, `--continue/-c`, `--session <path|id>`, `--no-session`,
+`--session-dir <dir>`, `--version`, `--help`. Any other pi flag or subcommand
+is rejected with a message naming it. Without `-p` (and with a terminal on
+stdin and stdout) `ovo` exits with "Interactive mode is not available in ovo
+yet". Exit codes: 0 success; 1 for an error or aborted response, a truncated
+response, or invalid arguments; 143 SIGTERM, 129 SIGHUP, 130 SIGINT (ovo kills
+the tool process trees and saves the session first).
+
+Environment: `OVO_CODING_AGENT_DIR` (default `~/.ovo/agent`; pi's
+`PI_CODING_AGENT_DIR` renamed — pointing it at `~/.pi/agent` reads and writes
+pi's sessions), `OVO_CODING_AGENT_SESSION_DIR` (session directory override),
+`OVO_PACKAGE_DIR` (the documentation directory the system prompt names;
+default: the directory of the `ovo` executable), and the providers' API-key
+variables. A key passed with `--api-key` is visible to other users in `ps`;
+prefer the environment.
+
+Implemented today: print mode with the six built-in providers of `ovo-ai`,
+the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
+`ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
+`PATH` — ovo does not download them), sessions, resume, automatic retry of
+transient provider errors. Not yet implemented (absent, not stubbed):
+interactive mode, JSON and RPC modes, settings files, `auth.json`/OAuth,
+`models.json`, project trust, AGENTS.md/skills/prompt templates, compaction
+(a context overflow ends the run with the provider's error), slash commands,
+extensions, MCP, HTML export.
+
 ## Repository layout
 
 ```text
 apps/desktop/       Tauri 2 shell — React frontend, ovo-desktop bin crate in src-tauri/
 packages/ovo/       @qntx/ovo TypeScript SDK
-crates/             ovo-ai, ovo-testkit
+crates/             ovo-ai, ovo-agent, ovo-session, ovo-tools, ovo-harness, ovo-cli, ovo-testkit
 vectors/            frozen parity vectors (regenerate only with bun run vectors)
 scripts/            repository checks and parity tooling
 ```

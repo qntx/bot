@@ -1,0 +1,1605 @@
+import { spawn, spawnSync } from "node:child_process";
+/// <reference types="node" />
+/* oxlint-disable no-await-in-loop -- scenarios, phases and prompts run strictly in order */
+/* oxlint-disable no-restricted-types -- JSON data uses null for JS null */
+import crypto from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { findPackageJSON, syncBuiltinESMExports } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  ModelRuntime,
+  parseArgs,
+  SessionManager,
+  SettingsManager,
+} from "pi-coding-agent-1.7.0";
+import type {
+  AgentSession,
+  AgentSessionEvent,
+  CreateAgentSessionOptions,
+} from "pi-coding-agent-1.7.0";
+
+type ThinkingLevel = NonNullable<CreateAgentSessionOptions["thinkingLevel"]>;
+type ProviderConfigInput = Parameters<ModelRuntime["registerProvider"]>[1];
+type ChatModelConfig = Extract<
+  NonNullable<ProviderConfigInput["models"]>[number],
+  { type?: "chat" }
+>;
+
+// HARNESS-* vectors: upstream's real `createAgentSession` (`core/sdk.ts`) and `AgentSession` from
+// `@earendil-works/pi-coding-agent@1.7.0` (alias `pi-coding-agent-1.7.0`), driven the way print mode
+// drives them, with upstream's faux provider (`registerFauxProvider` of the pi-ai instance that
+// package resolves) and the real built-in tools in a temporary directory. The session is set up as
+// `ovo -p` sets it up: in-memory settings (no settings files: every default), no extensions, skills,
+// prompt templates, themes or context files, a file-backed session in a custom session directory.
+// 1.8.0 is younger than the 7-day dependency cooldown. Between v1.7.0 and fc505649 the files this
+// capability ports are identical (`core/sdk.ts`, `core/system-prompt.ts`, `core/messages.ts`,
+// `modes/print-mode.ts`, `main.ts`, `cli/args.ts`, `cli/initial-message.ts`,
+// `cli/file-processor.ts`, `core/settings-manager.ts`, `core/settings-defaults.ts`,
+// `core/auth-guidance.ts`, `config.ts`, `core/tools/index.ts`, `packages/agent/src/*`,
+// `packages/ai/src/utils/transcript.ts`, `packages/ai/src/providers/faux.ts`) except
+// `core/agent-session.ts` (#12708 queueing of a prompt that races another prompt's preflight,
+// tree navigation, `appendUsage`: none is reached by sequential print-mode prompts),
+// `core/model-resolver.ts` (opencode's default model id), `ai/utils/retry.ts` and
+// `ai/utils/overflow.ts` (new provider patterns no case uses) and `core/session-manager.ts`
+// (#12702 custom session directory: every case passes the session directory explicitly).
+//
+// Determinism, by the least invasive means (all listed):
+// - `Date`: a subclass whose zero-argument constructor and `Date.now()` return the frozen `T0`;
+//   `new Date(x)` and `Date.parse` are untouched; TZ=UTC. Durations come from `performance.now()`
+//   and stay real: every `durationMs` is recorded as 0 and compared by presence only (class
+//   `wall-clock`); session text is recorded as parsed lines for the same reason.
+// - `crypto.randomUUID` (entry ids): replaced through `syncBuiltinESMExports()`; returns
+//   `${hex8(n)}-0000-4000-8000-${hex12(n)}` for n = 1, 2, … (counter reset per scenario).
+// - `crypto.getRandomValues` (pi-ai's `uuidv7`): fills zeros, so the session id is a function of the
+//   frozen clock and pi-ai's process-wide sequence; it is recorded with the session file and the Rust
+//   replay feeds it to its injected id source.
+// - Faux: provider `faux`, api `faux-harness`, `tokenSize` 4..4 (fixed chunks), explicit tool-call
+//   ids, every scripted message built by `fauxAssistantMessage` with timestamp `T0`. Each scripted
+//   response is served by a factory that records the request it receives (transcript context and
+//   the `reasoning` / `sessionId` options).
+// - Environment: provider credentials are removed from `process.env`; HOME is `$ROOT/home`, TMPDIR
+//   `$ROOT/tmp`, PI_CODING_AGENT_DIR `$ROOT/agent`, PI_PACKAGE_DIR the fixed `/pi-package` (the
+//   docs paths of the system prompt and of the login help).
+// - Filesystem: one temporary root per scenario, exactly ROOT_LENGTH (128) characters long on every
+//   machine (faux usage counts prompt characters and the cwd is in the prompt), written as `$ROOT` in inputs and outputs (and as
+//   `$ENCODED_ROOT` inside encoded session directory names); the
+//   working directory is `$ROOT/work`, sessions live in `$ROOT/sessions`.
+// - Events: `message_update` keeps only `assistantMessageEvent` without `partial` (the live partial
+//   object is mutated after delivery); `tool_execution_update` is not recorded (bash output
+//   throttling is timing-dependent; TOOLS-BASH covers updates).
+// - Parallel tool calls finish in a fixed order (a 0.5 s bash call next to a read), since
+//   `tool_execution_end` follows completion order.
+// - Aborts fire from the event listener: on the first `text_delta` (mid-stream, with
+//   `tokensPerSecond` pacing) or a fixed delay after `tool_execution_start` (mid-tool).
+
+process.env["TZ"] = "UTC";
+
+type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
+type JsonObject = Record<string, Json>;
+type Case = { name: string; input: JsonObject; expected: JsonObject; classes: string[] };
+
+const UPSTREAM = "@earendil-works/pi-coding-agent@1.7.0";
+const SCRIPT = "scripts/parity/generate-harness.ts";
+const PACKAGE_DIR = "/pi-package";
+const T0 = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
+const RealDate = Date;
+const BASE_TMP = realpathSync(tmpdir());
+// Faux usage counts the prompt's characters and the cwd is part of the prompt, so every scenario
+// root has the same length on every machine: a fresh temporary directory, then a padding directory
+// inside it so the root path is exactly ROOT_LENGTH characters long.
+const ROOT_LENGTH = 128;
+
+/** A fresh scenario root of exactly ROOT_LENGTH characters; remove it with `removeRoot`. */
+function scenarioRoot(prefix: string): string {
+  const dir = realpathSync(mkdtempSync(join(BASE_TMP, prefix)));
+  const padding = ROOT_LENGTH - dir.length - 1;
+  if (padding < 1) {
+    throw new Error(
+      `generator: temporary directory ${dir} is too long for ${String(ROOT_LENGTH)} characters`,
+    );
+  }
+  const root = join(dir, "r".repeat(padding));
+  mkdirSync(root);
+  return root;
+}
+
+/** Remove a root made by `scenarioRoot` together with its temporary parent. */
+function removeRoot(root: string): void {
+  rmSync(dirname(root), { recursive: true, force: true });
+}
+
+class FakeDate extends RealDate {
+  constructor(...args: unknown[]) {
+    if (args.length === 0) {
+      super(T0);
+    } else {
+      // oxlint-disable-next-line no-unsafe-type-assertion -- forwards the caller's own arguments
+      super(...(args as [string]));
+    }
+  }
+
+  static override now(): number {
+    return T0;
+  }
+}
+// oxlint-disable-next-line no-unsafe-type-assertion -- the fake clock must satisfy the Date constructor shape
+globalThis.Date = FakeDate as DateConstructor;
+
+let uuidCounter = 0;
+const hex = (value: number, width: number): string => value.toString(16).padStart(width, "0");
+crypto.randomUUID = () => {
+  uuidCounter += 1;
+  return `${hex(uuidCounter, 8)}-0000-4000-8000-${hex(uuidCounter, 12)}`;
+};
+syncBuiltinESMExports();
+globalThis.crypto.getRandomValues = <T extends ArrayBufferView | null>(array: T): T => {
+  if (array !== null) {
+    new Uint8Array(array.buffer, array.byteOffset, array.byteLength).fill(0);
+  }
+  return array;
+};
+
+for (const key of Object.keys(process.env)) {
+  if (/API_KEY|_TOKEN|^AWS_|^GOOGLE_|^AZURE_|^ANTHROPIC_|^OPENAI_|^GCLOUD_/.test(key)) {
+    Reflect.deleteProperty(process.env, key);
+  }
+}
+process.env["PI_PACKAGE_DIR"] = PACKAGE_DIR;
+process.env["PI_OFFLINE"] = "1";
+
+// The faux provider must be the pi-ai instance pi-coding-agent-1.7.0 itself resolves.
+const codingAgentEntry = import.meta.resolve("pi-coding-agent-1.7.0");
+const piAiPackageJson = findPackageJSON("@earendil-works/pi-ai", codingAgentEntry);
+if (piAiPackageJson === undefined) {
+  throw new Error("generator: @earendil-works/pi-ai is not resolvable from pi-coding-agent-1.7.0");
+}
+type PackageJson = {
+  version: string;
+  exports: Record<string, { import?: string; default?: string }>;
+};
+// oxlint-disable-next-line no-unsafe-type-assertion -- package.json of an installed package
+const piAiPackage = JSON.parse(readFileSync(piAiPackageJson, "utf8")) as PackageJson;
+if (piAiPackage.version !== "1.7.0") {
+  throw new Error(`generator: pi-ai ${piAiPackage.version} resolved, expected 1.7.0`);
+}
+const compatExport = piAiPackage.exports["./compat"];
+const compatPath = compatExport?.import ?? compatExport?.default;
+if (compatPath === undefined) {
+  throw new Error("generator: pi-ai has no ./compat export");
+}
+type FauxModule = {
+  registerFauxProvider: (
+    options: JsonObject & { api?: string; provider?: string },
+  ) => FauxRegistration;
+  fauxAssistantMessage: (content: Json, options: JsonObject) => JsonObject;
+  fauxText: (text: string) => Json;
+  fauxThinking: (text: string) => Json;
+  fauxToolCall: (name: string, args: JsonObject, options: { id: string }) => Json;
+};
+type FauxRegistration = {
+  api: NonNullable<ProviderConfigInput["api"]>;
+  models: Array<ChatModelConfig & { provider: string; baseUrl: string }>;
+  setResponses: (responses: unknown[]) => void;
+  getPendingResponseCount: () => number;
+  unregister: () => void;
+};
+// oxlint-disable-next-line no-unsafe-type-assertion -- the module shape is checked by its use below
+const faux = (await import(
+  pathToFileURL(join(dirname(piAiPackageJson), compatPath)).href
+)) as FauxModule;
+const fauxIndexPath = join(dirname(piAiPackageJson), piAiPackage.exports["."]?.import ?? "");
+// oxlint-disable-next-line no-unsafe-type-assertion -- builders live in the package entry
+const builders = (await import(pathToFileURL(fauxIndexPath).href)) as FauxModule;
+
+// ---------------------------------------------------------------------------------------------
+// Scenario model
+// ---------------------------------------------------------------------------------------------
+
+type FauxModel = { id: string; name?: string; reasoning?: boolean; input?: string[] };
+type Create = {
+  /** Faux model id passed as the explicit model (`--model`); absent: upstream's resolution. */
+  model?: string;
+  thinkingLevel?: ThinkingLevel;
+  tools?: string[];
+  noTools?: "all";
+};
+type Abort = { on: "text_delta" } | { on: "tool_execution_start"; delayMs: number };
+type Image = { type: "image"; data: string; mimeType: string };
+type Prompt = { text: string; images?: Image[]; responses: JsonObject[]; abort?: Abort };
+type Phase = { open?: true; create: Create; prompts: Prompt[] };
+type Scenario = {
+  name: string;
+  upstreamTests: string[];
+  files?: Record<string, string>;
+  models?: FauxModel[];
+  /** Register the faux provider without credentials. */
+  noAuth?: true;
+  tokensPerSecond?: number;
+  phases: Phase[];
+};
+
+const text = (value: string): Json => builders.fauxText(value);
+const thinking = (value: string): Json => builders.fauxThinking(value);
+const call = (name: string, args: JsonObject, id: string): Json =>
+  builders.fauxToolCall(name, args, { id });
+const reply = (content: Json[], options: JsonObject = {}): JsonObject =>
+  builders.fauxAssistantMessage(content, { timestamp: T0, ...options });
+const toolUse = (...calls: Json[]): JsonObject => reply(calls, { stopReason: "toolUse" });
+
+const PNG_1X1 =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+function scenarios(): Scenario[] {
+  return [
+    {
+      name: "plain-answer",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-prompt.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [{ text: "Say hello.", responses: [reply([text("Hello!")])] }],
+        },
+      ],
+    },
+    {
+      name: "default-model-selection",
+      upstreamTests: ["packages/coding-agent/test/sdk-session-manager.test.ts"],
+      models: [{ id: "faux-1" }, { id: "faux-2" }],
+      phases: [
+        { create: {}, prompts: [{ text: "Which model?", responses: [reply([text("faux-1.")])] }] },
+      ],
+    },
+    {
+      name: "explicit-model-and-thinking",
+      upstreamTests: [],
+      models: [{ id: "faux-1" }, { id: "faux-think", reasoning: true }],
+      phases: [
+        {
+          create: { model: "faux-think", thinkingLevel: "low" },
+          prompts: [
+            {
+              text: "Think a little.",
+              responses: [reply([thinking("Small thought."), text("Done.")])],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "thinking-and-answer",
+      upstreamTests: [],
+      models: [{ id: "faux-think", reasoning: true }],
+      phases: [
+        {
+          create: { model: "faux-think", thinkingLevel: "high" },
+          prompts: [
+            {
+              text: "What is 6 times 7? Think first.",
+              responses: [reply([thinking("Six sevens are forty-two."), text("42")])],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "thinking-clamped-without-reasoning",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1", thinkingLevel: "high" },
+          prompts: [{ text: "Hi.", responses: [reply([text("Hi.")])] }],
+        },
+      ],
+    },
+    {
+      name: "read-edit-bash-task",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-tool-orchestration.test.ts"],
+      files: { "greeting.txt": "hello world\n" },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Change world to pi in greeting.txt and show the file.",
+              responses: [
+                toolUse(call("read", { path: "greeting.txt" }, "call-read")),
+                toolUse(
+                  call(
+                    "edit",
+                    { path: "greeting.txt", edits: [{ oldText: "world", newText: "pi" }] },
+                    "call-edit",
+                  ),
+                ),
+                toolUse(call("bash", { command: "cat greeting.txt" }, "call-bash")),
+                reply([text("greeting.txt now says hello pi.")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "write-then-run",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Create hello.sh that prints hi and run it.",
+              responses: [
+                toolUse(call("write", { path: "hello.sh", content: "echo hi\n" }, "call-write")),
+                toolUse(call("bash", { command: "sh hello.sh" }, "call-run")),
+                reply([text("It printed hi.")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "failing-tool",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Read missing.txt.",
+              responses: [
+                toolUse(call("read", { path: "missing.txt" }, "call-missing")),
+                toolUse(call("bash", { command: "echo oops >&2; exit 3" }, "call-exit")),
+                reply([text("The file does not exist and the command failed.")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "parallel-tool-calls",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-tool-orchestration.test.ts"],
+      files: { "a.txt": "alpha\n", "b.txt": "beta\n" },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow command and read b.txt.",
+              responses: [
+                toolUse(
+                  call("bash", { command: "sleep 0.5; echo slow" }, "call-a"),
+                  call("read", { path: "b.txt" }, "call-b"),
+                ),
+                reply([text("slow and beta.")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "tools-allowlist",
+      upstreamTests: ["packages/coding-agent/test/sdk-tools.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1", tools: ["read"] },
+          prompts: [{ text: "Only read is available.", responses: [reply([text("Understood.")])] }],
+        },
+      ],
+    },
+    {
+      name: "tools-modifiers",
+      upstreamTests: ["packages/coding-agent/test/sdk-tools.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1", tools: ["-bash", "-edit"] },
+          prompts: [{ text: "Without bash and edit.", responses: [reply([text("Understood.")])] }],
+        },
+      ],
+    },
+    {
+      name: "tools-pattern",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1", tools: ["re*", "write"] },
+          prompts: [{ text: "Pattern allowlist.", responses: [reply([text("Understood.")])] }],
+        },
+      ],
+    },
+    {
+      name: "no-tools",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1", noTools: "all" },
+          prompts: [{ text: "No tools at all.", responses: [reply([text("Understood.")])] }],
+        },
+      ],
+    },
+    {
+      name: "resume-second-prompt",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-prompt.test.ts"],
+      models: [{ id: "faux-think", reasoning: true }],
+      phases: [
+        {
+          create: { model: "faux-think", thinkingLevel: "minimal" },
+          prompts: [{ text: "Remember the word kiwi.", responses: [reply([text("Remembered.")])] }],
+        },
+        {
+          open: true,
+          create: {},
+          prompts: [{ text: "Which word?", responses: [reply([text("kiwi")])] }],
+        },
+      ],
+    },
+    {
+      name: "resume-with-tools-subset",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [{ text: "First turn.", responses: [reply([text("One.")])] }],
+        },
+        {
+          open: true,
+          create: { tools: ["read", "write"] },
+          prompts: [{ text: "Second turn.", responses: [reply([text("Two.")])] }],
+        },
+      ],
+    },
+    {
+      name: "resume-with-tool-modifier",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1", tools: ["-bash"] },
+          prompts: [{ text: "First turn.", responses: [reply([text("One.")])] }],
+        },
+        {
+          open: true,
+          create: { tools: ["+bash"] },
+          prompts: [{ text: "Second turn.", responses: [reply([text("Two.")])] }],
+        },
+      ],
+    },
+    {
+      name: "two-prompts-one-session",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            { text: "First.", responses: [reply([text("A.")])] },
+            { text: "Second.", responses: [reply([text("B.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      name: "provider-error-retryable-then-success",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-retry-events.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Try again on overload.",
+              responses: [
+                reply([], {
+                  stopReason: "error",
+                  errorMessage: "529 overloaded_error: Overloaded",
+                }),
+                reply([text("Recovered.")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "provider-error-retryable-after-tool",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-retry-events.test.ts"],
+      files: { "a.txt": "alpha\n" },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Read a.txt.",
+              responses: [
+                toolUse(call("read", { path: "a.txt" }, "call-a")),
+                reply([text("partial")], { stopReason: "error", errorMessage: "terminated" }),
+                reply([text("alpha.")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "provider-error-retries-exhausted",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-retry-events.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Keep failing.",
+              responses: [1, 2, 3, 4].map(() =>
+                reply([], { stopReason: "error", errorMessage: "503 Service Unavailable" }),
+              ),
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "provider-error-not-retryable",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Bad request.",
+              responses: [
+                reply([], {
+                  stopReason: "error",
+                  errorMessage: "400 invalid_request_error: bad input",
+                }),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "length-stop",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Write a lot.",
+              responses: [reply([text("Cut off")], { stopReason: "length" })],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "no-scripted-response",
+      upstreamTests: [],
+      phases: [
+        { create: { model: "faux-1" }, prompts: [{ text: "Nobody answers.", responses: [] }] },
+      ],
+    },
+    {
+      name: "abort-mid-stream",
+      upstreamTests: [],
+      tokensPerSecond: 20,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Write slowly.",
+              responses: [reply([text("one two three four five six seven eight nine ten")])],
+              abort: { on: "text_delta" },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "abort-mid-tool",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run a long command.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 30" }, "call-sleep")),
+                reply([text("never")]),
+              ],
+              abort: { on: "tool_execution_start", delayMs: 300 },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "image-attachment",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-tool-result-images.test.ts"],
+      models: [{ id: "faux-1", input: ["text", "image"] }],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "What is in this image?",
+              images: [{ type: "image", mimeType: "image/png", data: PNG_1X1 }],
+              responses: [reply([text("A single pixel.")])],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "no-api-key",
+      upstreamTests: [],
+      noAuth: true,
+      phases: [{ create: { model: "faux-1" }, prompts: [{ text: "Hello?", responses: [] }] }],
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------------------------
+// Runner
+// ---------------------------------------------------------------------------------------------
+
+function toJson(value: unknown): Json {
+  // A JSON round trip drops `undefined` exactly like upstream's JSON.stringify.
+  // oxlint-disable-next-line unicorn/prefer-structured-clone, no-unsafe-type-assertion -- JSON.parse yields Json
+  return JSON.parse(JSON.stringify(value ?? null)) as Json;
+}
+
+function isObject(value: Json | undefined): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** `root` as it appears inside an encoded session directory name (`--<encoded cwd>--`). */
+function encodedRoot(root: string): string {
+  return root.replace(/^[/\\]/, "").replaceAll(/[/\\:]/g, "-");
+}
+
+/**
+ * Every occurrence of the scenario root in strings and keys becomes `$ROOT` (`$ENCODED_ROOT` inside
+ * encoded session directory names).
+ */
+function normalize(value: Json, root: string): Json {
+  if (typeof value === "string") {
+    return value.replaceAll(root, "$ROOT").replaceAll(encodedRoot(root), "$ENCODED_ROOT");
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => normalize(item, root));
+  }
+  if (isObject(value)) {
+    const out: JsonObject = {};
+    for (const [key, item] of Object.entries(value)) {
+      const name = key.replaceAll(root, "$ROOT").replaceAll(encodedRoot(root), "$ENCODED_ROOT");
+      out[name] = key === "durationMs" && typeof item === "number" ? 0 : normalize(item, root);
+    }
+    return out;
+  }
+  return value;
+}
+
+/** The recorded form of one session event (see the header). */
+function recordEvent(event: AgentSessionEvent): Json | undefined {
+  if (event.type === "tool_execution_update") {
+    return undefined;
+  }
+  const json = toJson(event);
+  if (event.type === "message_update" && isObject(json)) {
+    const update = json["assistantMessageEvent"];
+    if (isObject(update)) {
+      const { partial: _partial, ...rest } = update;
+      return { type: "message_update", assistantMessageEvent: rest };
+    }
+  }
+  return json;
+}
+
+/** Print mode's text output for the final message (`modes/print-mode.ts` L145-L165). */
+function printOutcome(session: AgentSession): JsonObject {
+  const { messages } = session.state;
+  const last = messages.at(-1);
+  if (last?.role !== "assistant") {
+    return { stdout: "", stderr: "", exitCode: 0 };
+  }
+  if (last.stopReason === "error" || last.stopReason === "aborted") {
+    return {
+      stdout: "",
+      stderr: `${last.errorMessage !== undefined && last.errorMessage !== "" ? last.errorMessage : `Request ${last.stopReason}`}\n`,
+      exitCode: 1,
+    };
+  }
+  let stdout = "";
+  for (const content of last.content) {
+    if (content.type === "text") {
+      stdout += `${content.text}\n`;
+    }
+  }
+  if (last.stopReason === "length") {
+    return {
+      stdout,
+      stderr: "Response was truncated: the model reached its output token limit.\n",
+      exitCode: 1,
+    };
+  }
+  return { stdout, stderr: "", exitCode: 0 };
+}
+
+function sessionFiles(dir: string): string[] {
+  try {
+    return readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl"))
+      .toSorted();
+  } catch {
+    return [];
+  }
+}
+
+async function runScenario(scenario: Scenario): Promise<Case> {
+  uuidCounter = 0;
+  const root = scenarioRoot("ovo-harness-");
+  const cwd = join(root, "work");
+  const agentDir = join(root, "agent");
+  const sessionDir = join(root, "sessions");
+  for (const dir of [cwd, agentDir, sessionDir, join(root, "home"), join(root, "tmp")]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  process.env["HOME"] = join(root, "home");
+  process.env["TMPDIR"] = join(root, "tmp");
+  process.env["PI_CODING_AGENT_DIR"] = agentDir;
+  for (const [name, content] of Object.entries(scenario.files ?? {})) {
+    writeFileSync(join(cwd, name), content);
+  }
+  if (scenario.noAuth !== true) {
+    writeFileSync(
+      join(agentDir, "auth.json"),
+      JSON.stringify({ faux: { type: "api_key", key: "faux-key" } }),
+    );
+  }
+
+  const models = scenario.models ?? [{ id: "faux-1" }];
+  const registration = faux.registerFauxProvider({
+    api: "faux-harness",
+    provider: "faux",
+    models: toJson(models),
+    tokenSize: { min: 4, max: 4 },
+    ...(scenario.tokensPerSecond === undefined
+      ? {}
+      : { tokensPerSecond: scenario.tokensPerSecond }),
+  });
+  const modelRuntime = await ModelRuntime.create({
+    authPath: join(agentDir, "auth.json"),
+    modelsPath: null,
+    allowModelNetwork: false,
+  });
+  // Keys stay present with `undefined` values exactly as the upstream runtime
+  // objects carry them; `exactOptionalPropertyTypes` cannot express that, and
+  // the facade types the fields by the config's own indexed types.
+  // oxlint-disable-next-line no-unsafe-type-assertion -- upstream registration objects satisfy the config shape at runtime
+  const providerConfig = {
+    baseUrl: registration.models[0]?.baseUrl,
+    ...(scenario.noAuth === true ? {} : { apiKey: "faux-key" }),
+    api: registration.api,
+    models: registration.models.map((model) => ({
+      id: model.id,
+      name: model.name,
+      api: model.api,
+      reasoning: model.reasoning,
+      input: model.input,
+      inputLimits: model.inputLimits,
+      cost: model.cost,
+      contextWindow: model.contextWindow,
+      maxTokens: model.maxTokens,
+      baseUrl: model.baseUrl,
+    })),
+  } as ProviderConfigInput;
+  modelRuntime.registerProvider("faux", providerConfig);
+
+  const phases: Json[] = [];
+  let sessionFile: string | undefined;
+  for (const phase of scenario.phases) {
+    const settingsManager = SettingsManager.inMemory();
+    const resourceLoader = new DefaultResourceLoader({
+      cwd,
+      agentDir,
+      settingsManager,
+      noExtensions: true,
+      noSkills: true,
+      noPromptTemplates: true,
+      noThemes: true,
+      noContextFiles: true,
+    });
+    await resourceLoader.reload();
+    const sessionManager =
+      phase.open === true && sessionFile !== undefined
+        ? SessionManager.open(sessionFile, sessionDir)
+        : SessionManager.create(cwd, sessionDir);
+    const model =
+      phase.create.model === undefined
+        ? undefined
+        : modelRuntime.getModel("faux", phase.create.model);
+    const { session, modelFallbackMessage } = await createAgentSession({
+      cwd,
+      agentDir,
+      modelRuntime,
+      settingsManager,
+      resourceLoader,
+      sessionManager,
+      ...(model === undefined ? {} : { model }),
+      ...(phase.create.thinkingLevel === undefined
+        ? {}
+        : { thinkingLevel: phase.create.thinkingLevel }),
+      ...(phase.create.tools === undefined ? {} : { tools: phase.create.tools }),
+      ...(phase.create.noTools === undefined ? {} : { noTools: phase.create.noTools }),
+    });
+    const events: AgentSessionEvent[] = [];
+    const unsubscribe = session.subscribe((event) => {
+      events.push(event);
+    });
+    const created = {
+      model: session.model ? `${session.model.provider}/${session.model.id}` : null,
+      thinkingLevel: session.thinkingLevel,
+      activeTools: session.getActiveToolNames(),
+      systemPrompt: session.systemPrompt,
+      modelFallbackMessage: modelFallbackMessage ?? null,
+    };
+    const prompts: Json[] = [];
+    for (const prompt of phase.prompts) {
+      const requests: Json[] = [];
+      registration.setResponses(
+        prompt.responses.map((message) => (context: unknown, options?: Record<string, unknown>) => {
+          requests.push({
+            context: toJson(context),
+            options: toJson({
+              reasoning: options?.["reasoning"],
+              sessionId: options?.["sessionId"],
+            }),
+          });
+          return structuredClone(message);
+        }),
+      );
+      events.length = 0;
+      let aborted = false;
+      const abortListener = session.subscribe((event) => {
+        if (aborted || prompt.abort === undefined) {
+          return;
+        }
+        if (
+          prompt.abort.on === "text_delta" &&
+          event.type === "message_update" &&
+          event.assistantMessageEvent.type === "text_delta"
+        ) {
+          aborted = true;
+          void session.abort();
+        } else if (
+          prompt.abort.on === "tool_execution_start" &&
+          event.type === "tool_execution_start"
+        ) {
+          aborted = true;
+          setTimeout(() => void session.abort(), prompt.abort.delayMs);
+        }
+      });
+      let error: string | null = null;
+      try {
+        await session.prompt(
+          prompt.text,
+          prompt.images === undefined ? undefined : { images: prompt.images },
+        );
+      } catch (error_: unknown) {
+        error = error_ instanceof Error ? error_.message : String(error_);
+      }
+      await session.waitForIdle();
+      abortListener();
+      prompts.push({
+        requests,
+        events: events.flatMap((event) => {
+          const recorded = recordEvent(event);
+          return recorded === undefined ? [] : [recorded];
+        }),
+        error,
+        print:
+          error === null
+            ? printOutcome(session)
+            : { stdout: "", stderr: `${error}\n`, exitCode: 1 },
+        systemPrompt: session.systemPrompt,
+        activeTools: session.getActiveToolNames(),
+        pendingResponses: registration.getPendingResponseCount(),
+      });
+    }
+    unsubscribe();
+    await session.abort();
+    session.dispose();
+    sessionFile = sessionManager.getSessionFile();
+    const files = sessionFiles(sessionDir);
+    const written =
+      sessionFile !== undefined && files.includes(sessionFile.slice(sessionDir.length + 1))
+        ? readFileSync(sessionFile, "utf8")
+        : null;
+    phases.push({
+      created,
+      prompts,
+      sessionFiles: files,
+      sessionFile: sessionFile === undefined ? null : sessionFile.slice(sessionDir.length + 1),
+      sessionLines: written === null ? null : parseJsonLines(written),
+    });
+  }
+  registration.unregister();
+  const workFiles: JsonObject = {};
+  for (const name of readdirSync(cwd).toSorted()) {
+    workFiles[name] = readFileSync(join(cwd, name), "utf8");
+  }
+  removeRoot(root);
+  const input: JsonObject = {
+    upstreamTests: scenario.upstreamTests,
+    t0: T0,
+    packageDir: PACKAGE_DIR,
+    models: toJson(models),
+    auth: scenario.noAuth !== true,
+    ...(scenario.tokensPerSecond === undefined
+      ? {}
+      : { tokensPerSecond: scenario.tokensPerSecond }),
+    files: toJson(scenario.files ?? {}),
+    phases: toJson(scenario.phases),
+  };
+  return {
+    name: scenario.name,
+    input,
+    expected: asJsonObject(normalize({ phases, workFiles }, root)),
+    classes: ["wall-clock"],
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Print mode through upstream's real CLI
+// ---------------------------------------------------------------------------------------------
+
+// The CLI cases run upstream's published `pi` binary (`dist/cli.js` of pi-coding-agent-1.7.0) as a
+// child process per step: `node --import harness-preload.js <cli> -e harness-faux-extension.js
+// <argv>` in `$ROOT/work`, stdin piped (closed after `stdin`), stdout and stderr captured. The
+// preload freezes the clock at `T0 + 1000 * step` and counts UUIDs from 1 per process; the extension
+// registers the faux provider `faux` with an API key and logs every request. Environment: only
+// PATH, HOME, TMPDIR, TZ, PI_CODING_AGENT_DIR (`$ROOT/agent`), PI_PACKAGE_DIR, PI_OFFLINE and the
+// faux variables. Signal steps wait for a marker file the scripted bash command writes, then send
+// the signal and record whether the command's process survived.
+
+type CliStep = {
+  argv: string[];
+  stdin?: string;
+  responses: JsonObject[];
+  signal?: { name: "SIGTERM" | "SIGINT"; delayMs: number };
+};
+type CliScenario = {
+  name: string;
+  upstreamTests: string[];
+  files?: Record<string, string>;
+  binaryFiles?: Record<string, string>;
+  models?: FauxModel[];
+  steps: CliStep[];
+};
+
+const CLI = join(dirname(fileURLToPath(codingAgentEntry)), "cli.js");
+const PRELOAD = fileURLToPath(new URL("harness-preload.js", import.meta.url));
+const EXTENSION = fileURLToPath(new URL("harness-faux-extension.js", import.meta.url));
+const SIGNAL_COMMAND = "echo started > started.txt; sleep 31";
+
+function cliScenarios(): CliScenario[] {
+  const answer = (value: string): JsonObject => reply([text(value)]);
+  const faux1 = ["--provider", "faux", "--model", "faux-1"];
+  return [
+    {
+      name: "print-plain",
+      upstreamTests: [],
+      steps: [{ argv: [...faux1, "-p", "Say hello."], responses: [answer("Hello!")] }],
+    },
+    {
+      name: "print-multiple-messages",
+      upstreamTests: [],
+      steps: [
+        {
+          argv: [...faux1, "-p", "First.", "Second."],
+          responses: [answer("One."), answer("Two.")],
+        },
+      ],
+    },
+    {
+      name: "print-stdin-and-argument",
+      upstreamTests: ["packages/coding-agent/test/initial-message.test.ts"],
+      steps: [
+        {
+          argv: [...faux1, "-p", "Summarize."],
+          stdin: "  piped notes\n\n",
+          responses: [answer("Summary.")],
+        },
+      ],
+    },
+    {
+      name: "print-stdin-without-print-flag",
+      upstreamTests: [],
+      steps: [{ argv: faux1, stdin: "only stdin\n", responses: [answer("From stdin.")] }],
+    },
+    {
+      name: "print-dash-dash-message",
+      upstreamTests: [],
+      steps: [{ argv: [...faux1, "-p", "--", "- a dash prompt"], responses: [answer("Dash.")] }],
+    },
+    {
+      name: "print-tool-task",
+      upstreamTests: [],
+      files: { "greeting.txt": "hello world\n" },
+      steps: [
+        {
+          argv: [...faux1, "-p", "Change world to pi."],
+          responses: [
+            toolUse(
+              call(
+                "edit",
+                { path: "greeting.txt", edits: [{ oldText: "world", newText: "pi" }] },
+                "call-edit",
+              ),
+            ),
+            toolUse(call("bash", { command: "cat greeting.txt" }, "call-cat")),
+            answer("Done: hello pi."),
+          ],
+        },
+      ],
+    },
+    {
+      name: "print-provider-error",
+      upstreamTests: [],
+      steps: [
+        {
+          argv: [...faux1, "-p", "Fail."],
+          responses: [
+            reply([], {
+              stopReason: "error",
+              errorMessage: "400 invalid_request_error: bad input",
+            }),
+          ],
+        },
+      ],
+    },
+    {
+      name: "print-length-stop",
+      upstreamTests: [],
+      steps: [
+        {
+          argv: [...faux1, "-p", "Long."],
+          responses: [reply([text("Cut")], { stopReason: "length" })],
+        },
+      ],
+    },
+    {
+      name: "print-no-session",
+      upstreamTests: [],
+      steps: [
+        { argv: [...faux1, "--no-session", "-p", "Ephemeral."], responses: [answer("Not saved.")] },
+      ],
+    },
+    {
+      name: "print-session-dir",
+      upstreamTests: [],
+      steps: [
+        {
+          argv: [...faux1, "--session-dir", "$ROOT/custom", "-p", "Custom dir."],
+          responses: [answer("Saved.")],
+        },
+      ],
+    },
+    {
+      name: "print-continue",
+      upstreamTests: [],
+      models: [{ id: "faux-1" }, { id: "faux-think", reasoning: true }],
+      steps: [
+        {
+          argv: ["--model", "faux-think:low", "-p", "Remember kiwi."],
+          responses: [answer("Remembered.")],
+        },
+        { argv: ["--continue", "-p", "Which word?"], responses: [answer("kiwi")] },
+      ],
+    },
+    {
+      name: "print-session-path",
+      upstreamTests: [],
+      steps: [
+        { argv: [...faux1, "-p", "First."], responses: [answer("One.")] },
+        { argv: ["--session", "$SESSION", "-p", "Second."], responses: [answer("Two.")] },
+      ],
+    },
+    {
+      name: "print-thinking-flag",
+      upstreamTests: [],
+      models: [{ id: "faux-think", reasoning: true }],
+      steps: [
+        {
+          argv: [
+            "--provider",
+            "faux",
+            "--model",
+            "faux-think",
+            "--thinking",
+            "high",
+            "-p",
+            "Think.",
+          ],
+          responses: [reply([thinking("Hmm."), text("Thought.")])],
+        },
+      ],
+    },
+    {
+      name: "print-tools-and-no-tools",
+      upstreamTests: [],
+      steps: [
+        {
+          argv: [...faux1, "--tools", "read,write", "-p", "Two tools."],
+          responses: [answer("Ok.")],
+        },
+        {
+          argv: [...faux1, "--no-tools", "--no-session", "-p", "No tools."],
+          responses: [answer("Ok.")],
+        },
+      ],
+    },
+    {
+      name: "print-file-arguments",
+      upstreamTests: [],
+      files: { "notes.txt": "\uFEFFline one\nline two\n" },
+      binaryFiles: { "pixel.png": PNG_1X1 },
+      models: [{ id: "faux-1", input: ["text", "image"] }],
+      steps: [
+        {
+          argv: [...faux1, "-p", "@notes.txt", "@pixel.png", "Describe."],
+          responses: [answer("Described.")],
+        },
+      ],
+    },
+    { name: "print-version", upstreamTests: [], steps: [{ argv: ["--version"], responses: [] }] },
+    {
+      name: "print-unknown-short-option",
+      upstreamTests: [],
+      steps: [{ argv: ["-x", "-p", "hi"], responses: [] }],
+    },
+    {
+      name: "print-invalid-thinking-warning",
+      upstreamTests: [],
+      steps: [{ argv: [...faux1, "--thinking", "huge", "-p", "Hi."], responses: [answer("Hi.")] }],
+    },
+    {
+      name: "print-provider-without-model",
+      upstreamTests: [],
+      steps: [{ argv: ["--provider", "faux", "-p", "Hi."], responses: [] }],
+    },
+    {
+      name: "print-model-not-found",
+      upstreamTests: [],
+      steps: [{ argv: ["--model", "no-such-model-xyz", "-p", "Hi."], responses: [] }],
+    },
+    {
+      name: "print-sigterm-mid-tool",
+      upstreamTests: [],
+      steps: [
+        {
+          argv: [...faux1, "-p", "Run it."],
+          responses: [
+            toolUse(call("bash", { command: SIGNAL_COMMAND }, "call-long")),
+            answer("never"),
+          ],
+          signal: { name: "SIGTERM", delayMs: 300 },
+        },
+      ],
+    },
+    {
+      name: "print-sigint-mid-tool",
+      upstreamTests: [],
+      steps: [
+        {
+          argv: [...faux1, "-p", "Run it."],
+          responses: [
+            toolUse(call("bash", { command: SIGNAL_COMMAND }, "call-long")),
+            answer("never"),
+          ],
+          signal: { name: "SIGINT", delayMs: 300 },
+        },
+      ],
+    },
+  ];
+}
+
+function parseJsonLines(text: string): Json[] {
+  return text
+    .split("\n")
+    .filter((line) => line.length > 0)
+    .map((line) => asJson(JSON.parse(line)));
+}
+
+/** Trust boundary: session/vector files written by the generator's own subjects. */
+function asJson(value: unknown): Json {
+  if (
+    value === null ||
+    typeof value === "boolean" ||
+    typeof value === "number" ||
+    typeof value === "string" ||
+    Array.isArray(value) ||
+    (typeof value === "object" && value !== null)
+  ) {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- checked by the shape test above
+    return value as Json;
+  }
+  throw new Error("generator: not a JSON value");
+}
+
+function asJsonObject(value: Json): JsonObject {
+  if (isObject(value)) {
+    return value;
+  }
+  throw new Error("generator: expected a JSON object");
+}
+
+function walkJsonl(dir: string, base: string, out: Record<string, Json>): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir).toSorted();
+  } catch {
+    return;
+  }
+  for (const name of entries) {
+    const path = join(dir, name);
+    if (name.endsWith(".jsonl")) {
+      const text = readFileSync(path, "utf8");
+      out[path.slice(base.length + 1)] = parseJsonLines(text);
+    } else if (!name.includes(".")) {
+      walkJsonl(path, base, out);
+    }
+  }
+}
+
+const sleep = async (ms: number): Promise<void> =>
+  new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+
+function survivors(): boolean {
+  const result = spawnSync("pgrep", ["-f", "sleep 31"], { encoding: "utf8" });
+  const alive = result.status === 0;
+  if (alive) {
+    spawnSync("pkill", ["-f", "sleep 31"]);
+  }
+  return alive;
+}
+
+async function runCliStep(
+  step: CliStep,
+  index: number,
+  root: string,
+  session: string | undefined,
+): Promise<JsonObject> {
+  const cwd = join(root, "work");
+  const script = join(root, "script.json");
+  const log = join(root, "requests.jsonl");
+  writeFileSync(script, JSON.stringify({ models: currentModels, responses: step.responses }));
+  rmSync(log, { force: true });
+  rmSync(join(cwd, "started.txt"), { force: true });
+  const argv = step.argv.map((arg) =>
+    arg.replaceAll("$ROOT", root).replaceAll("$SESSION", session ?? ""),
+  );
+  const env: Record<string, string> = {
+    PATH: process.env["PATH"] ?? "",
+    HOME: join(root, "home"),
+    TMPDIR: join(root, "tmp"),
+    TZ: "UTC",
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+    PI_PACKAGE_DIR: PACKAGE_DIR,
+    PI_OFFLINE: "1",
+    PI_FAUX_SCRIPT: script,
+    PI_FAUX_LOG: log,
+    HARNESS_T0: String(T0 + 1000 * index),
+  };
+  const child = spawn(process.execPath, ["--import", PRELOAD, CLI, "-e", EXTENSION, ...argv], {
+    cwd,
+    env,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  let stdout = "";
+  let stderr = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+    stdout += chunk;
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  child.stdin.end(step.stdin ?? "");
+  const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => {
+    child.on("exit", (code, signal) => {
+      resolve({ code, signal });
+    });
+  });
+  let alive: boolean | null = null;
+  if (step.signal !== undefined) {
+    const marker = join(cwd, "started.txt");
+    for (let i = 0; i < 400 && !existsSync(marker); i += 1) {
+      await sleep(25);
+    }
+    await sleep(step.signal.delayMs);
+    child.kill(step.signal.name);
+  }
+  const { code, signal } = await exited;
+  await sleep(200);
+  if (step.signal !== undefined) {
+    alive = survivors();
+  }
+  const sessions: Record<string, Json> = {};
+  walkJsonl(join(root, "agent"), root, sessions);
+  walkJsonl(join(root, "custom"), root, sessions);
+  const requests = existsSync(log) ? parseJsonLines(readFileSync(log, "utf8")) : [];
+  return {
+    argv: step.argv,
+    stdin: step.stdin ?? "",
+    responses: toJson(step.responses),
+    ...(step.signal === undefined ? {} : { signal: step.signal }),
+    stdout,
+    stderr,
+    exitCode: code,
+    killedBy: signal,
+    ...(alive === null ? {} : { commandSurvived: alive }),
+    requests,
+    sessions,
+  };
+}
+
+let currentModels: Json = [];
+
+async function runCliScenario(scenario: CliScenario): Promise<Case> {
+  const root = scenarioRoot("ovo-print-");
+  for (const dir of ["work", "agent", "home", "tmp"]) {
+    mkdirSync(join(root, dir), { recursive: true });
+  }
+  for (const [name, content] of Object.entries(scenario.files ?? {})) {
+    writeFileSync(join(root, "work", name), content);
+  }
+  for (const [name, content] of Object.entries(scenario.binaryFiles ?? {})) {
+    writeFileSync(join(root, "work", name), Buffer.from(content, "base64"));
+  }
+  currentModels = toJson(scenario.models ?? [{ id: "faux-1" }]);
+  const steps: Json[] = [];
+  let session: string | undefined;
+  for (const [index, step] of scenario.steps.entries()) {
+    const result = await runCliStep(step, index, root, session);
+    const files = Object.keys(asJsonObject(result["sessions"] ?? {}));
+    session = files.length > 0 ? join(root, files[0] ?? "") : undefined;
+    steps.push(result);
+  }
+  const workFiles: JsonObject = {};
+  for (const name of readdirSync(join(root, "work")).toSorted()) {
+    if (scenario.binaryFiles?.[name] === undefined) {
+      workFiles[name] = readFileSync(join(root, "work", name), "utf8");
+    }
+  }
+  removeRoot(root);
+  return {
+    name: scenario.name,
+    input: {
+      upstreamTests: scenario.upstreamTests,
+      t0: T0,
+      packageDir: PACKAGE_DIR,
+      models: currentModels,
+      files: toJson(scenario.files ?? {}),
+      binaryFiles: toJson(scenario.binaryFiles ?? {}),
+      injectedArgs: ["-e", "<harness-faux-extension.js>"],
+    },
+    expected: asJsonObject(normalize({ steps, workFiles }, root)),
+    classes: ["wall-clock"],
+  };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Argument parsing (`cli/args.ts parseArgs`)
+// ---------------------------------------------------------------------------------------------
+
+// Each case records upstream's parse of one argv: the fields of the flags this slice supports, the
+// unknown flags (upstream hands them to extensions; ovo rejects them) and the diagnostics. Flags
+// upstream knows but this slice does not ship are listed in `input.unsupported` by the case.
+function argsCases(): Case[] {
+  const argvs: Array<{ name: string; argv: string[]; upstreamTests?: string[] }> = [
+    { name: "print-with-message", argv: ["-p", "hello"] },
+    { name: "print-long-flag", argv: ["--print", "hello", "world"] },
+    { name: "print-without-message", argv: ["-p"] },
+    { name: "print-does-not-take-file-arg", argv: ["-p", "@a.txt", "go"] },
+    { name: "print-does-not-take-flag", argv: ["-p", "--model", "m"] },
+    { name: "print-takes-triple-dash", argv: ["-p", "---x"] },
+    { name: "messages-and-files", argv: ["@a.md", "first", "@b.png", "second"] },
+    {
+      name: "end-of-options",
+      argv: ["-p", "--", "- summarize the following points for me"],
+      upstreamTests: [
+        "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts",
+      ],
+    },
+    {
+      name: "end-of-options-double-dash-message",
+      argv: ["--", "--answer my question briefly"],
+      upstreamTests: [
+        "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts",
+      ],
+    },
+    {
+      name: "end-of-options-keeps-file-args",
+      argv: ["--", "@notes.md", "-p"],
+      upstreamTests: [
+        "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts",
+      ],
+    },
+    {
+      name: "model-provider-key",
+      argv: ["--provider", "openai", "--model", "gpt-x", "--api-key", "secret", "-p", "q"],
+    },
+    { name: "model-missing-value", argv: ["--model"] },
+    { name: "model-equals-form", argv: ["--model=gpt-x", "-p", "q"] },
+    { name: "thinking-valid", argv: ["--thinking", "high"] },
+    { name: "thinking-invalid", argv: ["--thinking", "huge"] },
+    { name: "tools-list", argv: ["--tools", "read, bash ,,edit"] },
+    { name: "tools-short", argv: ["-t", "read"] },
+    { name: "tools-modifiers", argv: ["--tools", "+read,-bash"] },
+    { name: "tools-mixed-error", argv: ["--tools", "read,+bash"] },
+    { name: "tools-pattern-modifier-error", argv: ["--tools", "+re*"] },
+    { name: "no-tools-long-and-short", argv: ["--no-tools", "-nt"] },
+    { name: "continue-short", argv: ["-c", "-p", "again"] },
+    { name: "session-path", argv: ["--session", "/tmp/s.jsonl"] },
+    { name: "no-session-and-dir", argv: ["--no-session", "--session-dir", "~/s"] },
+    { name: "version-and-help", argv: ["-v", "-h", "--version", "--help"] },
+    { name: "unknown-short-option", argv: ["-x"] },
+    { name: "unknown-long-option-with-value", argv: ["--plan", "fast", "-p", "q"] },
+    { name: "unknown-long-option-boolean", argv: ["--plan", "-p", "q"] },
+    { name: "unsupported-mode", argv: ["--mode", "json", "-p", "q"] },
+    { name: "unsupported-resume", argv: ["-r"] },
+    { name: "unsupported-no-extensions", argv: ["-ne", "-p", "q"] },
+    { name: "unsupported-name", argv: ["--name", "x", "-p", "q"] },
+  ];
+  return argvs.map(({ name, argv, upstreamTests }) => {
+    const parsed = parseArgs(argv);
+    return {
+      name,
+      input: { upstreamTests: upstreamTests ?? ["packages/coding-agent/test/args.test.ts"], argv },
+      expected: asJsonObject(
+        toJson({
+          print: parsed.print ?? false,
+          messages: parsed.messages,
+          fileArgs: parsed.fileArgs,
+          provider: parsed.provider ?? null,
+          model: parsed.model ?? null,
+          apiKey: parsed.apiKey ?? null,
+          thinking: parsed.thinking ?? null,
+          tools: parsed.tools ?? null,
+          noTools: parsed.noTools ?? false,
+          continue: parsed.continue ?? false,
+          resume: parsed.resume ?? false,
+          session: parsed.session ?? null,
+          noSession: parsed.noSession ?? false,
+          sessionDir: parsed.sessionDir ?? null,
+          version: parsed.version ?? false,
+          help: parsed.help ?? false,
+          mode: parsed.mode ?? null,
+          name: parsed.name ?? null,
+          noExtensions: parsed.noExtensions ?? false,
+          unknownFlags: [...parsed.unknownFlags.entries()],
+          diagnostics: parsed.diagnostics,
+        }),
+      ),
+      classes: [],
+    };
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Interoperability: pi opens and continues sessions ovo wrote
+// ---------------------------------------------------------------------------------------------
+
+// `crates/ovo-cli/tests/fixtures/interop/ovo-written/<name>.jsonl` are session files the `ovo`
+// binary wrote (test-faux build, frozen clock; its root written as `$ROOT` / `$ENCODED_ROOT`), and
+// `<name>.next.json` the continuation (`prompt`, `models`, `responses`). Each case materialises the
+// file in pi's default session directory for `$ROOT/work`, records what upstream's
+// `SessionManager.open(...).buildSessionContext()` reports, then runs the real `pi --continue -p
+// <prompt>` against it (same child-process setup as the print cases) and records the result.
+// Regenerating after an ovo change is two steps: `OVO_UPDATE_FIXTURES=1 cargo test -p ovo-cli
+// --all-features --test interop`, then this generator.
+
+const INTEROP_DIR = "crates/ovo-cli/tests/fixtures/interop/ovo-written";
+
+async function interopCases(): Promise<Case[]> {
+  const names = readdirSync(INTEROP_DIR)
+    .filter((name) => name.endsWith(".jsonl"))
+    .map((name) => name.slice(0, -".jsonl".length))
+    .toSorted();
+  const cases: Case[] = [];
+  for (const name of names) {
+    const root = scenarioRoot("ovo-interop-");
+    for (const dir of ["work", "agent", "home", "tmp"]) {
+      mkdirSync(join(root, dir), { recursive: true });
+    }
+    const cwd = join(root, "work");
+    const sessionDir = join(root, "agent", "sessions", `--${encodedRoot(cwd)}--`);
+    mkdirSync(sessionDir, { recursive: true });
+    const fixture = readFileSync(join(INTEROP_DIR, `${name}.jsonl`), "utf8");
+    // oxlint-disable-next-line no-unsafe-type-assertion -- committed fixture written by the Rust test
+    const next = JSON.parse(readFileSync(join(INTEROP_DIR, `${name}.next.json`), "utf8")) as {
+      prompt: string;
+      models: Json;
+      responses: JsonObject[];
+    };
+    const file = join(sessionDir, `${name}.jsonl`);
+    writeFileSync(
+      file,
+      fixture.replaceAll("$ENCODED_ROOT", encodedRoot(root)).replaceAll("$ROOT", root),
+    );
+    const opened = SessionManager.open(file, sessionDir);
+    const context = opened.buildSessionContext();
+    currentModels = next.models;
+    const continuation = await runCliStep(
+      { argv: ["--continue", "-p", next.prompt], responses: next.responses },
+      0,
+      root,
+      undefined,
+    );
+    removeRoot(root);
+    cases.push({
+      name,
+      input: {
+        upstreamTests: [],
+        fixture: `${INTEROP_DIR}/${name}.jsonl`,
+        next: toJson(next),
+        t0: T0,
+      },
+      expected: asJsonObject(
+        normalize(
+          {
+            piContext: toJson({
+              messages: context.messages,
+              thinkingLevel: context.thinkingLevel,
+              model: context.model ?? null,
+            }),
+            leafId: opened.getLeafId(),
+            continuation,
+          },
+          root,
+        ),
+      ),
+      classes: ["wall-clock"],
+    });
+  }
+  return cases;
+}
+
+const writeVectors = (path: string, entries: Case[]): void => {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(
+    path,
+    `${JSON.stringify({ generator: { script: SCRIPT, node: process.version, upstream: UPSTREAM }, cases: entries }, null, 2)}\n`,
+  );
+  console.log(`${path}: ${entries.length} cases`);
+};
+
+const sessionCases: Case[] = [];
+for (const scenario of scenarios()) {
+  sessionCases.push(await runScenario(scenario));
+}
+writeVectors("vectors/harness/args.json", argsCases());
+writeVectors("vectors/harness/session.json", sessionCases);
+const printCases: Case[] = [];
+for (const scenario of cliScenarios()) {
+  printCases.push(await runCliScenario(scenario));
+}
+writeVectors("vectors/harness/print.json", printCases);
+writeVectors("vectors/harness/interop.json", await interopCases());

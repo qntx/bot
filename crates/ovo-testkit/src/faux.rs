@@ -133,6 +133,14 @@ pub struct FauxOptions {
     pub tokens_per_second: Option<f64>,
     /// `tokenSize`.
     pub token_size: Option<FauxTokenSize>,
+    /// Whether ambient auth resolves credentials. Defaults to true; `Some(false)`
+    /// models a provider registered without configured credentials.
+    pub auth: Option<bool>,
+    /// Frozen wall clock of the vector environment, upstream `event-stream.ts`'s
+    /// `#startedAt` (`AssistantMessageEventStream.#time`): when set, terminal
+    /// messages whose timestamp is not before it get `durationMs: 0` — the
+    /// deterministic stand-in for the duration a frozen clock measures as zero.
+    pub frozen_now_ms: Option<i64>,
 }
 
 /// `fauxAssistantMessage` options.
@@ -638,6 +646,7 @@ async fn stream_with_deltas(
     max_token_size: u32,
     tokens_per_second: Option<f64>,
     signal: Option<tokio_util::sync::CancellationToken>,
+    frozen_now_ms: Option<i64>,
 ) {
     let mut template = message.clone();
     template.content.clear();
@@ -707,7 +716,7 @@ async fn stream_with_deltas(
         .await;
         return;
     }
-    finish_message(sender, message.clone()).await;
+    finish_message(sender, message.clone(), frozen_now_ms).await;
 }
 
 /// One thinking block: `thinking_start`, paced chunks, `thinking_end`.
@@ -830,6 +839,7 @@ struct FauxChatApi {
     min_token_size: u32,
     max_token_size: u32,
     tokens_per_second: Option<f64>,
+    frozen_now_ms: Option<i64>,
 }
 
 impl std::fmt::Debug for FauxChatApi {
@@ -859,6 +869,7 @@ impl ChatApi for FauxChatApi {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .deferred_fetch_count += 1;
         let (message, pending_fetches) = take_fetch(&self.deferred, &handle.id)?;
+        let frozen_now_ms = self.frozen_now_ms;
         let base = base_message(model);
         let model = model.clone();
         let handle = handle.clone();
@@ -881,7 +892,7 @@ impl ChatApi for FauxChatApi {
                     finish_deferred(sender, &handle, &model).await;
                     return;
                 }
-                finish_message(sender, message).await;
+                finish_message(sender, message, frozen_now_ms).await;
             })
             .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string())),
         )
@@ -925,6 +936,17 @@ impl ChatApi for FauxChatApi {
         context: TranscriptContext,
         options: StreamOptions,
     ) -> AssistantStream {
+        let mut simple = SimpleStreamOptions::default();
+        simple.base = options;
+        self.stream_simple(model, context, simple)
+    }
+
+    fn stream_simple(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: SimpleStreamOptions,
+    ) -> AssistantStream {
         let model = model.clone();
         let step = self
             .responses
@@ -941,14 +963,15 @@ impl ChatApi for FauxChatApi {
         let deferred_options = self.deferred_options;
         let api = self.api.clone();
         let provider = self.provider.clone();
-        let signal = options.signal.clone();
+        let signal = options.base.signal.clone();
         let min_token_size = self.min_token_size;
         let max_token_size = self.max_token_size;
         let tokens_per_second = self.tokens_per_second;
+        let frozen_now_ms = self.frozen_now_ms;
         let base = base_message(&model);
         let fallback = base.clone();
         AssistantStream::spawn(base, 16, move |sender| async move {
-            if let Some(on_response) = &options.on_response {
+            if let Some(on_response) = &options.base.on_response {
                 let metadata = ovo_ai::options::ResponseMetadata {
                     status: 200,
                     headers: Map::new(),
@@ -962,7 +985,7 @@ impl ChatApi for FauxChatApi {
                     &provider,
                     &model.id,
                 );
-                message = with_usage_estimate(message, &context, &options, &prompt_cache);
+                message = with_usage_estimate(message, &context, &options.base, &prompt_cache);
                 send_error_message(sender, message).await;
                 return;
             };
@@ -992,7 +1015,7 @@ impl ChatApi for FauxChatApi {
                         },
                     );
             }
-            message = with_usage_estimate(message, &context, &options, &prompt_cache);
+            message = with_usage_estimate(message, &context, &options.base, &prompt_cache);
             stream_with_deltas(
                 sender,
                 &message,
@@ -1000,6 +1023,7 @@ impl ChatApi for FauxChatApi {
                 max_token_size,
                 tokens_per_second,
                 signal,
+                frozen_now_ms,
             )
             .await;
         })
@@ -1040,6 +1064,7 @@ pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> 
         min_token_size,
         max_token_size,
         tokens_per_second: options.tokens_per_second,
+        frozen_now_ms: options.frozen_now_ms,
     });
     let models: Vec<AnyModel> = if options.models.is_empty() {
         vec![AnyModel::Chat(Box::new(default_model(&api, &provider)))]
@@ -1055,7 +1080,7 @@ pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> 
         name: None,
         base_url: Some(String::from(DEFAULT_BASE_URL)),
         headers: None,
-        auth: faux_auth(),
+        auth: faux_auth(options.auth.unwrap_or(true)),
         models,
         api: Some(ApiDispatch::Single(chat)),
         images: BTreeMap::new(),
@@ -1175,7 +1200,7 @@ async fn finish_deferred(
     let mut message = base_message(model);
     message.deferred = Some(handle.clone());
     message.stop_reason = StopReason::Deferred;
-    finish_message(sender, message).await;
+    finish_message(sender, message, None).await;
 }
 
 /// The stream's base message: empty content, `pending` like upstream's
@@ -1208,7 +1233,16 @@ fn take_fetch(
 async fn finish_message(
     mut sender: ovo_ai::stream::AssistantStreamSender,
     message: AssistantMessage,
+    frozen_now_ms: Option<i64>,
 ) {
+    let mut terminal = message.clone();
+    if let Some(frozen) = frozen_now_ms
+        && terminal.duration_ms.is_none()
+        && terminal.timestamp >= frozen
+    {
+        terminal.duration_ms = Some(0);
+    }
+    sender.replace(terminal).await.ok();
     sender
         .metadata(ovo_ai::stream::Metadata::Usage(message.usage))
         .await
@@ -1248,17 +1282,13 @@ async fn finish_message(
 async fn resolve_step(
     step: &FauxResponseStep,
     context: &TranscriptContext,
-    options: &StreamOptions,
+    options: &SimpleStreamOptions,
     state: &FauxState,
     model: &Model,
 ) -> Result<AssistantMessage, String> {
     match step {
         FauxResponseStep::Message(m) => Ok(m.as_ref().clone()),
-        FauxResponseStep::Factory(f) => {
-            let mut simple = SimpleStreamOptions::default();
-            simple.base = options.clone();
-            f(context, &simple, state, model).await
-        }
+        FauxResponseStep::Factory(f) => f(context, options, state, model).await,
         FauxResponseStep::Deferred { id, then } => {
             let mut message = then.as_ref().clone();
             message.deferred = Some(DeferredHandle {
@@ -1278,17 +1308,21 @@ async fn resolve_step(
 
 /// Faux's ambient auth — `resolve: () => ({ auth: {} })` so Models
 /// requests run without credentials.
-fn faux_auth() -> ProviderAuth {
+fn faux_auth(authenticated: bool) -> ProviderAuth {
     ProviderAuth {
         api_key: Some(ApiKeyAuth::custom(
             "Faux",
-            Arc::new(|_| {
-                Box::pin(async {
-                    Ok(Some(ovo_ai::auth::types::AuthResult {
-                        auth: ovo_ai::auth::types::ModelAuth::default(),
-                        env: None,
-                        source: Some(String::from("faux")),
-                    }))
+            Arc::new(move |_| {
+                Box::pin(async move {
+                    if authenticated {
+                        Ok(Some(ovo_ai::auth::types::AuthResult {
+                            auth: ovo_ai::auth::types::ModelAuth::default(),
+                            env: None,
+                            source: Some(String::from("faux")),
+                        }))
+                    } else {
+                        Ok(None)
+                    }
                 })
             }),
         )),

@@ -2729,6 +2729,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "ovo-cli"
+version = "0.10.0"
+dependencies = [
+ "base64 0.22.1",
+ "futures",
+ "ovo-agent",
+ "ovo-ai",
+ "ovo-harness",
+ "ovo-session",
+ "ovo-testkit",
+ "ovo-tools",
+ "proptest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "ovo-desktop"
 version = "0.10.0"
 dependencies = [
@@ -2738,6 +2759,25 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-specta",
+]
+
+[[package]]
+name = "ovo-harness"
+version = "0.10.0"
+dependencies = [
+ "futures",
+ "ovo-agent",
+ "ovo-ai",
+ "ovo-session",
+ "ovo-testkit",
+ "ovo-tools",
+ "proptest",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

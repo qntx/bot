@@ -1,0 +1,763 @@
+//! `ca/cli/args.ts parseArgs` — the hand-written argument parser.
+//!
+//! A structural port of upstream `parseArgs` (L114-L321) restricted to the
+//! print-mode slice: flags upstream knows but ovo does not implement are
+//! rejected with `<flag> is not supported by ovo yet` after consuming the
+//! value upstream's parser would consume; unknown long options — upstream's
+//! extension flags — are rejected as `Unknown option: <arg as typed>` for
+//! `--name=value` forms and `Unknown option: --<name>` otherwise, still
+//! consuming a following value token the way upstream's unknown-flag branch
+//! does.
+
+use ovo_ai::types::model::ModelThinkingLevel;
+use ovo_harness::tools::validate_tool_list;
+use secrecy::SecretString;
+
+/// Diagnostic severity, upstream `type: "warning" | "error"`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum DiagnosticKind {
+    /// `warning`.
+    Warning,
+    /// `error`.
+    Error,
+}
+
+/// One parser diagnostic.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct Diagnostic {
+    /// Severity.
+    pub kind: DiagnosticKind,
+    /// Message text without the `Error: ` / `Warning: ` prefix.
+    pub message: String,
+}
+
+/// The parsed command line, print-mode slice.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the flat flag set mirrors upstream's parse result one field per flag"
+)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "the field names mirror upstream's Args (fileArgs, messages, diagnostics)"
+)]
+#[derive(Debug, Default)]
+pub(crate) struct Args {
+    /// `--print` / `-p`.
+    pub print: bool,
+    /// Positional messages, in order.
+    pub messages: Vec<String>,
+    /// `@file` arguments without the `@`.
+    pub file_args: Vec<String>,
+    /// `--provider`.
+    pub provider: Option<String>,
+    /// `--model`.
+    pub model: Option<String>,
+    /// `--api-key`.
+    pub api_key: Option<SecretString>,
+    /// `--thinking`.
+    pub thinking: Option<ModelThinkingLevel>,
+    /// `--tools` / `-t`.
+    pub tools: Option<Vec<String>>,
+    /// `--no-tools` / `-nt`.
+    pub no_tools: bool,
+    /// `--continue` / `-c`.
+    pub continue_: bool,
+    /// `--session`.
+    pub session: Option<String>,
+    /// `--no-session`.
+    pub no_session: bool,
+    /// `--session-dir`.
+    pub session_dir: Option<String>,
+    /// `--version` / `-v`.
+    pub version: bool,
+    /// `--help` / `-h`.
+    pub help: bool,
+    /// Collected diagnostics, in order.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+const VALID_THINKING_LEVELS: [&str; 7] =
+    ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+const SUBCOMMANDS: [&str; 7] = [
+    "install",
+    "remove",
+    "uninstall",
+    "update",
+    "list",
+    "config",
+    "auth",
+];
+
+fn thinking_level(level: &str) -> Option<ModelThinkingLevel> {
+    match level {
+        "off" => Some(ModelThinkingLevel::Off),
+        "minimal" => Some(ModelThinkingLevel::Minimal),
+        "low" => Some(ModelThinkingLevel::Low),
+        "medium" => Some(ModelThinkingLevel::Medium),
+        "high" => Some(ModelThinkingLevel::High),
+        "xhigh" => Some(ModelThinkingLevel::Xhigh),
+        "max" => Some(ModelThinkingLevel::Max),
+        _ => None,
+    }
+}
+
+fn split_list(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether the token can serve as a consumed value (anything, like upstream:
+/// `arg && i + 1 < args.length` consumes even a `-`-prefixed token).
+fn unsupported(result: &mut Args, flag: &str) {
+    let suffix = if flag == "--resume" || flag == "-r" {
+        " (use --session <path|id>)"
+    } else {
+        ""
+    };
+    result.diagnostics.push(Diagnostic {
+        kind: DiagnosticKind::Error,
+        message: format!("{flag} is not supported by ovo yet{suffix}"),
+    });
+}
+
+/// Assign one value-taking supported flag, collecting the upstream
+/// warning/error diagnostics where the value is invalid.
+fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
+    match arg {
+        "--provider" => result.provider = Some(value.to_owned()),
+        "--model" => result.model = Some(value.to_owned()),
+        "--api-key" => result.api_key = Some(SecretString::from(value.to_owned())),
+        "--session" => result.session = Some(value.to_owned()),
+        "--session-dir" => result.session_dir = Some(value.to_owned()),
+        "--thinking" => {
+            if let Some(level) = thinking_level(value) {
+                result.thinking = Some(level);
+            } else {
+                result.diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Warning,
+                    message: format!(
+                        "Invalid thinking level \"{value}\". Valid values: {}",
+                        VALID_THINKING_LEVELS.join(", ")
+                    ),
+                });
+            }
+        }
+        _ => {
+            let tools = split_list(value);
+            if let Err(error) = validate_tool_list(&tools) {
+                result.diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Error,
+                    message: format!("{arg}: {error}"),
+                });
+            } else {
+                result.tools = Some(tools);
+            }
+        }
+    }
+}
+
+/// Parse the process arguments (without argv\[0\]).
+#[must_use]
+pub(crate) fn parse_args(args: &[String]) -> Args {
+    let mut result = Args::default();
+    let mut index = 0;
+    let mut seen_positional = false;
+    while index < args.len() {
+        match parse_one(&mut result, args, index, &mut seen_positional) {
+            Step::Next(consumed) => index += consumed,
+            Step::Done => break,
+        }
+    }
+    result
+}
+
+enum Step {
+    Next(usize),
+    Done,
+}
+
+fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: &mut bool) -> Step {
+    let Some(arg) = args.get(index) else {
+        return Step::Done;
+    };
+    let next = args.get(index + 1);
+    let mut consumed = 1;
+    match arg.as_str() {
+        "--" => {
+            for positional in args.get(index + 1..).unwrap_or(&[]) {
+                if let Some(file) = positional.strip_prefix('@') {
+                    result.file_args.push(file.to_owned());
+                } else {
+                    result.messages.push(positional.clone());
+                }
+            }
+            return Step::Done;
+        }
+        "--help" | "-h" => result.help = true,
+        "--version" | "-v" => result.version = true,
+        "--continue" | "-c" => result.continue_ = true,
+        "--no-session" => result.no_session = true,
+        "--no-tools" | "-nt" => result.no_tools = true,
+        "--provider" | "--model" | "--api-key" | "--session" | "--session-dir" | "--thinking"
+        | "--tools" | "-t" => {
+            let Some(value) = next else {
+                let name = if arg == "-t" { "--tools" } else { arg.as_str() };
+                result.diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Error,
+                    message: format!("{name} requires a value"),
+                });
+                return Step::Next(consumed);
+            };
+            consumed += 1;
+            assign_value_flag(result, arg, value);
+        }
+        "--print" | "-p" => {
+            result.print = true;
+            if let Some(value) = next
+                && !value.starts_with('@')
+                && (!value.starts_with('-') || value.starts_with("---"))
+            {
+                result.messages.push(value.clone());
+                consumed += 1;
+            }
+        }
+        // Flags upstream's parser knows, rejected in this slice; consume
+        // the value upstream would consume.
+        "--mode"
+        | "--session-id"
+        | "--fork"
+        | "--models"
+        | "--system-prompt"
+        | "--append-system-prompt"
+        | "--name"
+        | "-n"
+        | "--exclude-tools"
+        | "-xt"
+        | "--extension"
+        | "-e"
+        | "--skill"
+        | "--prompt-template"
+        | "--theme"
+        | "--export"
+        | "--agent-dir" => {
+            if next.is_some() {
+                consumed += 1;
+            }
+            unsupported(result, arg);
+        }
+        "--use-theme" | "--tui-mode" => {
+            if next.is_some_and(|value| !value.starts_with('-')) {
+                consumed += 1;
+            }
+            unsupported(result, arg);
+        }
+        "--list-models" => {
+            if next.is_some_and(|value| !value.starts_with('-') && !value.starts_with('@')) {
+                consumed += 1;
+            }
+            unsupported(result, arg);
+        }
+        "--resume"
+        | "-r"
+        | "--no-builtin-tools"
+        | "-nbt"
+        | "--no-extensions"
+        | "-ne"
+        | "--no-mcp"
+        | "--no-skills"
+        | "-ns"
+        | "--no-prompt-templates"
+        | "-np"
+        | "--no-themes"
+        | "--no-context-files"
+        | "-nc"
+        | "--verbose"
+        | "--approve"
+        | "-a"
+        | "--no-approve"
+        | "-na"
+        | "--offline" => {
+            unsupported(result, arg);
+        }
+        _ => {
+            parse_fallback(result, arg, next, seen_positional, &mut consumed);
+        }
+    }
+    Step::Next(consumed)
+}
+
+fn parse_fallback(
+    result: &mut Args,
+    arg: &str,
+    next: Option<&String>,
+    seen_positional: &mut bool,
+    consumed: &mut usize,
+) {
+    if let Some(file) = arg.strip_prefix('@') {
+        result.file_args.push(file.to_owned());
+        *seen_positional = true;
+    } else if arg.starts_with("--") {
+        let message = if arg.contains('=') {
+            format!("Unknown option: {arg}")
+        } else {
+            format!("Unknown option: {}", arg.split('=').next().unwrap_or(arg))
+        };
+        // Consume a following value token exactly like upstream's
+        // unknown-flag branch.
+        if !arg.contains('=')
+            && next.is_some_and(|value| !value.starts_with('-') && !value.starts_with('@'))
+        {
+            *consumed += 1;
+        }
+        result.diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::Error,
+            message,
+        });
+    } else if arg.starts_with('-') {
+        result.diagnostics.push(Diagnostic {
+            kind: DiagnosticKind::Error,
+            message: format!("Unknown option: {arg}"),
+        });
+    } else if !*seen_positional && SUBCOMMANDS.contains(&arg) {
+        unsupported(result, arg);
+        *seen_positional = true;
+    } else {
+        result.messages.push(arg.to_owned());
+        *seen_positional = true;
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::shadow_unrelated,
+    reason = "independent parser assertions reuse the binding name across cases"
+)]
+#[allow(
+    clippy::indexing_slicing,
+    reason = "vector replay helpers index fixed shapes; the lint fires only with the test-faux feature"
+)]
+mod tests {
+    use super::*;
+
+    fn parse(argv: &[&str]) -> Args {
+        parse_args(&argv.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn print_consumes_message_by_upstream_rules() {
+        let parsed = parse(&["-p", "hello"]);
+        assert!(parsed.print);
+        assert_eq!(parsed.messages, ["hello"]);
+        let parsed = parse(&["-p", "@a.txt", "go"]);
+        assert_eq!(parsed.file_args, ["a.txt"]);
+        assert_eq!(parsed.messages, ["go"]);
+        let parsed = parse(&["-p", "---x"]);
+        assert_eq!(parsed.messages, ["---x"]);
+        let parsed = parse(&["-p", "--model", "m"]);
+        assert_eq!(parsed.messages, Vec::<String>::new());
+        assert_eq!(parsed.model.as_deref(), Some("m"));
+    }
+
+    #[test]
+    fn end_of_options_keeps_file_args() {
+        let parsed = parse(&["--", "@notes.md", "-p"]);
+        assert_eq!(parsed.file_args, ["notes.md"]);
+        assert_eq!(parsed.messages, ["-p"]);
+        assert!(!parsed.print);
+    }
+
+    #[test]
+    fn missing_value_is_a_typed_error() {
+        let parsed = parse(&["--model"]);
+        assert_eq!(
+            parsed.diagnostics,
+            [Diagnostic {
+                kind: DiagnosticKind::Error,
+                message: "--model requires a value".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn equals_form_is_unknown_as_typed() {
+        let parsed = parse(&["--model=gpt-x", "-p", "q"]);
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.message == "Unknown option: --model=gpt-x")
+        );
+    }
+
+    #[test]
+    fn unsupported_flags_consume_values() {
+        let parsed = parse(&["--mode", "json", "-p", "q"]);
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.message == "--mode is not supported by ovo yet")
+        );
+        assert_eq!(parsed.messages, ["q"]);
+        assert!(parsed.print);
+        let parsed = parse(&["-r"]);
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.message == "-r is not supported by ovo yet (use --session <path|id>)")
+        );
+    }
+
+    #[test]
+    fn unknown_long_consumes_a_value_token() {
+        let parsed = parse(&["--plan", "fast", "-p", "q"]);
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.message == "Unknown option: --plan")
+        );
+        assert_eq!(parsed.messages, ["q"]);
+    }
+
+    #[test]
+    fn subcommand_is_rejected() {
+        let parsed = parse(&["install", "x"]);
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.message == "install is not supported by ovo yet")
+        );
+    }
+
+    /// parity: HARNESS-ARGS
+    #[cfg(feature = "test-faux")]
+    #[test]
+    fn args_vectors() {
+        for case in ovo_testkit::support::vector_cases("vectors/harness/args.json") {
+            let name = case["name"].as_str().expect("name");
+            let argv: Vec<String> = case["input"]["argv"]
+                .as_array()
+                .expect("argv")
+                .iter()
+                .map(|arg| arg.as_str().expect("arg").to_owned())
+                .collect();
+            let expected = &case["expected"];
+            let parsed = parse_args(&argv);
+            let strict = expected["unknownFlags"]
+                .as_array()
+                .expect("unknownFlags")
+                .is_empty()
+                && expected["mode"].is_null()
+                && !expected["resume"].as_bool().unwrap_or(false)
+                && expected["name"].is_null()
+                && !expected["noExtensions"].as_bool().unwrap_or(false);
+            assert_supported_fields(name, &parsed, expected);
+            if strict {
+                assert_diagnostics(name, &parsed, expected);
+            } else {
+                assert_rejection(name, &argv, &parsed);
+            }
+        }
+    }
+
+    /// The supported fields (and the diagnostics, for rejection cases) match
+    /// upstream whether the case is strict or not.
+    #[cfg(feature = "test-faux")]
+    fn assert_supported_fields(name: &str, parsed: &Args, expected: &serde_json::Value) {
+        assert_eq!(
+            parsed.print,
+            expected["print"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        let string_list = |key: &str| {
+            expected[key]
+                .as_array()
+                .expect("list")
+                .iter()
+                .map(|m| m.as_str().expect("item").to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(parsed.messages, string_list("messages"), "{name}");
+        assert_eq!(parsed.file_args, string_list("fileArgs"), "{name}");
+        assert_eq!(
+            parsed.provider.as_deref(),
+            expected["provider"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.model.as_deref(),
+            expected["model"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.api_key.as_ref().map(|key| {
+                use secrecy::ExposeSecret;
+                key.expose_secret()
+            }),
+            expected["apiKey"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.thinking.map(|t| serde_json::to_value(t)
+                .expect("level")
+                .as_str()
+                .expect("s")
+                .to_owned()),
+            expected["thinking"].as_str().map(str::to_owned),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.tools,
+            expected["tools"].as_array().map(|tools| tools
+                .iter()
+                .map(|t| t.as_str().expect("t").to_owned())
+                .collect::<Vec<_>>()),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.no_tools,
+            expected["noTools"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.continue_,
+            expected["continue"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.session.as_deref(),
+            expected["session"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.no_session,
+            expected["noSession"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.session_dir.as_deref(),
+            expected["sessionDir"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.version,
+            expected["version"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.help,
+            expected["help"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+    }
+
+    #[cfg(feature = "test-faux")]
+    fn assert_diagnostics(name: &str, parsed: &Args, expected: &serde_json::Value) {
+        let diagnostics: Vec<serde_json::Value> = parsed
+            .diagnostics
+            .iter()
+            .map(|d| {
+                serde_json::json!({
+                    "type": match d.kind {
+                        DiagnosticKind::Warning => "warning",
+                        DiagnosticKind::Error => "error",
+                    },
+                    "message": d.message,
+                })
+            })
+            .collect();
+        assert_eq!(
+            serde_json::Value::Array(diagnostics),
+            expected["diagnostics"],
+            "{name} diagnostics"
+        );
+    }
+
+    /// The case types a flag outside the supported slice (or an
+    /// upstream-unknown form): at least one error diagnostic names the flag
+    /// exactly as typed.
+    #[cfg(feature = "test-faux")]
+    fn assert_rejection(name: &str, argv: &[String], parsed: &Args) {
+        let tokens: Vec<&str> = [
+            "--plan",
+            "--model",
+            "--model=gpt-x",
+            "--mode",
+            "-r",
+            "-ne",
+            "--name",
+        ]
+        .iter()
+        .copied()
+        .filter(|token| argv.iter().any(|arg| arg == token))
+        .collect();
+        assert!(
+            parsed.diagnostics.iter().any(|d| {
+                d.kind == DiagnosticKind::Error
+                    && tokens.iter().any(|token| d.message.contains(token))
+            }),
+            "{name}: no error diagnostic names a typed flag: {:?}",
+            parsed.diagnostics
+        );
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .all(|d| d.kind != DiagnosticKind::Error || !d.message.is_empty()),
+            "{name}"
+        );
+    }
+    mod properties {
+        use proptest::prelude::*;
+
+        use super::super::{DiagnosticKind, parse_args};
+
+        fn parse_owned(argv: &[String]) -> super::super::Args {
+            parse_args(argv)
+        }
+
+        const VALUE_FLAGS: [&str; 8] = [
+            "--provider",
+            "--model",
+            "--api-key",
+            "--session",
+            "--session-dir",
+            "--thinking",
+            "--tools",
+            "-t",
+        ];
+        const BOOL_FLAGS: [&str; 9] = [
+            "--help",
+            "-h",
+            "--version",
+            "-v",
+            "--continue",
+            "-c",
+            "--no-session",
+            "--no-tools",
+            "-nt",
+        ];
+
+        /// One structured segment whose own consumption is fully determined,
+        /// so unknown-flag tokens can never be swallowed as flag values.
+        #[derive(Clone, Debug)]
+        enum Segment {
+            Value(&'static str, String),
+            Bool(&'static str),
+            Print(Option<String>),
+            Message(String),
+            File(String),
+            UnknownLong(String),
+            UnknownShort(String),
+        }
+
+        fn safe_text() -> impl Strategy<Value = String> {
+            "[a-z0-9 ,.]{0,12}".prop_filter("no leading dash or @", |text| {
+                !text.starts_with('-') && !text.starts_with('@')
+            })
+        }
+
+        fn unknown_long() -> impl Strategy<Value = String> {
+            "[a-z]{2,6}".prop_map(|tail| format!("--zz{tail}"))
+        }
+
+        fn unknown_short() -> impl Strategy<Value = String> {
+            "[b-j]{1,2}".prop_map(|tail| format!("-z{tail}"))
+        }
+
+        fn segment() -> impl Strategy<Value = Segment> {
+            prop_oneof![
+                (prop::sample::select(&VALUE_FLAGS[..]), safe_text())
+                    .prop_map(|(flag, value)| Segment::Value(flag, value)),
+                prop::sample::select(&BOOL_FLAGS[..]).prop_map(Segment::Bool),
+                prop::option::of(safe_text()).prop_map(Segment::Print),
+                safe_text().prop_map(Segment::Message),
+                safe_text().prop_map(Segment::File),
+                unknown_long().prop_map(Segment::UnknownLong),
+                unknown_short().prop_map(Segment::UnknownShort),
+            ]
+        }
+
+        fn flatten_segment(segment: &Segment, argv: &mut Vec<String>, unknowns: &mut Vec<String>) {
+            match segment {
+                Segment::Value(flag, value) => {
+                    argv.push((*flag).to_owned());
+                    argv.push(value.clone());
+                }
+                Segment::Bool(flag) => argv.push((*flag).to_owned()),
+                Segment::Print(message) => {
+                    argv.push("--print".to_owned());
+                    argv.extend(message.iter().cloned());
+                }
+                Segment::Message(text) => argv.push(text.clone()),
+                Segment::File(name) => argv.push(format!("@{name}")),
+                Segment::UnknownLong(token) | Segment::UnknownShort(token) => {
+                    argv.push(token.clone());
+                    unknowns.push(token.clone());
+                }
+            }
+        }
+
+        fn flatten(segments: &[Segment]) -> (Vec<String>, Vec<String>) {
+            let mut argv = Vec::new();
+            let mut unknowns = Vec::new();
+            for segment in segments {
+                flatten_segment(segment, &mut argv, &mut unknowns);
+            }
+            (argv, unknowns)
+        }
+
+        fn chaos_token() -> impl Strategy<Value = String> {
+            prop_oneof![
+                prop::sample::select(&VALUE_FLAGS[..]).prop_map(str::to_owned),
+                prop::sample::select(&BOOL_FLAGS[..]).prop_map(str::to_owned),
+                unknown_long(),
+                unknown_short(),
+                safe_text(),
+                "[a-z=]{0,8}".prop_map(|text| format!("--{text}")),
+                "(?s).{0,6}",
+                Just(String::new()),
+                Just("--".to_owned()),
+                Just("@".to_owned()),
+                "[a-z]{0,4}".prop_map(|text| format!("@{text}")),
+            ]
+        }
+
+        proptest! {
+            /// Arbitrary argv never panics.
+            #[test]
+            fn arbitrary_argv_never_panics(argv in prop::collection::vec(chaos_token(), 0..12)) {
+                let _ = parse_owned(&argv);
+            }
+
+            /// Every unknown flag token yields an error diagnostic naming it.
+            #[test]
+            fn unknown_tokens_yield_error_diagnostics(
+                segments in prop::collection::vec(segment(), 0..8)
+            ) {
+                let (argv, unknowns) = flatten(&segments);
+                let args = parse_owned(&argv);
+                for token in &unknowns {
+                    let errors: Vec<&str> = args
+                        .diagnostics
+                        .iter()
+                        .filter(|diagnostic| diagnostic.kind == DiagnosticKind::Error)
+                        .map(|diagnostic| diagnostic.message.as_str())
+                        .collect();
+                    prop_assert!(
+                        errors.iter().any(|message| message.contains(token.as_str())),
+                        "no error diagnostic names {token}: {errors:?}"
+                    );
+                }
+            }
+        }
+    }
+}

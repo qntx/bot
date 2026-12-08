@@ -114,7 +114,7 @@ async fn faux_replays_upstream_stream_vectors() {
     assert!(!cases.is_empty(), "no cases");
     for case in &cases {
         let name = case["name"].as_str().unwrap_or("?");
-        let (models, faux) = seeded_with(FauxOptions {
+        let (_models, faux) = seeded_with(FauxOptions {
             api: Some(String::from("faux")),
             token_size: Some(FauxTokenSize {
                 min: Some(2),
@@ -155,7 +155,13 @@ async fn faux_replays_upstream_stream_vectors() {
             signal.cancel();
             options.signal = Some(signal);
         }
-        let mut stream = models.stream(faux.get_model(), &ctx, Some(options));
+        // Upstream's generator drives the faux provider's own `stream` directly
+        // (generate-faux.ts `core.stream`), not through the Models layer.
+        let mut stream = faux.provider.stream(
+            faux.get_model(),
+            ovo_ai::transcript::normalize_context(&ctx),
+            options,
+        );
         let mut events = Vec::new();
         while let Some(event) = stream.next().await {
             events.push(normalized(
@@ -1158,6 +1164,47 @@ async fn mid_stream_abort_stamps_the_partial_and_keeps_response_id() {
         message.timestamp
     );
     assert!(message.duration_ms.is_some(), "{message:?}");
+}
+
+/// `streamSimple` keeps the caller's simple options for the factory —
+/// upstream's faux `stream` receives `SimpleStreamOptions` directly, so a
+/// scripted response can branch on `options.reasoning` (faux.ts L519+).
+#[tokio::test]
+async fn factory_sees_the_simple_reasoning_option() {
+    use ovo_ai::options::SimpleStreamOptions;
+    use ovo_ai::types::model::ThinkingLevel;
+
+    let (models, faux) = seeded();
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let recorder = Arc::clone(&seen);
+    faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+        move |_context, options, _state, _model| {
+            *recorder.lock().expect("seen") = options.reasoning;
+            Box::pin(async move { Ok(faux_assistant_message(vec![faux_text("ok")])) })
+        },
+    ))]);
+    let mut options = SimpleStreamOptions::default();
+    options.reasoning = Some(ThinkingLevel::High);
+    let stream = models.stream_simple(faux.get_model(), &user_context("hi"), Some(options));
+    let message = stream.result().await;
+    assert_eq!(message.stop_reason, StopReason::Stop);
+    assert_eq!(*seen.lock().expect("seen"), Some(ThinkingLevel::High));
+}
+
+#[tokio::test]
+async fn scripted_historical_timestamp_still_has_terminal_duration() {
+    let (models, faux) = seeded_with(FauxOptions {
+        frozen_now_ms: Some(1_000),
+        ..FauxOptions::default()
+    });
+    let mut message = faux_assistant_message(vec![faux_text("fixed")]);
+    message.timestamp = 1_000;
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(message))]);
+    let mut stream = models.stream_simple(faux.get_model(), &user_context("hi"), None);
+    while stream.next().await.is_some() {}
+    let finished = stream.result().await;
+    assert_eq!(finished.timestamp, 1_000);
+    assert!(finished.duration_ms.is_some());
 }
 
 #[tokio::test]

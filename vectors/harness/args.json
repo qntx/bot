@@ -1,0 +1,1273 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-harness.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+  },
+  "cases": [
+    {
+      "name": "print-with-message",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-p",
+          "hello"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "hello"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "print-long-flag",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--print",
+          "hello",
+          "world"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "hello",
+          "world"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "print-without-message",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-p"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "print-does-not-take-file-arg",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-p",
+          "@a.txt",
+          "go"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "go"
+        ],
+        "fileArgs": [
+          "a.txt"
+        ],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "print-does-not-take-flag",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-p",
+          "--model",
+          "m"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": "m",
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "print-takes-triple-dash",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-p",
+          "---x"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "---x"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "messages-and-files",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "@a.md",
+          "first",
+          "@b.png",
+          "second"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [
+          "first",
+          "second"
+        ],
+        "fileArgs": [
+          "a.md",
+          "b.png"
+        ],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "end-of-options",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts"
+        ],
+        "argv": [
+          "-p",
+          "--",
+          "- summarize the following points for me"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "- summarize the following points for me"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "end-of-options-double-dash-message",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts"
+        ],
+        "argv": [
+          "--",
+          "--answer my question briefly"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [
+          "--answer my question briefly"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "end-of-options-keeps-file-args",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts"
+        ],
+        "argv": [
+          "--",
+          "@notes.md",
+          "-p"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [
+          "-p"
+        ],
+        "fileArgs": [
+          "notes.md"
+        ],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "model-provider-key",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--provider",
+          "openai",
+          "--model",
+          "gpt-x",
+          "--api-key",
+          "secret",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": "openai",
+        "model": "gpt-x",
+        "apiKey": "secret",
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "model-missing-value",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--model"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [
+          [
+            "model",
+            true
+          ]
+        ],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "model-equals-form",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--model=gpt-x",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [
+          [
+            "model",
+            "gpt-x"
+          ]
+        ],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "thinking-valid",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--thinking",
+          "high"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": "high",
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "thinking-invalid",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--thinking",
+          "huge"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": [
+          {
+            "type": "warning",
+            "message": "Invalid thinking level \"huge\". Valid values: off, minimal, low, medium, high, xhigh, max"
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "tools-list",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--tools",
+          "read, bash ,,edit"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": [
+          "read",
+          "bash",
+          "edit"
+        ],
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "tools-short",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-t",
+          "read"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": [
+          "read"
+        ],
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "tools-modifiers",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--tools",
+          "+read,-bash"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": [
+          "+read",
+          "-bash"
+        ],
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "tools-mixed-error",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--tools",
+          "read,+bash"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": [
+          {
+            "type": "error",
+            "message": "--tools: tool names cannot be mixed with +name or -name entries"
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "tools-pattern-modifier-error",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--tools",
+          "+re*"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": [
+          {
+            "type": "error",
+            "message": "--tools: +name and -name entries take exact tool names, not patterns: +re*"
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "no-tools-long-and-short",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--no-tools",
+          "-nt"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": true,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "continue-short",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-c",
+          "-p",
+          "again"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "again"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": true,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "session-path",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--session",
+          "/tmp/s.jsonl"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": "/tmp/s.jsonl",
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "no-session-and-dir",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--no-session",
+          "--session-dir",
+          "~/s"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": true,
+        "sessionDir": "~/s",
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "version-and-help",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-v",
+          "-h",
+          "--version",
+          "--help"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": true,
+        "help": true,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "unknown-short-option",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-x"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": [
+          {
+            "type": "error",
+            "message": "Unknown option: -x"
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "unknown-long-option-with-value",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--plan",
+          "fast",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [
+          [
+            "plan",
+            "fast"
+          ]
+        ],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "unknown-long-option-boolean",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--plan",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [
+          [
+            "plan",
+            true
+          ]
+        ],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "unsupported-mode",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--mode",
+          "json",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": "json",
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "unsupported-resume",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-r"
+        ]
+      },
+      "expected": {
+        "print": false,
+        "messages": [],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": true,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "unsupported-no-extensions",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "-ne",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": true,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "unsupported-name",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--name",
+          "x",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": "x",
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    }
+  ]
+}

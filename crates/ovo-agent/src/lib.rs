@@ -39,8 +39,8 @@ mod tool_exec;
 
 #[cfg(feature = "runtime")]
 pub use agent::{
-    Agent, AgentContinueError, AgentInitialState, AgentOptions, AgentState, Lagged, PromptError,
-    ResetError, RunHandle, Spawn, Subscription,
+    Agent, AgentContinueError, AgentInitialState, AgentListener, AgentOptions, AgentState, Lagged,
+    PromptError, ResetError, RunHandle, Spawn, Subscription,
 };
 #[cfg(feature = "runtime")]
 pub use agent_loop::{AgentEventStream, ContinueError, agent_loop, agent_loop_continue};

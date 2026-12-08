@@ -71,7 +71,13 @@ const metadataJson = execSync("cargo metadata --format-version 1 --no-deps", { e
 const cargoMetadata = JSON.parse(metadataJson) as {
   packages: Array<{
     name: string;
-    dependencies: Array<{ name: string; kind: unknown; uses_default_features: boolean }>;
+    dependencies: Array<{
+      name: string;
+      kind: unknown;
+      optional: boolean;
+      features: string[];
+      uses_default_features: boolean;
+    }>;
   }>;
 };
 
@@ -95,6 +101,76 @@ if (sessionPkg) {
 }
 forbid("ovo-session", "-p ovo-session -e normal", RUNTIME, "async runtime");
 forbid("ovo-session", "-p ovo-session -e normal", HTTP_STACK, "HTTP stack");
+
+// ovo-harness is the session runtime: a subset of the workspace crates only,
+// with ovo-ai/ovo-agent used through exactly their runtime feature. Its own
+// tokio dependency is sync+time only; process/fs host features arrive through
+// ovo-tools, the host execution layer.
+const harnessPkg = cargoMetadata.packages.find((p) => p.name === "ovo-harness");
+if (harnessPkg) {
+  const normal = harnessPkg.dependencies.filter((d) => d.kind === null);
+  const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
+  const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-session", "ovo-tools"]);
+  const badWorkspace = workspace.filter((d) => !allowed.has(d.name)).map((d) => d.name);
+  const badRuntime = ["ovo-ai", "ovo-agent"]
+    .filter((name) => {
+      const entry = workspace.find((d) => d.name === name);
+      return (
+        !entry ||
+        entry.uses_default_features ||
+        entry.features.length !== 1 ||
+        entry.features[0] !== "runtime"
+      );
+    })
+    .map((name) => `${name} (exactly the runtime feature)`);
+  const tokioEntry = normal.find((d) => d.name === "tokio");
+  const tokioFeatures = tokioEntry?.features ?? [];
+  const badTokio = tokioEntry
+    ? tokioFeatures.filter((feature) => !["sync", "time"].includes(feature))
+    : ["missing tokio dependency"];
+  const violations = [
+    ...badWorkspace,
+    ...badRuntime,
+    ...badTokio.map((feature) => `tokio feature ${feature}`),
+  ];
+  if (violations.length > 0) {
+    console.error(`ovo-harness deps violate the layering: ${violations.join(", ")}`);
+    process.exitCode = 1;
+  }
+} else {
+  console.error("ovo-harness not found in workspace metadata");
+  process.exitCode = 1;
+}
+forbid("ovo-harness", "-p ovo-harness -e normal", HTTP_STACK, "HTTP stack");
+
+// ovo-cli is the binary: it may add ovo-harness on top of the harness's set,
+// and ovo-testkit only as a dev-dependency or behind the test-faux feature.
+// As with ovo-harness, `forbidTokioHostFeatures` is not called: ovo-cli
+// legitimately pulls tokio process/fs through ovo-tools.
+const cliPkg = cargoMetadata.packages.find((p) => p.name === "ovo-cli");
+if (cliPkg) {
+  const normal = cliPkg.dependencies.filter((d) => d.kind === null && !d.optional);
+  const workspace = normal.filter((d) => d.name.startsWith("ovo-")).map((d) => d.name);
+  const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-session", "ovo-tools", "ovo-harness"]);
+  const badWorkspace = workspace.filter((n) => !allowed.has(n));
+  if (badWorkspace.length > 0) {
+    console.error(`ovo-cli workspace deps violate the layering: ${badWorkspace.join(", ")}`);
+    process.exitCode = 1;
+  } else {
+    console.log("layers: ovo-cli workspace deps are clean");
+  }
+  const testkitEntries = cliPkg.dependencies.filter((d) => d.name === "ovo-testkit");
+  const allOptional = testkitEntries.every((d) => d.optional);
+  if (allOptional) {
+    console.log("layers: ovo-cli keeps ovo-testkit behind test-faux");
+  } else {
+    console.error("ovo-cli depends on ovo-testkit outside the test-faux feature");
+    process.exitCode = 1;
+  }
+} else {
+  console.error("ovo-cli not found in workspace metadata");
+  process.exitCode = 1;
+}
 
 // ovo-tools is the host execution layer: it may use tokio `process` (and is
 // the only one of ovo-agent/ovo-session/ovo-tools allowed to do so), while

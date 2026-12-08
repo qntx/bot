@@ -34,6 +34,10 @@ pub use exec::{
     ExecRequest, ExecRun, Executor, KillPolicy, LocalExecutor, OutputPolicy, Shell, ShellConfig,
     ShellError, ShellExit, resolve_shell_config,
 };
+pub use image::{
+    ProcessedImage, detect_supported_image_mime_type, detect_supported_image_mime_type_from_file,
+    process_image,
+};
 pub use path::{PathError, resolve_read_path, resolve_to_cwd};
 pub use queue::{FileMutationQueue, QueueError};
 pub use tools::{

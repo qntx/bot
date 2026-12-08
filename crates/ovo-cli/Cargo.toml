@@ -1,0 +1,60 @@
+[package]
+name        = "ovo-cli"
+description = "The ovo coding-agent binary (print mode)"
+
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+readme = "README.md"
+
+[features]
+## Registers the scripted faux provider through `OVO_TEST_FAUX_SCRIPT`;
+## compile-time only, never in release builds.
+test-faux = ["dep:ovo-testkit"]
+
+[dependencies]
+ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["http", "host"] }
+ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = false, features = ["runtime"] }
+ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
+ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
+ovo-harness = { path = "../ovo-harness", version = "=0.10.0" }
+ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0", optional = true }
+futures     = { workspace = true }
+secrecy     = { workspace = true }
+serde       = { workspace = true }
+serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+thiserror   = { workspace = true }
+## rt-multi-thread: the runtime driver (`enable_all`); signal: SIGTERM/SIGHUP/SIGINT handling.
+## Time, io and process driving live in ovo-harness/ovo-tools and are declared there.
+tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
+
+[[bin]]
+name = "ovo"
+path = "src/main.rs"
+
+[[test]]
+name              = "print_vectors"
+path              = "tests/print_vectors.rs"
+required-features = ["test-faux"]
+
+[[test]]
+name              = "cli"
+path              = "tests/cli.rs"
+required-features = ["test-faux"]
+
+[[test]]
+name              = "interop"
+path              = "tests/interop.rs"
+required-features = ["test-faux"]
+
+[dev-dependencies]
+tempfile = { workspace = true }
+base64   = { workspace = true }
+proptest = { workspace = true }
+
+[lints]
+workspace = true
