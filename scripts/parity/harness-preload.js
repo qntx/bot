@@ -31,22 +31,26 @@ let counter = 0;
  * @returns {string}
  */
 const hex = (value, width) => value.toString(16).padStart(width, "0");
-/** @param {string | Buffer | { name: string }} entry */
+/** @param {unknown} entry A `readdirSync` entry: a name, a Buffer or a Dirent */
 const nameOf = (entry) =>
-  typeof entry === "object" && "name" in entry ? entry.name : String(entry);
+  typeof entry === "object" && entry !== null && "name" in entry
+    ? String(entry.name)
+    : String(entry);
 // With HARNESS_SORTED_READDIR set, directory listings come back sorted by name (UTF-16 order,
 // byte order for the ASCII names the scenarios use): resource discovery iterates `readdirSync`
 // order, which is file-system dependent (APFS vs ext4), and ovo lists directories sorted.
 if (process.env.HARNESS_SORTED_READDIR !== undefined) {
   const { readdirSync } = fs;
+  /* oxlint-disable no-unsafe-type-assertion, no-unsafe-return, no-unsafe-call -- readdirSync's overloads cannot be forwarded generically; the listing is only reordered */
   fs.readdirSync = /** @type {typeof fs.readdirSync} */ (
     (/** @type {Parameters<typeof fs.readdirSync>} */ ...args) =>
-      readdirSync(...args).toSorted((a, b) => {
+      readdirSync(...args).toSorted((/** @type {unknown} */ a, /** @type {unknown} */ b) => {
         const left = nameOf(a);
         const right = nameOf(b);
         return left < right ? -1 : left > right ? 1 : 0;
       })
   );
+  /* oxlint-enable no-unsafe-type-assertion, no-unsafe-return, no-unsafe-call */
 }
 crypto.randomUUID = () => {
   counter += 1;
