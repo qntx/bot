@@ -183,6 +183,45 @@ fn rejected_upstream_flags_name_the_flag() {
 }
 
 #[test]
+fn list_models_probes_command_keys_without_running_them() {
+    let root = Root::new();
+    let marker = root.path().join("command-ran");
+    let models_json = serde_json::json!({
+        "providers": {"faux": {"apiKey": format!("!touch {}", marker.display())}}
+    });
+    std::fs::write(
+        root.path().join("agent").join("models.json"),
+        models_json.to_string(),
+    )
+    .expect("models.json");
+    let (stdout, _stderr, code) = root.run(&["--list-models"], Some(&script("ok")), "");
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("faux-1"), "{stdout}");
+    assert!(
+        !marker.exists(),
+        "the auth check must not execute the !command"
+    );
+}
+
+#[test]
+fn list_models_missing_env_key_is_unavailable() {
+    let root = Root::new();
+    let models_json = serde_json::json!({
+        "providers": {"faux": {"apiKey": "$OVO_DEFINITELY_MISSING_VAR"}}
+    });
+    std::fs::write(
+        root.path().join("agent").join("models.json"),
+        models_json.to_string(),
+    )
+    .expect("models.json");
+    let (stdout, _stderr, _code) = root.run(&["--list-models"], Some(&script("ok")), "");
+    assert!(
+        !stdout.contains("faux-1"),
+        "an unset $VAR reads as unconfigured: {stdout}"
+    );
+}
+
+#[test]
 fn no_session_writes_nothing() {
     let root = Root::new();
     let (stdout, stderr, code) = root.run(

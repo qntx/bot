@@ -135,7 +135,56 @@ pub fn compose_api_key_auth(
     let raw_key = raw_key.map(str::to_owned);
     let id = provider_id.to_owned();
     let options = Arc::clone(options);
+    // `check` (provider-composer.ts composeApiKeyAuth L445-L465): a probe
+    // that never executes a `!command` and never resolves values — a
+    // configured command is configured, a missing `$VAR` is unconfigured,
+    // everything else defers to `inherited.check ?? inherited.resolve`.
+    let check: ovo_ai::auth::resolve::ApiKeyCheck = {
+        let inherited = inherited.clone();
+        let raw_key = raw_key.clone();
+        Arc::new(move |input: ApiKeyResolveInput<'_>| {
+            let inherited = inherited.clone();
+            let raw_key = raw_key.clone();
+            Box::pin(async move {
+                if input.credential.is_some() {
+                    if let Some(inherited) = &inherited
+                        && let Some(check) = &inherited.check
+                    {
+                        return (check)(input).await;
+                    }
+                    if input.credential.and_then(|c| c.key.as_ref()).is_some() {
+                        return Ok(Some(String::from("stored credential")));
+                    }
+                    return match &inherited {
+                        Some(inherited) => {
+                            Ok((inherited.resolve)(input).await?.and_then(|r| r.source))
+                        }
+                        None => Ok(None),
+                    };
+                }
+                if let Some(raw_key) = &raw_key {
+                    if is_command_config_value(raw_key) {
+                        return Ok(Some(String::from("configured API key")));
+                    }
+                    if !get_missing_config_value_env_var_names(raw_key, input.env).is_empty() {
+                        return Ok(None);
+                    }
+                    return Ok(Some(String::from("configured API key")));
+                }
+                match &inherited {
+                    Some(inherited) => {
+                        if let Some(check) = &inherited.check {
+                            return (check)(input).await;
+                        }
+                        Ok((inherited.resolve)(input).await?.and_then(|r| r.source))
+                    }
+                    None => Ok(None),
+                }
+            })
+        })
+    };
     Some(ApiKeyAuth {
+        check: Some(check),
         name: inherited
             .as_ref()
             .map_or_else(|| String::from("API key"), |auth| auth.name.clone()),
