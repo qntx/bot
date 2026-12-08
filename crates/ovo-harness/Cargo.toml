@@ -20,6 +20,7 @@ ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = 
 globset     = { workspace = true }
 yaml-rust2  = { workspace = true }
 futures     = { workspace = true }
+regex       = { workspace = true }
 serde       = { workspace = true }
 serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 thiserror   = { workspace = true }
