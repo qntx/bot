@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use ovo_ai::text::js_trim;
 
 use crate::resources::frontmatter::strip_frontmatter;
+use crate::resources::read_resource;
+use crate::resources::skills::Skill;
 
 /// The skill file re-read failure of a `/skill:` expansion.
 ///
@@ -20,8 +22,6 @@ pub struct ExpansionError {
     /// The error message.
     pub message: String,
 }
-use crate::resources::read_resource;
-use crate::resources::skills::Skill;
 
 /// `_expandSkillCommand`: `/skill:<name> args` expands to the skill block.
 ///

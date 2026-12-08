@@ -1,7 +1,7 @@
 //! `/// parity: HARNESS-RESOURCES` — replay the upstream resource vectors
 //! for frontmatter parsing, command-args splitting, argument substitution,
-//! and prompt-template expansion. Skills, template loading, and the system
-//! prompt sections land in later steps; their prefixes skip explicitly.
+//! prompt-template expansion, skill and template loading, and the system
+//! prompt sections. An unknown case prefix fails the replay.
 
 use ovo_harness::resources::context::ContextFile;
 use ovo_harness::resources::frontmatter::parse_frontmatter;
@@ -412,7 +412,7 @@ fn resources_vectors() {
             Some("system-prompt") => replay_system_prompt(name, &case),
             Some("skills") => replay_skills(name, &case),
             Some("templates") => replay_templates_load(name, &case),
-            _ => println!("{name}: skipped (later step)"),
+            _ => panic!("{name}: unknown vector prefix"),
         });
         if outcome.is_err() {
             failures.push(name.to_owned());
