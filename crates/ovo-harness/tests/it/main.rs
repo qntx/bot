@@ -512,6 +512,63 @@ async fn prompt_without_any_model_is_no_model() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn compact_without_any_model_is_no_model() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let empty_models = create_models(CreateModelsOptions::default());
+    let package_dir = temp.path().to_path_buf();
+    let options = RuntimeOptions::new(
+        temp.path().to_path_buf(),
+        empty_models,
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        package_dir.clone(),
+    );
+    let runtime = SessionRuntime::new(options, session)
+        .await
+        .expect("runtime");
+
+    // Ports agent-session-compaction.test.ts L274-L280.
+    let mut compaction = runtime.compact(None).await;
+    let events = collect_compaction(&mut compaction).await;
+    let no_model = ovo_harness::model::format_no_model_selected_message(&package_dir);
+    let compaction_error = format!("Compaction failed: {no_model}");
+    assert_eq!(events.len(), 2, "events: {events:?}");
+    assert!(matches!(
+        events.first(),
+        Some(SessionEvent::CompactionStart {
+            reason: ovo_harness::runtime::events::CompactionReason::Manual,
+        })
+    ));
+    assert!(matches!(
+        events.get(1),
+        Some(SessionEvent::CompactionEnd {
+            reason: ovo_harness::runtime::events::CompactionReason::Manual,
+            result: None,
+            aborted: false,
+            will_retry: false,
+            error_message: Some(message),
+        }) if message == &compaction_error
+    ));
+
+    let outcome = compaction.outcome().await;
+    assert!(matches!(
+        outcome,
+        Err(ovo_harness::CompactError::NoModel { .. })
+    ));
+    assert_eq!(
+        outcome.expect_err("no model compaction").to_string(),
+        no_model
+    );
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn abort_during_retry_backoff_cancels_the_retry() {
     use ovo_ai::types::content::StopReason;
 

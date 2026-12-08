@@ -460,6 +460,48 @@ mod tests {
     }
 
     #[test]
+    fn compaction_options_settings_for_merge_rules() {
+        // Ports settings-manager.ts L862-L909.
+        use ovo_testkit::faux::{FauxOptions, faux_provider};
+
+        let ordinary = CompactionSettings {
+            enabled: false,
+            reserve_tokens: 1_000,
+            keep_recent_tokens: 2_000,
+        };
+        let faux = faux_provider(FauxOptions::default()).expect("faux");
+        let model = faux.get_model().clone();
+        let matching_key = format!("{}/{}", model.provider, model.id);
+        let mut model_overrides = std::collections::BTreeMap::new();
+        model_overrides.insert(
+            "other/model".to_owned(),
+            CompactionModelOverride {
+                reserve_tokens: Some(9_000),
+                keep_recent_tokens: Some(8_000),
+            },
+        );
+        let mut options = CompactionOptions {
+            settings: ordinary,
+            model_overrides,
+        };
+
+        assert_eq!(options.settings_for(None), ordinary);
+        assert_eq!(options.settings_for(Some(&model)), ordinary);
+
+        options.model_overrides.insert(
+            matching_key,
+            CompactionModelOverride {
+                reserve_tokens: Some(3_000),
+                keep_recent_tokens: None,
+            },
+        );
+        let merged = options.settings_for(Some(&model));
+        assert_eq!(merged.reserve_tokens, 3_000);
+        assert_eq!(merged.keep_recent_tokens, 2_000);
+        assert!(!merged.enabled);
+    }
+
+    #[test]
     fn should_compact_threshold_and_disabled() {
         // Ports compaction.test.ts L291-L311.
         let settings = CompactionSettings {
