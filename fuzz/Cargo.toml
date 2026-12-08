@@ -118,3 +118,9 @@ name = "resources_template_args"
 path = "fuzz_targets/resources_template_args.rs"
 test = false
 doc  = false
+
+[[bin]]
+name = "resources_skill"
+path = "fuzz_targets/resources_skill.rs"
+test = false
+doc  = false
