@@ -4,9 +4,11 @@
 //! prompt sections land in later steps; their prefixes skip explicitly.
 
 use ovo_harness::resources::frontmatter::parse_frontmatter;
+use ovo_harness::resources::skills::Skill;
 use ovo_harness::resources::templates::{
     PromptTemplate, expand_prompt_template, parse_command_args, substitute_args,
 };
+use ovo_harness::system_prompt::{ContextFile, SystemPromptOptions, build_system_prompt_sections};
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::Value;
 
@@ -89,6 +91,88 @@ fn replay_expand(name: &str, case: &Value) {
     assert_json_eq(name, &Value::String(result), &case["expected"]["result"]);
 }
 
+fn replay_system_prompt(name: &str, case: &Value) {
+    let input = &case["input"];
+    let mut options = SystemPromptOptions::new(
+        input["cwd"].as_str().expect("cwd"),
+        input["packageDir"].as_str().expect("packageDir"),
+    );
+    if let Some(tools) = input.get("selectedTools") {
+        options.selected_tools = tools
+            .as_array()
+            .expect("selectedTools")
+            .iter()
+            .map(|tool| tool.as_str().expect("tool").to_owned())
+            .collect();
+    }
+    if let Some(snippets) = input.get("toolSnippets") {
+        options.tool_snippets = snippets
+            .as_object()
+            .expect("toolSnippets")
+            .iter()
+            .map(|(tool, snippet)| (tool.clone(), snippet.as_str().expect("snippet").to_owned()))
+            .collect();
+    }
+    options.custom_prompt = input["customPrompt"].as_str().map(str::to_owned);
+    options.append_system_prompt = input
+        .get("appendSystemPrompt")
+        .and_then(Value::as_str)
+        .map_or_else(String::new, str::to_owned);
+    options.context_files = input
+        .get("contextFiles")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |files| {
+            files
+                .iter()
+                .map(|file| {
+                    ContextFile::new(
+                        file["path"].as_str().expect("path").to_owned(),
+                        file["content"].as_str().expect("content").to_owned(),
+                    )
+                })
+                .collect()
+        });
+    options.skills =
+        input
+            .get("skills")
+            .and_then(Value::as_array)
+            .map_or_else(Vec::new, |skills| {
+                skills
+                    .iter()
+                    .map(|skill| {
+                        Skill::new(
+                            skill["name"].as_str().expect("name").to_owned(),
+                            skill["description"]
+                                .as_str()
+                                .expect("description")
+                                .to_owned(),
+                            skill["filePath"].as_str().expect("filePath").into(),
+                            skill["baseDir"].as_str().expect("baseDir").into(),
+                            skill["disableModelInvocation"]
+                                .as_bool()
+                                .unwrap_or_default(),
+                        )
+                    })
+                    .collect()
+            });
+    let sections = build_system_prompt_sections(&options);
+    let expected = case["expected"].as_object().expect("expected");
+    let expected_order: Vec<&str> = expected.keys().map(String::as_str).collect();
+    let actual_order: Vec<&str> = sections.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        actual_order, expected_order,
+        "{name}: section insertion order"
+    );
+    let actual: serde_json::Map<String, Value> = sections
+        .iter()
+        .map(|(name, text)| (name.clone(), Value::String(text.clone())))
+        .collect();
+    assert!(
+        js_value_eq(&Value::Object(actual), &case["expected"]),
+        "{name}: section contents"
+    );
+}
+
 #[test]
 fn resources_vectors() {
     let mut failures = Vec::new();
@@ -99,8 +183,9 @@ fn resources_vectors() {
             Some("command-args") => replay_command_args(name, &case),
             Some("substitute") => replay_substitute(name, &case),
             Some("expand") => replay_expand(name, &case),
-            // skills/, templates/, system-prompt/ land with the loaders and
-            // prompt sections in the next steps.
+            Some("system-prompt") => replay_system_prompt(name, &case),
+            // skills/ and templates/ are loader cases over a filesystem
+            // tree; they land with the loaders in the next steps.
             _ => println!("{name}: skipped (later step)"),
         });
         if outcome.is_err() {
