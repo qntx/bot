@@ -40,14 +40,13 @@ async fn resolve_or_throw(
     if is_command_config_value(config) {
         return Err(format!(
             "Failed to resolve {description} from shell command: {}",
-            &config[1..]
+            config.strip_prefix('!').unwrap_or(config)
         ));
     }
     let missing = get_missing_config_value_env_var_names(config, env);
-    if missing.len() == 1 {
+    if let [name] = missing.as_slice() {
         return Err(format!(
-            "Failed to resolve {description} from environment variable: {}",
-            missing[0]
+            "Failed to resolve {description} from environment variable: {name}"
         ));
     }
     if missing.len() > 1 {
@@ -99,7 +98,7 @@ fn string_headers(raw: &Map<String, Value>) -> Vec<(String, String)> {
 /// extension layer. `inherited` is the base provider's api-key auth.
 /// `raw_key`/`raw_headers`/`auth_header` come from the models.json
 /// provider entry.
-/// See module docs; public for extension-style registration.
+/// See module docs; public because the test-faux feature of the CLI composes the extension key through it.
 #[must_use]
 pub fn compose_api_key_auth(
     provider_id: &str,
@@ -108,7 +107,7 @@ pub fn compose_api_key_auth(
     raw_headers: Vec<(String, String)>,
     auth_header: bool,
     options: &Arc<CompositionEnv>,
-) -> Option<ApiKeyAuth> {
+) -> ApiKeyAuth {
     // Upstream composes the auth even with neither inherited nor configured
     // key — the stored-credential branch of `resolve`/`check` still applies;
     // only OAuth-only providers get no fabricated API-key login.
@@ -164,7 +163,7 @@ pub fn compose_api_key_auth(
             })
         })
     };
-    Some(ApiKeyAuth {
+    ApiKeyAuth {
         check: Some(check),
         name: inherited
             .as_ref()
@@ -236,7 +235,7 @@ pub fn compose_api_key_auth(
                 Ok(result)
             })
         }),
-    })
+    }
 }
 
 /// `resolveHeadersOrThrow` over the merged explicit env (credential env,
@@ -376,15 +375,14 @@ impl Provider for AuthComposedProvider {
 }
 
 /// Compose one provider: the models.json catalog overlay plus the composed
-/// auth. Returns the provider to register, or `None` when the provider is
-/// absent upstream (no base and a composition error).
+/// auth.
 fn compose_provider(
     provider_id: &str,
     base: Option<Arc<dyn Provider>>,
     config: ProviderConfig<'_>,
     env: &Arc<CompositionEnv>,
     apis: &BTreeMap<String, Arc<dyn ChatApi>>,
-) -> Result<Option<Arc<dyn Provider>>, String> {
+) -> Result<Arc<dyn Provider>, String> {
     let base_models = base
         .as_ref()
         .map(|provider| provider.get_all_models().to_vec())
@@ -396,7 +394,7 @@ fn compose_provider(
         .as_ref()
         .and_then(|provider| provider.auth().api_key.clone());
     let raw_headers = config.headers().map(string_headers).unwrap_or_default();
-    let auth = compose_api_key_auth(
+    let api_key_auth = compose_api_key_auth(
         provider_id,
         inherited.as_ref(),
         config.api_key(),
@@ -404,14 +402,12 @@ fn compose_provider(
         config.auth_header().unwrap_or(false),
         env,
     );
-    let Some(api_key_auth) = auth else {
-        return Err(format!(
-            "Provider {provider_id}: no authentication method configured."
-        ));
-    };
+    // composeOAuthAuth: the base provider's OAuth auth carries over.
     let auth = ProviderAuth {
         api_key: Some(api_key_auth),
-        oauth: None,
+        oauth: base
+            .as_ref()
+            .and_then(|provider| provider.auth().oauth.clone()),
     };
 
     match base {
@@ -420,7 +416,7 @@ fn compose_provider(
             let mut overlay = ModelOverlay::new(composed);
             overlay.name = config.name().map(str::to_owned);
             overlay.base_url = config.base_url().map(str::to_owned);
-            Ok(Some(overlay_models(wrapped, overlay)))
+            Ok(overlay_models(wrapped, overlay))
         }
         None => {
             let mut spec = ProviderSpec {
@@ -441,7 +437,7 @@ fn compose_provider(
                 spec.name = Some(provider_id.to_owned());
             }
             let provider = create_provider(spec).map_err(|error| error.to_string())?;
-            Ok(Some(Arc::new(provider)))
+            Ok(Arc::new(provider))
         }
     }
 }
@@ -474,8 +470,7 @@ pub fn compose_providers(
             };
             let base = models.get_provider(provider_id);
             match compose_provider(provider_id, base, config, &composition_env, &apis) {
-                Ok(Some(provider)) => models.set_provider(provider),
-                Ok(None) => {}
+                Ok(provider) => models.set_provider(provider),
                 Err(error) => errors.push(format!("Provider \"{provider_id}\": {error}")),
             }
         }

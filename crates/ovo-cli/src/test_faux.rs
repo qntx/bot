@@ -277,7 +277,7 @@ pub(crate) fn register(
         Arc::new(ovo_harness::providers::AuthComposedProvider {
             base: Arc::clone(&provider.provider),
             auth: ovo_ai::provider::ProviderAuth {
-                api_key: composed_auth,
+                api_key: Some(composed_auth),
                 oauth: None,
             },
         });
