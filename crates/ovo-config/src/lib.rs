@@ -38,6 +38,8 @@ use tempfile as _;
 
 pub mod auth;
 mod dir;
+#[cfg(feature = "fuzzing")]
+pub mod fuzzing;
 pub mod keybindings;
 pub mod models;
 pub mod paths;

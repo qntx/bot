@@ -17,9 +17,8 @@ ovo-schema    = { path = "../crates/ovo-schema" }
 ovo-agent     = { path = "../crates/ovo-agent" }
 ovo-session   = { path = "../crates/ovo-session" }
 ovo-tools     = { path = "../crates/ovo-tools", features = ["fuzzing"] }
-ovo-config    = { path = "../crates/ovo-config" }
+ovo-config    = { path = "../crates/ovo-config", features = ["fuzzing"] }
 ovo-harness   = { path = "../crates/ovo-harness" }
-tempfile      = "3"
 
 [[bin]]
 name = "streaming_json"

@@ -603,33 +603,19 @@ fn valid_value(value: &Value) -> bool {
     }
 }
 
-/// Loads plain keybindings.json data without migrating or rewriting it.
-#[must_use]
-pub fn load_keybindings(path: &Path) -> KeybindingsLoad {
-    let empty = |error, legacy_names| KeybindingsLoad {
+fn empty_load(error: Option<KeybindingsError>, legacy_names: Vec<String>) -> KeybindingsLoad {
+    KeybindingsLoad {
         bindings: Map::new(),
         error,
         legacy_names,
-    };
-    let text = match read_text(path) {
-        Ok(text) => text,
-        Err(source) => {
-            return empty(
-                Some(KeybindingsError::Io {
-                    path: path.to_path_buf(),
-                    source,
-                }),
-                Vec::new(),
-            );
-        }
-    };
-    let Some(text) = text else {
-        return empty(None, Vec::new());
-    };
-    let parsed = match from_str::<Value>(&text) {
+    }
+}
+
+pub(crate) fn parse_document(text: &str, path: &Path) -> KeybindingsLoad {
+    let parsed = match from_str::<Value>(text) {
         Ok(parsed) => parsed,
         Err(source) => {
-            return empty(
+            return empty_load(
                 Some(KeybindingsError::Parse {
                     path: path.to_path_buf(),
                     source,
@@ -639,7 +625,7 @@ pub fn load_keybindings(path: &Path) -> KeybindingsLoad {
         }
     };
     let Value::Object(object) = parsed else {
-        return empty(
+        return empty_load(
             Some(KeybindingsError::NotAnObject {
                 path: path.to_path_buf(),
             }),
@@ -664,6 +650,27 @@ pub fn load_keybindings(path: &Path) -> KeybindingsLoad {
         error: None,
         legacy_names,
     }
+}
+
+/// Loads plain keybindings.json data without migrating or rewriting it.
+#[must_use]
+pub fn load_keybindings(path: &Path) -> KeybindingsLoad {
+    let text = match read_text(path) {
+        Ok(text) => text,
+        Err(source) => {
+            return empty_load(
+                Some(KeybindingsError::Io {
+                    path: path.to_path_buf(),
+                    source,
+                }),
+                Vec::new(),
+            );
+        }
+    };
+    let Some(text) = text else {
+        return empty_load(None, Vec::new());
+    };
+    parse_document(&text, path)
 }
 
 #[cfg(test)]
