@@ -82,6 +82,20 @@ pub(crate) struct Args {
     pub list_models: Option<ListModels>,
     /// `--exclude-tools` / `-xt`.
     pub exclude_tools: Option<Vec<String>>,
+    /// `--system-prompt` — replaces the preamble; `Some("")` disables.
+    pub system_prompt: Option<String>,
+    /// `--append-system-prompt`, repeatable.
+    pub append_system_prompt: Vec<String>,
+    /// `--skill` paths, repeatable.
+    pub skill_paths: Vec<String>,
+    /// `--no-skills` / `-ns`.
+    pub no_skills: bool,
+    /// `--prompt-template` paths, repeatable.
+    pub prompt_template_paths: Vec<String>,
+    /// `--no-prompt-templates` / `-np`.
+    pub no_prompt_templates: bool,
+    /// `--no-context-files` / `-nc`.
+    pub no_context_files: bool,
     /// `--approve` / `--no-approve` — the project-trust override.
     pub project_trust_override: Option<bool>,
     /// `--version` / `-v`.
@@ -163,6 +177,10 @@ fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
                 });
             }
         }
+        "--system-prompt" => result.system_prompt = Some(value.to_owned()),
+        "--append-system-prompt" => result.append_system_prompt.push(value.to_owned()),
+        "--skill" => result.skill_paths.push(value.to_owned()),
+        "--prompt-template" => result.prompt_template_paths.push(value.to_owned()),
         "--models" => result.models_patterns = Some(split_list(value)),
         "--exclude-tools" | "-xt" => result.exclude_tools = Some(split_list(value)),
         _ => {
@@ -269,8 +287,21 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         "--continue" | "-c" => result.continue_ = true,
         "--no-session" => result.no_session = true,
         "--no-tools" | "-nt" => result.no_tools = true,
-        "--provider" | "--model" | "--api-key" | "--session" | "--session-dir" | "--thinking"
-        | "--tools" | "-t" | "--models" | "--exclude-tools" | "-xt" => {
+        "--provider"
+        | "--model"
+        | "--api-key"
+        | "--session"
+        | "--session-dir"
+        | "--thinking"
+        | "--tools"
+        | "-t"
+        | "--models"
+        | "--exclude-tools"
+        | "-xt"
+        | "--system-prompt"
+        | "--append-system-prompt"
+        | "--skill"
+        | "--prompt-template" => {
             let Some(value) = next else {
                 let name = match arg.as_str() {
                     "-t" => "--tools",
@@ -298,19 +329,8 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         }
         // Flags upstream's parser knows, rejected in this slice; consume
         // the value upstream would consume.
-        "--mode"
-        | "--session-id"
-        | "--fork"
-        | "--system-prompt"
-        | "--append-system-prompt"
-        | "--name"
-        | "-n"
-        | "--extension"
-        | "-e"
-        | "--skill"
-        | "--prompt-template"
-        | "--theme"
-        | "--export" => {
+        "--mode" | "--session-id" | "--fork" | "--name" | "-n" | "--extension" | "-e"
+        | "--theme" | "--export" => {
             if next.is_some() {
                 consumed += 1;
             }
@@ -333,22 +353,11 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
                 result.list_models = Some(ListModels::Bare);
             }
         }
-        "--resume"
-        | "-r"
-        | "--no-builtin-tools"
-        | "-nbt"
-        | "--no-extensions"
-        | "-ne"
-        | "--no-mcp"
-        | "--no-skills"
-        | "-ns"
-        | "--no-prompt-templates"
-        | "-np"
-        | "--no-themes"
-        | "--no-context-files"
-        | "-nc"
-        | "--verbose"
-        | "--offline" => {
+        "--no-skills" | "-ns" => result.no_skills = true,
+        "--no-prompt-templates" | "-np" => result.no_prompt_templates = true,
+        "--no-context-files" | "-nc" => result.no_context_files = true,
+        "--resume" | "-r" | "--no-builtin-tools" | "-nbt" | "--no-extensions" | "-ne"
+        | "--no-mcp" | "--no-themes" | "--verbose" | "--offline" => {
             unsupported(result, arg);
         }
         "--approve" | "-a" => result.project_trust_override = Some(true),
@@ -550,6 +559,7 @@ mod tests {
         match name {
             "models-missing-value" => Some("--models"),
             "exclude-tools-missing-value" => Some("--exclude-tools"),
+            "system-prompt-missing-value" => Some("--system-prompt"),
             _ => None,
         }
     }
@@ -643,6 +653,26 @@ mod tests {
             "{name}"
         );
         assert_eq!(
+            parsed.system_prompt.as_deref(),
+            expected["systemPrompt"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.no_skills,
+            expected["noSkills"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.no_prompt_templates,
+            expected["noPromptTemplates"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.no_context_files,
+            expected["noContextFiles"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
             parsed.project_trust_override,
             if expected["projectTrustOverride"].is_null() {
                 None
@@ -684,6 +714,21 @@ mod tests {
         };
         assert_eq!(parsed.models_patterns, list_or_none("models"), "{name}");
         assert_eq!(parsed.exclude_tools, list_or_none("excludeTools"), "{name}");
+        assert_eq!(
+            parsed.append_system_prompt,
+            list_or_none("appendSystemPrompt").unwrap_or_default(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.skill_paths,
+            list_or_none("skills").unwrap_or_default(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.prompt_template_paths,
+            list_or_none("promptTemplates").unwrap_or_default(),
+            "{name}"
+        );
         let expected_list_models = if expected["listModels"].is_null() {
             None
         } else if let Some(search) = expected["listModels"].as_str() {

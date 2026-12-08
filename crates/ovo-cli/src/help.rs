@@ -15,6 +15,8 @@ pub(crate) fn help_text() -> String {
          \x20 --provider <name>              Provider to search for --model (requires --model)\n\
          \x20 --model <pattern>              Model pattern or ID (supports \"provider/id\" and optional \":<thinking>\")\n\
          \x20 --api-key <key>                API key (defaults to env vars)\n\
+         \x20 --system-prompt <text>         System prompt (default: coding assistant prompt)\n\
+         \x20 --append-system-prompt <text>  Append text or file contents to the system prompt (can be used multiple times)\n\
          \x20 --print, -p                    Non-interactive mode: process prompt and exit\n\
          \x20 --continue, -c                 Continue the most recent session for the current directory\n\
          \x20 --session <path|id>            Open a session by file path or full/partial ID\n\
@@ -29,6 +31,11 @@ pub(crate) fn help_text() -> String {
          \x20                                Only +name/-name entries add to or remove from the defaults\n\
          \x20 --exclude-tools, -xt <tools>   Comma-separated denylist of tool names or patterns (*) to disable\n\
          \x20 --thinking <level>             Set thinking level: off, minimal, low, medium, high, xhigh, max\n\
+         \x20 --skill <path>                 Load a skill file or directory (can be used multiple times)\n\
+         \x20 --no-skills, -ns               Disable skills discovery and loading\n\
+         \x20 --prompt-template <path>       Load a prompt template file or directory (can be used multiple times)\n\
+         \x20 --no-prompt-templates, -np     Disable prompt template discovery and loading\n\
+         \x20 --no-context-files, -nc        Disable AGENTS.md and CLAUDE.md discovery and loading\n\
          \x20 --approve, -a                  Trust project-local files for this run\n\
          \x20 --no-approve, -na              Ignore project-local files for this run\n\
          \x20 --                             End option parsing; treat remaining arguments as messages/files\n\
