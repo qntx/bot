@@ -9,15 +9,24 @@
 use crate::types::content::{SystemContentBlock, TextContent, UserContentBlock};
 use crate::types::message::SystemMessage;
 
-/// The ECMAScript whitespace set: `String.prototype.trim`/`trimStart`/
-/// `trimEnd` and the `\s` regex class — the WhiteSpace production plus the
-/// LineTerminator code points LF and CR. Note U+FEFF is included and U+0085
-/// (NEL) is not.
+/// The ECMAScript whitespace set.
+///
+/// `String.prototype.trim`/`trimStart`/`trimEnd` and the `\s` regex class —
+/// the `WhiteSpace` production plus the `LineTerminator` code points LF and
+/// CR. Note U+FEFF is included and U+0085 (NEL) is not.
 #[must_use]
 pub const fn is_js_whitespace(c: char) -> bool {
     matches!(
         c,
-        '\u{9}' | '\u{a}' | '\u{b}' | '\u{c}' | '\u{d}' | '\u{20}' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+        '\u{9}'
+            | '\u{a}'
+            | '\u{b}'
+            | '\u{c}'
+            | '\u{d}'
+            | '\u{20}'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'
             ..='\u{200a}'
                 | '\u{2028}'
                 | '\u{2029}'
