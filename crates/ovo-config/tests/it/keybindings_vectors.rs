@@ -90,7 +90,12 @@ fn config_keybindings_vectors() {
             assert!(js_value_eq(&Value::Array(accepted), &expected["accepted"]));
             assert!(js_value_eq(&Value::Array(rejected), &expected["rejected"]));
         } else if name == "defaults/non-windows" {
-            let actual = definitions_json(KeybindingPlatform::new(false, false));
+            let platform = &case["input"]["platform"];
+            let actual = definitions_json(KeybindingPlatform::new(
+                platform["windows"].as_bool().unwrap_or_default(),
+                platform["wsl"].as_bool().unwrap_or_default(),
+                platform["macos"].as_bool().unwrap_or_default(),
+            ));
             assert!(
                 js_value_eq(&actual, &expected["definitions"]),
                 "definitions differ\nactual: {actual}\nexpected: {}",

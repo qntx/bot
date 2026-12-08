@@ -15,13 +15,19 @@ pub struct KeybindingPlatform {
     pub windows: bool,
     /// Windows Subsystem for Linux.
     pub wsl: bool,
+    /// `process.platform === "darwin"`.
+    pub macos: bool,
 }
 
 impl KeybindingPlatform {
     /// Creates platform facts.
     #[must_use]
-    pub const fn new(windows: bool, wsl: bool) -> Self {
-        Self { windows, wsl }
+    pub const fn new(windows: bool, wsl: bool, macos: bool) -> Self {
+        Self {
+            windows,
+            wsl,
+            macos,
+        }
     }
 }
 
@@ -367,20 +373,15 @@ fn default_keys(
         "app.message.followUp" if windows_keys => vec!["ctrl+q"],
         "app.message.dequeue" if windows_keys => vec!["alt+q"],
         "app.clipboard.pasteImage" if windows_keys => vec!["alt+v", "ctrl+v"],
-        "app.tree.foldOrUp" if cfg!(not(target_os = "macos")) => vec!["ctrl+left", "alt+left"],
-        "app.tree.unfoldOrDown" if cfg!(not(target_os = "macos")) => {
-            vec!["ctrl+right", "alt+right"]
-        }
+        "app.tree.foldOrUp" if !platform.macos => vec!["ctrl+left", "alt+left"],
+        "app.tree.unfoldOrDown" if !platform.macos => vec!["ctrl+right", "alt+right"],
         _ => base.to_vec(),
     }
 }
 
 /// The fc505649 `KEYBINDINGS` table in upstream order.
 ///
-/// Windows/WSL conditionals are selected from `platform`. The two tree
-/// bindings additionally follow upstream's macOS ordering because
-/// [`KeybindingPlatform`] has no Darwin fact; on this crate's macOS target
-/// the compiled data matches the pinned vector.
+/// Windows, WSL, and macOS conditionals are selected from `platform`.
 #[must_use]
 pub fn keybinding_definitions(platform: KeybindingPlatform) -> Vec<KeybindingDefinition> {
     KEYBINDING_DATA
@@ -683,7 +684,7 @@ mod tests {
 
     #[test]
     fn windows_table_uses_windows_alternatives() {
-        let definitions = keybinding_definitions(KeybindingPlatform::new(true, false));
+        let definitions = keybinding_definitions(KeybindingPlatform::new(true, false, false));
         assert_eq!(
             definition(&definitions, "tui.editor.undo").default_keys,
             ["ctrl+z"]
@@ -724,7 +725,7 @@ mod tests {
 
     #[test]
     fn wsl_uses_windows_keybindings_except_suspend() {
-        let definitions = keybinding_definitions(KeybindingPlatform::new(false, true));
+        let definitions = keybinding_definitions(KeybindingPlatform::new(false, true, false));
         assert_eq!(
             definition(&definitions, "tui.editor.undo").default_keys,
             ["alt+z"]
@@ -745,7 +746,7 @@ mod tests {
 
     #[test]
     fn non_windows_table_uses_default_alternatives() {
-        let definitions = keybinding_definitions(KeybindingPlatform::new(false, false));
+        let definitions = keybinding_definitions(KeybindingPlatform::new(false, false, false));
         assert_eq!(
             definition(&definitions, "tui.editor.undo").default_keys,
             ["ctrl+-"]
@@ -757,6 +758,27 @@ mod tests {
         assert_eq!(
             definition(&definitions, "app.model.cycleBackward").default_keys,
             ["shift+ctrl+p"]
+        );
+        assert_eq!(
+            definition(&definitions, "app.tree.foldOrUp").default_keys,
+            ["ctrl+left", "alt+left"]
+        );
+        assert_eq!(
+            definition(&definitions, "app.tree.unfoldOrDown").default_keys,
+            ["ctrl+right", "alt+right"]
+        );
+    }
+
+    #[test]
+    fn darwin_table_uses_macos_tree_key_order() {
+        let definitions = keybinding_definitions(KeybindingPlatform::new(false, false, true));
+        assert_eq!(
+            definition(&definitions, "app.tree.foldOrUp").default_keys,
+            ["alt+left", "ctrl+left"]
+        );
+        assert_eq!(
+            definition(&definitions, "app.tree.unfoldOrDown").default_keys,
+            ["alt+right", "ctrl+right"]
         );
     }
 
