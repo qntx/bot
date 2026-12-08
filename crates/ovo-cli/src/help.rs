@@ -1,13 +1,15 @@
 //! `--help` output — upstream's layout reduced to the supported slice.
 
+use ovo_config::{APP_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR};
+
 /// The full `--help` text.
 #[must_use]
 pub(crate) fn help_text() -> String {
-    String::from(
-        "ovo - AI coding assistant with read, bash, edit, write tools\n\
+    format!(
+        "{APP_NAME} - AI coding assistant with read, bash, edit, write tools\n\
          \n\
          Usage:\n\
-         \x20 ovo [options] [--] [@files...] [messages...]\n\
+         \x20 {APP_NAME} [options] [--] [@files...] [messages...]\n\
          \n\
          Options:\n\
          \x20 --provider <name>              Provider to search for --model (requires --model)\n\
@@ -16,12 +18,19 @@ pub(crate) fn help_text() -> String {
          \x20 --print, -p                    Non-interactive mode: process prompt and exit\n\
          \x20 --continue, -c                 Continue the most recent session for the current directory\n\
          \x20 --session <path|id>            Open a session by file path or full/partial ID\n\
-         \x20 --session-dir <dir>            Directory for session storage and lookup (overrides OVO_CODING_AGENT_SESSION_DIR)\n\
+         \x20 --session-dir <dir>            Directory for session storage and lookup (overrides {ENV_SESSION_DIR} and the sessionDir setting)\n\
+         \x20 --agent-dir <dir>              Config directory for settings, auth, and resources (overrides {ENV_AGENT_DIR})\n\
          \x20 --no-session                   Don't save session (ephemeral)\n\
+         \x20 --models <patterns>            Comma-separated model patterns for the model scope\n\
+         \x20                                Supports globs (anthropic/*, *sonnet*) and fuzzy matching\n\
+         \x20 --list-models [search]         List available models (with optional fuzzy search)\n\
          \x20 --no-tools, -nt                Disable all tools\n\
          \x20 --tools, -t <tools>            Comma-separated allowlist of tool names or patterns (*) to enable\n\
          \x20                                Only +name/-name entries add to or remove from the defaults\n\
+         \x20 --exclude-tools, -xt <tools>   Comma-separated denylist of tool names or patterns (*) to disable\n\
          \x20 --thinking <level>             Set thinking level: off, minimal, low, medium, high, xhigh, max\n\
+         \x20 --approve, -a                  Trust project-local files for this run\n\
+         \x20 --no-approve, -na              Ignore project-local files for this run\n\
          \x20 --                             End option parsing; treat remaining arguments as messages/files\n\
          \x20 --help, -h                     Show this help\n\
          \x20 --version, -v                  Show version number\n\
@@ -30,8 +39,8 @@ pub(crate) fn help_text() -> String {
          config, auth, mcp), and every other upstream flag; they are rejected when typed.\n\
          \n\
          Environment:\n\
-         \x20 OVO_CODING_AGENT_DIR           Config directory for auth and sessions (default ~/.ovo/agent)\n\
-         \x20 OVO_CODING_AGENT_SESSION_DIR   Session storage directory override\n\
+         \x20 {ENV_AGENT_DIR}           Config directory for auth and sessions (default ~/.ovo/agent)\n\
+         \x20 {ENV_SESSION_DIR}   Session storage directory override\n\
          \x20 OVO_PACKAGE_DIR                Package directory used in documentation paths\n",
     )
 }

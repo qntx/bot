@@ -552,15 +552,17 @@ fn project_trust(
     args: &Args,
     trust_store: &ovo_config::TrustStore,
     default_policy: ovo_config::settings::DefaultProjectTrust,
-) -> bool {
+) -> Result<bool, String> {
     let mut input = ovo_config::trust::TrustInput::new(cwd.to_path_buf(), home_dir());
     input.trust_override = args.project_trust_override;
     input.default_project_trust = default_policy;
     match ovo_config::trust::resolve_project_trust(&input, trust_store) {
-        Ok(ovo_config::trust::TrustOutcome::Decided(trusted)) => trusted,
+        Ok(ovo_config::trust::TrustOutcome::Decided(trusted)) => Ok(trusted),
         // Print mode has no UI: an undecided project is untrusted.
-        Ok(_) => false,
-        Err(_) => false,
+        Ok(_) => Ok(false),
+        // trust-manager.ts readTrustFile throws — an unreadable or invalid
+        // trust store is a fatal startup error, never a silent denial.
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -599,7 +601,7 @@ async fn assemble_runtime(
     // the global settings only (an untrusted bootstrap load).
     let bootstrap = ovo_config::SettingsManager::load(agent, cwd, false);
     let policy = bootstrap.default_project_trust();
-    let trusted = project_trust(cwd, args, &trust_store, policy);
+    let trusted = project_trust(cwd, args, &trust_store, policy).map_err(RunError::Message)?;
 
     let mut startup_settings = ovo_config::SettingsManager::load(agent, cwd, trusted);
     let mut diagnostics = settings_diagnostics(&mut startup_settings);
@@ -614,6 +616,7 @@ async fn assemble_runtime(
         trusted
     } else {
         project_trust(Path::new(&session_cwd), args, &trust_store, policy)
+            .map_err(RunError::Message)?
     };
     let mut settings =
         ovo_config::SettingsManager::load(agent, Path::new(&session_cwd), session_trusted);
@@ -1118,17 +1121,17 @@ mod tests {
         raw.insert("minimal".to_owned(), serde_json::Value::from(100));
         raw.insert("low".to_owned(), serde_json::Value::from("not a number"));
         raw.insert("high".to_owned(), serde_json::Value::from(900));
-        let budgets = super::thinking_budgets_from_raw(&raw).expect("budgets");
+        let budgets = thinking_budgets_from_raw(&raw).expect("budgets");
         assert_eq!(budgets.minimal, Some(100));
         assert_eq!(budgets.low, None);
         assert_eq!(budgets.medium, None);
         assert_eq!(budgets.high, Some(900));
-        assert!(super::thinking_budgets_from_raw(&serde_json::Map::new()).is_none());
+        assert!(thinking_budgets_from_raw(&serde_json::Map::new()).is_none());
     }
 
     #[test]
     fn proxy_env_snapshot_fills_only_unset_proxy_variables() {
-        let snapshot = super::proxy_env_snapshot(
+        let snapshot = proxy_env_snapshot(
             "http://proxy:8080",
             &[("HTTP_PROXY".to_owned(), "http://process:1".to_owned())],
         );
@@ -1144,7 +1147,7 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some("http://proxy:8080")
         );
-        let empty = super::proxy_env_snapshot("http://proxy:8080", &[]);
+        let empty = proxy_env_snapshot("http://proxy:8080", &[]);
         assert_eq!(
             empty.get("HTTP_PROXY").and_then(serde_json::Value::as_str),
             Some("http://proxy:8080")

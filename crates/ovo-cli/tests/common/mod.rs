@@ -369,8 +369,7 @@ pub fn run_case(case: &Value) -> Result<(), String> {
                             .lines()
                             .filter(|line| {
                                 let mut fields = line.split_whitespace();
-                                drop(fields.next());
-                                fields.next().and_then(|p| p.parse::<i64>().ok()) == Some(group)
+                                fields.nth(1).and_then(|p| p.parse::<i64>().ok()) == Some(group)
                             })
                             .map(str::to_owned)
                             .collect::<Vec<_>>()

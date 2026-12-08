@@ -721,19 +721,13 @@ pub async fn resolve_cli_model(
     }
 }
 
-/// First available model matching `defaultModelPerProvider` in map order,
-/// else the first available model.
-///
-/// # Errors
-/// Returns [`ModelError::Auth`] when availability resolution fails.
-pub async fn find_initial_model(models: &Models) -> Result<Option<Model>, ModelError> {
-    find_initial_model_with_defaults(models, None, None).await
-}
-
 /// `findInitialModel` steps 2-4 (model-resolver.ts L566-L599): the settings
 /// default provider/model when that provider has configured auth, then the
 /// per-provider defaults over the available models, then the first available.
-pub async fn find_initial_model_with_defaults(
+///
+/// # Errors
+/// Returns [`ModelError::Auth`] when availability resolution fails.
+pub async fn find_initial_model(
     models: &Models,
     default_provider: Option<&str>,
     default_model: Option<&str>,
@@ -868,9 +862,7 @@ pub(crate) async fn initial_model_runtime(
     } else {
         None
     };
-    if let Some(model) =
-        find_initial_model_with_defaults(models, default_provider, default_model).await?
-    {
+    if let Some(model) = find_initial_model(models, default_provider, default_model).await? {
         if let Some(message) = fallback_message {
             let message = format!("{message}. Using {}/{}", model.provider, model.id);
             return Ok((Some(model), Some(message)));
@@ -934,7 +926,7 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn find_initial_model_uses_first_available_model() {
         let models = models();
-        let model = find_initial_model(&models)
+        let model = find_initial_model(&models, None, None)
             .await
             .expect("model")
             .expect("some");

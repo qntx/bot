@@ -25,25 +25,6 @@ use serde_json::{Map, Value};
 
 use crate::diagnostics::Diagnostic;
 
-/// Inputs the composition closures capture.
-pub struct CompositionOptions {
-    /// Ambient environment for config-value resolution.
-    pub env: Arc<dyn Env>,
-    /// `!command` runner for config values.
-    pub runner: Arc<dyn CommandRunner>,
-    /// Process-lifetime command result cache.
-    pub cache: Arc<CommandCache>,
-    /// Chat api implementations keyed by api id, for providers models.json
-    /// introduces without a builtin base (upstream `getApiProvider`).
-    pub apis: BTreeMap<String, Arc<dyn ChatApi>>,
-}
-
-impl std::fmt::Debug for CompositionOptions {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CompositionOptions").finish_non_exhaustive()
-    }
-}
-
 /// `resolveConfigValueOrThrow` — the async form over ovo-ai's runner and
 /// cache, with upstream's exact error texts.
 async fn resolve_or_throw(
