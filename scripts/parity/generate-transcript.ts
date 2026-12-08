@@ -432,7 +432,7 @@ const textCases: Case[] = [
     name: "trim-whitespace",
     kind: "jsTrim",
     args: " \u00A0\uFEFFx\u1680 y\u2028 ",
-    result: "x\u1680 y",
+    result: " \u00A0\uFEFFx\u1680 y\u2028 ".trim(),
   },
 ];
 for (const [content, sep, result] of [
@@ -461,6 +461,7 @@ push(
   sysMsg,
   renderSystemMessageUpdate(sysMsg),
 );
+push(textCases, "trim-line-terminators", "jsTrim", "\n\r\t x \r\n", "\n\r\t x \r\n".trim());
 
 // --- AI-TRANSFORM-MESSAGES ---
 const transformCases: Case[] = [];
