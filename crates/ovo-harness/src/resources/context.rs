@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use ovo_config::paths::{canonicalize, resource_path_key};
 
 use crate::resources::frontmatter::strip_bom;
-use crate::resources::skills::read_resource;
+use crate::resources::read_resource;
 
 /// A loaded context file.
 #[derive(Debug, Clone)]
@@ -88,7 +88,7 @@ fn resolve_git_path(dir: &Path, git_path: &Path) -> Option<(PathBuf, PathBuf)> {
     if !metadata.is_file() {
         return None;
     }
-    let content = std::fs::read_to_string(git_path).ok()?;
+    let content = read_resource(git_path).ok()?;
     let target = content.trim().strip_prefix("gitdir: ")?;
     let git_dir = ovo_config::paths::resolve(target.trim(), dir, Path::new("/"));
     if !git_dir.join("HEAD").try_exists().unwrap_or(false) {
@@ -96,7 +96,7 @@ fn resolve_git_path(dir: &Path, git_path: &Path) -> Option<(PathBuf, PathBuf)> {
     }
     let common = git_dir.join("commondir");
     if common.try_exists().unwrap_or(false) {
-        let text = std::fs::read_to_string(&common).ok()?;
+        let text = read_resource(&common).ok()?;
         return Some((
             dir.to_path_buf(),
             ovo_config::paths::resolve(text.trim(), &git_dir, Path::new("/")),
@@ -178,4 +178,45 @@ pub fn load_project_context_files(
     }
     context_files.extend(ancestors);
     (context_files, warnings)
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::indexing_slicing, reason = "unit tests use fixed trees")]
+    use super::*;
+    use crate::resources::MAX_RESOURCE_BYTES;
+
+    #[test]
+    fn oversize_context_file_warns_and_loads_nothing() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let agent = root.path().join("agent");
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&agent).expect("mkdir");
+        std::fs::create_dir_all(&work).expect("mkdir");
+        let big = work.join("AGENTS.md");
+        let file = std::fs::File::create(&big).expect("create");
+        file.set_len(MAX_RESOURCE_BYTES + 1).expect("set_len");
+        let (files, warnings) = load_project_context_files(&work, &agent, true);
+        assert!(files.is_empty());
+        // Case-insensitive filesystems match several candidate spellings
+        // of the same file, each warning once.
+        assert!(
+            warnings
+                .iter()
+                .all(|warning| warning.contains("exceeds the 4 MiB resource limit")),
+            "{warnings:?}"
+        );
+        assert!(warnings[0].contains("exceeds the 4 MiB resource limit"));
+    }
+
+    #[test]
+    fn oversize_gitdir_file_is_not_a_repository() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let work = root.path().join("work");
+        std::fs::create_dir_all(&work).expect("mkdir");
+        let git = work.join(".git");
+        let file = std::fs::File::create(&git).expect("create");
+        file.set_len(MAX_RESOURCE_BYTES + 1).expect("set_len");
+        assert!(find_git_paths(&work).is_none());
+    }
 }

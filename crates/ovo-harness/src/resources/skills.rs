@@ -167,7 +167,7 @@ use std::path::Path;
 
 use ovo_config::paths::{resolve, resource_path_key};
 
-use crate::resources::{Collision, MAX_RESOURCE_BYTES, ResourceDiagnostic, ResourceDiagnosticKind};
+use crate::resources::{Collision, ResourceDiagnostic, ResourceDiagnosticKind, read_resource};
 
 /// Inputs to skill loading.
 #[derive(Debug, Clone)]
@@ -287,20 +287,6 @@ pub(crate) fn pathdiff(path: &Path, root: &Path) -> String {
                 .to_owned()
         },
     )
-}
-
-/// A resource file read as lossy UTF-8 (Node replaces invalid sequences),
-/// capped at [`MAX_RESOURCE_BYTES`].
-pub(crate) fn read_resource(path: &Path) -> Result<String, String> {
-    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
-    if metadata.len() > MAX_RESOURCE_BYTES {
-        return Err(format!(
-            "file exceeds the {} MiB resource limit",
-            MAX_RESOURCE_BYTES / (1024 * 1024)
-        ));
-    }
-    let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub(crate) fn ignores(patterns: &[String], root: &Path, rel_path: &str) -> bool {
@@ -620,6 +606,7 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     use super::*;
+    use crate::resources::MAX_RESOURCE_BYTES;
 
     fn write_tree(root: &Path, files: &[(&str, &[u8])]) {
         for (path, content) in files {
@@ -656,6 +643,24 @@ mod tests {
             "{}",
             loaded.diagnostics[0].message
         );
+    }
+
+    #[test]
+    fn oversize_ignore_file_is_skipped_without_hiding_files() {
+        let root = tempfile::tempdir().expect("tempdir");
+        write_tree(
+            root.path(),
+            &[(
+                "agent/skills/plain/SKILL.md",
+                b"---\nname: plain\ndescription: P.\n---\nB\n",
+            )],
+        );
+        let ignore = root.path().join("agent/skills/.gitignore");
+        let file = std::fs::File::create(&ignore).expect("create");
+        file.set_len(MAX_RESOURCE_BYTES + 1).expect("set_len");
+        let loaded = load(root.path());
+        assert_eq!(loaded.skills.len(), 1);
+        assert_eq!(loaded.skills[0].name, "plain");
     }
 
     #[test]

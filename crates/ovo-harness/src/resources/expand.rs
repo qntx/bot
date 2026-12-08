@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use ovo_ai::text::js_trim;
 
 use crate::resources::frontmatter::strip_frontmatter;
-use crate::resources::skills::{Skill, read_resource};
+use crate::resources::read_resource;
+use crate::resources::skills::Skill;
 
 /// `_expandSkillCommand`: `/skill:<name> args` expands to the skill block.
 ///
@@ -53,4 +54,54 @@ pub fn expand_skill_command(text: &str, skills: &[Skill]) -> (String, Option<(Pa
         format!("{block}\n\n{args}")
     };
     (expanded, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resources::MAX_RESOURCE_BYTES;
+
+    fn skill(file_path: PathBuf) -> Skill {
+        Skill::new(
+            String::from("demo"),
+            String::from("Demo."),
+            file_path,
+            PathBuf::from("/tmp"),
+            false,
+        )
+    }
+
+    #[test]
+    fn oversize_skill_file_is_an_expansion_error() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let file = root.path().join("SKILL.md");
+        let created = std::fs::File::create(&file).expect("create");
+        created.set_len(MAX_RESOURCE_BYTES + 1).expect("set_len");
+        let (text, error) = expand_skill_command("/skill:demo", &[skill(file.clone())]);
+        assert_eq!(text, "/skill:demo");
+        let (error_path, message) = error.expect("expansion error");
+        assert_eq!(error_path, file);
+        assert!(
+            message.contains("exceeds the 4 MiB resource limit"),
+            "{message}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_skill_file_is_an_expansion_error_without_blocking() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let fifo = root.path().join("fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success());
+        let file = root.path().join("SKILL.md");
+        std::os::unix::fs::symlink(&fifo, &file).expect("symlink");
+        let (text, error) = expand_skill_command("/skill:demo", &[skill(file)]);
+        assert_eq!(text, "/skill:demo");
+        let (_, message) = error.expect("expansion error");
+        assert_eq!(message, "not a regular file");
+    }
 }

@@ -24,6 +24,37 @@ use templates::PromptTemplate;
 /// "Security and robustness").
 pub const MAX_RESOURCE_BYTES: u64 = 4 * 1024 * 1024;
 
+/// A resource file read as lossy UTF-8 (Node replaces invalid sequences),
+/// capped at [`MAX_RESOURCE_BYTES`].
+///
+/// Symlinks are followed (`std::fs::metadata`); a non-regular file — a
+/// directory, FIFO, or device, however reached — is the error `not a
+/// regular file`, stricter than upstream, which would block on a FIFO or
+/// exhaust memory on a growing file or character device. The size cap is
+/// enforced while reading, not from the metadata length, so a file that
+/// grows past the limit mid-read still errors with `file exceeds the
+/// 4 MiB resource limit`.
+pub(crate) fn read_resource(path: &Path) -> Result<String, String> {
+    use std::io::Read as _;
+    let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() {
+        return Err(String::from("not a regular file"));
+    }
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .map_err(|error| error.to_string())?
+        .take(MAX_RESOURCE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > MAX_RESOURCE_BYTES {
+        return Err(format!(
+            "file exceeds the {} MiB resource limit",
+            MAX_RESOURCE_BYTES / (1024 * 1024)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// The collision record of a name already taken by an earlier source.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -418,7 +449,7 @@ fn resolve_prompt_input(
         cwd.join(input)
     };
     if path.try_exists().unwrap_or(false) {
-        return match skills::read_resource(&path) {
+        return match read_resource(&path) {
             Ok(content) => Some(frontmatter::strip_bom(&content).to_owned()),
             Err(error) => {
                 warnings.push(format!(
@@ -586,5 +617,50 @@ pub fn load_resources(options: &ResourceOptions) -> Resources {
         templates: templates_out,
         prompt_diagnostics,
         warnings,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sparse file of `size` zero bytes.
+    fn sparse(path: &Path, size: u64) {
+        let file = std::fs::File::create(path).expect("create");
+        file.set_len(size).expect("set_len");
+    }
+
+    #[test]
+    fn read_resource_errors_on_oversize_and_non_regular_files() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let big = root.path().join("big.md");
+        sparse(&big, MAX_RESOURCE_BYTES + 1);
+        assert_eq!(
+            read_resource(&big),
+            Err(String::from("file exceeds the 4 MiB resource limit"))
+        );
+        let at_limit = root.path().join("limit.md");
+        sparse(&at_limit, MAX_RESOURCE_BYTES);
+        assert!(read_resource(&at_limit).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_resource_errors_on_a_fifo_symlink_without_blocking() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let fifo = root.path().join("fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .expect("mkfifo");
+        assert!(status.success());
+        let link = root.path().join("link.md");
+        std::os::unix::fs::symlink(&fifo, &link).expect("symlink");
+        // A blocking open of the fifo would hang the test binary; the
+        // non-regular check must error first.
+        assert_eq!(
+            read_resource(&link),
+            Err(String::from("not a regular file"))
+        );
     }
 }

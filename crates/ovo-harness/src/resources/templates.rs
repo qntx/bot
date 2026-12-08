@@ -196,7 +196,7 @@ use ovo_ai::text::{js_len, js_slice, js_trim};
 use ovo_config::paths::resolve;
 
 use crate::resources::frontmatter::parse_frontmatter;
-use crate::resources::{MAX_RESOURCE_BYTES, ResourceDiagnostic};
+use crate::resources::{ResourceDiagnostic, read_resource};
 
 /// Inputs to prompt-template loading.
 #[derive(Debug, Clone)]
@@ -245,18 +245,6 @@ pub struct TemplatesLoad {
     pub diagnostics: Vec<ResourceDiagnostic>,
 }
 
-fn read_template_file(file_path: &Path) -> Result<String, String> {
-    let metadata = std::fs::metadata(file_path).map_err(|error| error.to_string())?;
-    if metadata.len() > MAX_RESOURCE_BYTES {
-        return Err(format!(
-            "file exceeds the {} MiB resource limit",
-            MAX_RESOURCE_BYTES / (1024 * 1024)
-        ));
-    }
-    let bytes = std::fs::read(file_path).map_err(|error| error.to_string())?;
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
-}
-
 struct TemplateFile {
     template: Option<PromptTemplate>,
     diagnostics: Vec<ResourceDiagnostic>,
@@ -267,7 +255,7 @@ struct TemplateFile {
 /// first non-empty body line sliced to 60 UTF-16 units plus `...`.
 fn load_template_file(file_path: &Path) -> TemplateFile {
     let mut diagnostics = Vec::new();
-    let raw = match read_template_file(file_path) {
+    let raw = match read_resource(file_path) {
         Ok(raw) => raw,
         Err(message) => {
             diagnostics.push(ResourceDiagnostic::warning(
@@ -402,4 +390,39 @@ pub fn load_prompt_templates(options: &LoadTemplatesOptions<'_>) -> TemplatesLoa
         }
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(clippy::indexing_slicing, reason = "unit tests use fixed trees")]
+    use super::*;
+    use crate::resources::MAX_RESOURCE_BYTES;
+
+    #[test]
+    fn oversize_template_file_is_a_warning_and_not_loaded() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let dir = root.path().join("prompts");
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let big = dir.join("big.md");
+        let file = std::fs::File::create(&big).expect("create");
+        file.set_len(MAX_RESOURCE_BYTES + 1).expect("set_len");
+        let cwd = root.path().join("work");
+        std::fs::create_dir_all(&cwd).expect("mkdir");
+        let loaded = load_prompt_templates(&LoadTemplatesOptions::new(
+            &cwd,
+            root.path(),
+            &[dir.to_string_lossy().into_owned()],
+            false,
+            root.path(),
+        ));
+        assert!(loaded.templates.is_empty());
+        assert_eq!(loaded.diagnostics.len(), 1);
+        assert!(
+            loaded.diagnostics[0]
+                .message
+                .contains("exceeds the 4 MiB resource limit"),
+            "{}",
+            loaded.diagnostics[0].message
+        );
+    }
 }
