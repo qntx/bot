@@ -329,6 +329,7 @@ async fn supports_multiple_models_with_per_model_reasoning_and_model_aware_facto
                 reasoning: false,
                 context_window: 128_000,
                 max_tokens: 16_384,
+                input: None,
             },
             FauxModelDefinition {
                 id: String::from("faux-thinker"),
@@ -336,6 +337,7 @@ async fn supports_multiple_models_with_per_model_reasoning_and_model_aware_facto
                 reasoning: true,
                 context_window: 128_000,
                 max_tokens: 16_384,
+                input: None,
             },
         ],
         ..FauxOptions::default()
@@ -397,6 +399,7 @@ async fn rewrites_api_provider_and_model_on_returned_messages() {
             reasoning: false,
             context_window: 128_000,
             max_tokens: 16_384,
+            input: None,
         }],
         ..FauxOptions::default()
     });
