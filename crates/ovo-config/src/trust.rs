@@ -169,8 +169,8 @@ fn find_keys<'a>(data: &'a Map<String, Value>, path: &Path) -> Vec<&'a str> {
         .collect()
 }
 
-fn nearest_entry(data: &Map<String, Value>, cwd: &Path) -> Option<TrustEntry> {
-    let mut current = normalize_cwd(cwd);
+pub(crate) fn nearest_entry_lexical(data: &Map<String, Value>, cwd: &Path) -> Option<TrustEntry> {
+    let mut current = paths::lexical(cwd);
     loop {
         for key in find_keys(data, &current) {
             if let Some(Value::Bool(decision)) = data.get(key) {
@@ -186,15 +186,12 @@ fn nearest_entry(data: &Map<String, Value>, cwd: &Path) -> Option<TrustEntry> {
     }
 }
 
-fn read_document(path: &Path) -> Result<Map<String, Value>, TrustError> {
-    let Some(text) = read_text(path).map_err(|source| TrustError::Io {
-        path: path.to_path_buf(),
-        source,
-    })?
-    else {
-        return Ok(Map::new());
-    };
-    let parsed = from_str::<Value>(&text).map_err(|source| TrustError::Read {
+fn nearest_entry(data: &Map<String, Value>, cwd: &Path) -> Option<TrustEntry> {
+    nearest_entry_lexical(data, &normalize_cwd(cwd))
+}
+
+pub(crate) fn parse_document(path: &Path, text: &str) -> Result<Map<String, Value>, TrustError> {
+    let parsed = from_str::<Value>(text).map_err(|source| TrustError::Read {
         path: path.to_path_buf(),
         source,
     })?;
@@ -214,7 +211,20 @@ fn read_document(path: &Path) -> Result<Map<String, Value>, TrustError> {
     Ok(object)
 }
 
-fn write_document(path: &Path, data: &Map<String, Value>) -> Result<(), TrustError> {
+fn read_document(path: &Path) -> Result<Map<String, Value>, TrustError> {
+    let Some(text) = read_text(path).map_err(|source| TrustError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?
+    else {
+        return Ok(Map::new());
+    };
+    parse_document(path, &text)
+}
+
+pub(crate) fn serialize_document(
+    data: &Map<String, Value>,
+) -> Result<String, ovo_ai::json::JsonError> {
     let mut keys = data.keys().cloned().collect::<Vec<_>>();
     keys.sort_by(|left, right| left.encode_utf16().cmp(right.encode_utf16()));
     let mut sorted = Map::new();
@@ -225,19 +235,28 @@ fn write_document(path: &Path, data: &Map<String, Value>) -> Result<(), TrustErr
             sorted.insert(key, value.clone());
         }
     }
-    let mut text = to_string_pretty(&Value::Object(sorted)).map_err(|error| TrustError::Io {
+    let mut text = to_string_pretty(&Value::Object(sorted))?;
+    text.push('\n');
+    Ok(text)
+}
+
+fn write_document(path: &Path, data: &Map<String, Value>) -> Result<(), TrustError> {
+    let text = serialize_document(data).map_err(|error| TrustError::Io {
         path: path.to_path_buf(),
         source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
     })?;
-    text.push('\n');
     write_atomic(path, &text, Create::Default).map_err(|source| TrustError::Io {
         path: path.to_path_buf(),
         source,
     })
 }
 
-fn apply_update(data: &mut Map<String, Value>, update: &TrustUpdate) {
-    let key = normalize_cwd(&update.path);
+pub(crate) fn apply_update_lexical(
+    data: &mut Map<String, Value>,
+    path: &Path,
+    decision: Option<bool>,
+) {
+    let key = paths::lexical(path);
     let existing = find_keys(data, &key)
         .into_iter()
         .map(str::to_owned)
@@ -245,9 +264,14 @@ fn apply_update(data: &mut Map<String, Value>, update: &TrustUpdate) {
     for existing_key in existing {
         data.shift_remove(&existing_key);
     }
-    if let Some(decision) = update.decision {
+    if let Some(decision) = decision {
         data.insert(key.to_string_lossy().into_owned(), Value::Bool(decision));
     }
+}
+
+fn apply_update(data: &mut Map<String, Value>, update: &TrustUpdate) {
+    let key = normalize_cwd(&update.path);
+    apply_update_lexical(data, &key, update.decision);
 }
 
 /// Blocking `trust.json` store.

@@ -11,6 +11,10 @@ authors.workspace      = true
 
 readme = "README.md"
 
+[features]
+default = []
+fuzzing = []
+
 [dependencies]
 ovo-ai     = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
 ovo-schema = { path = "../ovo-schema", version = "=0.10.0", default-features = false }

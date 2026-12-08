@@ -410,7 +410,7 @@ impl SettingsManager {
     }
 }
 
-fn parse_object_text(text: &str) -> Result<Map<String, Value>, SettingsErrorKind> {
+pub(crate) fn parse_object_text(text: &str) -> Result<Map<String, Value>, SettingsErrorKind> {
     let value = from_str::<Value>(text).map_err(SettingsErrorKind::Parse)?;
     match value {
         Value::Object(object) => Ok(object),

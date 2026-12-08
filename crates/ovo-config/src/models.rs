@@ -941,7 +941,7 @@ fn set_if_present(object: &mut Map<String, Value>, key: &str, overlay: &Map<Stri
     }
 }
 
-fn apply_model_override(model: &Value, overlay: &Value) -> Value {
+pub(crate) fn apply_model_override(model: &Value, overlay: &Value) -> Value {
     let Some(mut result) = model.as_object().cloned() else {
         return model.clone();
     };
