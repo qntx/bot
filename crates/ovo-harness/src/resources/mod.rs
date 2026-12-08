@@ -1,5 +1,5 @@
 //! Resource loading: frontmatter, prompt templates, skills, and context
-//! files (part 2 lands module by module).
+//! files.
 
 use std::path::{Path, PathBuf};
 
