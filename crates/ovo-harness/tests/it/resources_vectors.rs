@@ -419,15 +419,3 @@ fn resources_vectors() {
     }
     assert!(failures.is_empty(), "failed: {}", failures.join(", "));
 }
-
-#[test]
-fn print_resources_vectors_deferred() {
-    // The print-resources vector file is the print-mode replay of the
-    // resource loaders against the ovo binary. This all-skipping pass is a
-    // placeholder so parity tracking owns the file; the next handoff
-    // replaces it with the real replay when the loaders land.
-    for case in vector_cases("vectors/harness/print-resources.json") {
-        let name = case["name"].as_str().expect("name");
-        println!("{name}: skipped (print-mode replay lands with the loaders)");
-    }
-}

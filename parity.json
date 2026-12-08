@@ -665,8 +665,11 @@
         "packages/coding-agent/src/core/prompt-templates.ts"
       ],
       "vectors": ["vectors/harness/resources.json", "vectors/harness/print-resources.json"],
-      "rust": ["crates/ovo-harness/tests/it/resources_vectors.rs"],
-      "classes": ["engine-error-text", "lone-surrogates", "wall-clock"],
+      "rust": [
+        "crates/ovo-harness/tests/it/resources_vectors.rs",
+        "crates/ovo-cli/tests/print_resources_vectors.rs"
+      ],
+      "classes": ["engine-error-text", "lone-surrogates", "untrusted-context-files", "wall-clock"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     }
   ],
@@ -692,7 +695,8 @@
     "models-store": "pi writes agent/models-store.json as its model catalog cache at startup; ovo has no catalog cache, so exactly that file is ignored in config file comparisons.",
     "untrusted-project-settings": "upstream reads project settings before resolving project trust and warns about invalid files; ovo resolves trust first and never reads untrusted project settings, so the warning line is absent.",
     "missing-value-error": "upstream reports a missing option value as an unknown-flag parse artifact; ovo rejects it with a deliberate `--x requires a value` error naming the flag.",
-    "minimatch-extglob": "minimatch extglob patterns (`*(a)`, `+(a)`, `?(a)`, `@(a)`, `!(a)`) are unsupported in ovo's globset-based model scope matching."
+    "minimatch-extglob": "minimatch extglob patterns (`*(a)`, `+(a)`, `?(a)`, `@(a)`, `!(a)`) are unsupported in ovo's globset-based model scope matching.",
+    "untrusted-context-files": "An untrusted project yields only the agent-dir context file; upstream reads project context files regardless of trust."
   },
   "upstreamTests": {
     "packages/ai/test/abort.test.ts": {
