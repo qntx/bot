@@ -541,8 +541,6 @@ async fn run_print(
     Ok(ExitCode::from(outcome.exit_code))
 }
 
-/// Everything before the first prompt: clock sources, session selection,
-/// validation, provider registration, model resolution, runtime creation.
 /// Project-trust resolution for one directory (design §1.3): the
 /// `--approve`/`--no-approve` override, then the stored decision, then the
 /// global `defaultProjectTrust` policy; `ask` is denial in print mode, and
@@ -578,6 +576,8 @@ fn settings_diagnostics(
         .collect()
 }
 
+/// Everything before the first prompt: clock sources, session selection,
+/// validation, provider registration, model resolution, runtime creation.
 async fn assemble_runtime(
     args: &Args,
     cwd: &Path,
@@ -610,6 +610,18 @@ async fn assemble_runtime(
     let selected = select_session(args, &store, &cwd_string, session_dir.as_deref(), &sources)?;
     let session_cwd = selected.manager.session().cwd().to_owned();
 
+    // main.ts L752-L777: a persisted session whose stored working directory
+    // no longer exists fails right after session selection, before the
+    // trust store, models.json, or any runtime service loads. Print mode
+    // prints the error and exits 1. `models` is never read when the runtime
+    // is absent, so the tuple carries an empty registry.
+    if let Some(message) = stored_cwd_missing_message(&selected.manager, &session_cwd, &cwd_string)
+    {
+        stderr_line(&message);
+        let empty = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
+        return Ok((None, sources, empty));
+    }
+
     // The same trust function applies again to the session cwd (a
     // `--session` from another project).
     let session_trusted = if session_cwd == cwd_string {
@@ -627,12 +639,6 @@ async fn assemble_runtime(
     let (models, runtime_credentials) =
         build_models(frozen_ms, agent, &mut diagnostics, &settings)?;
 
-    if let Some(message) = stored_cwd_missing_message(&selected.manager, &session_cwd, &cwd_string)
-    {
-        stderr_line(&message);
-        return Ok((None, sources, models));
-    }
-
     let resolved = resolve_cli_model(args, &models).await?;
 
     // Model scope: `--models` overrides `enabledModels`; resolution runs
@@ -645,7 +651,12 @@ async fn assemble_runtime(
     if let Some(patterns) = patterns
         && !patterns.is_empty()
     {
-        let available = models.get_available(None).await.unwrap_or_default();
+        // main.ts never catches a modelRuntime.getAvailable failure: an
+        // auth store or probe error here is a fatal startup error.
+        let available = models
+            .get_available(None)
+            .await
+            .map_err(|error| RunError::Message(error.to_string()))?;
         let scope = ovo_harness::model::resolve_model_scope(&patterns, &available);
         for diagnostic in scope.diagnostics {
             diagnostics.push(ovo_harness::diagnostics::Diagnostic::warning(

@@ -234,6 +234,11 @@ pub enum PromptError {
     /// The agent rejected prompt startup.
     #[error("agent prompt failed")]
     Agent,
+    /// The auth probe itself failed — upstream surfaces the check error
+    /// when the configured-providers snapshot is built rather than reading
+    /// it as "no key" (model-runtime.ts hasConfiguredAuth never swallows).
+    #[error("{0}")]
+    AuthProbe(String),
 }
 
 struct Hooks {
@@ -1091,8 +1096,7 @@ impl SessionRuntime {
             .models
             .check_auth(model.provider.as_str())
             .await
-            .ok()
-            .flatten();
+            .map_err(|error| PromptError::AuthProbe(error.to_string()))?;
         if auth.is_none() {
             return Err(PromptError::NoAuth {
                 provider: model.provider.to_string(),
