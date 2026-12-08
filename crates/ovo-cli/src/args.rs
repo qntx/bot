@@ -171,6 +171,54 @@ fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
     }
 }
 
+/// The argv without `--agent-dir <dir>`, and the directory it named
+/// (cli/agent-dir-arg.ts: last wins, `--` stops the scan).
+pub(crate) enum AgentDirArg {
+    /// Extraction succeeded; the value is the raw text (expansion happens
+    /// through `AgentDir` resolution).
+    Ok {
+        /// Remaining arguments.
+        args: Vec<String>,
+        /// The last `--agent-dir` value, when present.
+        agent_dir: Option<String>,
+    },
+    /// Missing value: `--agent-dir requires a directory`.
+    Error,
+}
+
+/// Take `--agent-dir <dir>` out of argv before parsing (upstream applies it
+/// before anything reads the agent directory).
+#[must_use]
+pub(crate) fn take_agent_dir_arg(args: &[String]) -> AgentDirArg {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut agent_dir = None;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if arg == "--" {
+            rest.extend(args.get(index..).unwrap_or(&[]).iter().cloned());
+            return AgentDirArg::Ok {
+                args: rest,
+                agent_dir,
+            };
+        }
+        if arg != "--agent-dir" {
+            rest.push(arg.clone());
+            index += 1;
+            continue;
+        }
+        index += 1;
+        let Some(value) = args.get(index) else {
+            return AgentDirArg::Error;
+        };
+        agent_dir = Some(value.clone());
+        index += 1;
+    }
+    AgentDirArg::Ok {
+        args: rest,
+        agent_dir,
+    }
+}
+
 /// Parse the process arguments (without argv\[0\]).
 #[must_use]
 pub(crate) fn parse_args(args: &[String]) -> Args {

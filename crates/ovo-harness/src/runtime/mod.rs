@@ -61,8 +61,30 @@ pub struct RuntimeOptions {
     pub thinking_level: Option<ModelThinkingLevel>,
     /// Tool selection.
     pub tools: ToolsOption,
-    /// Inline provider API-key override; never logged or persisted.
-    pub api_key: Option<secrecy::SecretString>,
+    /// `--exclude-tools` denylist entries (sdk.ts L280-L294).
+    pub exclude_tools: Vec<String>,
+    /// Scoped models from `--models`/`enabledModels` (main.ts L527-L548).
+    pub scoped_models: Vec<crate::model::ScopedModel>,
+    /// Settings `defaultProvider`/`defaultModel` for `findInitialModel`.
+    pub default_provider: Option<String>,
+    /// Settings `defaultModel`.
+    pub default_model: Option<String>,
+    /// Settings `defaultThinkingLevel` (sdk.ts L253-L278).
+    pub default_thinking_level: Option<ModelThinkingLevel>,
+    /// Settings `modelThinkingLevels` (`provider/id` keys).
+    pub model_thinking_levels: Vec<(String, ModelThinkingLevel)>,
+    /// `retry.enabled` — agent-session automatic retry switch.
+    pub retry_enabled: bool,
+    /// `retry.maxRetries` (agent-session.ts L3989).
+    pub retry_max_retries: u32,
+    /// `retry.baseDelayMs` (agent-session.ts L1293).
+    pub retry_base_delay_ms: u64,
+    /// `retry.maxAgentDelayMs` — the agent-side retry ceiling.
+    pub retry_max_agent_delay_ms: u64,
+    /// `providerRetry.maxRetryDelayMs` — the transport ceiling (sdk.ts L341-L349).
+    pub provider_retry_max_delay_ms: u64,
+    /// `providerRetry.timeoutMs` (sdk.ts L437).
+    pub provider_retry_timeout_ms: u64,
     /// Tool process executor.
     pub executor: Arc<dyn Executor>,
     /// Async task spawner.
@@ -83,7 +105,6 @@ impl std::fmt::Debug for RuntimeOptions {
             .field("model", &self.model)
             .field("thinking_level", &self.thinking_level)
             .field("tools", &self.tools)
-            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("package_dir", &self.package_dir)
             .field("identity", &self.identity)
             .finish_non_exhaustive()
@@ -108,7 +129,18 @@ impl RuntimeOptions {
             model: None,
             thinking_level: None,
             tools: ToolsOption::Default,
-            api_key: None,
+            exclude_tools: Vec::new(),
+            scoped_models: Vec::new(),
+            default_provider: None,
+            default_model: None,
+            default_thinking_level: None,
+            model_thinking_levels: Vec::new(),
+            retry_enabled: true,
+            retry_max_retries: MAX_RETRIES,
+            retry_base_delay_ms: BASE_DELAY_MS,
+            retry_max_agent_delay_ms: MAX_AGENT_DELAY_MS,
+            provider_retry_max_delay_ms: 60_000,
+            provider_retry_timeout_ms: 300_000,
             executor,
             spawner,
             sources,
@@ -234,11 +266,22 @@ const fn entry_kind(message: &AgentMessage) -> EntryKind {
     }
 }
 
+/// `retry` settings snapshot (agent-session.ts L1293/L3989): the automatic
+/// retry switch, attempt cap, backoff base, and ceiling.
+#[derive(Clone, Copy, Debug)]
+struct RetryConfig {
+    enabled: bool,
+    max_retries: u32,
+    base_delay_ms: u64,
+    max_agent_delay_ms: u64,
+}
+
 struct Shared {
     writer: Arc<SessionWriter>,
     state: Mutex<MutableState>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
+    retry: RetryConfig,
 }
 
 impl Shared {
@@ -289,8 +332,9 @@ impl Listener {
         context_window: u64,
         attempt: u32,
         aborted: bool,
+        retry: RetryConfig,
     ) -> bool {
-        if aborted || attempt >= MAX_RETRIES {
+        if aborted || !retry.enabled || attempt >= retry.max_retries {
             return false;
         }
         let Some(assistant) = messages.iter().rev().find_map(|message| match message {
@@ -342,8 +386,13 @@ impl Listener {
             // current agent message metadata is enough for ordinary
             // provider errors; when the model differs the post-run loop
             // remains authoritative.
-            let will_retry =
-                Self::retryable_assistant(messages, self.shared.context_window, attempt, aborted);
+            let will_retry = Self::retryable_assistant(
+                messages,
+                self.shared.context_window,
+                attempt,
+                aborted,
+                self.shared.retry,
+            );
             self.shared
                 .emit(SessionEvent::AgentEnd {
                     messages: messages.clone(),
@@ -417,7 +466,6 @@ pub struct SessionRuntime {
     spawner: Arc<dyn Spawn>,
     sources: Arc<dyn Sources>,
     package_dir: PathBuf,
-    api_key: Option<secrecy::SecretString>,
     active_tools: Mutex<Vec<String>>,
     system_base: Mutex<SystemPromptOptions>,
     session_id: String,
@@ -555,22 +603,48 @@ impl SessionSnapshot {
     }
 }
 
-/// Resolve the initial model: an explicit `--model` wins; otherwise the
-/// branch entries drive `initial_model_runtime`.
+/// Resolve the initial model (main.ts L536-L560 + sdk.ts `findInitialModel`):
+/// an explicit `--model` wins; a non-empty scope with no continued session
+/// picks the saved default when it is in scope, else the first scoped model;
+/// otherwise the branch entries drive `initial_model_runtime`. The third
+/// return value is the scoped pattern's explicit thinking level.
 async fn resolve_initial_model(
     options: &RuntimeOptions,
     snapshot: &SessionSnapshot,
-) -> Result<(Option<Model>, Option<String>), CreateError> {
+) -> Result<(Option<Model>, Option<String>, Option<ModelThinkingLevel>), CreateError> {
     if let Some(model) = options.model.clone() {
-        return Ok((Some(model), None));
+        return Ok((Some(model), None, None));
     }
-    Ok(crate::model::initial_model_runtime(
+    if !options.scoped_models.is_empty() && !snapshot.has_existing {
+        let saved = match (&options.default_provider, &options.default_model) {
+            (Some(provider), Some(model_id)) => options.models.get_model(provider, model_id),
+            _ => None,
+        };
+        let saved_in_scope = saved.as_ref().and_then(|saved| {
+            options.scoped_models.iter().find(|scoped| {
+                scoped.model.provider == saved.provider && scoped.model.id == saved.id
+            })
+        });
+        let chosen = saved_in_scope.or(options.scoped_models.first());
+        if let Some(chosen) = chosen {
+            let thinking = if options.thinking_level.is_none() {
+                chosen.thinking_level.map(ModelThinkingLevel::from)
+            } else {
+                None
+            };
+            return Ok((Some(chosen.model.clone()), None, thinking));
+        }
+    }
+    let (model, fallback) = crate::model::initial_model_runtime(
         &options.models,
         &snapshot.branch_entries,
         snapshot.has_existing,
         &options.package_dir,
+        options.default_provider.as_deref(),
+        options.default_model.as_deref(),
     )
-    .await?)
+    .await?;
+    Ok((model, fallback, None))
 }
 
 /// Decide the effective thinking level, mirroring upstream's
@@ -581,14 +655,32 @@ fn resolve_thinking_level(
     options: &RuntimeOptions,
     snapshot: &SessionSnapshot,
     model: Option<&Model>,
+    scoped_thinking: Option<ModelThinkingLevel>,
 ) -> ModelThinkingLevel {
-    let mut thinking = options.thinking_level.unwrap_or_else(|| {
-        if snapshot.has_existing && snapshot.has_thinking_entry {
+    let explicit = options.thinking_level.or(scoped_thinking);
+    let mut thinking = if let Some(level) = explicit {
+        level
+    } else if snapshot.has_existing {
+        if snapshot.has_thinking_entry {
             thinking_from_wire(&snapshot.existing_context.thinking_level)
         } else {
-            ModelThinkingLevel::Medium
+            options
+                .default_thinking_level
+                .unwrap_or(ModelThinkingLevel::Medium)
         }
-    });
+    } else {
+        let per_model = model.and_then(|model| {
+            let key = format!("{}/{}", model.provider, model.id);
+            options
+                .model_thinking_levels
+                .iter()
+                .find(|(name, _)| *name == key)
+                .map(|(_, level)| *level)
+        });
+        per_model
+            .or(options.default_thinking_level)
+            .unwrap_or(ModelThinkingLevel::Medium)
+    };
     if let Some(model) = model {
         thinking = clamp_thinking_level(model, thinking);
     } else {
@@ -620,7 +712,11 @@ fn build_tool_loadout(
     } else {
         (Vec::new(), selected)
     };
-    let active_tools_vec = registry.apply_tool_loadout(&current, &requested);
+    let mut active_tools_vec = registry.apply_tool_loadout(&current, &requested);
+    if !options.exclude_tools.is_empty() {
+        let excluded = crate::tools::create_tool_name_matcher(&options.exclude_tools);
+        active_tools_vec.retain(|tool| !excluded(&tool.tool().name));
+    }
     let active_names = active_tools_vec
         .iter()
         .map(|tool| tool.tool().name.clone())
@@ -682,9 +778,8 @@ fn build_agent(
         .collect::<Vec<_>>();
     let mut stream_options = SimpleStreamOptions::default();
     stream_options.base.identity.clone_from(&options.identity);
-    stream_options.base.api_key.clone_from(&options.api_key);
-    stream_options.base.max_retry_delay_ms = Some(60_000.0);
-    stream_options.base.timeout_ms = Some(300_000);
+    stream_options.base.max_retry_delay_ms = Some(options.provider_retry_max_delay_ms as f64);
+    stream_options.base.timeout_ms = Some(options.provider_retry_timeout_ms);
     stream_options.base.session_id = Some(snapshot.session_id.clone());
     let models = Arc::clone(&options.models);
     let stream_fn = move |model: &Model,
@@ -746,8 +841,8 @@ impl SessionRuntime {
         let snapshot = SessionSnapshot::from(&session);
         let writer = Arc::new(SessionWriter::spawn(session).map_err(CreateError::WriterSpawn)?);
 
-        let (model, fallback) = resolve_initial_model(&options, &snapshot).await?;
-        let thinking = resolve_thinking_level(&options, &snapshot, model.as_ref());
+        let (model, fallback, scoped_thinking) = resolve_initial_model(&options, &snapshot).await?;
+        let thinking = resolve_thinking_level(&options, &snapshot, model.as_ref(), scoped_thinking);
 
         let (registry, active_tools_vec, active_names) = build_tool_loadout(&options, &snapshot)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
@@ -757,6 +852,12 @@ impl SessionRuntime {
             state: Mutex::new(MutableState::default()),
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
+            retry: RetryConfig {
+                enabled: options.retry_enabled,
+                max_retries: options.retry_max_retries,
+                base_delay_ms: options.retry_base_delay_ms,
+                max_agent_delay_ms: options.retry_max_agent_delay_ms,
+            },
         });
         let agent = build_agent(&options, &snapshot, thinking, model.clone(), &shared);
         *shared
@@ -774,7 +875,6 @@ impl SessionRuntime {
             spawner: options.spawner,
             sources: options.sources,
             package_dir: options.package_dir,
-            api_key: options.api_key,
             active_tools: Mutex::new(prompt_options.selected_tools.clone()),
             system_base: Mutex::new(prompt_options),
             session_id: snapshot.session_id,
@@ -929,19 +1029,17 @@ impl SessionRuntime {
                 package_dir: self.package_dir.clone(),
             });
         };
-        if self.api_key.is_none() {
-            let auth = self
-                .models
-                .check_auth(model.provider.as_str())
-                .await
-                .ok()
-                .flatten();
-            if auth.is_none() {
-                return Err(PromptError::NoAuth {
-                    provider: model.provider.to_string(),
-                    package_dir: self.package_dir.clone(),
-                });
-            }
+        let auth = self
+            .models
+            .check_auth(model.provider.as_str())
+            .await
+            .ok()
+            .flatten();
+        if auth.is_none() {
+            return Err(PromptError::NoAuth {
+                provider: model.provider.to_string(),
+                package_dir: self.package_dir.clone(),
+            });
         }
 
         let now = self.sources.now_ms();
@@ -1068,11 +1166,12 @@ fn last_assistant(messages: &[AgentMessage]) -> Option<AssistantMessage> {
     })
 }
 
-fn retry_delay(attempt: u32) -> u64 {
+fn retry_delay(attempt: u32, retry: RetryConfig) -> u64 {
     let shift = attempt.saturating_sub(1).min(20);
-    BASE_DELAY_MS
+    retry
+        .base_delay_ms
         .saturating_mul(1_u64 << shift)
-        .min(MAX_AGENT_DELAY_MS)
+        .min(retry.max_agent_delay_ms)
 }
 
 fn recovery_omit_ids(state: &MutableState) -> Vec<String> {
@@ -1213,7 +1312,7 @@ async fn post_run_step(
         drop(state);
         result
     };
-    if retry_attempt > MAX_RETRIES {
+    if retry_attempt > shared.retry.max_retries {
         // `_prepareRetry` returns false here and the post-run path emits
         // the final failure with the completed attempt count
         // (agent-session.ts, `message.stopReason === "error" &&
@@ -1239,11 +1338,11 @@ async fn post_run_step(
             .await;
         return None;
     }
-    let delay_ms = retry_delay(retry_attempt);
+    let delay_ms = retry_delay(retry_attempt, shared.retry);
     shared
         .emit(SessionEvent::AutoRetryStart {
             attempt: retry_attempt,
-            max_attempts: MAX_RETRIES,
+            max_attempts: shared.retry.max_retries,
             delay_ms,
             error_message,
         })
@@ -1268,7 +1367,7 @@ async fn retry_backoff(shared: &Arc<Shared>, attempt: u32) -> bool {
     // An abort that landed before the cancel was stored never reaches
     // the `Notify`; re-check the flag before sleeping.
     let pre_aborted = shared.lock().abort_requested;
-    let delay_ms = retry_delay(attempt);
+    let delay_ms = retry_delay(attempt, shared.retry);
     let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
     tokio::pin!(sleep);
     let mut cancelled = pre_aborted

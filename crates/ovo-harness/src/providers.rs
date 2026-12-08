@@ -110,11 +110,7 @@ fn with_configured_auth(
 /// upstream's `Record<string, string>` type coercion at runtime.
 fn string_headers(raw: &Map<String, Value>) -> Vec<(String, String)> {
     raw.iter()
-        .filter_map(|(key, value)| {
-            value
-                .as_str()
-                .map(|text| (key.clone(), text.to_owned()))
-        })
+        .filter_map(|(key, value)| value.as_str().map(|text| (key.clone(), text.to_owned())))
         .collect()
 }
 
@@ -355,10 +351,7 @@ fn compose_provider(
     let inherited = base
         .as_ref()
         .and_then(|provider| provider.auth().api_key.clone());
-    let raw_headers = config
-        .headers()
-        .map(string_headers)
-        .unwrap_or_default();
+    let raw_headers = config.headers().map(string_headers).unwrap_or_default();
     let auth = compose_api_key_auth(
         provider_id,
         inherited.as_ref(),
@@ -418,7 +411,6 @@ fn compose_provider(
 pub fn compose_providers(
     models: &ovo_ai::models::Models,
     load: &ovo_config::models::ModelsLoad,
-    env: Arc<dyn Env>,
     runner: Arc<dyn CommandRunner>,
     cache: Arc<CommandCache>,
     apis: BTreeMap<String, Arc<dyn ChatApi>>,

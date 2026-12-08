@@ -727,6 +727,27 @@ pub async fn resolve_cli_model(
 /// # Errors
 /// Returns [`ModelError::Auth`] when availability resolution fails.
 pub async fn find_initial_model(models: &Models) -> Result<Option<Model>, ModelError> {
+    find_initial_model_with_defaults(models, None, None).await
+}
+
+/// `findInitialModel` steps 2-4 (model-resolver.ts L566-L599): the settings
+/// default provider/model when that provider has configured auth, then the
+/// per-provider defaults over the available models, then the first available.
+pub async fn find_initial_model_with_defaults(
+    models: &Models,
+    default_provider: Option<&str>,
+    default_model: Option<&str>,
+) -> Result<Option<Model>, ModelError> {
+    if let (Some(provider), Some(model_id)) = (default_provider, default_model)
+        && let Some(found) = models.get_model(provider, model_id)
+        && models
+            .check_auth(found.provider.as_str())
+            .await
+            .map_err(ModelError::Auth)?
+            .is_some()
+    {
+        return Ok(Some(found));
+    }
     let available = models.get_available(None).await.map_err(ModelError::Auth)?;
     for (provider, id) in DEFAULT_MODEL_PER_PROVIDER {
         if let Some(model) = available
@@ -823,6 +844,8 @@ pub(crate) async fn initial_model_runtime(
     branch_entries: &[serde_json::Map<String, serde_json::Value>],
     has_existing: bool,
     package_dir: &std::path::Path,
+    default_provider: Option<&str>,
+    default_model: Option<&str>,
 ) -> Result<(Option<Model>, Option<String>), ModelError> {
     let registered = models.get_models(None);
     let fallback_message = if has_existing
@@ -845,7 +868,9 @@ pub(crate) async fn initial_model_runtime(
     } else {
         None
     };
-    if let Some(model) = find_initial_model(models).await? {
+    if let Some(model) =
+        find_initial_model_with_defaults(models, default_provider, default_model).await?
+    {
         if let Some(message) = fallback_message {
             let message = format!("{message}. Using {}/{}", model.provider, model.id);
             return Ok((Some(model), Some(message)));
@@ -1006,7 +1031,7 @@ fn glob_match(pattern: &str, candidate: &str) -> bool {
 pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult {
     let usable = |_provider: &str| true;
     let mut result = ScopeResult::default();
-    let mut add = |model: &Model, thinking_level: Option<ThinkingLevel>, result: &mut ScopeResult| {
+    let add = |model: &Model, thinking_level: Option<ThinkingLevel>, result: &mut ScopeResult| {
         if !result
             .scoped_models
             .iter()
@@ -1063,14 +1088,8 @@ pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult
             continue;
         }
 
-        let resolved = resolve_reference_mode(
-            pattern,
-            None,
-            models,
-            &usable,
-            SuffixMode::Lenient,
-            true,
-        );
+        let resolved =
+            resolve_reference_mode(pattern, None, models, &usable, SuffixMode::Lenient, true);
         let (matches, thinking_level) = match &resolved {
             ReferenceResult::Resolved {
                 model,

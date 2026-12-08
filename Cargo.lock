@@ -2759,6 +2759,7 @@ dependencies = [
  "futures",
  "ovo-agent",
  "ovo-ai",
+ "ovo-config",
  "ovo-harness",
  "ovo-session",
  "ovo-testkit",
