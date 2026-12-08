@@ -33,7 +33,8 @@ pub struct AuthStoreCredentials {
 
 impl std::fmt::Debug for AuthStoreCredentials {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AuthStoreCredentials").finish_non_exhaustive()
+        f.debug_struct("AuthStoreCredentials")
+            .finish_non_exhaustive()
     }
 }
 
@@ -70,10 +71,7 @@ impl AuthStoreCredentials {
         )
     }
 
-    async fn read_blocking(
-        &self,
-        provider_id: &str,
-    ) -> Result<Option<Credential>, AuthError> {
+    async fn read_blocking(&self, provider_id: &str) -> Result<Option<Credential>, AuthError> {
         let store = Arc::clone(&self.store);
         let provider = provider_id.to_owned();
         tokio::task::spawn_blocking(move || store.read(&provider))
@@ -97,13 +95,8 @@ impl AuthStoreCredentials {
         let raw = key.expose_secret().to_owned();
         let overlay = api_key.env.clone().unwrap_or_default();
         let scoped = OverlayEnv::new(&overlay, self.env.as_ref());
-        let resolved = resolve_config_value(
-            &raw,
-            &scoped,
-            self.runner.as_ref(),
-            self.cache.as_ref(),
-        )
-        .await;
+        let resolved =
+            resolve_config_value(&raw, &scoped, self.runner.as_ref(), self.cache.as_ref()).await;
         let mut out = credential.clone();
         if let Credential::ApiKey(api_key) = &mut out {
             api_key.key = resolved.map(SecretString::from);

@@ -356,7 +356,10 @@ fn run_case(case: &Value) -> Result<(), String> {
                             .stderr(Stdio::null())
                             .status(),
                     );
-                    if let Ok(ps) = Command::new("ps").args(["-eo", "pid,pgid,command"]).output() {
+                    if let Ok(ps) = Command::new("ps")
+                        .args(["-eo", "pid,pgid,command"])
+                        .output()
+                    {
                         survivor_detail = String::from_utf8_lossy(&ps.stdout)
                             .lines()
                             .filter(|line| {
