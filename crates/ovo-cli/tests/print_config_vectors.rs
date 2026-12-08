@@ -367,6 +367,162 @@ fn run_config_case(case: &Value) -> Result<(), String> {
     }
 }
 
+/// pi → ovo interop: seed a fresh root with pi's step-0 configFiles and
+/// session file, run step 1 (`--continue`) with ovo, and compare outcome,
+/// requests, and session lines with pi's step 1.
+#[test]
+fn config_continue_pi_to_ovo() {
+    let cases = ovo_testkit::support::vector_cases("vectors/harness/print-config.json");
+    let case = cases
+        .iter()
+        .find(|case| case["name"] == "config-continue-with-config")
+        .expect("config-continue-with-config");
+    let input = &case["input"];
+    let steps = case["expected"]["steps"].as_array().expect("steps");
+    let (step0, step1) = (&steps[0], &steps[1]);
+    let mut failures: Vec<String> = Vec::new();
+
+    let temp_root = std::fs::canonicalize(std::env::temp_dir()).expect("canonical tempdir");
+    let temp = tempfile::Builder::new()
+        .prefix("ovo-print-")
+        .tempdir_in(temp_root)
+        .expect("tempdir");
+    let root = padded_root(temp.path());
+    let work = root.join("work");
+    for dir in ["work", "agent", "home", "tmp", "custom"] {
+        std::fs::create_dir_all(root.join(dir)).expect("mkdir");
+    }
+    write_work_files(&work, input);
+    let encoded = encoded_cwd(&root);
+    let substitute = |text: &str| {
+        text.replace("$ENCODED_ROOT", &encoded)
+            .replace("$ROOT", &root.to_string_lossy())
+    };
+
+    // Pi's step-0 configFiles overwrite the agent dir; the step-0 session
+    // file lands at its (substituted) path.
+    for (file, content) in step0["configFiles"].as_object().expect("configFiles") {
+        let path = root.join(file);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("config parent");
+        }
+        std::fs::write(&path, substitute(content.as_str().expect("config text")))
+            .expect("write config");
+    }
+    for (file, lines) in step0["sessions"].as_object().expect("sessions") {
+        let path = root.join(substitute(file));
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("session parent");
+        }
+        let mut text = String::new();
+        for line in lines.as_array().expect("lines") {
+            text.push_str(&substitute(
+                &ovo_ai::json::to_string(line).expect("line json"),
+            ));
+            text.push('\n');
+        }
+        std::fs::write(&path, text).expect("write session");
+    }
+
+    // Step 1 with the ovo binary, same environment as the main replay.
+    let t0 = input["t0"].as_i64().expect("t0");
+    let package_dir = input["packageDir"].as_str().expect("packageDir");
+    let script = root.join("script.json");
+    let log = root.join("requests.jsonl");
+    std::fs::write(
+        &script,
+        serde_json::json!({"models": input["models"], "responses": step1["responses"]}).to_string(),
+    )
+    .expect("script");
+    let faux_key = match input.get("fauxApiKey") {
+        Some(Value::String(key)) => key.clone(),
+        _ => String::new(),
+    };
+    let argv: Vec<String> = step1["argv"]
+        .as_array()
+        .expect("argv")
+        .iter()
+        .map(|arg| substitute(arg.as_str().expect("arg")))
+        .collect();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ovo"));
+    command
+        .args(&argv)
+        .current_dir(&work)
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("HOME", root.join("home"))
+        .env("TMPDIR", root.join("tmp"))
+        .env("TZ", "UTC")
+        .env("OVO_CODING_AGENT_DIR", root.join("agent"))
+        .env("OVO_PACKAGE_DIR", package_dir)
+        .env("OVO_TEST_FAUX_SCRIPT", &script)
+        .env("OVO_TEST_FAUX_LOG", &log)
+        .env("OVO_TEST_FAUX_LOG_API_KEY", "1")
+        .env("OVO_TEST_FAUX_API_KEY", &faux_key)
+        .env("OVO_TEST_CLOCK_MS", (t0 + 1000).to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(env) = input["env"].as_object() {
+        for (key, value) in env {
+            command.env(key, substitute(value.as_str().expect("env value")));
+        }
+    }
+    let output = command.output().expect("run ovo");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+
+    let actual = serde_json::json!({
+        "stdout": pi_to_ovo(&stdout.replace(root.to_string_lossy().as_ref(), "$ROOT")),
+        "stderr": mask_engine_detail(&pi_to_ovo(&stderr.replace(root.to_string_lossy().as_ref(), "$ROOT"))),
+        "exitCode": output.status.code(),
+    });
+    let expected = serde_json::json!({
+        "stdout": step1["stdout"],
+        "stderr": mask_engine_detail(&pi_to_ovo(step1["stderr"].as_str().unwrap_or(""))),
+        "exitCode": step1["exitCode"],
+    });
+    compare("pi-to-ovo.outcome", &actual, &expected, &mut failures);
+
+    let requests: Vec<Value> = std::fs::read_to_string(&log)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| serde_json::from_str(line).expect("request json"))
+        .collect();
+    let mut actual_requests = Value::Array(requests);
+    let mut expected_requests = step1["requests"].clone();
+    normalize_root(&mut actual_requests, &root, &encoded);
+    align_duration_presence(&mut actual_requests, &expected_requests);
+    mask(&mut actual_requests, false);
+    mask(&mut expected_requests, false);
+    compare(
+        "pi-to-ovo.requests",
+        &actual_requests,
+        &expected_requests,
+        &mut failures,
+    );
+
+    let mut sessions = serde_json::Map::new();
+    collect_jsonl(&root.join("agent"), &root, &mut sessions);
+    collect_jsonl(&work, &root, &mut sessions);
+    let mut actual_sessions = Value::Object(sessions);
+    let mut expected_sessions = step1["sessions"].clone();
+    normalize_root(&mut actual_sessions, &root, &encoded);
+    align_duration_presence(&mut actual_sessions, &expected_sessions);
+    mask(&mut actual_sessions, false);
+    mask(&mut expected_sessions, false);
+    compare(
+        "pi-to-ovo.sessions",
+        &actual_sessions,
+        &expected_sessions,
+        &mut failures,
+    );
+
+    drop(temp);
+    assert!(failures.is_empty(), "{}", failures.join("\n  "));
+}
+
 #[test]
 fn print_config_vectors() {
     let cases = ovo_testkit::support::vector_cases("vectors/harness/print-config.json");
