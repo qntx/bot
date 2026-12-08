@@ -246,8 +246,7 @@ fn run_config_case(case: &Value) -> Result<(), String> {
         let expected = if no_migrations {
             serde_json::json!({
                 "stdout": step["stdout"],
-                "stderr": "Warning: old pi layout in $ROOT/agent: legacy OAuth credentials $ROOT/agent/oauth.json
-            ",
+                "stderr": "Warning: old pi layout in $ROOT/agent: legacy OAuth credentials $ROOT/agent/oauth.json\n",
                 "exitCode": step["exitCode"],
             })
         } else {

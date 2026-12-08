@@ -651,3 +651,217 @@ async fn tools_allow_selects_exact_tools_and_prompt_rules() {
     );
     runtime.close().await;
 }
+
+/// `thinkingBudgets`/`httpIdleTimeoutMs` reach the stream options the
+/// provider sees (sdk.ts L342-L346/L436): the factory step captures the
+/// exact `SimpleStreamOptions` of the request.
+#[tokio::test(flavor = "current_thread")]
+async fn stream_options_carry_thinking_budgets_and_idle_timeout() {
+    use std::sync::Mutex;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let captured: Arc<Mutex<Option<ovo_ai::options::SimpleStreamOptions>>> =
+        Arc::new(Mutex::new(None));
+    let capture = Arc::clone(&captured);
+    faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+        move |_context, options, _state, _model| {
+            *capture.lock().expect("capture") = Some(options.clone());
+            Box::pin(async {
+                Ok(faux_assistant_message_with(
+                    vec![faux_text("ok")],
+                    &FauxMessageOptions::default(),
+                ))
+            })
+        },
+    ))]);
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let mut options = RuntimeOptions::new(
+        temp.path().to_path_buf(),
+        models_with(&faux),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        temp.path().to_path_buf(),
+    );
+    options.thinking_budgets = Some(ovo_ai::simple_options::ThinkingBudgets {
+        minimal: Some(111),
+        low: None,
+        medium: Some(333),
+        high: None,
+    });
+    options.http_idle_timeout_ms = 42_000;
+    let runtime = SessionRuntime::new(options, session)
+        .await
+        .expect("runtime");
+    let mut run = runtime
+        .prompt("hi".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    drop(collect(&mut run).await);
+    let seen = captured.lock().expect("captured").clone().expect("request");
+    assert_eq!(seen.thinking_budgets, options_thinking_budgets(111, 333));
+    // No provider-retry timeout: the idle timeout is the fallback.
+    assert_eq!(seen.base.timeout_ms, Some(42_000));
+    runtime.close().await;
+}
+
+fn options_thinking_budgets(
+    minimal: u64,
+    medium: u64,
+) -> Option<ovo_ai::simple_options::ThinkingBudgets> {
+    Some(ovo_ai::simple_options::ThinkingBudgets {
+        minimal: Some(minimal),
+        low: None,
+        medium: Some(medium),
+        high: None,
+    })
+}
+
+/// The provider-retry timeout wins over the idle timeout, and an idle
+/// timeout of `0` falls back to upstream's 2147483647 ms ceiling
+/// (sdk.ts L342-L346).
+#[tokio::test(flavor = "current_thread")]
+async fn stream_options_timeout_precedence_and_zero_ceiling() {
+    use std::sync::Mutex;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let captured: Arc<Mutex<Vec<Option<u64>>>> = Arc::new(Mutex::new(Vec::new()));
+    let capture = Arc::clone(&captured);
+    faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+        move |_context, options, _state, _model| {
+            capture
+                .lock()
+                .expect("capture")
+                .push(options.base.timeout_ms);
+            Box::pin(async {
+                Ok(faux_assistant_message_with(
+                    vec![faux_text("ok")],
+                    &FauxMessageOptions::default(),
+                ))
+            })
+        },
+    ))]);
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let mut options = RuntimeOptions::new(
+        temp.path().to_path_buf(),
+        models_with(&faux),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        temp.path().to_path_buf(),
+    );
+    options.provider_retry_timeout_ms = Some(5_000);
+    options.http_idle_timeout_ms = 0;
+    let runtime = SessionRuntime::new(options, session)
+        .await
+        .expect("runtime");
+    let mut run = runtime
+        .prompt("hi".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    drop(collect(&mut run).await);
+    let timeouts = captured.lock().expect("captured").clone();
+    assert_eq!(timeouts, vec![Some(5_000)], "timeouts: {timeouts:?}");
+    runtime.close().await;
+
+    // Zero idle without a provider-retry timeout: the ceiling applies.
+    let temp2 = tempfile::tempdir().expect("tempdir");
+    let faux2 = provider();
+    let captured2: Arc<Mutex<Vec<Option<u64>>>> = Arc::new(Mutex::new(Vec::new()));
+    let capture2 = Arc::clone(&captured2);
+    faux2.set_responses(vec![FauxResponseStep::Factory(Box::new(
+        move |_context, options, _state, _model| {
+            capture2
+                .lock()
+                .expect("capture")
+                .push(options.base.timeout_ms);
+            Box::pin(async {
+                Ok(faux_assistant_message_with(
+                    vec![faux_text("ok")],
+                    &FauxMessageOptions::default(),
+                ))
+            })
+        },
+    ))]);
+    let sources2: Arc<dyn ovo_session::Sources> = Arc::new(SystemSources);
+    let store2 = SessionStore::new(temp2.path().join("agent"), Arc::clone(&sources2));
+    let session2 = store2
+        .create(&temp2.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let mut options2 = RuntimeOptions::new(
+        temp2.path().to_path_buf(),
+        models_with(&faux2),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources2,
+        temp2.path().to_path_buf(),
+    );
+    options2.http_idle_timeout_ms = 0;
+    let runtime2 = SessionRuntime::new(options2, session2)
+        .await
+        .expect("runtime");
+    let mut run2 = runtime2
+        .prompt("hi".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    drop(collect(&mut run2).await);
+    let timeouts2 = captured2.lock().expect("captured").clone();
+    assert_eq!(
+        timeouts2,
+        vec![Some(2_147_483_647)],
+        "timeouts: {timeouts2:?}"
+    );
+    runtime2.close().await;
+}
+
+/// `steeringMode`/`followUpMode`/`images.autoResize` reach the agent and
+/// tool-context construction: a runtime configured with non-default values
+/// prompts end to end (the print-mode surface never queues, so the modes
+/// only construction-wire here).
+#[tokio::test(flavor = "current_thread")]
+async fn queue_modes_and_auto_resize_construct_end_to_end() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("done")]);
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let mut options = RuntimeOptions::new(
+        temp.path().to_path_buf(),
+        models_with(&faux),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        temp.path().to_path_buf(),
+    );
+    options.steering_mode = ovo_agent::QueueMode::All;
+    options.follow_up_mode = ovo_agent::QueueMode::All;
+    options.image_auto_resize = false;
+    let runtime = SessionRuntime::new(options, session)
+        .await
+        .expect("runtime");
+    let mut run = runtime
+        .prompt("hi".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let events = collect(&mut run).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::AgentSettled { aborted: false })),
+        "events: {events:?}"
+    );
+    runtime.close().await;
+}

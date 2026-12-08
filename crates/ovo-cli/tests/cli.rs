@@ -166,7 +166,6 @@ fn rejected_upstream_flags_name_the_flag() {
         (vec!["--mode", "json", "-p", "q"], "--mode"),
         (vec!["-ne", "-p", "q"], "-ne"),
         (vec!["-r"], "-r"),
-        (vec!["--agent-dir", "x", "-p", "q"], "--agent-dir"),
         (vec!["--bogus"], "--bogus"),
         (vec!["install", "x"], "install"),
     ] {

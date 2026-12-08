@@ -727,6 +727,25 @@ fn thinking_budgets_from_raw(
     .then_some(budgets)
 }
 
+/// `applyHttpProxySettings` (http-dispatcher.ts L45-L50) as a pure snapshot:
+/// the setting's proxy fills `HTTP_PROXY`/`HTTPS_PROXY` only where the
+/// process environment does not already set them.
+fn proxy_env_snapshot(
+    proxy: &str,
+    process_env: &[(String, String)],
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut snapshot = serde_json::Map::new();
+    for (key, value) in process_env {
+        snapshot.insert(key.clone(), serde_json::Value::from(value.clone()));
+    }
+    for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
+        if !snapshot.contains_key(key) {
+            snapshot.insert(key.to_owned(), serde_json::Value::from(proxy));
+        }
+    }
+    snapshot
+}
+
 /// `buildSessionOptions` validation order: provider/model/api-key.
 fn validate_flag_combinations(args: &Args) -> Result<(), RunError> {
     if args.provider.is_some() && args.model.is_none() {
@@ -766,16 +785,8 @@ fn build_models(
     // ovo passes the pair into the client configuration instead of
     // mutating the process environment.
     if let Some(proxy) = startup_settings.http_proxy() {
-        let mut env_snapshot = serde_json::Map::new();
-        for (key, value) in std::env::vars() {
-            env_snapshot.insert(key, serde_json::Value::from(value));
-        }
-        for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
-            if !env_snapshot.contains_key(key) {
-                env_snapshot.insert(key.to_owned(), serde_json::Value::from(proxy.trim()));
-            }
-        }
-        http_config.env = Some(env_snapshot);
+        let process_env: Vec<(String, String)> = std::env::vars().collect();
+        http_config.env = Some(proxy_env_snapshot(proxy.trim(), &process_env));
     }
     // `configureHttpDispatcher`: the idle timeout, `0` disabling it.
     if let Ok(idle) = startup_settings.http_idle_timeout_ms() {
@@ -1100,6 +1111,45 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn thinking_budgets_from_raw_reads_only_numeric_levels() {
+        let mut raw = serde_json::Map::new();
+        raw.insert("minimal".to_owned(), serde_json::Value::from(100));
+        raw.insert("low".to_owned(), serde_json::Value::from("not a number"));
+        raw.insert("high".to_owned(), serde_json::Value::from(900));
+        let budgets = super::thinking_budgets_from_raw(&raw).expect("budgets");
+        assert_eq!(budgets.minimal, Some(100));
+        assert_eq!(budgets.low, None);
+        assert_eq!(budgets.medium, None);
+        assert_eq!(budgets.high, Some(900));
+        assert!(super::thinking_budgets_from_raw(&serde_json::Map::new()).is_none());
+    }
+
+    #[test]
+    fn proxy_env_snapshot_fills_only_unset_proxy_variables() {
+        let snapshot = super::proxy_env_snapshot(
+            "http://proxy:8080",
+            &[("HTTP_PROXY".to_owned(), "http://process:1".to_owned())],
+        );
+        assert_eq!(
+            snapshot
+                .get("HTTP_PROXY")
+                .and_then(serde_json::Value::as_str),
+            Some("http://process:1")
+        );
+        assert_eq!(
+            snapshot
+                .get("HTTPS_PROXY")
+                .and_then(serde_json::Value::as_str),
+            Some("http://proxy:8080")
+        );
+        let empty = super::proxy_env_snapshot("http://proxy:8080", &[]);
+        assert_eq!(
+            empty.get("HTTP_PROXY").and_then(serde_json::Value::as_str),
+            Some("http://proxy:8080")
+        );
+    }
 
     fn assistant(stop_reason: &str, error_message: Option<&str>) -> ovo_agent::AgentMessage {
         let mut value = json!({
