@@ -4,7 +4,10 @@
 //! prompt sections land in later steps; their prefixes skip explicitly.
 
 use ovo_harness::resources::frontmatter::parse_frontmatter;
-use ovo_harness::resources::skills::Skill;
+use ovo_harness::resources::skills::{
+    LoadSkillsOptions, Skill, SkillReadTool, format_skills_for_prompt, load_skills,
+};
+use ovo_harness::resources::templates::{LoadTemplatesOptions, load_prompt_templates};
 use ovo_harness::resources::templates::{
     PromptTemplate, expand_prompt_template, parse_command_args, substitute_args,
 };
@@ -89,6 +92,228 @@ fn replay_expand(name: &str, case: &Value) {
         .collect();
     let result = expand_prompt_template(case["input"]["text"].as_str().expect("text"), &templates);
     assert_json_eq(name, &Value::String(result), &case["expected"]["result"]);
+}
+
+/// Materialise a vector tree under a fresh root: files with `$ROOT`
+/// substituted, links as absolute symlinks, and the upstream `.pi` project
+/// directory written as ovo's `.ovo`.
+fn materialise_tree(tree: &Value) -> tempfile::TempDir {
+    let root = tempfile::tempdir().expect("tempdir");
+    let root_path = root.path().to_path_buf();
+    let root_text = root_path.to_string_lossy().into_owned();
+    let map_path = |path: &str| path.replace("/.pi/", "/.ovo/");
+    if let Some(files) = tree.get("files").and_then(Value::as_object) {
+        for (path, content) in files {
+            let path = map_path(path);
+            let target = root_path.join(&path);
+            std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
+            let content = content
+                .as_str()
+                .expect("content")
+                .replace("$ROOT", &root_text);
+            std::fs::write(&target, content).expect("write");
+        }
+    }
+    if let Some(links) = tree.get("links").and_then(Value::as_object) {
+        for (link, target) in links {
+            let link = map_path(link);
+            let link_path = root_path.join(&link);
+            std::fs::create_dir_all(link_path.parent().expect("parent")).expect("mkdir");
+            let target = root_path.join(map_path(target.as_str().expect("target")));
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(&target, &link_path).expect("symlink");
+        }
+    }
+    for dir in ["agent", "work"] {
+        std::fs::create_dir_all(root_path.join(dir)).ok();
+    }
+    root
+}
+
+/// `$ROOT` and the `.pi` project directory substituted into an expected
+/// JSON value, so upstream paths read as ovo's `.ovo` paths.
+fn substitute_expected(value: &Value, root: &str) -> Value {
+    match value {
+        Value::String(text) => {
+            Value::String(text.replace("$ROOT", root).replace("/.pi/", "/.ovo/"))
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| substitute_expected(item, root))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, item)| (key.clone(), substitute_expected(item, root)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+fn skill_json(skill: &Skill) -> Value {
+    serde_json::json!({
+        "name": skill.name,
+        "description": skill.description,
+        "filePath": skill.file_path.to_string_lossy(),
+        "baseDir": skill.base_dir.to_string_lossy(),
+        "disableModelInvocation": skill.disable_model_invocation,
+    })
+}
+
+fn diagnostics_json(diagnostics: &[ovo_harness::resources::ResourceDiagnostic]) -> Value {
+    Value::Array(
+        diagnostics
+            .iter()
+            .map(|diagnostic| {
+                let mut value = serde_json::json!({
+                    "type": diagnostic.kind.as_str(),
+                    "message": diagnostic.message,
+                    "path": diagnostic.path.to_string_lossy(),
+                });
+                if let Some(collision) = &diagnostic.collision {
+                    value["collision"] = serde_json::json!({
+                        "resourceType": collision.resource_type,
+                        "name": collision.name,
+                        "winnerPath": collision.winner_path.to_string_lossy(),
+                        "loserPath": collision.loser_path.to_string_lossy(),
+                    });
+                }
+                value
+            })
+            .collect(),
+    )
+}
+
+/// Diagnostics compare exactly except for YAML parse failures: the message
+/// wording is the engine's own (class `engine-error-text`), so only its
+/// presence is asserted. Ovo's frontmatter errors carry the
+/// `invalid frontmatter YAML:` prefix.
+fn assert_diagnostics_eq(name: &str, actual: &Value, expected: &Value) {
+    let actual_items = actual.as_array().expect("actual diagnostics");
+    let expected_items = expected.as_array().expect("expected diagnostics");
+    assert_eq!(
+        actual_items.len(),
+        expected_items.len(),
+        "{name}: diagnostic count
+expected {expected}
+actual   {actual}"
+    );
+    for (index, (actual, expected)) in actual_items.iter().zip(expected_items).enumerate() {
+        let engine_text = actual["message"]
+            .as_str()
+            .is_some_and(|message| message.starts_with("invalid frontmatter YAML:"));
+        if engine_text {
+            let mut trimmed = expected.clone();
+            trimmed["message"] = actual["message"].clone();
+            assert!(
+                js_value_eq(actual, &trimmed),
+                "{name}: diagnostic {index}
+expected {trimmed}
+actual   {actual}"
+            );
+        } else {
+            assert!(
+                js_value_eq(actual, expected),
+                "{name}: diagnostic {index}
+expected {expected}
+actual   {actual}"
+            );
+        }
+    }
+}
+
+fn replay_skills(name: &str, case: &Value) {
+    let root = materialise_tree(&case["input"]["tree"]);
+    let root_text = root.path().to_string_lossy().into_owned();
+    let expected = substitute_expected(&case["expected"], &root_text);
+    let skill_paths: Vec<String> =
+        case["input"]["skillPaths"]
+            .as_array()
+            .map_or_else(Vec::new, |paths| {
+                paths
+                    .iter()
+                    .map(|path| path.as_str().expect("path").to_owned())
+                    .collect()
+            });
+    let cwd = root.path().join("work");
+    let agent = root.path().join("agent");
+    let options = LoadSkillsOptions::new(
+        &cwd,
+        &agent,
+        &skill_paths,
+        case["input"]["includeDefaults"].as_bool().unwrap_or(true),
+        root.path(),
+    );
+    let loaded = load_skills(&options);
+    let actual_skills = Value::Array(loaded.skills.iter().map(skill_json).collect());
+    assert!(
+        js_value_eq(&actual_skills, &expected["skills"]),
+        "{name}: skills
+expected {}
+actual   {actual_skills}",
+        expected["skills"]
+    );
+    assert_diagnostics_eq(
+        name,
+        &diagnostics_json(&loaded.diagnostics),
+        &expected["diagnostics"],
+    );
+    let prompt = format_skills_for_prompt(&loaded.skills, SkillReadTool::Read);
+    assert_json_eq(name, &Value::String(prompt), &expected["prompt"]);
+    let prompt_bash = format_skills_for_prompt(&loaded.skills, SkillReadTool::Bash);
+    assert_json_eq(name, &Value::String(prompt_bash), &expected["promptBash"]);
+}
+
+fn replay_templates_load(name: &str, case: &Value) {
+    let tree = serde_json::json!({
+        "files": case["input"]["files"],
+        "links": case["input"]["links"],
+    });
+    let root = materialise_tree(&tree);
+    let root_text = root.path().to_string_lossy().into_owned();
+    let expected = substitute_expected(&case["expected"], &root_text);
+    let prompt_paths: Vec<String> =
+        case["input"]["promptPaths"]
+            .as_array()
+            .map_or_else(Vec::new, |paths| {
+                paths
+                    .iter()
+                    .map(|path| path.as_str().expect("path").to_owned())
+                    .collect()
+            });
+    let cwd = root.path().join("work");
+    let agent = root.path().join("agent");
+    let options = LoadTemplatesOptions::new(&cwd, &agent, &prompt_paths, true, root.path());
+    let loaded = load_prompt_templates(&options);
+    let actual_templates = Value::Array(
+        loaded
+            .templates
+            .iter()
+            .map(|template| {
+                serde_json::json!({
+                    "name": template.name,
+                    "description": template.description,
+                    "argumentHint": template.argument_hint,
+                    "content": template.content,
+                    "filePath": template.file_path.to_string_lossy(),
+                })
+            })
+            .collect(),
+    );
+    assert!(
+        js_value_eq(&actual_templates, &expected["templates"]),
+        "{name}: templates
+expected {}
+actual   {actual_templates}",
+        expected["templates"]
+    );
+    assert_diagnostics_eq(
+        name,
+        &diagnostics_json(&loaded.diagnostics),
+        &expected["diagnostics"],
+    );
 }
 
 fn replay_system_prompt(name: &str, case: &Value) {
@@ -184,8 +409,8 @@ fn resources_vectors() {
             Some("substitute") => replay_substitute(name, &case),
             Some("expand") => replay_expand(name, &case),
             Some("system-prompt") => replay_system_prompt(name, &case),
-            // skills/ and templates/ are loader cases over a filesystem
-            // tree; they land with the loaders in the next steps.
+            Some("skills") => replay_skills(name, &case),
+            Some("templates") => replay_templates_load(name, &case),
             _ => println!("{name}: skipped (later step)"),
         });
         if outcome.is_err() {
