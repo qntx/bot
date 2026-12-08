@@ -227,13 +227,32 @@ pub type ApiKeyResolve = Arc<
         + Sync,
 >;
 
-/// `ApiKeyAuth`-shaped provider hook (`name` + `resolve`), the M1
-/// subset of upstream's `ApiKeyAuth` (`login`/`check` are app-side).
+/// `ApiKeyAuth.check` — probe-only configured-ness. Upstream's check
+/// never executes a `!command` and never resolves values: a configured
+/// command reads as configured, a missing `$VAR` reads as unconfigured,
+/// everything else defers to `inherited.check ?? inherited.resolve`.
+/// Returns the `source` string of upstream's `{type, source}` (`type`
+/// is always `"api_key"` here).
+pub type ApiKeyCheck = Arc<
+    dyn for<'a> Fn(
+            ApiKeyResolveInput<'a>,
+        ) -> crate::provider::BoxFuture<'a, Result<Option<String>, String>>
+        + Send
+        + Sync,
+>;
+
+/// `ApiKeyAuth`-shaped provider hook (`name` + `resolve` + optional
+/// `check`), the M1 subset of upstream's `ApiKeyAuth` (`login` is
+/// app-side).
 pub struct ApiKeyAuth {
     /// Display name ("Anthropic API key").
     pub name: String,
     /// `resolve` — ambient/stored resolution.
     pub resolve: ApiKeyResolve,
+    /// `check` — probe-only configured-ness; absent for the builtin
+    /// env auth exactly like upstream's `envApiKeyAuth`, present on
+    /// models.json-composed auth.
+    pub check: Option<ApiKeyCheck>,
 }
 
 impl Clone for ApiKeyAuth {
@@ -241,6 +260,7 @@ impl Clone for ApiKeyAuth {
         Self {
             name: self.name.clone(),
             resolve: Arc::clone(&self.resolve),
+            check: self.check.clone(),
         }
     }
 }
@@ -260,6 +280,7 @@ impl ApiKeyAuth {
         let vars: Vec<String> = env_vars.iter().map(|s| (*s).to_owned()).collect();
         Self {
             name: name.to_owned(),
+            check: None,
             resolve: Arc::new(move |input| {
                 let vars = vars.clone();
                 Box::pin(async move {
@@ -280,7 +301,15 @@ impl ApiKeyAuth {
         Self {
             name: name.to_owned(),
             resolve,
+            check: None,
         }
+    }
+
+    /// Attach a `check` hook (models.json composition).
+    #[must_use]
+    pub fn with_check(mut self, check: ApiKeyCheck) -> Self {
+        self.check = Some(check);
+        self
     }
 }
 

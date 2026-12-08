@@ -2525,6 +2525,50 @@ impl ovo_ai::provider::ChatApi for NoopChat {
     }
 }
 
+/// `ApiKeyAuth.check` — check_provider_auth prefers the probe hook
+/// over resolve, and probe errors propagate (models.ts L702-L715).
+#[tokio::test]
+async fn check_auth_uses_the_check_hook_and_propagates_its_errors() {
+    let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let models = create_models({
+        let mut value = CreateModelsOptions::default();
+        value.credentials = Some(Arc::clone(&credentials));
+        value
+    });
+    let mut probed = TestProvider::new("probed");
+    probed.auth = ProviderAuth {
+        api_key: Some(env_key_auth(None).with_check(Arc::new(|_input| {
+            Box::pin(async { Ok(Some(String::from("configured API key"))) })
+        }))),
+        oauth: None,
+    };
+    models.set_provider(Arc::new(probed));
+    let check = models
+        .check_auth("probed")
+        .await
+        .unwrap_or_else(|e| panic!("check: {e}"));
+    assert_eq!(
+        check.map(|c| (c.source, c.kind.as_str())),
+        Some((Some(String::from("configured API key")), "api_key"))
+    );
+
+    let mut failing = TestProvider::new("failing");
+    failing.auth = ProviderAuth {
+        api_key: Some(env_key_auth(None).with_check(Arc::new(|_input| {
+            Box::pin(async { Err(String::from("probe boom")) })
+        }))),
+        oauth: None,
+    };
+    models.set_provider(Arc::new(failing));
+    let error = models.check_auth("failing").await.err();
+    let text = error.map(|e| e.to_string()).unwrap_or_default();
+    assert!(
+        text.contains("API key auth check failed for provider failing"),
+        "{text}"
+    );
+    assert!(text.contains("probe boom"), "{text}");
+}
+
 /// B3 — a credential-store read failure surfaces `Auth` from
 /// `check_auth`.
 #[tokio::test]
