@@ -40,7 +40,7 @@ pub mod auth;
 mod dir;
 pub mod keybindings;
 pub mod models;
-mod paths;
+pub mod paths;
 pub mod settings;
 mod storage;
 pub mod trust;

@@ -163,14 +163,10 @@ fn lexical_resolve_path(path: &Path, base: &Path) -> PathBuf {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "auth and trust modules in the next layer resolve configured paths"
-    )
-)]
-pub(crate) fn resolve(input: &str, base: &Path, home: &Path) -> PathBuf {
+/// Node `resolve` of an input path against a base directory, with `~`
+/// expansion against the supplied home (utils/paths.ts `resolvePath`).
+#[must_use]
+pub fn resolve(input: &str, base: &Path, home: &Path) -> PathBuf {
     let normalized = normalize(input, home);
     let normalized_base = normalize(&base.to_string_lossy(), home);
     lexical_resolve_path(&normalized, &normalized_base)
@@ -219,8 +215,18 @@ fn canonicalize_inner(input: &Path, hops: u8) -> Result<PathBuf, ()> {
     Ok(resolved)
 }
 
-pub(crate) fn canonicalize(path: &Path) -> PathBuf {
+/// Node `realpathSync` without the throw: symlinks resolved link by link,
+/// casing preserved; dangling paths and loops return the input unchanged.
+#[must_use]
+pub fn canonicalize(path: &Path) -> PathBuf {
     canonicalize_inner(path, 0).unwrap_or_else(|()| path.to_path_buf())
+}
+
+/// The dedupe key of a resource path: canonicalized, then case-folded on
+/// Windows only (source-info.ts `getResourcePathKey`).
+#[must_use]
+pub fn resource_path_key(path: &Path) -> String {
+    comparison_key(&canonicalize(path))
 }
 
 pub(crate) fn comparison_key(path: &Path) -> String {
