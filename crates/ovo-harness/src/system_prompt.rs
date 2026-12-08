@@ -7,25 +7,8 @@ use ovo_ai::types::content::TextOrBlocks;
 use ovo_ai::types::message::SystemMessage;
 use serde_json::{Map, Value};
 
+use crate::resources::context::ContextFile;
 use crate::resources::skills::{Skill, SkillReadTool, format_skills_for_prompt};
-
-/// A project context file: its path and verbatim content.
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct ContextFile {
-    /// Absolute path, embedded verbatim in the `path` attribute.
-    pub path: String,
-    /// File content, embedded verbatim.
-    pub content: String,
-}
-
-impl ContextFile {
-    /// A context file record.
-    #[must_use]
-    pub const fn new(path: String, content: String) -> Self {
-        Self { path, content }
-    }
-}
 
 /// Inputs to system-prompt construction for this slice.
 ///
@@ -204,7 +187,8 @@ pub fn build_system_prompt_sections(options: &SystemPromptOptions) -> Vec<(Strin
             .map(|file| {
                 format!(
                     "<project_instructions path=\"{}\">\n{}\n</project_instructions>",
-                    file.path, file.content
+                    file.path.display(),
+                    file.content
                 )
             })
             .collect::<Vec<_>>()

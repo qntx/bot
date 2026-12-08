@@ -19,6 +19,14 @@ pub struct ContextFile {
     pub content: String,
 }
 
+impl ContextFile {
+    /// A context file record.
+    #[must_use]
+    pub const fn new(path: PathBuf, content: String) -> Self {
+        Self { path, content }
+    }
+}
+
 const CANDIDATES: [&str; 5] = [
     "AGENTS.override.md",
     "AGENTS.md",

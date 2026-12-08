@@ -925,16 +925,9 @@ fn build_system_prompt_base(
     prompt_options
         .append_system_prompt
         .clone_from(&options.append_system_prompt);
-    prompt_options.context_files = options
+    prompt_options
         .context_files
-        .iter()
-        .map(|file| {
-            crate::system_prompt::ContextFile::new(
-                file.path.to_string_lossy().into_owned(),
-                file.content.clone(),
-            )
-        })
-        .collect();
+        .clone_from(&options.context_files);
     prompt_options.skills.clone_from(&options.skills);
     prompt_options
 }

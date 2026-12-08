@@ -3,6 +3,7 @@
 //! and prompt-template expansion. Skills, template loading, and the system
 //! prompt sections land in later steps; their prefixes skip explicitly.
 
+use ovo_harness::resources::context::ContextFile;
 use ovo_harness::resources::frontmatter::parse_frontmatter;
 use ovo_harness::resources::skills::{
     LoadSkillsOptions, Skill, SkillReadTool, format_skills_for_prompt, load_skills,
@@ -11,7 +12,7 @@ use ovo_harness::resources::templates::{LoadTemplatesOptions, load_prompt_templa
 use ovo_harness::resources::templates::{
     PromptTemplate, expand_prompt_template, parse_command_args, substitute_args,
 };
-use ovo_harness::system_prompt::{ContextFile, SystemPromptOptions, build_system_prompt_sections};
+use ovo_harness::system_prompt::{SystemPromptOptions, build_system_prompt_sections};
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::Value;
 
@@ -351,7 +352,7 @@ fn replay_system_prompt(name: &str, case: &Value) {
                 .iter()
                 .map(|file| {
                     ContextFile::new(
-                        file["path"].as_str().expect("path").to_owned(),
+                        std::path::PathBuf::from(file["path"].as_str().expect("path")),
                         file["content"].as_str().expect("content").to_owned(),
                     )
                 })
