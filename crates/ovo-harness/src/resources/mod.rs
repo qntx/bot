@@ -437,19 +437,16 @@ fn merge_paths(
 fn resolve_prompt_input(
     input: &str,
     description: &str,
-    cwd: &Path,
     warnings: &mut Vec<String>,
 ) -> Option<String> {
     if input.is_empty() {
         return None;
     }
-    let path = if Path::new(input).is_absolute() {
-        PathBuf::from(input)
-    } else {
-        cwd.join(input)
-    };
+    // Upstream probes and reads the raw input: a relative path resolves
+    // against the process cwd, not the session cwd.
+    let path = Path::new(input);
     if path.try_exists().unwrap_or(false) {
-        return match read_resource(&path) {
+        return match read_resource(path) {
             Ok(content) => Some(frontmatter::strip_bom(&content).to_owned()),
             Err(error) => {
                 warnings.push(format!(
@@ -525,9 +522,8 @@ pub fn load_resources(options: &ResourceOptions) -> Resources {
         },
         Some,
     );
-    let custom_prompt = system_source.and_then(|source| {
-        resolve_prompt_input(&source, "system prompt", &options.cwd, &mut warnings)
-    });
+    let custom_prompt = system_source
+        .and_then(|source| resolve_prompt_input(&source, "system prompt", &mut warnings));
     let append_sources: Vec<String> = if options.append_system_prompt.is_empty() {
         discover_prompt_file(options, "APPEND_SYSTEM.md")
             .map_or_else(Vec::new, |path| vec![path.to_string_lossy().into_owned()])
@@ -536,9 +532,7 @@ pub fn load_resources(options: &ResourceOptions) -> Resources {
     };
     let append_parts: Vec<String> = append_sources
         .iter()
-        .filter_map(|source| {
-            resolve_prompt_input(source, "append system prompt", &options.cwd, &mut warnings)
-        })
+        .filter_map(|source| resolve_prompt_input(source, "append system prompt", &mut warnings))
         .collect();
     let append_system_prompt = append_parts.join("\n\n");
 
@@ -662,5 +656,34 @@ mod tests {
             read_resource(&link),
             Err(String::from("not a regular file"))
         );
+    }
+
+    #[test]
+    fn prompt_input_resolves_relative_paths_against_the_process_cwd() {
+        // Upstream `resolvePromptInput` probes the raw input; a relative
+        // path resolves against the process cwd (the crate root under
+        // `cargo test`), never the loader's session cwd.
+        let mut warnings = Vec::new();
+        let read = resolve_prompt_input("Cargo.toml", "system prompt", &mut warnings);
+        let manifest = std::fs::read_to_string("Cargo.toml").expect("manifest");
+        assert_eq!(read.as_deref(), Some(manifest.as_str()));
+        assert_eq!(warnings, Vec::<String>::new());
+    }
+
+    #[test]
+    fn prompt_input_reads_absolute_paths_and_keeps_missing_literals() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let file = root.path().join("SYSTEM.md");
+        std::fs::write(&file, "custom prompt").expect("write");
+        let mut warnings = Vec::new();
+        let input = file.to_string_lossy().into_owned();
+        let read = resolve_prompt_input(&input, "system prompt", &mut warnings);
+        assert_eq!(read.as_deref(), Some("custom prompt"));
+
+        let missing = "definitely-not-a-resource-path-9f3b.md";
+        assert!(!Path::new(missing).exists());
+        let missing_read = resolve_prompt_input(missing, "system prompt", &mut warnings);
+        assert_eq!(missing_read.as_deref(), Some(missing));
+        assert_eq!(warnings, Vec::<String>::new());
     }
 }
