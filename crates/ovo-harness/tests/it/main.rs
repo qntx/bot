@@ -731,7 +731,11 @@ const fn options_thinking_budgets(
     }
 }
 
-/// The provider-retry timeout wins over the idle timeout, and an idle
+/// Per captured request: the timeout and the provider retry count.
+type CapturedRequestOptions = Arc<std::sync::Mutex<Vec<(Option<u64>, Option<u32>)>>>;
+
+/// The provider-retry timeout wins over the idle timeout, `maxRetries`
+/// reaches the stream options (sdk.ts L349), and an idle
 /// timeout of `0` falls back to upstream's 2147483647 ms ceiling
 /// (sdk.ts L342-L346).
 #[tokio::test(flavor = "current_thread")]
@@ -740,14 +744,14 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
 
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = provider();
-    let captured: Arc<Mutex<Vec<Option<u64>>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured: CapturedRequestOptions = Arc::new(Mutex::new(Vec::new()));
     let capture = Arc::clone(&captured);
     faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
         move |_context, options, _state, _model| {
             capture
                 .lock()
                 .expect("capture")
-                .push(options.base.timeout_ms);
+                .push((options.base.timeout_ms, options.base.max_retries));
             Box::pin(async {
                 Ok(faux_assistant_message_with(
                     vec![faux_text("ok")],
@@ -766,7 +770,7 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
         models_with(&faux),
         SettingsManager::in_memory(
             serde_json::json!({
-                "retry": {"provider": {"timeoutMs": 5_000}},
+                "retry": {"provider": {"timeoutMs": 5_000, "maxRetries": 2}},
                 "httpIdleTimeoutMs": 0,
             })
             .as_object()
@@ -787,7 +791,11 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
         .expect("prompt");
     drop(collect(&mut run).await);
     let timeouts = captured.lock().expect("captured").clone();
-    assert_eq!(timeouts, vec![Some(5_000)], "timeouts: {timeouts:?}");
+    assert_eq!(
+        timeouts,
+        vec![(Some(5_000), Some(2))],
+        "timeouts: {timeouts:?}"
+    );
     runtime.close().await;
 
     // Zero idle without a provider-retry timeout: the ceiling applies.

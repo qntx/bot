@@ -814,6 +814,9 @@ fn build_agent(
     stream_options.base.identity.clone_from(&options.identity);
     let provider_retry = options.settings.provider_retry_settings();
     stream_options.base.max_retry_delay_ms = Some(provider_retry.max_retry_delay_ms);
+    stream_options.base.max_retries = provider_retry
+        .max_retries
+        .map(ovo_config::settings::json_number_as_u32);
     // sdk.ts L342-L346: the provider-retry timeout wins; otherwise the HTTP
     // idle timeout applies, `0` meaning upstream's ceiling.
     let idle_ms = ovo_config::settings::json_number_as_u64(
