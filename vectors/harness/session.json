@@ -14028,7 +14028,7 @@
                         "output": "slow\n",
                         "truncated": false,
                         "exit_code": 0,
-                        "wall_time_seconds": 0.5
+                        "wall_time_seconds": 0
                       }
                     },
                     "isError": false,

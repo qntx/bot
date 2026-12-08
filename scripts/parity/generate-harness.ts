@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */
 import crypto from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -11,6 +12,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { findPackageJSON, syncBuiltinESMExports } from "node:module";
@@ -687,7 +689,9 @@ function normalize(value: Json, root: string): Json {
     const out: JsonObject = {};
     for (const [key, item] of Object.entries(value)) {
       const name = key.replaceAll(root, "$ROOT").replaceAll(encodedRoot(root), "$ENCODED_ROOT");
-      out[name] = key === "durationMs" && typeof item === "number" ? 0 : normalize(item, root);
+      // Wall-clock durations: the replay masks the same two keys.
+      const wallClock = key === "durationMs" || key === "wall_time_seconds";
+      out[name] = wallClock && typeof item === "number" ? 0 : normalize(item, root);
     }
     return out;
   }
@@ -986,8 +990,15 @@ type CliStep = {
 type CliScenario = {
   name: string;
   upstreamTests: string[];
+  // Paths relative to the project directory; `/` creates subdirectories (`.pi/settings.json`).
   files?: Record<string, string>;
   binaryFiles?: Record<string, string>;
+  executables?: string[];
+  // Files of the agent directory (settings.json, auth.json, models.json, trust.json, ...).
+  agentFiles?: Record<string, string>;
+  // The faux extension's own provider `apiKey`; `null` registers the provider without one.
+  fauxApiKey?: string | null;
+  env?: Record<string, string>;
   models?: FauxModel[];
   steps: CliStep[];
 };
@@ -1221,6 +1232,352 @@ function cliScenarios(): CliScenario[] {
   ];
 }
 
+/** A configuration file's text as pi writes it: two-space JSON and a final newline. */
+const settings = (value: JsonObject): string => `${JSON.stringify(value, null, 2)}\n`;
+
+// Print-mode scenarios with real configuration files: settings (global and project), auth.json,
+// models.json and trust.json in the agent directory, run through the real `pi` binary.
+function configScenarios(): CliScenario[] {
+  const answer = (value: string): JsonObject => reply([text(value)]);
+  const hi = (argv: string[] = []): CliStep => ({
+    argv: [...argv, "-p", "Hi."],
+    responses: [answer("Hello.")],
+  });
+  const two: FauxModel[] = [{ id: "faux-1" }, { id: "faux-2" }];
+  const reasoning: FauxModel[] = [{ id: "faux-1" }, { id: "faux-r", reasoning: true }];
+  const projectSettings = { ".pi/settings.json": settings({ defaultModel: "faux-2" }) };
+  const projectDefault = { defaultProvider: "faux", defaultModel: "faux-1" };
+  const trustWork = { "trust.json": settings({ "$ROOT/work": true }) };
+  const runEcho = (command: string): CliStep => ({
+    argv: ["--provider", "faux", "--model", "faux-1", "-p", "Run it."],
+    responses: [toolUse(call("bash", { command }, "call-run")), answer("Ran.")],
+  });
+  const keyed = (name: string, agentFiles: Record<string, string>, argv: string[] = []) => ({
+    name,
+    upstreamTests: [],
+    fauxApiKey: null,
+    agentFiles,
+    env: { FAUX_KEY_VAR: "env-key" },
+    steps: [hi(["--provider", "faux", "--model", "faux-1", ...argv])],
+  });
+  return [
+    {
+      name: "config-default-model",
+      upstreamTests: [],
+      models: two,
+      agentFiles: {
+        "settings.json": settings({ defaultProvider: "faux", defaultModel: "faux-2" }),
+      },
+      steps: [hi()],
+    },
+    {
+      name: "config-default-thinking",
+      upstreamTests: [],
+      models: reasoning,
+      agentFiles: { "settings.json": settings({ defaultThinkingLevel: "high" }) },
+      steps: [hi(["--provider", "faux", "--model", "faux-r"])],
+    },
+    {
+      name: "config-model-thinking-levels",
+      upstreamTests: [],
+      models: reasoning,
+      agentFiles: {
+        "settings.json": settings({
+          defaultThinkingLevel: "low",
+          modelThinkingLevels: { "faux/faux-r": "minimal" },
+        }),
+      },
+      steps: [hi(["--provider", "faux", "--model", "faux-r"])],
+    },
+    {
+      name: "config-enabled-models",
+      upstreamTests: [],
+      models: two,
+      agentFiles: { "settings.json": settings({ enabledModels: ["faux-2"] }) },
+      steps: [hi()],
+    },
+    {
+      name: "config-enabled-models-glob-thinking",
+      upstreamTests: [],
+      models: reasoning,
+      agentFiles: { "settings.json": settings({ enabledModels: ["FAUX/*-r:high"] }) },
+      steps: [hi()],
+    },
+    {
+      name: "config-enabled-models-default-in-scope",
+      upstreamTests: [],
+      models: [{ id: "faux-1" }, { id: "faux-2" }, { id: "faux-3" }],
+      agentFiles: {
+        "settings.json": settings({
+          enabledModels: ["faux-2", "faux-3"],
+          defaultProvider: "faux",
+          defaultModel: "faux-3",
+        }),
+      },
+      steps: [hi()],
+    },
+    {
+      name: "config-models-flag-overrides-settings",
+      upstreamTests: [],
+      models: two,
+      agentFiles: { "settings.json": settings({ enabledModels: ["faux-2"] }) },
+      steps: [hi(["--models", "faux-1"])],
+    },
+    {
+      name: "config-enabled-models-no-match",
+      upstreamTests: [],
+      models: two,
+      agentFiles: { "settings.json": settings({ enabledModels: ["nomatch-*", "faux-2:huge"] }) },
+      steps: [hi()],
+    },
+    {
+      name: "config-default-tools",
+      upstreamTests: [],
+      agentFiles: { "settings.json": settings({ defaultTools: ["read", "ls"] }) },
+      steps: [hi(["--provider", "faux", "--model", "faux-1"])],
+    },
+    {
+      name: "config-exclude-tools",
+      upstreamTests: [],
+      steps: [hi(["--provider", "faux", "--model", "faux-1", "--exclude-tools", "bash,edit"])],
+      agentFiles: {},
+    },
+    {
+      name: "config-retry-disabled",
+      upstreamTests: [],
+      agentFiles: { "settings.json": settings({ retry: { enabled: false } }) },
+      steps: [
+        {
+          argv: ["--provider", "faux", "--model", "faux-1", "-p", "Hi."],
+          responses: [
+            reply([], { stopReason: "error", errorMessage: "503 Service Unavailable" }),
+            answer("never"),
+          ],
+        },
+      ],
+    },
+    {
+      name: "config-retry-limits",
+      upstreamTests: [],
+      agentFiles: {
+        "settings.json": settings({ retry: { enabled: true, maxRetries: 1, baseDelayMs: 1 } }),
+      },
+      steps: [
+        {
+          argv: ["--provider", "faux", "--model", "faux-1", "-p", "Hi."],
+          responses: [
+            reply([], { stopReason: "error", errorMessage: "503 Service Unavailable" }),
+            reply([], { stopReason: "error", errorMessage: "503 Service Unavailable" }),
+            answer("never"),
+          ],
+        },
+      ],
+    },
+    {
+      name: "config-shell-command-prefix",
+      upstreamTests: [],
+      agentFiles: { "settings.json": settings({ shellCommandPrefix: "GREETING=prefixed" }) },
+      steps: [runEcho('echo "greeting=$GREETING"')],
+    },
+    {
+      name: "config-shell-path",
+      upstreamTests: [],
+      files: { "shell.sh": '#!/bin/bash\necho "custom shell"\nexec /bin/bash "$@"\n' },
+      executables: ["shell.sh"],
+      agentFiles: { "settings.json": settings({ shellPath: "$ROOT/work/shell.sh" }) },
+      steps: [runEcho("echo body")],
+    },
+    {
+      name: "config-block-images",
+      upstreamTests: [],
+      binaryFiles: { "pixel.png": PNG_1X1 },
+      models: [{ id: "faux-1", input: ["text", "image"] }],
+      agentFiles: { "settings.json": settings({ images: { blockImages: true } }) },
+      steps: [
+        {
+          argv: ["--provider", "faux", "--model", "faux-1", "-p", "@pixel.png", "Describe."],
+          responses: [toolUse(call("read", { path: "pixel.png" }, "call-read")), answer("None.")],
+        },
+      ],
+    },
+    {
+      name: "config-session-dir",
+      upstreamTests: [],
+      agentFiles: { "settings.json": settings({ sessionDir: "$ROOT/custom" }) },
+      steps: [hi(["--provider", "faux", "--model", "faux-1"])],
+    },
+    {
+      name: "config-invalid-settings",
+      upstreamTests: ["packages/coding-agent/test/settings-diagnostics.test.ts"],
+      agentFiles: { "settings.json": "{ not json" },
+      steps: [hi(["--provider", "faux", "--model", "faux-1"])],
+    },
+    {
+      name: "config-project-settings-untrusted",
+      upstreamTests: [],
+      models: two,
+      files: projectSettings,
+      agentFiles: { "settings.json": settings(projectDefault) },
+      steps: [hi()],
+    },
+    {
+      name: "config-project-settings-trusted",
+      upstreamTests: [],
+      models: two,
+      files: projectSettings,
+      agentFiles: { "settings.json": settings(projectDefault), ...trustWork },
+      steps: [hi()],
+    },
+    {
+      name: "config-project-settings-approve",
+      upstreamTests: [],
+      models: two,
+      files: projectSettings,
+      agentFiles: { "settings.json": settings(projectDefault) },
+      steps: [hi(["--approve"])],
+    },
+    {
+      name: "config-project-settings-no-approve",
+      upstreamTests: [],
+      models: two,
+      files: projectSettings,
+      agentFiles: { "settings.json": settings(projectDefault), ...trustWork },
+      steps: [hi(["--no-approve"])],
+    },
+    {
+      name: "config-project-default-trust-always",
+      upstreamTests: [],
+      models: two,
+      files: projectSettings,
+      agentFiles: {
+        "settings.json": settings({ ...projectDefault, defaultProjectTrust: "always" }),
+      },
+      steps: [hi()],
+    },
+    {
+      name: "config-project-invalid-settings-untrusted",
+      upstreamTests: [],
+      files: { ".pi/settings.json": "{ not json" },
+      agentFiles: {},
+      steps: [hi(["--provider", "faux", "--model", "faux-1"])],
+    },
+    keyed("config-auth-stored-key", {
+      "auth.json": settings({ faux: { type: "api_key", key: "stored-key" } }),
+    }),
+    keyed(
+      "config-auth-runtime-key-wins",
+      { "auth.json": settings({ faux: { type: "api_key", key: "stored-key" } }) },
+      ["--api-key", "runtime-key"],
+    ),
+    keyed("config-models-json-env-key", {
+      "models.json": settings({ providers: { faux: { apiKey: "$FAUX_KEY_VAR" } } }),
+    }),
+    keyed("config-models-json-literal-key", {
+      "models.json": settings({ providers: { faux: { apiKey: "FAUX_KEY_VAR" } } }),
+    }),
+    keyed("config-models-json-command-key", {
+      "models.json": settings({ providers: { faux: { apiKey: "!printf command-key" } } }),
+    }),
+    keyed("config-auth-over-models-json", {
+      "auth.json": settings({ faux: { type: "api_key", key: "stored-key" } }),
+      "models.json": settings({ providers: { faux: { apiKey: "$FAUX_KEY_VAR" } } }),
+    }),
+    keyed("config-models-json-missing-env", {
+      "models.json": settings({ providers: { faux: { apiKey: "$MISSING_FAUX_VAR" } } }),
+    }),
+    keyed("config-no-key", {}),
+    keyed("config-auth-oauth-expired", {
+      "auth.json": settings({
+        faux: { type: "oauth", access: "old-access", refresh: "old-refresh", expires: 1 },
+      }),
+    }),
+    keyed("config-auth-oauth-valid", {
+      "auth.json": settings({
+        faux: { type: "oauth", access: "live-access", refresh: "r", expires: 4_102_444_800_000 },
+      }),
+    }),
+    {
+      name: "config-models-json-invalid",
+      upstreamTests: ["packages/coding-agent/test/models-json-error-diagnostic.test.ts"],
+      agentFiles: { "models.json": "{ not json" },
+      steps: [hi(["--provider", "faux", "--model", "faux-1"])],
+    },
+    {
+      name: "config-models-json-schema-error",
+      upstreamTests: ["packages/coding-agent/test/models-json-error-diagnostic.test.ts"],
+      agentFiles: { "models.json": settings({ providers: { faux: { baseUrl: 5 } } }) },
+      steps: [hi(["--provider", "faux", "--model", "faux-1"])],
+    },
+    {
+      name: "config-models-json-model-override",
+      upstreamTests: [],
+      models: two,
+      agentFiles: {
+        "models.json": settings({
+          providers: { faux: { modelOverrides: { "faux-2": { name: "Renamed Two" } } } },
+        }),
+      },
+      steps: [
+        { argv: ["--list-models"], responses: [] },
+        { argv: ["--list-models", "two"], responses: [] },
+      ],
+    },
+    {
+      name: "config-list-models-auth",
+      upstreamTests: [],
+      fauxApiKey: null,
+      models: two,
+      agentFiles: { "auth.json": settings({ faux: { type: "api_key", key: "stored-key" } }) },
+      steps: [
+        { argv: ["--list-models"], responses: [] },
+        { argv: ["--list-models", "faux-2"], responses: [] },
+      ],
+    },
+    {
+      name: "config-list-models-no-auth",
+      upstreamTests: [],
+      fauxApiKey: null,
+      models: two,
+      agentFiles: {},
+      steps: [{ argv: ["--list-models"], responses: [] }],
+    },
+    {
+      name: "config-legacy-oauth-json",
+      upstreamTests: [],
+      fauxApiKey: null,
+      agentFiles: { "oauth.json": settings({ faux: { access: "a", refresh: "r", expires: 1 } }) },
+      steps: [hi(["--provider", "faux", "--model", "faux-1", "--api-key", "runtime-key"])],
+    },
+    {
+      name: "config-continue-with-config",
+      upstreamTests: [],
+      fauxApiKey: null,
+      models: reasoning,
+      agentFiles: {
+        "settings.json": settings({
+          defaultProvider: "faux",
+          defaultModel: "faux-r",
+          defaultThinkingLevel: "low",
+          defaultTools: ["read", "bash"],
+        }),
+        "auth.json": settings({ faux: { type: "api_key", key: "stored-key" } }),
+        "models.json": settings({ providers: { faux: { apiKey: "!printf command-key" } } }),
+      },
+      steps: [hi(), { argv: ["--continue", "-p", "Again."], responses: [answer("Again.")] }],
+    },
+    {
+      name: "config-agent-dir-flag",
+      upstreamTests: [],
+      models: two,
+      files: {
+        "other/settings.json": settings({ defaultProvider: "faux", defaultModel: "faux-2" }),
+      },
+      agentFiles: {},
+      steps: [hi(["--agent-dir", "$ROOT/work/other"])],
+    },
+  ];
+}
+
 function parseJsonLines(text: string): Json[] {
   return text
     .split("\n")
@@ -1326,6 +1683,13 @@ async function runCliStep(
     PI_FAUX_SCRIPT: script,
     PI_FAUX_LOG: log,
     HARNESS_T0: String(T0 + 1000 * index),
+    ...(currentConfig === undefined
+      ? {}
+      : {
+          PI_FAUX_LOG_API_KEY: "1",
+          PI_FAUX_API_KEY: currentConfig.fauxApiKey ?? "",
+          ...currentConfig.env,
+        }),
   };
   const child = spawn(process.execPath, ["--import", PRELOAD, CLI, "-e", EXTENSION, ...argv], {
     cwd,
@@ -1363,7 +1727,9 @@ async function runCliStep(
   const sessions: Record<string, Json> = {};
   walkJsonl(join(root, "agent"), root, sessions);
   walkJsonl(join(root, "custom"), root, sessions);
+  walkJsonl(join(root, "work"), root, sessions);
   const requests = existsSync(log) ? parseJsonLines(readFileSync(log, "utf8")) : [];
+  const config = currentConfig === undefined ? {} : { configFiles: configFiles(root) };
   return {
     argv: step.argv,
     stdin: step.stdin ?? "",
@@ -1376,22 +1742,61 @@ async function runCliStep(
     ...(alive === null ? {} : { commandSurvived: alive }),
     requests,
     sessions,
+    ...config,
   };
 }
 
+// The configuration files after a step: every regular file directly in the agent directory and in
+// the project's `.pi` directory, so writes (or their absence) by the CLI are part of the vector.
+function configFiles(root: string): JsonObject {
+  const files: JsonObject = {};
+  for (const dir of ["agent", "work/.pi"]) {
+    const path = join(root, dir);
+    if (!existsSync(path)) {
+      continue;
+    }
+    for (const name of readdirSync(path).toSorted()) {
+      if (statSync(join(path, name)).isFile()) {
+        files[`${dir}/${name}`] = readFileSync(join(path, name), "utf8");
+      }
+    }
+  }
+  return files;
+}
+
 let currentModels: Json = [];
+// The configuration inputs of the running scenario, `undefined` for the plain print scenarios.
+let currentConfig: { fauxApiKey: string | null; env: Record<string, string> } | undefined;
 
 async function runCliScenario(scenario: CliScenario): Promise<Case> {
   const root = scenarioRoot("ovo-print-");
   for (const dir of ["work", "agent", "home", "tmp"]) {
     mkdirSync(join(root, dir), { recursive: true });
   }
+  const place = (path: string, content: string | Buffer): void => {
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, typeof content === "string" ? content.replaceAll("$ROOT", root) : content);
+  };
   for (const [name, content] of Object.entries(scenario.files ?? {})) {
-    writeFileSync(join(root, "work", name), content);
+    place(join(root, "work", name), content);
   }
   for (const [name, content] of Object.entries(scenario.binaryFiles ?? {})) {
-    writeFileSync(join(root, "work", name), Buffer.from(content, "base64"));
+    place(join(root, "work", name), Buffer.from(content, "base64"));
   }
+  for (const name of scenario.executables ?? []) {
+    chmodSync(join(root, "work", name), 0o755);
+  }
+  for (const [name, content] of Object.entries(scenario.agentFiles ?? {})) {
+    place(join(root, "agent", name), content);
+  }
+  // The plain print scenarios (no configuration inputs) keep their original runs.
+  const plain = scenario.agentFiles === undefined && scenario.fauxApiKey === undefined;
+  currentConfig = plain
+    ? undefined
+    : {
+        fauxApiKey: scenario.fauxApiKey === undefined ? "faux-key" : scenario.fauxApiKey,
+        env: scenario.env ?? {},
+      };
   currentModels = toJson(scenario.models ?? [{ id: "faux-1" }]);
   const steps: Json[] = [];
   let session: string | undefined;
@@ -1403,12 +1808,12 @@ async function runCliScenario(scenario: CliScenario): Promise<Case> {
   }
   const workFiles: JsonObject = {};
   for (const name of readdirSync(join(root, "work")).toSorted()) {
-    if (scenario.binaryFiles?.[name] === undefined) {
+    if (scenario.binaryFiles?.[name] === undefined && statSync(join(root, "work", name)).isFile()) {
       workFiles[name] = readFileSync(join(root, "work", name), "utf8");
     }
   }
   removeRoot(root);
-  return {
+  const result: Case = {
     name: scenario.name,
     input: {
       upstreamTests: scenario.upstreamTests,
@@ -1417,11 +1822,21 @@ async function runCliScenario(scenario: CliScenario): Promise<Case> {
       models: currentModels,
       files: toJson(scenario.files ?? {}),
       binaryFiles: toJson(scenario.binaryFiles ?? {}),
+      ...(scenario.executables === undefined ? {} : { executables: scenario.executables }),
+      ...(currentConfig === undefined
+        ? {}
+        : {
+            agentFiles: toJson(scenario.agentFiles ?? {}),
+            fauxApiKey: currentConfig.fauxApiKey,
+            env: currentConfig.env,
+          }),
       injectedArgs: ["-e", "<harness-faux-extension.js>"],
     },
     expected: asJsonObject(normalize({ steps, workFiles }, root)),
     classes: ["wall-clock"],
   };
+  currentConfig = undefined;
+  return result;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1486,6 +1901,18 @@ function argsCases(): Case[] {
     { name: "unsupported-resume", argv: ["-r"] },
     { name: "unsupported-no-extensions", argv: ["-ne", "-p", "q"] },
     { name: "unsupported-name", argv: ["--name", "x", "-p", "q"] },
+    { name: "approve-long", argv: ["--approve", "-p", "q"] },
+    { name: "approve-short-then-no-approve", argv: ["-a", "-na"] },
+    { name: "no-approve-then-approve", argv: ["--no-approve", "--approve"] },
+    { name: "models-list", argv: ["--models", "faux-1, anthropic/*:high,,x"] },
+    { name: "models-missing-value", argv: ["--models"] },
+    { name: "list-models-plain", argv: ["--list-models"] },
+    { name: "list-models-search", argv: ["--list-models", "son"] },
+    { name: "list-models-before-flag", argv: ["--list-models", "-p", "q"] },
+    { name: "list-models-before-file", argv: ["--list-models", "@a.txt"] },
+    { name: "exclude-tools-list", argv: ["--exclude-tools", "bash, read,,"] },
+    { name: "exclude-tools-short", argv: ["-xt", "bash"] },
+    { name: "exclude-tools-missing-value", argv: ["-xt"] },
   ];
   return argvs.map(({ name, argv, upstreamTests }) => {
     const parsed = parseArgs(argv);
@@ -1513,6 +1940,14 @@ function argsCases(): Case[] {
           mode: parsed.mode ?? null,
           name: parsed.name ?? null,
           noExtensions: parsed.noExtensions ?? false,
+          // Fields of the configuration flags, present only when the argv sets them so the
+          // earlier cases keep their bytes.
+          ...(parsed.projectTrustOverride === undefined
+            ? {}
+            : { projectTrustOverride: parsed.projectTrustOverride }),
+          ...(parsed.models === undefined ? {} : { models: parsed.models }),
+          ...(parsed.listModels === undefined ? {} : { listModels: parsed.listModels }),
+          ...(parsed.excludeTools === undefined ? {} : { excludeTools: parsed.excludeTools }),
           unknownFlags: [...parsed.unknownFlags.entries()],
           diagnostics: parsed.diagnostics,
         }),
@@ -1552,12 +1987,23 @@ async function interopCases(): Promise<Case[]> {
     const sessionDir = join(root, "agent", "sessions", `--${encodedRoot(cwd)}--`);
     mkdirSync(sessionDir, { recursive: true });
     const fixture = readFileSync(join(INTEROP_DIR, `${name}.jsonl`), "utf8");
+    // `agentFiles` (with `$ROOT`) and `fauxApiKey` are present for fixtures written by ovo with
+    // configuration files in its agent directory; pi continues with the same files.
     // oxlint-disable-next-line no-unsafe-type-assertion -- committed fixture written by the Rust test
     const next = JSON.parse(readFileSync(join(INTEROP_DIR, `${name}.next.json`), "utf8")) as {
       prompt: string;
       models: Json;
       responses: JsonObject[];
+      agentFiles?: Record<string, string>;
+      fauxApiKey?: string | null;
     };
+    for (const [file, content] of Object.entries(next.agentFiles ?? {})) {
+      writeFileSync(join(root, "agent", file), content.replaceAll("$ROOT", root));
+    }
+    currentConfig =
+      next.agentFiles === undefined
+        ? undefined
+        : { fauxApiKey: next.fauxApiKey ?? "faux-key", env: {} };
     const file = join(sessionDir, `${name}.jsonl`);
     writeFileSync(
       file,
@@ -1572,6 +2018,7 @@ async function interopCases(): Promise<Case[]> {
       root,
       undefined,
     );
+    currentConfig = undefined;
     removeRoot(root);
     cases.push({
       name,
@@ -1621,4 +2068,9 @@ for (const scenario of cliScenarios()) {
   printCases.push(await runCliScenario(scenario));
 }
 writeVectors("vectors/harness/print.json", printCases);
+const printConfigCases: Case[] = [];
+for (const scenario of configScenarios()) {
+  printConfigCases.push(await runCliScenario(scenario));
+}
+writeVectors("vectors/harness/print-config.json", printConfigCases);
 writeVectors("vectors/harness/interop.json", await interopCases());

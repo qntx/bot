@@ -3,7 +3,9 @@
 // runs the real CLI against scripted responses. The script is the JSON file named by
 // PI_FAUX_SCRIPT: `{ models: [{ id, reasoning?, input? }], responses: [AssistantMessage] }`. When
 // PI_FAUX_LOG is set, every request appends one JSON line `{ context, options: { reasoning,
-// sessionId } }` to that file.
+// sessionId } }` to that file (plus `options.apiKey` when PI_FAUX_LOG_API_KEY is set). PI_FAUX_API_KEY
+// replaces the provider's own `apiKey` ("faux-key"); empty registers the provider without one, so
+// auth.json, models.json and the runtime key decide.
 // Loaded by pi's jiti loader, which aliases `@earendil-works/pi-ai` to pi's own instance.
 import { appendFileSync, readFileSync } from "node:fs";
 
@@ -30,12 +32,17 @@ export default function fauxExtension(pi) {
     tokenSize: { min: 4, max: 4 },
   });
   const log = process.env.PI_FAUX_LOG;
+  const apiKey = process.env.PI_FAUX_API_KEY ?? "faux-key";
   core.setResponses(
     script.responses.map((message) => (context, options) => {
       if (log !== undefined) {
         const request = {
           context,
-          options: { reasoning: options?.reasoning, sessionId: options?.sessionId },
+          options: {
+            reasoning: options?.reasoning,
+            sessionId: options?.sessionId,
+            ...(process.env.PI_FAUX_LOG_API_KEY === undefined ? {} : { apiKey: options?.apiKey }),
+          },
         };
         appendFileSync(log, `${JSON.stringify(request)}\n`);
       }
@@ -44,7 +51,7 @@ export default function fauxExtension(pi) {
   );
   pi.registerProvider("faux", {
     baseUrl: core.models[0].baseUrl,
-    apiKey: "faux-key",
+    ...(apiKey === "" ? {} : { apiKey }),
     api: core.api,
     models: core.models.map((model) => ({
       id: model.id,
