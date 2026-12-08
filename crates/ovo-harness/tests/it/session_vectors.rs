@@ -120,6 +120,35 @@ fn normalize_root(value: &Value, root: &str) -> Value {
     }
 }
 
+/// durationMs presence is itself wall-clock dependent (lazy.ts L71 stamps
+/// the message before event-stream.ts L98 creates the stream clock whose
+/// L127 gate decides whether durationMs is written): when the expected side
+/// carries a numeric durationMs and the actual side omits it, insert the
+/// value the mask will zero anyway.
+fn align_duration_presence(actual: &mut Value, expected: &Value) {
+    match (actual, expected) {
+        (Value::Object(actual_map), Value::Object(expected_map)) => {
+            if expected_map.get("durationMs").is_some_and(Value::is_number)
+                && !actual_map.contains_key("durationMs")
+            {
+                actual_map.insert(String::from("durationMs"), Value::from(0));
+            }
+            for (key, actual_child) in actual_map.iter_mut() {
+                if let Some(expected_child) = expected_map.get(key) {
+                    align_duration_presence(actual_child, expected_child);
+                }
+            }
+        }
+        (Value::Array(actual_items), Value::Array(expected_items)) => {
+            for (actual_child, expected_child) in actual_items.iter_mut().zip(expected_items.iter())
+            {
+                align_duration_presence(actual_child, expected_child);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn mask_wall_clock(value: &Value) -> Value {
     match value {
         Value::Array(items) => Value::Array(items.iter().map(mask_wall_clock).collect()),
@@ -753,11 +782,12 @@ async fn run_case(case: &Value) -> usize {
         }));
     }
 
-    let actual = normalize_root(
+    let mut actual = normalize_root(
         &json!({"phases": actual_phases, "workFiles": work_files(&work)}),
         &root_text,
     );
     let expected = normalize_root(&expected, &root_text);
+    align_duration_presence(&mut actual, &expected);
     let actual = mask_wall_clock(&actual);
     let expected = mask_wall_clock(&expected);
     assert_json_equal(name, &actual, &expected);

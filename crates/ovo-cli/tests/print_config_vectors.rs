@@ -22,7 +22,9 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-use common::{collect_jsonl, compare, encoded_cwd, mask, normalize_root, padded_root};
+use common::{
+    align_duration_presence, collect_jsonl, compare, encoded_cwd, mask, normalize_root, padded_root,
+};
 
 /// `.pi` path segments in the upstream vectors map to `.ovo` for ovo.
 fn pi_to_ovo(text: &str) -> String {
@@ -273,6 +275,7 @@ fn run_config_case(case: &Value) -> Result<(), String> {
         let mut actual_requests = Value::Array(requests);
         let mut expected_requests = step["requests"].clone();
         normalize_root(&mut actual_requests, &root, &encoded);
+        align_duration_presence(&mut actual_requests, &expected_requests);
         mask(&mut actual_requests, false);
         mask(&mut expected_requests, false);
         compare(
@@ -290,6 +293,7 @@ fn run_config_case(case: &Value) -> Result<(), String> {
         let mut actual_sessions = Value::Object(sessions);
         let mut expected_sessions = step["sessions"].clone();
         normalize_root(&mut actual_sessions, &root, &encoded);
+        align_duration_presence(&mut actual_sessions, &expected_sessions);
         mask(&mut actual_sessions, false);
         mask(&mut expected_sessions, false);
         compare(

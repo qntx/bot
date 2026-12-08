@@ -80,6 +80,36 @@ pub fn mask(value: &mut Value, inside_masked_message: bool) {
     }
 }
 
+/// durationMs presence is itself wall-clock dependent (lazy.ts L71 stamps
+/// the message before event-stream.ts L98 creates the stream clock whose
+/// L127 gate decides whether durationMs is written): when the expected side
+/// carries a numeric durationMs and the actual side omits it, insert the
+/// value the mask will zero anyway. The asymmetric direction (actual
+/// numeric, expected absent) stays a mismatch.
+pub fn align_duration_presence(actual: &mut Value, expected: &Value) {
+    match (actual, expected) {
+        (Value::Object(actual_map), Value::Object(expected_map)) => {
+            if expected_map.get("durationMs").is_some_and(Value::is_number)
+                && !actual_map.contains_key("durationMs")
+            {
+                actual_map.insert(String::from("durationMs"), Value::from(0));
+            }
+            for (key, actual_child) in actual_map.iter_mut() {
+                if let Some(expected_child) = expected_map.get(key) {
+                    align_duration_presence(actual_child, expected_child);
+                }
+            }
+        }
+        (Value::Array(actual_items), Value::Array(expected_items)) => {
+            for (actual_child, expected_child) in actual_items.iter_mut().zip(expected_items.iter())
+            {
+                align_duration_presence(actual_child, expected_child);
+            }
+        }
+        _ => {}
+    }
+}
+
 pub fn normalize_root(value: &mut Value, root: &Path, encoded_root: &str) {
     let root_string = root.to_string_lossy().into_owned();
     match value {
@@ -437,6 +467,7 @@ pub fn run_case(case: &Value) -> Result<(), String> {
         let mut actual_requests = Value::Array(requests);
         let mut expected_requests = step["requests"].clone();
         normalize_root(&mut actual_requests, &root, &encoded);
+        align_duration_presence(&mut actual_requests, &expected_requests);
         mask(&mut actual_requests, false);
         mask(&mut expected_requests, false);
         compare(
@@ -477,6 +508,7 @@ pub fn run_case(case: &Value) -> Result<(), String> {
             }
         }
         normalize_root(&mut actual_sessions, &root, &encoded);
+        align_duration_presence(&mut actual_sessions, &expected_sessions);
         mask(&mut actual_sessions, false);
         mask(&mut expected_sessions, false);
         compare(
@@ -552,5 +584,41 @@ pub fn collect_paths(dir: &Path, out: &mut Vec<PathBuf>) {
                 out.push(path);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{align_duration_presence, mask};
+
+    #[test]
+    fn duration_presence_aligns_only_when_expected_is_numeric() {
+        let expected =
+            json!({"m": {"role": "assistant", "stopReason": "aborted", "durationMs": 12}});
+        let mut absent = json!({"m": {"role": "assistant", "stopReason": "aborted"}});
+        align_duration_presence(&mut absent, &expected);
+        mask(&mut absent, false);
+        let mut expected_masked = expected.clone();
+        mask(&mut expected_masked, false);
+        assert_eq!(absent, expected_masked, "absent actual aligns to the mask");
+
+        let mut present =
+            json!({"m": {"role": "assistant", "stopReason": "aborted", "durationMs": 4}});
+        let expected_absent = json!({"m": {"role": "assistant", "stopReason": "aborted"}});
+        align_duration_presence(&mut present, &expected_absent);
+        assert!(
+            present["m"].get("durationMs").is_some(),
+            "a present actual is never removed"
+        );
+
+        let mut unrelated = json!({"m": {"role": "user"}});
+        let expected_without = json!({"m": {"role": "user"}});
+        align_duration_presence(&mut unrelated, &expected_without);
+        assert!(
+            unrelated["m"].get("durationMs").is_none(),
+            "no insertion where expected lacks durationMs"
+        );
     }
 }

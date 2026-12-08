@@ -1088,7 +1088,7 @@
     "input-limits": "Numbers outside the f64 range and nesting deeper than 128 levels are rejected; JSON.parse accepts them.",
     "key-order": "Session, RPC and config data are compared by value; object key order may differ where upstream order depends on assignment order.",
     "engine-error-text": "V8 JSON.parse error details are masked; the surrounding template is compared verbatim.",
-    "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared.",
+    "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared. durationMs presence itself is wall-clock dependent \u2014 lazy.ts L71 stamps the message before event-stream.ts L98 creates the stream clock whose L127 gate writes durationMs only when the timestamp is not earlier, so an actual message missing durationMs aligns to a numeric expected one.",
     "schema-formats": "Format checks use the jsonschema crate's implementations; the decision may differ from TypeBox on edge cases, messages match.",
     "sdk-headers": "Headers the upstream SDK injects (x-stainless-*) and the client identity User-Agent are not compared; only headers pi sets explicitly are.",
     "upstream-1.8.0": "Rust implements pi 1.8.0 semantics where the pinned generator package (1.5.2) differs; the replay removes the 1.8.0-only entries listed in the case input and asserts them separately.",
