@@ -118,7 +118,9 @@ fn string_headers(raw: &Map<String, Value>) -> Vec<(String, String)> {
 /// extension layer. `inherited` is the base provider's api-key auth.
 /// `raw_key`/`raw_headers`/`auth_header` come from the models.json
 /// provider entry.
-fn compose_api_key_auth(
+/// See module docs; public for extension-style registration.
+#[must_use]
+pub fn compose_api_key_auth(
     provider_id: &str,
     inherited: Option<&ApiKeyAuth>,
     raw_key: Option<&str>,
@@ -258,9 +260,14 @@ impl std::fmt::Debug for CompositionEnv {
 
 /// A provider wrapper replacing the auth composition, delegating
 /// everything else (upstream's composed provider object).
-struct AuthComposedProvider {
-    base: Arc<dyn Provider>,
-    auth: ProviderAuth,
+///
+/// Public for hosts that register extension-style providers through the
+/// same composition (upstream `registerProvider` composes with no base).
+pub struct AuthComposedProvider {
+    /// The wrapped provider — every member but auth delegates to it.
+    pub base: Arc<dyn Provider>,
+    /// The composed auth.
+    pub auth: ProviderAuth,
 }
 
 impl Provider for AuthComposedProvider {

@@ -105,6 +105,8 @@ pub struct FauxModelDefinition {
     pub context_window: u64,
     /// `maxTokens`.
     pub max_tokens: u64,
+    /// `input` — default `["text", "image"]` upstream.
+    pub input: Option<Vec<ovo_ai::types::model::ModelInputModality>>,
 }
 
 /// `RegisterFauxProviderOptions.tokenSize` — chunk size bounds in
@@ -1119,6 +1121,7 @@ fn default_model(api: &str, provider: &str) -> Model {
             reasoning: false,
             context_window: 128_000,
             max_tokens: 16_384,
+            input: None,
         },
         api,
         provider,
@@ -1132,10 +1135,12 @@ fn faux_model(def: &FauxModelDefinition, api: &str, provider: &str) -> Model {
         api: ovo_ai::types::api::Api::from(api.to_owned()),
         provider: ovo_ai::types::api::ProviderId::from(provider.to_owned()),
         base_url: String::from(DEFAULT_BASE_URL),
-        input: vec![
-            ovo_ai::types::model::ModelInputModality::Text,
-            ovo_ai::types::model::ModelInputModality::Image,
-        ],
+        input: def.input.clone().unwrap_or_else(|| {
+            vec![
+                ovo_ai::types::model::ModelInputModality::Text,
+                ovo_ai::types::model::ModelInputModality::Image,
+            ]
+        }),
         input_limits: None,
         cost: ovo_ai::types::model::ModelCost {
             input: 0.0,
