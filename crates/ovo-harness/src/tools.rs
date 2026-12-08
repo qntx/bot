@@ -11,9 +11,6 @@ use ovo_tools::{
 };
 use serde_json::Value;
 
-/// Pi's default coding-tool names.
-pub const DEFAULT_TOOL_NAMES: [&str; 4] = ["read", "bash", "edit", "write"];
-
 /// Tool selection option (`--tools` / `--no-tools`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
@@ -29,16 +26,13 @@ pub enum ToolsOption {
     None,
 }
 
-/// Invalid tool-list syntax.
+/// Invalid tool-list syntax — upstream's `getToolListError` text.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ToolListError {
-    /// Plain entries and modifiers were mixed.
-    #[error("tool names cannot be mixed with +name or -name entries")]
-    Mixed,
-    /// A modifier used a wildcard.
-    #[error("+name and -name entries take exact tool names, not patterns: {0}")]
-    PatternModifier(String),
+    /// The validation message.
+    #[error("{0}")]
+    Message(String),
 }
 
 /// Tool selection failure.
@@ -48,33 +42,6 @@ pub enum ToolsError {
     /// The list syntax is invalid.
     #[error("{0}")]
     List(#[from] ToolListError),
-}
-
-/// Whether an entry is a `+name` or `-name` modifier.
-#[must_use]
-pub fn is_tool_modifier(entry: &str) -> bool {
-    entry.starts_with('+') || entry.starts_with('-')
-}
-
-/// Validate a tool list (`getToolListError`).
-///
-/// # Errors
-/// Returns upstream's mixed-list or modifier-pattern error.
-pub fn validate_tool_list(entries: &[String]) -> Result<(), ToolListError> {
-    let modifiers = entries
-        .iter()
-        .filter(|entry| is_tool_modifier(entry))
-        .count();
-    if modifiers == 0 {
-        return Ok(());
-    }
-    if modifiers < entries.len() {
-        return Err(ToolListError::Mixed);
-    }
-    if let Some(pattern) = entries.iter().find(|entry| entry.contains('*')) {
-        return Err(ToolListError::PatternModifier(pattern.clone()));
-    }
-    Ok(())
 }
 
 /// Build a typed tools option from CLI-style entries. `None` means
@@ -92,33 +59,17 @@ pub fn parse_tools_option(
     let Some(entries) = entries else {
         return Ok(ToolsOption::Default);
     };
-    validate_tool_list(&entries)?;
-    if entries.iter().any(|entry| is_tool_modifier(entry)) {
+    if let Some(error) = ovo_config::settings::tool_list_error(&entries) {
+        return Err(ToolListError::Message(error));
+    }
+    if entries
+        .iter()
+        .any(|entry| ovo_config::settings::is_tool_modifier(entry))
+    {
         Ok(ToolsOption::Modify(entries))
     } else {
         Ok(ToolsOption::Allow(entries))
     }
-}
-
-/// Apply `+name`/`-name` entries to `base` in order (`applyToolModifiers`).
-#[must_use]
-pub fn apply_tool_modifiers(base: &[String], entries: &[String]) -> Vec<String> {
-    let mut tools = base.to_vec();
-    for entry in entries {
-        if !is_tool_modifier(entry) {
-            continue;
-        }
-        let name = &entry[1..];
-        let index = tools.iter().position(|tool| tool == name);
-        if entry.starts_with('+') && index.is_none() && !name.is_empty() {
-            tools.push(name.to_owned());
-        } else if entry.starts_with('-')
-            && let Some(index) = index
-        {
-            tools.remove(index);
-        }
-    }
-    tools
 }
 
 fn wildcard_match(pattern: &str, name: &str) -> bool {
@@ -173,19 +124,28 @@ pub fn selected_tool_names(
     settings_default: Option<&[String]>,
 ) -> Result<Vec<String>, ToolsError> {
     let base: Vec<String> = settings_default.map_or_else(
-        || DEFAULT_TOOL_NAMES.map(str::to_owned).to_vec(),
+        || {
+            ovo_config::settings::DEFAULT_TOOL_NAMES
+                .iter()
+                .map(|s| (*s).to_owned())
+                .collect()
+        },
         <[String]>::to_vec,
     );
     match option {
         ToolsOption::Default => Ok(base),
         ToolsOption::None => Ok(Vec::new()),
         ToolsOption::Allow(entries) => {
-            validate_tool_list(entries)?;
+            if let Some(error) = ovo_config::settings::tool_list_error(entries) {
+                return Err(ToolListError::Message(error).into());
+            }
             Ok(entries.clone())
         }
         ToolsOption::Modify(entries) => {
-            validate_tool_list(entries)?;
-            Ok(apply_tool_modifiers(&base, entries))
+            if let Some(error) = ovo_config::settings::tool_list_error(entries) {
+                return Err(ToolListError::Message(error).into());
+            }
+            Ok(ovo_config::settings::apply_tool_modifiers(&base, entries))
         }
     }
 }
@@ -443,7 +403,9 @@ pub fn restored_tool_names(
         .iter()
         .map(|tool| tool.name.clone())
         .collect::<Vec<_>>();
-    Some(apply_tool_modifiers(&current, modifiers))
+    Some(ovo_config::settings::apply_tool_modifiers(
+        &current, modifiers,
+    ))
 }
 
 #[cfg(test)]
@@ -457,21 +419,28 @@ mod tests {
     #[test]
     fn tool_list_validation_rejects_mixed_and_pattern_modifiers() {
         assert_eq!(
-            validate_tool_list(&owned(&["read", "+bash"])),
-            Err(ToolListError::Mixed)
+            ovo_config::settings::tool_list_error(&owned(&["read", "+bash"])),
+            Some(String::from(
+                "tool names cannot be mixed with +name or -name entries"
+            ))
         );
         assert_eq!(
-            validate_tool_list(&owned(&["+re*"])),
-            Err(ToolListError::PatternModifier("+re*".to_owned()))
+            ovo_config::settings::tool_list_error(&owned(&["+re*"])),
+            Some(String::from(
+                "+name and -name entries take exact tool names, not patterns: +re*"
+            ))
         );
-        assert!(validate_tool_list(&owned(&["+read", "-bash"])).is_ok());
+        assert!(ovo_config::settings::tool_list_error(&owned(&["+read", "-bash"])).is_none());
     }
 
     #[test]
     fn tool_modifiers_apply_in_order() {
         let base = owned(&["read", "bash"]);
         assert_eq!(
-            apply_tool_modifiers(&base, &owned(&["-bash", "+write", "+read"])),
+            ovo_config::settings::apply_tool_modifiers(
+                &base,
+                &owned(&["-bash", "+write", "+read"])
+            ),
             owned(&["read", "write"])
         );
     }

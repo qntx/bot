@@ -10,7 +10,7 @@
 //! does.
 
 use ovo_ai::types::model::ModelThinkingLevel;
-use ovo_harness::tools::validate_tool_list;
+
 use secrecy::SecretString;
 
 /// Diagnostic severity, upstream `type: "warning" | "error"`.
@@ -159,7 +159,7 @@ fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
         "--exclude-tools" | "-xt" => result.exclude_tools = Some(split_list(value)),
         _ => {
             let tools = split_list(value);
-            if let Err(error) = validate_tool_list(&tools) {
+            if let Some(error) = ovo_config::settings::tool_list_error(&tools) {
                 result.diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::Error,
                     message: format!("{arg}: {error}"),

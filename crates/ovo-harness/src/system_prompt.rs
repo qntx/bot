@@ -32,7 +32,7 @@ impl SystemPromptOptions {
     pub fn new(cwd: impl Into<String>, package_dir: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
-            selected_tools: crate::tools::DEFAULT_TOOL_NAMES
+            selected_tools: ovo_config::settings::DEFAULT_TOOL_NAMES
                 .iter()
                 .map(|name| (*name).to_owned())
                 .collect(),
@@ -209,11 +209,11 @@ mod tests {
 
     fn options(tool_count: usize) -> SystemPromptOptions {
         let mut options = SystemPromptOptions::new("/tmp/work", "/tmp/pkg");
-        options.selected_tools = crate::tools::DEFAULT_TOOL_NAMES[..tool_count]
+        options.selected_tools = ovo_config::settings::DEFAULT_TOOL_NAMES[..tool_count]
             .iter()
             .map(|name| (*name).to_owned())
             .collect();
-        options.tool_snippets = crate::tools::DEFAULT_TOOL_NAMES
+        options.tool_snippets = ovo_config::settings::DEFAULT_TOOL_NAMES
             .iter()
             .map(|name| ((*name).to_owned(), format!("{name} snippet")))
             .collect();
