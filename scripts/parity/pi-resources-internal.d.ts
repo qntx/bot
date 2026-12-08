@@ -1,7 +1,12 @@
 // Typed facades for the upstream functions re-exported by pi-resources-internal.js.
 
 /** A prompt template as `expandPromptTemplate` reads it. */
-export type TemplateInput = { name: string; description: string; content: string; filePath: string };
+export type TemplateInput = {
+  name: string;
+  description: string;
+  content: string;
+  filePath: string;
+};
 
 export declare function parseCommandArgs(argsString: string): string[];
 

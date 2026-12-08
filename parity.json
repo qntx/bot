@@ -664,18 +664,9 @@
         "packages/coding-agent/src/utils/frontmatter.ts",
         "packages/coding-agent/src/core/prompt-templates.ts"
       ],
-      "vectors": [
-        "vectors/harness/resources.json",
-        "vectors/harness/print-resources.json"
-      ],
-      "rust": [
-        "crates/ovo-harness/tests/it/resources_vectors.rs"
-      ],
-      "classes": [
-        "engine-error-text",
-        "lone-surrogates",
-        "wall-clock"
-      ],
+      "vectors": ["vectors/harness/resources.json", "vectors/harness/print-resources.json"],
+      "rust": ["crates/ovo-harness/tests/it/resources_vectors.rs"],
+      "classes": ["engine-error-text", "lone-surrogates", "wall-clock"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     }
   ],
