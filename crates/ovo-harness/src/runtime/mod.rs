@@ -1,5 +1,6 @@
 //! Print-mode session runtime (`sdk.ts` + `AgentSession`).
 
+pub mod compaction;
 pub mod events;
 
 use std::path::PathBuf;
@@ -7,14 +8,13 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 
+pub use compaction::{CompactError, CompactionRun};
 pub use events::SessionEvent;
 use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::{BoxFuture, Shared as SharedFuture};
 use futures::stream::Stream;
-use ovo_agent::{
-    Agent, AgentEvent, AgentHooks, AgentListener, AgentMessage, AgentOptions, QueueMode, Spawn,
-};
+use ovo_agent::{Agent, AgentEvent, AgentListener, AgentMessage, AgentOptions, QueueMode, Spawn};
 use ovo_ai::cost::clamp_thinking_level;
 use ovo_ai::identity::ClientIdentity;
 use ovo_ai::options::SimpleStreamOptions;
@@ -24,7 +24,7 @@ use ovo_ai::transcript::get_current_system_message;
 use ovo_ai::types::content::{
     StopReason, TextContent, TextOrBlocks, TextOrBlocksWithImages, UserContentBlock,
 };
-use ovo_ai::types::message::{AssistantMessage, Message, SystemMessage, UserMessage};
+use ovo_ai::types::message::{AssistantMessage, SystemMessage, UserMessage};
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
@@ -73,6 +73,8 @@ pub struct RuntimeOptions {
     pub package_dir: PathBuf,
     /// Client identity for provider requests.
     pub identity: Option<ClientIdentity>,
+    /// Automatic compaction settings.
+    pub compaction: crate::compaction::CompactionOptions,
 }
 
 impl std::fmt::Debug for RuntimeOptions {
@@ -114,6 +116,7 @@ impl RuntimeOptions {
             sources,
             package_dir,
             identity: None,
+            compaction: crate::compaction::CompactionOptions::default(),
         }
     }
 }
@@ -165,6 +168,11 @@ pub enum PromptError {
         "Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message."
     )]
     AlreadyRunning,
+    /// Manual compaction is active.
+    #[error(
+        "Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry."
+    )]
+    Compacting,
     /// A prior session write failed and the run cannot safely continue.
     #[error("{0}")]
     Persist(crate::writer::WriteError),
@@ -173,16 +181,12 @@ pub enum PromptError {
     Agent,
 }
 
-struct Hooks;
-
-impl AgentHooks for Hooks {
-    fn convert_to_llm<'a>(&'a self, messages: &'a [AgentMessage]) -> BoxFuture<'a, Vec<Message>> {
-        Box::pin(async move { crate::convert::convert_to_llm(messages) })
-    }
-}
-
 #[derive(Default)]
-struct MutableState {
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "active/abort/settled/compaction are independent runtime latches rather than exclusive states"
+)]
+pub(crate) struct MutableState {
     active_sender: Option<mpsc::Sender<SessionEvent>>,
     active: bool,
     abort_requested: bool,
@@ -190,8 +194,12 @@ struct MutableState {
     retry_cancel: Option<Arc<tokio::sync::Notify>>,
     settled: Option<Settled>,
     persist_error: Option<crate::writer::WriteError>,
-    entries: Vec<(EntryKind, String)>,
-    last_assistant: Option<AssistantMessage>,
+    overflow_recovery_attempted: bool,
+    run_last_assistant: Option<AssistantMessage>,
+    compaction_token: Option<tokio_util::sync::CancellationToken>,
+    manual_compaction_active: bool,
+    manual_compaction_sender: Option<mpsc::Sender<SessionEvent>>,
+    manual_compaction_settled: Option<Settled>,
 }
 
 /// Completion of one post-run loop; every waiter is woken.
@@ -213,32 +221,16 @@ impl Settled {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EntryKind {
-    System,
-    User,
-    Assistant,
-    ToolResult,
-    Custom,
-    Other,
-}
-
-const fn entry_kind(message: &AgentMessage) -> EntryKind {
-    match message {
-        AgentMessage::System(_) => EntryKind::System,
-        AgentMessage::User(_) => EntryKind::User,
-        AgentMessage::Assistant(_) => EntryKind::Assistant,
-        AgentMessage::ToolResult(_) => EntryKind::ToolResult,
-        AgentMessage::Other(_) => EntryKind::Custom,
-        _ => EntryKind::Other,
-    }
-}
-
-struct Shared {
+pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
     state: Mutex<MutableState>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
+    compaction: crate::compaction::CompactionOptions,
+    current_model: Mutex<Option<Model>>,
+    stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
+    base_stream_options: Mutex<Option<SimpleStreamOptions>>,
+    sources: Arc<dyn Sources>,
 }
 
 impl Shared {
@@ -249,13 +241,22 @@ impl Shared {
     }
 
     async fn emit(&self, event: SessionEvent) {
-        let sender = self.lock().active_sender.clone();
-        if let Some(sender) = sender {
+        let (active_sender, manual_sender) = {
+            let state = self.lock();
+            (
+                state.active_sender.clone(),
+                state.manual_compaction_sender.clone(),
+            )
+        };
+        for sender in <[_; 2]>::from((active_sender, manual_sender))
+            .into_iter()
+            .flatten()
+        {
             #[expect(
                 clippy::let_underscore_must_use,
-                reason = "the event channel may close when the prompt run drops its receiver mid-stream; the runtime must keep emitting"
+                reason = "the event channel may close when its run drops the receiver mid-stream; the runtime must keep emitting"
             )]
-            let _ = sender.send(event).await;
+            let _ = sender.send(event.clone()).await;
         }
     }
 
@@ -305,21 +306,8 @@ impl Listener {
 }
 
 impl Listener {
-    fn record_appended_entries(
-        &self,
-        kind: EntryKind,
-        appended: &[serde_json::Map<String, Value>],
-    ) {
-        for entry in appended {
-            if let Some(id) = entry.get("id").and_then(Value::as_str) {
-                self.shared.lock().entries.push((kind, id.to_owned()));
-            }
-        }
-    }
-
     fn complete_retry(&self, assistant: &AssistantMessage) -> Option<u32> {
         let mut state = self.shared.lock();
-        state.last_assistant = Some(assistant.clone());
         let retry_success = if assistant.stop_reason != StopReason::Error && state.retry_attempt > 0
         {
             let attempt = state.retry_attempt;
@@ -333,6 +321,10 @@ impl Listener {
     }
 
     async fn handle_event(&self, event: &AgentEvent) {
+        if matches!(event, AgentEvent::MessageStart { message } if matches!(message, AgentMessage::User(_)))
+        {
+            self.shared.lock().overflow_recovery_attempted = false;
+        }
         if let AgentEvent::AgentEnd { messages } = event {
             let (attempt, aborted) = {
                 let state = self.shared.lock();
@@ -357,15 +349,13 @@ impl Listener {
         let AgentEvent::MessageEnd { message } = event else {
             return;
         };
-        let kind = entry_kind(message);
-        if matches!(kind, EntryKind::Other) {
-            return;
+        if matches!(message, AgentMessage::Assistant(assistant) if !matches!(assistant.stop_reason, StopReason::Error | StopReason::Length))
+        {
+            self.shared.lock().overflow_recovery_attempted = false;
         }
-        let result = self.shared.append(message_entry(message)).await;
-        if let Ok(appended) = result {
-            self.record_appended_entries(kind, &appended);
-        }
+        drop(self.shared.append(message_entry(message)).await);
         if let AgentMessage::Assistant(assistant) = message {
+            self.shared.lock().run_last_assistant = Some(assistant.as_ref().clone());
             let retry_success = self.complete_retry(assistant);
             if let Some(attempt) = retry_success {
                 self.shared
@@ -700,13 +690,22 @@ fn build_agent(
             Some(per_call_options),
         )
     };
-    let mut agent_options = AgentOptions::new(Arc::new(stream_fn));
+    let stream_fn: Arc<dyn ovo_agent::StreamFn> = Arc::new(stream_fn);
+    *shared
+        .stream_fn
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&stream_fn));
+    *shared
+        .base_stream_options
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stream_options.clone());
+    let mut agent_options = AgentOptions::new(stream_fn);
     agent_options.initial_state.system_prompt = None;
     agent_options.initial_state.model = selected_model;
     agent_options.initial_state.thinking_level = Some(thinking);
     agent_options.initial_state.tools = Vec::new();
     agent_options.initial_state.messages = messages;
-    agent_options.hooks = Arc::new(Hooks);
+    agent_options.hooks = Arc::new(compaction::Hooks::new(Arc::clone(shared)));
     agent_options.stream_options = stream_options;
     agent_options.steering_mode = QueueMode::OneAtATime;
     agent_options.follow_up_mode = QueueMode::OneAtATime;
@@ -757,6 +756,11 @@ impl SessionRuntime {
             state: Mutex::new(MutableState::default()),
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
+            compaction: options.compaction.clone(),
+            current_model: Mutex::new(model.clone()),
+            stream_fn: Mutex::new(None),
+            base_stream_options: Mutex::new(None),
+            sources: Arc::clone(&options.sources),
         });
         let agent = build_agent(&options, &snapshot, thinking, model.clone(), &shared);
         *shared
@@ -912,7 +916,7 @@ impl SessionRuntime {
     ///
     /// # Errors
     /// Returns upstream's validation errors for missing model/auth, an active
-    /// run, or a poisoned session writer.
+    /// run or compaction, or a poisoned session writer.
     pub async fn prompt(
         &self,
         text: String,
@@ -920,6 +924,9 @@ impl SessionRuntime {
     ) -> Result<PromptRun, PromptError> {
         if let Some(error) = &self.shared.lock().persist_error {
             return Err(PromptError::Persist(error.clone()));
+        }
+        if self.shared.lock().manual_compaction_active {
+            return Err(PromptError::Compacting);
         }
         if self.shared.lock().active {
             return Err(PromptError::AlreadyRunning);
@@ -944,6 +951,26 @@ impl SessionRuntime {
             }
         }
 
+        // Upstream activates the run before `_prepareRun`, so overflow and
+        // threshold compaction events emitted during pre-prompt preparation
+        // are part of this prompt stream.
+        let (sender, receiver) = mpsc::channel(256);
+        let (settled_sender, settled) = Settled::new();
+        {
+            let mut state = self.shared.lock();
+            state.active = true;
+            state.abort_requested = false;
+            state.retry_attempt = 0;
+            state.retry_cancel = None;
+            state.run_last_assistant = None;
+            state.settled = Some(settled);
+            state.active_sender = Some(sender.clone());
+        }
+
+        if let Some(assistant) = compaction::run_last_assistant(&self.shared) {
+            let _ = compaction::check_compaction(&self.shared, &assistant, false).await;
+        }
+
         let now = self.sources.now_ms();
         let mut starting = Vec::new();
         if let Some(system) = self.system_patch(now) {
@@ -953,15 +980,7 @@ impl SessionRuntime {
         let text = if hints.is_empty() {
             text
         } else {
-            format!(
-                "{text}
-
-{}",
-                hints.join(
-                    "
-"
-                )
-            )
+            format!("{text}\n\n{}", hints.join("\n"))
         };
         let mut content = vec![UserContentBlock::Text(TextContent {
             text,
@@ -974,21 +993,15 @@ impl SessionRuntime {
         }));
 
         self.record_thinking_selection().await;
-        let handle = self
-            .agent
-            .prompt(starting)
-            .map_err(|_| PromptError::Agent)?;
-        let (sender, receiver) = mpsc::channel(256);
-        let (settled_sender, settled) = Settled::new();
-        {
+        let Ok(handle) = self.agent.prompt(starting) else {
             let mut state = self.shared.lock();
-            state.active = true;
-            state.abort_requested = false;
-            state.retry_attempt = 0;
-            state.retry_cancel = None;
-            state.settled = Some(settled);
-            state.active_sender = Some(sender.clone());
-        }
+            state.active = false;
+            state.active_sender = None;
+            state.settled = None;
+            drop(state);
+            drop(sender);
+            return Err(PromptError::Agent);
+        };
         let shared = Arc::clone(&self.shared);
         let agent = Arc::clone(&self.agent);
         let model_context_window = model.context_window;
@@ -1006,24 +1019,64 @@ impl SessionRuntime {
         Ok(PromptRun { receiver })
     }
 
-    /// Abort the active run and cancel retry sleep.
-    pub async fn abort(&self) {
+    /// Compact the session manually. Any active run is aborted first; the
+    /// returned stream carries the compaction lifecycle events.
+    #[must_use]
+    pub async fn compact(&self, custom_instructions: Option<String>) -> CompactionRun {
+        self.abort().await;
+        let (run, sender, outcome) = CompactionRun::channel();
+        let (settled_sender, settled) = Settled::new();
         {
             let mut state = self.shared.lock();
-            if !state.active {
-                return;
+            state.manual_compaction_active = true;
+            state.manual_compaction_sender = Some(sender.clone());
+            state.manual_compaction_settled = Some(settled);
+        }
+        let shared = Arc::clone(&self.shared);
+        let package_dir = self.package_dir.clone();
+        self.spawner.spawn(Box::pin(async move {
+            compaction::run_manual_compaction(
+                shared,
+                package_dir,
+                custom_instructions,
+                outcome,
+                sender,
+                settled_sender,
+            )
+            .await;
+        }));
+        run
+    }
+
+    /// Abort the active run, cancel retry sleep, and cancel compaction.
+    pub async fn abort(&self) {
+        let (active, settled, compaction_settled) = {
+            let mut state = self.shared.lock();
+            if state.active {
+                state.abort_requested = true;
             }
-            state.abort_requested = true;
             if let Some(cancel) = state.retry_cancel.take() {
                 // `notify_one` stores a permit: the wake-up survives the
                 // post-run loop not yet polling `notified()`.
                 cancel.notify_one();
             }
+            if let Some(token) = &state.compaction_token {
+                token.cancel();
+            }
+            (
+                state.active,
+                state.settled.clone(),
+                state.manual_compaction_settled.clone(),
+            )
+        };
+        if active {
+            self.agent.abort();
         }
-        let settled = self.shared.lock().settled.clone();
-        self.agent.abort();
         if let Some(settled) = settled {
             settled.wait().await;
+        }
+        if let Some(compaction) = compaction_settled {
+            compaction.wait().await;
         }
     }
 
@@ -1075,46 +1128,6 @@ fn retry_delay(attempt: u32) -> u64 {
         .min(MAX_AGENT_DELAY_MS)
 }
 
-fn recovery_omit_ids(state: &MutableState) -> Vec<String> {
-    let mut ids = Vec::new();
-    if let Some(position) = state
-        .entries
-        .iter()
-        .rposition(|(kind, _)| *kind == EntryKind::Assistant)
-    {
-        if let Some((_, id)) = state.entries.get(position) {
-            ids.push(id.clone());
-        }
-        for (kind, id) in state.entries.iter().skip(position + 1) {
-            if *kind == EntryKind::ToolResult {
-                ids.push(id.clone());
-            }
-        }
-    }
-    ids
-}
-
-async fn omit_entry(shared: &Arc<Shared>, target_id: String) {
-    if let Ok(appended) = shared
-        .append(NewEntry::ContextEdit {
-            target_id,
-            replacement: None,
-        })
-        .await
-    {
-        for entry in appended {
-            shared.emit(SessionEvent::EntryAppended { entry }).await;
-        }
-    }
-}
-
-async fn omit_recovery_attempt(shared: &Arc<Shared>) {
-    let ids = recovery_omit_ids(&shared.lock());
-    for target_id in ids {
-        omit_entry(shared, target_id).await;
-    }
-}
-
 async fn post_run_loop(
     agent: Arc<Agent>,
     shared: Arc<Shared>,
@@ -1127,6 +1140,20 @@ async fn post_run_loop(
         handle = next;
     }
     finish_post_run(&shared, sender, settled).await;
+}
+
+/// Continue the run when compaction succeeded, otherwise stop it.
+async fn compaction_continue(
+    agent: &Arc<Agent>,
+    shared: &Arc<Shared>,
+    assistant: Option<&AssistantMessage>,
+) -> Option<ovo_agent::RunHandle> {
+    if let Some(assistant) = assistant
+        && compaction::check_compaction(shared, assistant, true).await
+    {
+        return agent.continue_run().ok();
+    }
+    None
 }
 
 /// One iteration of the post-run loop. Returns `Some(next_handle)` when the
@@ -1161,8 +1188,7 @@ async fn post_run_step(
         return None;
     }
 
-    let messages = agent.state().messages;
-    let assistant = last_assistant(&messages);
+    let assistant = shared.lock().run_last_assistant.take();
     let retryable = assistant.as_ref().is_some_and(|assistant| {
         !is_context_overflow(assistant, Some(context_window))
             && is_retryable_assistant_error(assistant)
@@ -1198,7 +1224,7 @@ async fn post_run_step(
                 })
                 .await;
         }
-        return None;
+        return compaction_continue(agent, shared, assistant.as_ref()).await;
     }
 
     let (retry_attempt, error_message) = {
@@ -1237,7 +1263,7 @@ async fn post_run_step(
                 final_error,
             })
             .await;
-        return None;
+        return compaction_continue(agent, shared, assistant.as_ref()).await;
     }
     let delay_ms = retry_delay(retry_attempt);
     shared
@@ -1248,7 +1274,9 @@ async fn post_run_step(
             error_message,
         })
         .await;
-    omit_recovery_attempt(shared).await;
+    if let Some(assistant) = assistant.as_ref() {
+        compaction::omit_recovery_attempt(shared, assistant).await;
+    }
     if let Some(projected) = shared.writer.projection_messages().await {
         agent.replace_messages(projected);
     }

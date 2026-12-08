@@ -261,7 +261,9 @@ fn is_low_surrogate(unit: u16) -> bool {
     clippy::cast_sign_loss,
     reason = "negative JavaScript slice limits are clamped to zero before conversion to a Rust length"
 )]
-pub(crate) fn slice_head_units(text: &str, max_units: isize) -> String {
+/// `sliceHead`: the leading UTF-16 code units, never splitting a surrogate pair.
+#[must_use]
+pub fn slice_head_units(text: &str, max_units: isize) -> String {
     let units = text.encode_utf16().collect::<Vec<_>>();
     let end = if max_units <= 0 {
         0

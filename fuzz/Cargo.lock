@@ -1110,6 +1110,7 @@ dependencies = [
  "ovo-agent",
  "ovo-ai",
  "ovo-config",
+ "ovo-harness",
  "ovo-schema",
  "ovo-session",
  "ovo-tools",
@@ -1127,6 +1128,23 @@ dependencies = [
  "secrecy",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "ovo-harness"
+version = "0.10.0"
+dependencies = [
+ "futures",
+ "ovo-agent",
+ "ovo-ai",
+ "ovo-session",
+ "ovo-tools",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
