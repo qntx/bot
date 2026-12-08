@@ -8,6 +8,13 @@
     clippy::clone_on_ref_ptr,
     clippy::excessive_nesting,
     clippy::shadow_unrelated,
+    clippy::unwrap_in_result,
+    clippy::cast_possible_truncation,
+    clippy::cast_possible_wrap,
+    clippy::useless_let_if_seq,
+    clippy::needless_pass_by_value,
+    clippy::missing_const_for_fn,
+    clippy::or_fun_call,
     reason = "integration tests orchestrate fixed-shape scripted providers"
 )]
 #![expect(
@@ -20,9 +27,11 @@
     reason = "the replay prints the per-case byte-check table for the report"
 )]
 
+mod compaction_properties;
+mod compaction_vectors;
 mod session_vectors;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use ovo_ai::models::{CreateModelsOptions, create_models};
@@ -506,6 +515,64 @@ async fn prompt_without_any_model_is_no_model() {
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn compact_without_any_model_is_no_model() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let empty_models = create_models(CreateModelsOptions::default());
+    let package_dir = temp.path().to_path_buf();
+    let options = RuntimeOptions::new(
+        temp.path().to_path_buf(),
+        empty_models,
+        SettingsManager::in_memory(serde_json::Map::new()),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        package_dir.clone(),
+    );
+    let runtime = SessionRuntime::new(options, session)
+        .await
+        .expect("runtime");
+
+    // Ports agent-session-compaction.test.ts L274-L280.
+    let mut compaction = runtime.compact(None).await;
+    let events = collect_compaction(&mut compaction).await;
+    let no_model = ovo_harness::model::format_no_model_selected_message(&package_dir);
+    let compaction_error = format!("Compaction failed: {no_model}");
+    assert_eq!(events.len(), 2, "events: {events:?}");
+    assert!(matches!(
+        events.first(),
+        Some(SessionEvent::CompactionStart {
+            reason: ovo_harness::runtime::events::CompactionReason::Manual,
+        })
+    ));
+    assert!(matches!(
+        events.get(1),
+        Some(SessionEvent::CompactionEnd {
+            reason: ovo_harness::runtime::events::CompactionReason::Manual,
+            result: None,
+            aborted: false,
+            will_retry: false,
+            error_message: Some(message),
+        }) if message == &compaction_error
+    ));
+
+    let outcome = compaction.outcome().await;
+    assert!(matches!(
+        outcome,
+        Err(ovo_harness::CompactError::NoModel { .. })
+    ));
+    assert_eq!(
+        outcome.expect_err("no model compaction").to_string(),
+        no_model
+    );
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn abort_during_retry_backoff_cancels_the_retry() {
     use ovo_ai::types::content::StopReason;
 
@@ -732,7 +799,7 @@ const fn options_thinking_budgets(
 }
 
 /// Per captured request: the timeout and the provider retry count.
-type CapturedRequestOptions = Arc<std::sync::Mutex<Vec<(Option<u64>, Option<u32>)>>>;
+type CapturedRequestOptions = Arc<Mutex<Vec<(Option<u64>, Option<u32>)>>>;
 
 /// The provider-retry timeout wins over the idle timeout, `maxRetries`
 /// reaches the stream options (sdk.ts L349), and an idle
@@ -898,6 +965,788 @@ async fn queue_modes_and_auto_resize_construct_end_to_end() {
             .iter()
             .any(|event| matches!(event, SessionEvent::AgentSettled { aborted: false })),
         "events: {events:?}"
+    );
+}
+
+type RecordedContexts = Arc<Mutex<Vec<Vec<ovo_ai::types::message::Message>>>>;
+
+fn recording_step(
+    message: ovo_ai::types::message::AssistantMessage,
+    records: &RecordedContexts,
+) -> FauxResponseStep {
+    let records = Arc::clone(records);
+    FauxResponseStep::Factory(Box::new(
+        move |context: &ovo_ai::transcript::TranscriptContext,
+              _options: &ovo_ai::options::SimpleStreamOptions,
+              _state: &ovo_testkit::faux::FauxState,
+              _model: &ovo_ai::types::model::Model| {
+            records
+                .lock()
+                .expect("records")
+                .push(context.messages().to_vec());
+            let message = message.clone();
+            Box::pin(async move { Ok(message) })
+        },
+    ))
+}
+
+fn waiting_step(
+    message: ovo_ai::types::message::AssistantMessage,
+    entered: Arc<tokio::sync::Notify>,
+) -> FauxResponseStep {
+    FauxResponseStep::Factory(Box::new(
+        move |_context: &ovo_ai::transcript::TranscriptContext,
+              options: &ovo_ai::options::SimpleStreamOptions,
+              _state: &ovo_testkit::faux::FauxState,
+              _model: &ovo_ai::types::model::Model| {
+            let message = message.clone();
+            let entered = Arc::clone(&entered);
+            let signal = options.base.signal.clone();
+            Box::pin(async move {
+                entered.notify_one();
+                if let Some(signal) = signal {
+                    signal.cancelled().await;
+                } else {
+                    futures::future::pending::<()>().await;
+                }
+                Ok(message)
+            })
+        },
+    ))
+}
+
+fn user_message(text: &str, timestamp: i64) -> ovo_agent::AgentMessage {
+    ovo_agent::AgentMessage::User(ovo_ai::types::message::UserMessage {
+        content: ovo_ai::types::content::TextOrBlocksWithImages::Blocks(vec![
+            ovo_ai::types::content::UserContentBlock::Text(ovo_ai::types::content::TextContent {
+                text: text.to_owned(),
+                text_signature: None,
+            }),
+        ]),
+        timestamp,
+    })
+}
+
+fn assistant_message(text: &str, timestamp: i64) -> ovo_agent::AgentMessage {
+    let mut assistant = faux_assistant_message_with(
+        vec![faux_text(text)],
+        &FauxMessageOptions {
+            timestamp: Some(timestamp),
+            ..FauxMessageOptions::default()
+        },
+    );
+    assistant.usage.input = 120;
+    assistant.usage.output = 30;
+    assistant.usage.total_tokens = 150;
+    ovo_agent::AgentMessage::Assistant(Box::new(assistant))
+}
+
+fn error_message(error: &str) -> ovo_ai::types::message::AssistantMessage {
+    faux_assistant_message_with(
+        vec![faux_text("")],
+        &FauxMessageOptions {
+            stop_reason: Some(ovo_ai::types::content::StopReason::Error),
+            error_message: Some(error.to_owned()),
+            ..FauxMessageOptions::default()
+        },
+    )
+}
+
+fn length_message(text: &str) -> ovo_ai::types::message::AssistantMessage {
+    faux_assistant_message_with(
+        vec![faux_text(text)],
+        &FauxMessageOptions {
+            stop_reason: Some(ovo_ai::types::content::StopReason::Length),
+            ..FauxMessageOptions::default()
+        },
+    )
+}
+
+fn seed_history(session: &mut SessionManager) {
+    for index in 0..4 {
+        let at = 1_700_000_000_000 + index * 20;
+        session
+            .append(ovo_session::NewEntry::Message(user_message(
+                &format!("seed user {index} {}", "x".repeat(160)),
+                at,
+            )))
+            .expect("seed user");
+        session
+            .append(ovo_session::NewEntry::Message(assistant_message(
+                &format!("seed assistant {index} {}", "y".repeat(160)),
+                at + 1,
+            )))
+            .expect("seed assistant");
+    }
+}
+
+async fn compacting_runtime(cwd: &std::path::Path, faux: &FauxProvider) -> SessionRuntime {
+    let sources = sources();
+    let store = SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
+    let mut session = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    seed_history(&mut session);
+    let options = RuntimeOptions::new(
+        cwd.to_path_buf(),
+        models_with(faux),
+        SettingsManager::in_memory(
+            serde_json::json!({"compaction": {"reserveTokens": 127_000, "keepRecentTokens": 1}})
+                .as_object()
+                .expect("settings object")
+                .clone(),
+        ),
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        cwd.to_path_buf(),
+    );
+    SessionRuntime::new(options, session)
+        .await
+        .expect("runtime")
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn threshold_compaction_then_next_request_carries_summary() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let records: RecordedContexts = Arc::new(Mutex::new(Vec::new()));
+    faux.set_responses(vec![
+        recording_step(
+            faux_assistant_message_with(vec![faux_text("first")], &FauxMessageOptions::default()),
+            &records,
+        ),
+        recording_step(
+            faux_assistant_message_with(
+                vec![faux_text("compact summary")],
+                &FauxMessageOptions::default(),
+            ),
+            &records,
+        ),
+        recording_step(
+            faux_assistant_message_with(
+                vec![faux_text("turn prefix summary")],
+                &FauxMessageOptions::default(),
+            ),
+            &records,
+        ),
+        recording_step(
+            faux_assistant_message_with(vec![faux_text("second")], &FauxMessageOptions::default()),
+            &records,
+        ),
+    ]);
+    let runtime = compacting_runtime(temp.path(), &faux).await;
+    let mut first = runtime
+        .prompt("new question".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let events = collect(&mut first).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            SessionEvent::CompactionEnd {
+                reason: ovo_harness::runtime::events::CompactionReason::Threshold,
+                result: Some(_),
+                aborted: false,
+                ..
+            }
+        )),
+        "events missing successful threshold compaction: {events:?}"
+    );
+
+    let mut second = runtime
+        .prompt("next question".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    drop(collect(&mut second).await);
+    {
+        let requests = records.lock().expect("records");
+        assert!(
+            requests.len() >= 3,
+            "expected initial, summarization, and next requests"
+        );
+        let next_json =
+            serde_json::to_value(requests.last().expect("next request")).expect("request json");
+        drop(requests);
+        assert!(
+            next_json.to_string().contains(
+                "The conversation history before this point was compacted into the following summary:"
+            ),
+            "next request must carry the compacted summary: {next_json}"
+        );
+    }
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn overflow_recovery_compacts_and_retries_once() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(error_message("prompt is too long"))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("overflow summary")],
+            &FauxMessageOptions::default(),
+        ))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("overflow turn prefix")],
+            &FauxMessageOptions::default(),
+        ))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("recovered")],
+            &FauxMessageOptions::default(),
+        ))),
+    ]);
+    let runtime = compacting_runtime(temp.path(), &faux).await;
+    let mut run = runtime
+        .prompt("overflow please".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let events = collect(&mut run).await;
+    assert!(events.iter().any(|event| matches!(event, SessionEvent::EntryAppended { entry } if entry.get("type").and_then(serde_json::Value::as_str) == Some("context_edit"))));
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            SessionEvent::CompactionEnd {
+                reason: ovo_harness::runtime::events::CompactionReason::Overflow,
+                result: Some(_),
+                will_retry: true,
+                ..
+            }
+        )),
+        "events missing overflow compaction retry: {events:?}"
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::MessageEnd { message: ovo_agent::AgentMessage::Assistant(assistant) }
+            if assistant.content.iter().any(|block| matches!(block, ovo_ai::types::content::AssistantContentBlock::Text(text) if text.text == "recovered"))
+    )));
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn overflow_recovery_exhausted_has_exact_message() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(error_message("prompt is too long"))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("overflow summary")],
+            &FauxMessageOptions::default(),
+        ))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("overflow turn prefix")],
+            &FauxMessageOptions::default(),
+        ))),
+        FauxResponseStep::Message(Box::new({
+            let mut message = error_message("prompt is too long");
+            message.timestamp = i64::MAX / 2;
+            message
+        })),
+    ]);
+    let runtime = compacting_runtime(temp.path(), &faux).await;
+    let mut run = runtime
+        .prompt("overflow please".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let events = collect(&mut run).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::CompactionEnd { error_message: Some(message), .. }
+            if message == "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model."
+    )), "missing exact exhaustion event: {events:?}");
+    runtime.close().await;
+}
+
+// Port of upstream test/suite/regressions/request-size-overflow.test.ts.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn request_size_overflow_compacts_images_and_retries() {
+    use ovo_ai::types::content::{ImageContent, UserContentBlock};
+    use ovo_ai::types::message::ToolResultMessage;
+    use ovo_testkit::faux::{FauxModelDefinition, faux_tool_call};
+
+    const COPILOT_413: &str =
+        "github-copilot API error (413): {\"message\":\"failed to parse request\",\"code\":\"\"}";
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = faux_provider(FauxOptions {
+        provider: Some("github-copilot".to_owned()),
+        models: vec![FauxModelDefinition {
+            id: "faux-github-copilot".to_owned(),
+            name: None,
+            reasoning: false,
+            context_window: 1_000_000,
+            max_tokens: 16_384,
+            input: None,
+        }],
+        ..FauxOptions::default()
+    })
+    .expect("faux provider");
+
+    let summary_or_final = |final_answer: &'static str| {
+        FauxResponseStep::Factory(Box::new(move |context, _options, _state, _model| {
+            let is_summary = context.messages().first().is_some_and(|message| {
+                serde_json::to_value(message)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("content")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .is_some_and(|content| {
+                        content.starts_with("You are a context summarization assistant.")
+                    })
+            });
+            let text = if is_summary {
+                "The old images have been reviewed. Continue with the recent task."
+            } else {
+                let serialized =
+                    ovo_ai::json::to_string(&context.messages()).expect("context json");
+                assert!(
+                    !serialized.contains("\"type\":\"image\""),
+                    "retried request still contains an image block"
+                );
+                final_answer
+            };
+            let message =
+                faux_assistant_message_with(vec![faux_text(text)], &FauxMessageOptions::default());
+            Box::pin(async move { Ok(message) })
+        }))
+    };
+    faux.set_responses(vec![
+        FauxResponseStep::Factory(Box::new(|_context, _options, _state, _model| {
+            Box::pin(async move { Err(COPILOT_413.to_owned()) })
+        })),
+        summary_or_final("Continued after compaction"),
+        summary_or_final("Continued after compaction"),
+        summary_or_final("Continued after compaction"),
+    ]);
+
+    let sources = sources();
+    let store = SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+    let mut session = store
+        .create(&temp.path().to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let timestamp = 1_700_000_000_000;
+    session
+        .append(ovo_session::NewEntry::Message(user_message(
+            "Review the old images",
+            timestamp,
+        )))
+        .expect("seed user");
+    let mut read_arguments = serde_json::Map::new();
+    read_arguments.insert("path".to_owned(), serde_json::json!("old-images"));
+    let mut tool_call = faux_assistant_message_with(
+        vec![faux_tool_call("read", read_arguments, Some("read-images"))],
+        &FauxMessageOptions {
+            stop_reason: Some(ovo_ai::types::content::StopReason::ToolUse),
+            timestamp: Some(timestamp),
+            ..FauxMessageOptions::default()
+        },
+    );
+    tool_call.provider = "github-copilot".into();
+    tool_call.model = "faux-github-copilot".to_owned();
+    session
+        .append(ovo_session::NewEntry::Message(
+            ovo_agent::AgentMessage::Assistant(Box::new(tool_call)),
+        ))
+        .expect("seed tool call");
+    let images = (0..140)
+        .map(|_| {
+            UserContentBlock::Image(ImageContent {
+                data: "A".repeat(256),
+                mime_type: "image/png".to_owned(),
+            })
+        })
+        .collect();
+    session
+        .append(ovo_session::NewEntry::Message(
+            ovo_agent::AgentMessage::ToolResult(ToolResultMessage {
+                tool_call_id: "read-images".to_owned(),
+                tool_name: "read".to_owned(),
+                content: images,
+                details: None,
+                usage: None,
+                nested_calls: None,
+                is_error: false,
+                timestamp,
+                duration_ms: None,
+            }),
+        ))
+        .expect("seed tool result");
+    let mut reviewed = assistant_message("Finished reviewing the old images", timestamp);
+    if let ovo_agent::AgentMessage::Assistant(assistant) = &mut reviewed {
+        assistant.provider = "github-copilot".into();
+        assistant.model = "faux-github-copilot".to_owned();
+    }
+    session
+        .append(ovo_session::NewEntry::Message(reviewed))
+        .expect("seed review answer");
+    session
+        .append(ovo_session::NewEntry::Message(user_message(
+            &format!("Recent task notes: {}", "x".repeat(80_000)),
+            timestamp,
+        )))
+        .expect("seed recent user");
+    let mut ready = assistant_message("Ready to continue", timestamp);
+    if let ovo_agent::AgentMessage::Assistant(assistant) = &mut ready {
+        assistant.provider = "github-copilot".into();
+        assistant.model = "faux-github-copilot".to_owned();
+    }
+    session
+        .append(ovo_session::NewEntry::Message(ready))
+        .expect("seed recent assistant");
+
+    let runtime = runtime_for(temp.path(), &faux, session, sources).await;
+    let mut run = runtime
+        .prompt(
+            "Continue the task using the recent notes.".to_owned(),
+            Vec::new(),
+        )
+        .await
+        .expect("prompt");
+    let events = collect(&mut run).await;
+    let starts = events
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::CompactionStart { .. }))
+        .count();
+    assert_eq!(starts, 1, "compaction starts: {events:?}");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::CompactionStart {
+            reason: ovo_harness::runtime::events::CompactionReason::Overflow
+        }
+    )));
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            SessionEvent::CompactionEnd {
+                reason: ovo_harness::runtime::events::CompactionReason::Overflow,
+                aborted: false,
+                will_retry: true,
+                ..
+            }
+        )),
+        "missing overflow compaction end: {events:?}"
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::MessageEnd { message: ovo_agent::AgentMessage::Assistant(assistant) }
+            if assistant.content.iter().any(|block| matches!(block, ovo_ai::types::content::AssistantContentBlock::Text(text) if text.text == "Continued after compaction"))
+    )), "missing final answer: {events:?}");
+    assert_eq!(
+        faux.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .call_count,
+        events
+            .iter()
+            .filter(|event| matches!(event, SessionEvent::CompactionStart { .. }))
+            .count()
+            + 2,
+        "unexpected faux call count"
+    );
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn length_recovery_and_exhaustion_messages_are_exact() {
+    for final_is_error in [false, true] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let faux = provider();
+        let final_step = if final_is_error {
+            FauxResponseStep::Message(Box::new({
+                let mut message = length_message("still truncated");
+                message.timestamp = i64::MAX / 2;
+                message
+            }))
+        } else {
+            FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+                vec![faux_text("recovered length")],
+                &FauxMessageOptions::default(),
+            )))
+        };
+        faux.set_responses(vec![
+            FauxResponseStep::Message(Box::new(length_message("truncated"))),
+            FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+                vec![faux_text("length summary")],
+                &FauxMessageOptions::default(),
+            ))),
+            FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+                vec![faux_text("length turn prefix")],
+                &FauxMessageOptions::default(),
+            ))),
+            final_step,
+        ]);
+        let runtime = compacting_runtime(temp.path(), &faux).await;
+        let mut run = runtime
+            .prompt("length please".to_owned(), Vec::new())
+            .await
+            .expect("prompt");
+        let events = collect(&mut run).await;
+        if final_is_error {
+            assert!(events.iter().any(|event| matches!(
+                event,
+                SessionEvent::CompactionEnd { error_message: Some(message), .. }
+                    if message == "Truncated response recovery failed after one compact-and-retry attempt."
+            )), "missing exact length exhaustion event: {events:?}");
+        } else {
+            assert!(
+                events.iter().any(|event| matches!(
+                    event,
+                    SessionEvent::CompactionEnd {
+                        reason: ovo_harness::runtime::events::CompactionReason::Overflow,
+                        result: Some(_),
+                        will_retry: true,
+                        ..
+                    }
+                )),
+                "missing length recovery compaction: {events:?}"
+            );
+        }
+        runtime.close().await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn threshold_summarization_error_has_auto_compaction_prefix() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("answer")],
+            &FauxMessageOptions::default(),
+        ))),
+        FauxResponseStep::Message(Box::new(error_message("summary backend exploded"))),
+    ]);
+    let runtime = compacting_runtime(temp.path(), &faux).await;
+    let mut run = runtime
+        .prompt("threshold please".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let events = collect(&mut run).await;
+    assert!(events.iter().any(|event| matches!(
+        event,
+        SessionEvent::CompactionEnd { error_message: Some(message), .. }
+            if message == "Auto-compaction failed: Summarization failed: summary backend exploded"
+    )), "missing exact summarization failure: {events:?}");
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn manual_compact_success_nothing_already_and_prompt_gate() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("manual summary")],
+            &FauxMessageOptions::default(),
+        ))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("manual turn prefix")],
+            &FauxMessageOptions::default(),
+        ))),
+    ]);
+    let compacting = compacting_runtime(temp.path(), &faux).await;
+    let mut compaction = compacting.compact(Some("focus on files".to_owned())).await;
+    let events = collect_compaction(&mut compaction).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            SessionEvent::CompactionEnd {
+                reason: ovo_harness::runtime::events::CompactionReason::Manual,
+                result: Some(_),
+                aborted: false,
+                ..
+            }
+        )),
+        "manual compaction did not succeed: {events:?}"
+    );
+
+    let already = compacting.compact(None).await.outcome().await;
+    assert!(matches!(
+        already,
+        Err(ovo_harness::CompactError::AlreadyCompacted)
+    ));
+
+    let empty_temp = tempfile::tempdir().expect("tempdir");
+    let empty_faux = provider();
+    let empty_runtime = runtime(empty_temp.path(), &empty_faux).await;
+    let nothing = empty_runtime.compact(None).await.outcome().await;
+    assert!(matches!(
+        nothing,
+        Err(ovo_harness::CompactError::NothingToCompact)
+    ));
+    empty_runtime.close().await;
+    compacting.close().await;
+}
+
+async fn collect_compaction(run: &mut ovo_harness::CompactionRun) -> Vec<SessionEvent> {
+    let mut events = Vec::new();
+    while let Some(event) = run.next().await {
+        events.push(event);
+    }
+    events
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn prompt_during_manual_compaction_is_rejected_and_abort_cancels() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    faux.set_responses(vec![waiting_step(
+        faux_assistant_message_with(vec![faux_text("too late")], &FauxMessageOptions::default()),
+        Arc::clone(&entered),
+    )]);
+    let runtime = compacting_runtime(temp.path(), &faux).await;
+    let mut compaction = runtime.compact(None).await;
+    entered.notified().await;
+    assert!(matches!(
+        runtime.prompt("blocked".to_owned(), Vec::new()).await,
+        Err(ovo_harness::PromptError::Compacting)
+    ));
+    runtime.abort().await;
+    let events = collect_compaction(&mut compaction).await;
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            SessionEvent::CompactionEnd {
+                reason: ovo_harness::runtime::events::CompactionReason::Manual,
+                aborted: true,
+                error_message: None,
+                ..
+            }
+        )),
+        "manual cancellation event missing: {events:?}"
+    );
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn compact_during_manual_compaction_cancels_it_before_recompacting() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    faux.set_responses(vec![
+        waiting_step(
+            faux_assistant_message_with(
+                vec![faux_text("cancelled summary")],
+                &FauxMessageOptions::default(),
+            ),
+            Arc::clone(&entered),
+        ),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("replacement summary")],
+            &FauxMessageOptions::default(),
+        ))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("replacement turn prefix")],
+            &FauxMessageOptions::default(),
+        ))),
+    ]);
+    let runtime = compacting_runtime(temp.path(), &faux).await;
+    let mut first = runtime.compact(None).await;
+    entered.notified().await;
+
+    let mut second = runtime.compact(Some("replacement focus".to_owned())).await;
+    let first_events = collect_compaction(&mut first).await;
+    assert!(
+        first_events.iter().any(|event| matches!(
+            event,
+            SessionEvent::CompactionEnd {
+                reason: ovo_harness::runtime::events::CompactionReason::Manual,
+                aborted: true,
+                error_message: None,
+                ..
+            }
+        )),
+        "first compaction was not cancelled: {first_events:?}"
+    );
+    let second_events = collect_compaction(&mut second).await;
+    assert!(
+        second_events.iter().any(|event| matches!(
+            event,
+            SessionEvent::CompactionEnd {
+                reason: ovo_harness::runtime::events::CompactionReason::Manual,
+                result: Some(_),
+                aborted: false,
+                ..
+            }
+        )),
+        "replacement compaction did not succeed: {second_events:?}"
+    );
+    runtime.close().await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn compact_during_active_run_aborts_it_before_compacting() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    faux.set_responses(vec![
+        waiting_step(
+            faux_assistant_message_with(
+                vec![faux_text("active answer")],
+                &FauxMessageOptions::default(),
+            ),
+            Arc::clone(&entered),
+        ),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("manual summary")],
+            &FauxMessageOptions::default(),
+        ))),
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_text("manual turn prefix")],
+            &FauxMessageOptions::default(),
+        ))),
+    ]);
+    let runtime = compacting_runtime(temp.path(), &faux).await;
+    let mut active = runtime
+        .prompt("active".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    entered.notified().await;
+    let mut compaction = runtime.compact(None).await;
+    let active_events = collect(&mut active).await;
+    assert!(
+        active_events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::AgentSettled { aborted: true }))
+    );
+    let compaction_events = collect_compaction(&mut compaction).await;
+    assert!(
+        compaction_events.iter().any(|event| matches!(
+            event,
+            SessionEvent::CompactionEnd {
+                result: Some(_),
+                aborted: false,
+                ..
+            }
+        )),
+        "manual compaction after abort failed: {compaction_events:?}"
+    );
+    let lines = session_lines(temp.path());
+    let aborted_index = lines
+        .iter()
+        .rposition(|line| {
+            line.get("type").and_then(serde_json::Value::as_str) == Some("message")
+                && line
+                    .get("message")
+                    .and_then(|message| message.get("stopReason"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("aborted")
+        })
+        .expect("aborted assistant entry");
+    let compaction_index = lines
+        .iter()
+        .rposition(|line| {
+            line.get("type").and_then(serde_json::Value::as_str) == Some("compaction")
+        })
+        .expect("compaction entry");
+    assert!(
+        aborted_index < compaction_index,
+        "aborted assistant must precede compaction (#7253)"
     );
     runtime.close().await;
 }

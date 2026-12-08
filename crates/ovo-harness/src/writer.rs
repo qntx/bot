@@ -1,5 +1,6 @@
 //! Serialize session persistence on one blocking writer thread.
 
+use std::any::Any;
 use std::sync::Arc;
 use std::sync::mpsc as std_mpsc;
 use std::thread::JoinHandle;
@@ -30,21 +31,17 @@ impl From<AppendError> for WriteError {
     }
 }
 
+type ReadCommand = Box<dyn FnOnce(&SessionManager) -> Box<dyn Any + Send> + Send>;
+
 /// Commands owned by the writer thread. Entry order is channel order.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "boxing Append would add an allocation per appended entry; the command lives only in the channel"
-)]
-pub(crate) enum WriterCommand {
+enum WriterCommand {
     Append {
-        entry: NewEntry,
+        entry: Box<NewEntry>,
         reply: oneshot::Sender<Result<Vec<Map<String, Value>>, WriteError>>,
     },
-    BranchEntries {
-        reply: oneshot::Sender<Vec<Map<String, Value>>>,
-    },
-    ProjectionMessages {
-        reply: oneshot::Sender<Vec<AgentMessage>>,
+    Read {
+        read: ReadCommand,
+        reply: oneshot::Sender<Box<dyn Any + Send>>,
     },
     Shutdown {
         reply: oneshot::Sender<()>,
@@ -93,7 +90,10 @@ impl SessionWriter {
         let (reply, response) = oneshot::channel();
         if self
             .sender
-            .send(WriterCommand::Append { entry, reply })
+            .send(WriterCommand::Append {
+                entry: Box::new(entry),
+                reply,
+            })
             .is_err()
         {
             return closed();
@@ -101,23 +101,55 @@ impl SessionWriter {
         response.await.unwrap_or_else(|_| closed())
     }
 
-    /// Read branch entries, oldest to newest.
-    pub(crate) async fn branch_entries(&self) -> Option<Vec<Map<String, Value>>> {
+    /// Read the session manager on the writer thread.
+    pub(crate) async fn read<R>(
+        &self,
+        read: impl FnOnce(&SessionManager) -> R + Send + 'static,
+    ) -> Option<R>
+    where
+        R: Send + 'static,
+    {
         let (reply, response) = oneshot::channel();
         self.sender
-            .send(WriterCommand::BranchEntries { reply })
+            .send(WriterCommand::Read {
+                read: Box::new(move |session| Box::new(read(session))),
+                reply,
+            })
             .ok()?;
-        response.await.ok()
+        response
+            .await
+            .ok()?
+            .downcast::<R>()
+            .ok()
+            .map(|boxed| *boxed)
+    }
+
+    /// Read branch entries, oldest to newest.
+    pub(crate) async fn branch_entries(&self) -> Option<Vec<Map<String, Value>>> {
+        self.read(|session| {
+            session
+                .session()
+                .branch_path(None)
+                .iter()
+                .map(|entry| entry.as_map().clone())
+                .collect()
+        })
+        .await
     }
 
     /// Read the projected messages as typed agent messages; malformed unknown
     /// objects cannot form a valid print context and are omitted.
     pub(crate) async fn projection_messages(&self) -> Option<Vec<AgentMessage>> {
-        let (reply, response) = oneshot::channel();
-        self.sender
-            .send(WriterCommand::ProjectionMessages { reply })
-            .ok()?;
-        response.await.ok()
+        self.read(|session| {
+            session
+                .session()
+                .build_session_context()
+                .messages
+                .iter()
+                .filter_map(|message| message.to_agent_message().ok())
+                .collect::<Vec<_>>()
+        })
+        .await
     }
 
     /// Drain the writer and join its thread.
@@ -177,26 +209,11 @@ fn writer_thread(mut session: SessionManager, receiver: &std_mpsc::Receiver<Writ
     while let Ok(command) = receiver.recv() {
         match command {
             WriterCommand::Append { entry, reply } => {
-                let result = append_entry(&mut session, &mut poisoned, entry);
+                let result = append_entry(&mut session, &mut poisoned, *entry);
                 respond(reply, result);
             }
-            WriterCommand::BranchEntries { reply } => {
-                let entries = session
-                    .session()
-                    .branch_path(None)
-                    .iter()
-                    .map(|entry| entry.as_map().clone())
-                    .collect();
-                respond(reply, entries);
-            }
-            WriterCommand::ProjectionMessages { reply } => {
-                let context = session.session().build_session_context();
-                let messages = context
-                    .messages
-                    .iter()
-                    .filter_map(|message| message.to_agent_message().ok())
-                    .collect();
-                respond(reply, messages);
+            WriterCommand::Read { read, reply } => {
+                respond(reply, read(&session));
             }
             WriterCommand::Shutdown { reply } => {
                 respond(reply, ());

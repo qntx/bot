@@ -75,18 +75,20 @@ Implemented today: print mode with the six built-in providers of `ovo-ai`,
 the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 `ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
 `PATH` — ovo does not download them), sessions, resume, automatic retry of
-transient provider errors. Startup reads the same configuration surface as
-pi: the agent dir (`settings.json` — default model/provider/thinking level,
-default tools, retry, shell, image, queue-mode, proxy and timeout settings;
-`auth.json` API-key credentials with `!command`/`$VAR` indirection;
-`models.json` custom providers and overlays), the project trust store
-(untrusted project settings are never read; `--approve`/`--no-approve`
-override), and the legacy-layout warning for pi's old `~/.pi` paths. Not yet
-implemented (absent, not stubbed): interactive mode, JSON and RPC modes,
-resource loading (AGENTS.md, SYSTEM.md, skills, prompt templates — next
-milestone), compaction (a context overflow ends the run with the provider's
-error), extensions, MCP, OAuth login/refresh (a stored OAuth credential
-reads as unconfigured), slash commands, HTML export.
+transient provider errors, and context compaction: automatic compaction at
+the model's threshold, one compact-and-retry recovery for context overflow
+or recoverable truncation, and manual compaction through the embedding API.
+Startup reads the same configuration surface as pi: the agent dir
+(`settings.json` — default model/provider/thinking level, default tools,
+retry, shell, image, queue-mode, proxy and timeout settings; `auth.json`
+API-key credentials with `!command`/`$VAR` indirection; `models.json` custom
+providers and overlays), the project trust store (untrusted project settings
+are never read; `--approve`/`--no-approve` override), and the legacy-layout
+warning for pi's old `~/.pi` paths. Not yet implemented (absent, not
+stubbed): interactive mode, JSON and RPC modes, resource loading (AGENTS.md,
+SYSTEM.md, skills, prompt templates — next pull request), extensions, MCP,
+OAuth login/refresh (a stored OAuth credential reads as unconfigured), slash
+commands, HTML export.
 
 ## Repository layout
 

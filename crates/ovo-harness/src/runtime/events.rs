@@ -6,6 +6,21 @@ use ovo_ai::types::message::ToolResultMessage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::compaction::CompactionResult;
+
+/// Why compaction ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum CompactionReason {
+    /// Manual `/compact`-style compaction.
+    Manual,
+    /// Context crossed the configured threshold.
+    Threshold,
+    /// Context overflow or truncated-response recovery.
+    Overflow,
+}
+
 /// One event emitted by [`crate::SessionRuntime`].
 ///
 /// Agent lifecycle payloads use upstream `AgentEvent` JSON field names;
@@ -142,6 +157,55 @@ pub enum SessionEvent {
         /// Wire level name.
         level: String,
     },
+    /// Compaction started.
+    #[serde(rename = "compaction_start")]
+    CompactionStart {
+        /// Why compaction ran.
+        reason: CompactionReason,
+    },
+    /// Compaction finished.
+    #[serde(rename = "compaction_end")]
+    CompactionEnd {
+        /// Why compaction ran.
+        reason: CompactionReason,
+        /// Successful result.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<CompactionResult>,
+        /// Whether compaction was cancelled.
+        aborted: bool,
+        /// Whether the interrupted turn will be retried.
+        #[serde(rename = "willRetry")]
+        will_retry: bool,
+        /// Failure text; absent for cancellation.
+        #[serde(rename = "errorMessage", skip_serializing_if = "Option::is_none")]
+        error_message: Option<String>,
+    },
+    /// A summarization retry is about to sleep.
+    #[serde(rename = "summarization_retry_scheduled")]
+    SummarizationRetryScheduled {
+        /// One-based retry attempt.
+        attempt: u32,
+        /// Maximum retry count.
+        #[serde(rename = "maxAttempts")]
+        max_attempts: u32,
+        /// Sleep in milliseconds.
+        #[serde(rename = "delayMs", serialize_with = "serialize_js_delay")]
+        delay_ms: f64,
+        /// Transient error being retried.
+        #[serde(rename = "errorMessage")]
+        error_message: String,
+    },
+    /// A summarization retry attempt started.
+    #[serde(rename = "summarization_retry_attempt_start")]
+    SummarizationRetryAttemptStart {
+        /// Retry source; always `compaction` here.
+        source: String,
+        /// Why compaction ran.
+        reason: CompactionReason,
+    },
+    /// Summarization retrying finished.
+    #[serde(rename = "summarization_retry_finished")]
+    SummarizationRetryFinished,
     /// The prompt lifecycle settled and the stream closes after this event.
     #[serde(rename = "agent_settled")]
     AgentSettled {
@@ -216,6 +280,29 @@ impl SessionEvent {
     }
 }
 
+/// Serialize retry delays the way `JSON.stringify` prints them: integral
+/// f64 values are integers, fractional delays stay fractional.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the finite nonnegative safe-integer range is checked before conversion; serialize_with requires a reference"
+)]
+fn serialize_js_delay<S: serde::Serializer>(
+    delay_ms: &f64,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    if delay_ms.is_finite()
+        && delay_ms.fract() == 0.0
+        && *delay_ms >= 0.0
+        && *delay_ms <= 9_007_199_254_740_991.0
+    {
+        serializer.serialize_u64(*delay_ms as u64)
+    } else {
+        serializer.serialize_f64(*delay_ms)
+    }
+}
+
 /// Standalone `ToolResultMessage` serializes without a `role`; upstream's
 /// object always carries `role: "toolResult"`. Wrapping each result in the
 /// `Message` enum injects the tag.
@@ -229,4 +316,21 @@ fn serialize_tool_results<S: serde::Serializer>(
         seq.serialize_element(&ovo_ai::types::message::Message::ToolResult(result.clone()))?;
     }
     seq.end()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn integral_summarization_retry_delay_serializes_as_integer() {
+        let value = serde_json::to_value(SessionEvent::SummarizationRetryScheduled {
+            attempt: 1,
+            max_attempts: 3,
+            delay_ms: 2_000.0,
+            error_message: "terminated".to_owned(),
+        })
+        .expect("event json");
+        assert_eq!(value.get("delayMs"), Some(&Value::Number(2_000.into())));
+    }
 }

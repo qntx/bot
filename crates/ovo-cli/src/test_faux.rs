@@ -213,8 +213,14 @@ pub(crate) fn register(
                 .get("reasoning")
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false),
-            context_window: 128_000,
-            max_tokens: 16_384,
+            context_window: model
+                .get("contextWindow")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(128_000),
+            max_tokens: model
+                .get("maxTokens")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(16_384),
             input: model
                 .get("input")
                 .and_then(serde_json::Value::as_array)

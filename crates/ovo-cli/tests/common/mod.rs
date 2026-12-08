@@ -16,7 +16,6 @@
     clippy::shadow_unrelated,
     clippy::needless_return,
     clippy::needless_collect,
-    clippy::collapsible_if,
     clippy::disallowed_methods,
     reason = "the vector replay orchestrates subprocesses against frozen shapes"
 )]
@@ -401,12 +400,6 @@ pub fn run_case(case: &Value) -> Result<(), String> {
                 "stderr": "This operation was aborted\n",
                 "exitCode": 130,
             })
-        } else if name == "print-length-stop" {
-            serde_json::json!({
-                "stdout": "Cut\n",
-                "stderr": "Response was truncated: the model reached its output token limit.\n",
-                "exitCode": 1,
-            })
         } else {
             serde_json::json!({
                 "stdout": step["stdout"],
@@ -476,17 +469,6 @@ pub fn run_case(case: &Value) -> Result<(), String> {
         } else {
             step["sessions"].clone()
         };
-        if name == "print-length-stop" {
-            if let Value::Object(map) = &mut expected_sessions {
-                for lines in map.values_mut() {
-                    if let Value::Array(lines) = lines {
-                        lines.retain(|line| {
-                            line.get("type").and_then(Value::as_str) != Some("context_edit")
-                        });
-                    }
-                }
-            }
-        }
         normalize_root(&mut actual_sessions, &root, &encoded);
         align_duration_presence(&mut actual_sessions, &expected_sessions);
         mask(&mut actual_sessions, false);

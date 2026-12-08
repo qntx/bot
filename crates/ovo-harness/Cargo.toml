@@ -24,6 +24,7 @@ serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip
 thiserror   = { workspace = true }
 secrecy     = { workspace = true }
 tokio       = { workspace = true, features = ["sync", "time"] }
+tokio-util  = { workspace = true }
 
 [[test]]
 name = "it"

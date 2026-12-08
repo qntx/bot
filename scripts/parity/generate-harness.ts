@@ -99,6 +99,9 @@ const SCRIPT = "scripts/parity/generate-harness.ts";
 const PACKAGE_DIR = "/pi-package";
 const T0 = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
 const RealDate = Date;
+// The frozen clock: T0, or `T0 + at` while a prompt that sets `at` runs (compaction compares
+// assistant timestamps with compaction entry timestamps, so later prompts need a later clock).
+let now = T0;
 const BASE_TMP = realpathSync(tmpdir());
 // Faux usage counts the prompt's characters and the cwd is part of the prompt, so every scenario
 // root has the same length on every machine: a fresh temporary directory, then a padding directory
@@ -127,7 +130,7 @@ function removeRoot(root: string): void {
 class FakeDate extends RealDate {
   constructor(...args: unknown[]) {
     if (args.length === 0) {
-      super(T0);
+      super(now);
     } else {
       // oxlint-disable-next-line no-unsafe-type-assertion -- forwards the caller's own arguments
       super(...(args as [string]));
@@ -135,7 +138,7 @@ class FakeDate extends RealDate {
   }
 
   static override now(): number {
-    return T0;
+    return now;
   }
 }
 // oxlint-disable-next-line no-unsafe-type-assertion -- the fake clock must satisfy the Date constructor shape
@@ -211,7 +214,14 @@ const builders = (await import(pathToFileURL(fauxIndexPath).href)) as FauxModule
 // Scenario model
 // ---------------------------------------------------------------------------------------------
 
-type FauxModel = { id: string; name?: string; reasoning?: boolean; input?: string[] };
+type FauxModel = {
+  id: string;
+  name?: string;
+  reasoning?: boolean;
+  input?: string[];
+  contextWindow?: number;
+  maxTokens?: number;
+};
 type Create = {
   /** Faux model id passed as the explicit model (`--model`); absent: upstream's resolution. */
   model?: string;
@@ -219,9 +229,22 @@ type Create = {
   tools?: string[];
   noTools?: "all";
 };
-type Abort = { on: "text_delta" } | { on: "tool_execution_start"; delayMs: number };
+type Abort =
+  | { on: "text_delta"; action?: "abort" | "compact" }
+  | { on: "tool_execution_start"; delayMs: number }
+  | { on: "compaction_start"; delayMs: number };
 type Image = { type: "image"; data: string; mimeType: string };
-type Prompt = { text: string; images?: Image[]; responses: JsonObject[]; abort?: Abort };
+type Prompt = {
+  /** The prompt text; absent for a manual `compact` step. */
+  text?: string;
+  images?: Image[];
+  /** Run `session.compact(customInstructions)` instead of a prompt. */
+  compact?: { customInstructions?: string };
+  responses: JsonObject[];
+  abort?: Abort;
+  /** Clock offset from T0 (ms) while this step runs; scripted responses carry it as timestamp. */
+  at?: number;
+};
 type Phase = { open?: true; create: Create; prompts: Prompt[] };
 type Scenario = {
   name: string;
@@ -231,6 +254,13 @@ type Scenario = {
   /** Register the faux provider without credentials. */
   noAuth?: true;
   tokensPerSecond?: number;
+  /** In-memory settings (`SettingsManager.inMemory`), e.g. `{ compaction: {...} }`. */
+  settings?: JsonObject;
+  /**
+   * Entries written with upstream's SessionManager before the first phase, which then opens the
+   * file; the resulting lines are recorded in the case input.
+   */
+  seed?: (manager: SessionManager) => void;
   phases: Phase[];
 };
 
@@ -656,6 +686,820 @@ function scenarios(): Scenario[] {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Compaction scenarios (HARNESS-COMPACTION-SESSION)
+// ---------------------------------------------------------------------------------------------
+
+// Small context windows and compaction settings make each path reachable with short prompts. Later
+// prompts run with a later clock (`at`) and their scripted responses carry that timestamp, because
+// upstream ignores assistant messages that are not newer than the latest compaction.
+const SUITE_COMPACTION = "packages/coding-agent/test/suite/agent-session-compaction.test.ts";
+const QUEUE_COMPACTION = "packages/coding-agent/test/agent-session-auto-compaction-queue.test.ts";
+const RETRY_TRANSIENT =
+  "packages/coding-agent/test/suite/regressions/6647-compaction-retries-transient-stream-drop.test.ts";
+const lorem = (word: string, count: number): string => `${word} `.repeat(count);
+const replyAt = (ms: number, content: Json[], options: JsonObject = {}): JsonObject =>
+  reply(content, { timestamp: T0 + ms, ...options });
+const summaryAt = (ms: number, summary: string, options: JsonObject = {}): JsonObject =>
+  replyAt(ms, [text(summary)], options);
+const toolUseAt = (ms: number, ...calls: Json[]): JsonObject =>
+  replyAt(ms, calls, { stopReason: "toolUse" });
+const BIG_FILE = Array.from(
+  { length: 300 },
+  (_, line) => `line ${String(line)} of the big file`,
+).join("\n");
+const SMALL_WINDOW: FauxModel[] = [{ id: "faux-1", contextWindow: 4000, maxTokens: 100 }];
+const smallSettings = (reserveTokens: number, keepRecentTokens: number): JsonObject => ({
+  compaction: { enabled: true, reserveTokens, keepRecentTokens },
+});
+
+/** Seed prompts: `count` turns of long user text and short answers at 1 s steps. */
+function seedPrompts(count: number, words = 400): Prompt[] {
+  return Array.from({ length: count }, (_, index) => ({
+    text: `Seed ${String(index)}: ${lorem("context", words)}`,
+    at: 1000 * (index + 1),
+    responses: [replyAt(1000 * (index + 1), [text(`Noted ${String(index)}.`)])],
+  }));
+}
+
+function seedUser(manager: SessionManager, content: string, ms: number): string {
+  now = T0 + ms;
+  return manager.appendMessage({
+    role: "user",
+    content: [{ type: "text", text: content }],
+    timestamp: now,
+  });
+}
+// A persisted faux assistant message with explicit usage, as upstream's tests seed them.
+function seedAssistant(
+  manager: SessionManager,
+  content: Json[],
+  ms: number,
+  options: { stopReason?: string; totalTokens?: number; output?: number } = {},
+): string {
+  now = T0 + ms;
+  const total = options.totalTokens ?? 100;
+  const output = options.output ?? 0;
+  // oxlint-disable-next-line no-unsafe-type-assertion -- authored in the AssistantMessage shape
+  return manager.appendMessage({
+    role: "assistant",
+    content,
+    api: "faux-harness",
+    provider: "faux",
+    model: "faux-1",
+    usage: {
+      input: total - output,
+      output,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: total,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: options.stopReason ?? "stop",
+    timestamp: now,
+  } as never);
+}
+
+function compactionScenarios(): Scenario[] {
+  const overflowError = (ms: number): JsonObject =>
+    replyAt(ms, [], {
+      stopReason: "error",
+      errorMessage: "prompt is too long: 213462 tokens > 200000 maximum",
+    });
+  const smallThreshold = smallSettings(1500, 400);
+  return [
+    {
+      name: "threshold-after-run",
+      upstreamTests: [SUITE_COMPACTION, QUEUE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallThreshold,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1),
+            {
+              text: `Second: ${lorem("context", 400)}`,
+              at: 2000,
+              responses: [
+                replyAt(2000, [text("Second noted.")]),
+                summaryAt(2000, "## Goal\nSeeded context"),
+              ],
+            },
+            {
+              text: "What do you remember?",
+              at: 3000,
+              responses: [replyAt(3000, [text("The seeded context.")])],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "threshold-model-override",
+      upstreamTests: [
+        "packages/coding-agent/test/suite/agent-session-compaction-model-overrides.test.ts",
+      ],
+      models: SMALL_WINDOW,
+      settings: {
+        compaction: {
+          enabled: true,
+          reserveTokens: 0,
+          keepRecentTokens: 20_000,
+          modelOverrides: { "faux/faux-1": { reserveTokens: 1500, keepRecentTokens: 400 } },
+        },
+      },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1),
+            {
+              text: `Second: ${lorem("context", 400)}`,
+              at: 2000,
+              responses: [
+                replyAt(2000, [text("Second noted.")]),
+                summaryAt(2000, "## Goal\nOverride"),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "repeated-compaction-with-file-ops",
+      upstreamTests: [SUITE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallThreshold,
+      files: { "notes.txt": "first note\n", "plan.txt": "the plan\n" },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: `Read notes.txt and update the plan. ${lorem("detail", 300)}`,
+              at: 1000,
+              responses: [
+                toolUseAt(1000, call("read", { path: "notes.txt" }, "call-read")),
+                toolUseAt(
+                  1000,
+                  call(
+                    "edit",
+                    { path: "plan.txt", edits: [{ oldText: "the plan", newText: "the new plan" }] },
+                    "call-edit",
+                  ),
+                ),
+                replyAt(1000, [text("Plan updated.")]),
+              ],
+            },
+            {
+              text: `Next: ${lorem("context", 400)}`,
+              at: 2000,
+              responses: [
+                replyAt(2000, [text("Next noted.")]),
+                summaryAt(2000, "## Goal\nFirst checkpoint"),
+              ],
+            },
+            {
+              text: `More: ${lorem("context", 450)}`,
+              at: 3000,
+              responses: [
+                replyAt(3000, [text("More noted.")]),
+                summaryAt(3000, "## Goal\nSecond checkpoint"),
+              ],
+            },
+            {
+              text: "Status?",
+              at: 4000,
+              responses: [replyAt(4000, [text("Two checkpoints.")])],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "threshold-mid-run-after-tool-result",
+      upstreamTests: [SUITE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallSettings(500, 1000),
+      files: { "big.txt": BIG_FILE },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1),
+            {
+              text: "Read big.txt.",
+              at: 2000,
+              responses: [
+                toolUseAt(2000, call("read", { path: "big.txt" }, "call-big")),
+                summaryAt(2000, "## Goal\nHistory before the read"),
+                summaryAt(2000, "## Original Request\nRead big.txt"),
+                replyAt(2000, [text("Read it after compaction.")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "overflow-error-recovery",
+      upstreamTests: [
+        SUITE_COMPACTION,
+        "packages/coding-agent/test/suite/regressions/5217-compaction-reason.test.ts",
+      ],
+      models: SMALL_WINDOW,
+      settings: smallSettings(1500, 1),
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1, 200),
+            {
+              text: "Overflow now.",
+              at: 2000,
+              responses: [
+                overflowError(2000),
+                summaryAt(2000, "## Goal\nRecovered"),
+                summaryAt(2000, "## Original Request\nOverflow now."),
+                replyAt(2000, [text("Recovered answer.")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "overflow-recovery-exhausted",
+      upstreamTests: [SUITE_COMPACTION, QUEUE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallSettings(1500, 1),
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1, 200),
+            {
+              text: "Overflow twice.",
+              at: 2000,
+              responses: [
+                overflowError(2000),
+                summaryAt(2000, "## Goal\nRecovered once"),
+                summaryAt(2000, "## Original Request\nOverflow twice."),
+                // Newer than the compaction, as upstream's test scripts it (Date.now() + 10_000).
+                overflowError(2500),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "overflow-nothing-to-compact",
+      upstreamTests: ["packages/coding-agent/test/suite/regressions/request-size-overflow.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [{ text: "Overflow at once.", responses: [overflowError(0)] }],
+        },
+      ],
+    },
+    {
+      name: "overflow-summarization-error",
+      upstreamTests: [SUITE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallSettings(1500, 1),
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1, 200),
+            {
+              text: "Overflow, then fail summarizing.",
+              at: 2000,
+              responses: [
+                overflowError(2000),
+                replyAt(2000, [], {
+                  stopReason: "error",
+                  errorMessage: "400 invalid_request_error: bad summary input",
+                }),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "length-stop-recovery",
+      upstreamTests: [SUITE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallSettings(1500, 1),
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1, 200),
+            {
+              text: "Write the long answer.",
+              at: 2000,
+              responses: [
+                replyAt(2000, [text("partial response")], { stopReason: "length" }),
+                summaryAt(2000, "## Goal\nLong answer"),
+                summaryAt(2000, "## Original Request\nWrite the long answer."),
+                replyAt(2000, [text("completed response")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "length-stop-recovery-exhausted",
+      upstreamTests: [SUITE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallSettings(1500, 1),
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1, 200),
+            {
+              text: "Write the long answer twice.",
+              at: 2000,
+              responses: [
+                replyAt(2000, [text("x".repeat(64))], { stopReason: "length" }),
+                summaryAt(2000, "## Goal\nLong answer"),
+                summaryAt(2000, "## Original Request\nWrite the long answer twice."),
+                replyAt(2500, [text("y".repeat(64))], { stopReason: "length" }),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "length-stop-at-output-limit",
+      upstreamTests: [SUITE_COMPACTION],
+      models: [{ id: "faux-1", contextWindow: 1_000_000, maxTokens: 100 }],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "hello",
+              responses: [reply([text("x".repeat(400))], { stopReason: "length" })],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "summarization-error-threshold",
+      upstreamTests: [SUITE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallThreshold,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1),
+            {
+              text: `Second: ${lorem("context", 400)}`,
+              at: 2000,
+              responses: [
+                replyAt(2000, [text("Second noted.")]),
+                replyAt(2000, [], {
+                  stopReason: "error",
+                  errorMessage: "400 invalid_request_error: bad summary input",
+                }),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "summarization-length-rejected",
+      upstreamTests: [
+        "packages/coding-agent/test/suite/regressions/7048-compaction-truncated-summary.test.ts",
+      ],
+      models: SMALL_WINDOW,
+      settings: smallThreshold,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1),
+            {
+              text: `Second: ${lorem("context", 400)}`,
+              at: 2000,
+              responses: [
+                replyAt(2000, [text("Second noted.")]),
+                summaryAt(2000, "partial summar", { stopReason: "length" }),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "summarization-tool-call-rejected",
+      upstreamTests: ["packages/coding-agent/test/compaction-summary-reasoning.test.ts"],
+      models: SMALL_WINDOW,
+      settings: smallThreshold,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1),
+            {
+              text: `Second: ${lorem("context", 400)}`,
+              at: 2000,
+              responses: [
+                replyAt(2000, [text("Second noted.")]),
+                toolUseAt(2000, call("read", { path: "README.md" }, "call-summary-tool")),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "summarization-transient-retry",
+      upstreamTests: [RETRY_TRANSIENT],
+      models: SMALL_WINDOW,
+      settings: smallThreshold,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1),
+            {
+              text: `Second: ${lorem("context", 400)}`,
+              at: 2000,
+              responses: [
+                replyAt(2000, [text("Second noted.")]),
+                replyAt(2000, [], { stopReason: "error", errorMessage: "terminated" }),
+                summaryAt(2000, "## Goal\nRecovered summary"),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "abort-during-summarization",
+      upstreamTests: [
+        "packages/coding-agent/test/suite/regressions/9340-9777-auto-compaction-cancellation.test.ts",
+      ],
+      models: SMALL_WINDOW,
+      settings: smallThreshold,
+      tokensPerSecond: 20,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1),
+            {
+              text: `Second: ${lorem("context", 400)}`,
+              at: 2000,
+              responses: [replyAt(2000, [text("Ok.")]), summaryAt(2000, lorem("summary", 60))],
+              abort: { on: "compaction_start", delayMs: 300 },
+            },
+            {
+              text: "Still there?",
+              at: 3000,
+              responses: [
+                summaryAt(3000, "## Goal\nAfter the abort"),
+                replyAt(3000, [text("Yes.")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "manual-compact",
+      upstreamTests: [
+        SUITE_COMPACTION,
+        "packages/coding-agent/test/agent-session-compaction.test.ts",
+      ],
+      settings: { compaction: { keepRecentTokens: 1 } },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(2, 50),
+            {
+              compact: { customInstructions: "keep the seeds" },
+              at: 3000,
+              responses: [
+                summaryAt(3000, "## Goal\nManual history"),
+                summaryAt(3000, "## Original Request\nSeed 1"),
+              ],
+            },
+            { compact: {}, at: 3500, responses: [] },
+            {
+              text: "After compaction.",
+              at: 4000,
+              responses: [replyAt(4000, [text("Continuing.")])],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "manual-compact-nothing-to-compact",
+      upstreamTests: [SUITE_COMPACTION],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            { compact: {}, responses: [] },
+            ...seedPrompts(1, 10),
+            { compact: {}, at: 2000, responses: [] },
+          ],
+        },
+      ],
+    },
+    {
+      name: "manual-compact-summarization-failure",
+      upstreamTests: [RETRY_TRANSIENT],
+      settings: { compaction: { keepRecentTokens: 1 } },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1, 50),
+            {
+              compact: {},
+              at: 2000,
+              responses: [
+                replyAt(2000, [], { stopReason: "error", errorMessage: "insufficient_quota" }),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "manual-compact-during-response",
+      upstreamTests: [
+        "packages/coding-agent/test/suite/regressions/7253-manual-compact-during-response.test.ts",
+      ],
+      settings: { compaction: { keepRecentTokens: 2 } },
+      tokensPerSecond: 40,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1, 50),
+            {
+              text: "Respond at length.",
+              at: 2000,
+              responses: [
+                replyAt(2000, [text(lorem("streaming", 40))]),
+                summaryAt(2000, "## Goal\nManual during response"),
+                summaryAt(2000, "## Original Request\nRespond at length."),
+              ],
+              abort: { on: "text_delta", action: "compact" },
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "manual-compact-aborted",
+      upstreamTests: [SUITE_COMPACTION],
+      settings: { compaction: { keepRecentTokens: 1 } },
+      tokensPerSecond: 20,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1, 50),
+            {
+              compact: {},
+              at: 2000,
+              responses: [summaryAt(2000, lorem("summary", 60))],
+              abort: { on: "compaction_start", delayMs: 300 },
+            },
+            { text: "next prompt", at: 3000, responses: [replyAt(3000, [text("continued")])] },
+          ],
+        },
+      ],
+    },
+    {
+      name: "resumed-length-stop-omits-tool-result",
+      upstreamTests: [
+        "packages/coding-agent/test/suite/regressions/11227-recovery-omits-tool-results.test.ts",
+      ],
+      models: [{ id: "faux-1", contextWindow: 100_000, maxTokens: 1000 }],
+      seed: (manager) => {
+        seedUser(manager, "check status", 0);
+        seedAssistant(manager, [call("bash", { command: "echo" }, "call_truncated")], 500, {
+          stopReason: "length",
+          totalTokens: 116,
+          output: 16,
+        });
+        now = T0 + 600;
+        manager.appendMessage({
+          role: "toolResult",
+          toolCallId: "call_truncated",
+          toolName: "bash",
+          isError: true,
+          content: [{ type: "text", text: "Not executed: output token limit reached." }],
+          timestamp: now,
+        });
+      },
+      phases: [
+        {
+          open: true,
+          create: { model: "faux-1" },
+          prompts: [{ text: "continue", at: 1000, responses: [replyAt(1000, [text("done")])] }],
+        },
+      ],
+    },
+    {
+      name: "pre-prompt-length-stop-compaction",
+      upstreamTests: [
+        "packages/coding-agent/test/suite/regressions/pre-prompt-compaction-no-continue.test.ts",
+      ],
+      models: [{ id: "faux-1", contextWindow: 4000, maxTokens: 100 }],
+      settings: smallSettings(0, 1),
+      seed: (manager) => {
+        seedUser(manager, "previous prompt", 0);
+        seedAssistant(manager, [text("length-stop assistant response")], 500, {
+          stopReason: "length",
+          totalTokens: 100,
+        });
+      },
+      phases: [
+        {
+          open: true,
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "next prompt",
+              at: 1000,
+              responses: [
+                summaryAt(1000, "## Goal\nPre-prompt summary"),
+                replyAt(1000, [text("answered next prompt")]),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "stale-pre-compaction-usage",
+      upstreamTests: [SUITE_COMPACTION, QUEUE_COMPACTION],
+      seed: (manager) => {
+        const first = seedUser(manager, "before compaction", 0);
+        seedAssistant(manager, [text("big context")], 1000, { totalTokens: 610_000 });
+        now = T0 + 2000;
+        manager.appendCompaction("summary", first, 610_000, undefined, false);
+        seedUser(manager, "after compaction", 2500);
+      },
+      phases: [
+        {
+          open: true,
+          create: { model: "faux-1" },
+          prompts: [{ text: "next", at: 3000, responses: [replyAt(3000, [text("fine")])] }],
+        },
+      ],
+    },
+    {
+      name: "error-threshold-from-last-usage",
+      upstreamTests: [SUITE_COMPACTION, QUEUE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallSettings(1500, 1),
+      seed: (manager) => {
+        seedUser(manager, "hello", 0);
+        seedAssistant(manager, [text("answer")], 1000, { totalTokens: 2400 });
+      },
+      phases: [
+        {
+          open: true,
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: `retry ${lorem("context", 400)}`,
+              at: 2000,
+              responses: [
+                replyAt(2000, [], {
+                  stopReason: "error",
+                  errorMessage: "400 invalid_request_error: bad input",
+                }),
+                summaryAt(2000, "## Goal\nFrom last usage"),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "error-threshold-without-usage",
+      upstreamTests: [SUITE_COMPACTION, QUEUE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallSettings(1500, 1),
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "hello",
+              at: 1000,
+              responses: [
+                replyAt(1000, [], {
+                  stopReason: "error",
+                  errorMessage: "400 invalid_request_error: bad input",
+                }),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "error-threshold-kept-pre-compaction-usage",
+      upstreamTests: [SUITE_COMPACTION, QUEUE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallSettings(1500, 1),
+      seed: (manager) => {
+        const first = seedUser(manager, "before compaction", 0);
+        seedAssistant(manager, [text("kept answer")], 1000, { totalTokens: 3500 });
+        now = T0 + 1500;
+        manager.appendCompaction("summary", first, 3500, undefined, false);
+      },
+      phases: [
+        {
+          open: true,
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "new prompt",
+              at: 2000,
+              responses: [
+                replyAt(2000, [], {
+                  stopReason: "error",
+                  errorMessage: "400 invalid_request_error: bad input",
+                }),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "compaction-disabled",
+      upstreamTests: [SUITE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: { compaction: { enabled: false, reserveTokens: 1500, keepRecentTokens: 1 } },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(2),
+            { text: "Overflow now.", at: 3000, responses: [overflowError(3000)] },
+          ],
+        },
+      ],
+    },
+    {
+      name: "compaction-across-branch-point",
+      upstreamTests: [SUITE_COMPACTION],
+      models: SMALL_WINDOW,
+      settings: smallThreshold,
+      seed: (manager) => {
+        seedUser(manager, `shared root ${lorem("shared", 100)}`, 0);
+        const fork = seedAssistant(manager, [text("shared answer")], 100, { totalTokens: 1500 });
+        seedUser(manager, `abandoned ${lorem("abandoned", 200)}`, 200);
+        seedAssistant(manager, [text("abandoned answer")], 300, { totalTokens: 2000 });
+        manager.branch(fork);
+        seedUser(manager, `active ${lorem("active", 200)}`, 400);
+        seedAssistant(manager, [text("active answer")], 500, { totalTokens: 2000 });
+      },
+      phases: [
+        {
+          open: true,
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: `Continue the active branch. ${lorem("context", 400)}`,
+              at: 1000,
+              responses: [
+                replyAt(1000, [text("Continued.")]),
+                summaryAt(1000, "## Goal\nActive branch only"),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+}
+
+// ---------------------------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------------------------
 
@@ -756,6 +1600,7 @@ function sessionFiles(dir: string): string[] {
 
 async function runScenario(scenario: Scenario): Promise<Case> {
   uuidCounter = 0;
+  now = T0;
   const root = scenarioRoot("ovo-harness-");
   const cwd = join(root, "work");
   const agentDir = join(root, "agent");
@@ -816,8 +1661,23 @@ async function runScenario(scenario: Scenario): Promise<Case> {
 
   const phases: Json[] = [];
   let sessionFile: string | undefined;
+  let seed: JsonObject | undefined;
+  if (scenario.seed !== undefined) {
+    const manager = SessionManager.create(cwd, sessionDir);
+    scenario.seed(manager);
+    sessionFile = manager.getSessionFile();
+    if (sessionFile === undefined || !existsSync(sessionFile)) {
+      throw new Error(`generator: ${scenario.name} seed wrote no session file`);
+    }
+    // Seeds set their own entry times; the runtime starts again at T0.
+    now = T0;
+    seed = {
+      file: sessionFile.slice(sessionDir.length + 1),
+      lines: parseJsonLines(readFileSync(sessionFile, "utf8")),
+    };
+  }
   for (const phase of scenario.phases) {
-    const settingsManager = SettingsManager.inMemory();
+    const settingsManager = SettingsManager.inMemory(scenario.settings ?? {});
     const resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir,
@@ -864,6 +1724,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
     };
     const prompts: Json[] = [];
     for (const prompt of phase.prompts) {
+      now = T0 + (prompt.at ?? 0);
       const requests: Json[] = [];
       registration.setResponses(
         prompt.responses.map((message) => (context: unknown, options?: Record<string, unknown>) => {
@@ -879,6 +1740,14 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       );
       events.length = 0;
       let aborted = false;
+      let compaction: Promise<Json> | undefined;
+      const runCompact = async (customInstructions?: string): Promise<Json> => {
+        try {
+          return toJson({ result: await session.compact(customInstructions), error: null });
+        } catch (error_: unknown) {
+          return { error: error_ instanceof Error ? error_.message : String(error_) };
+        }
+      };
       const abortListener = session.subscribe((event) => {
         if (aborted || prompt.abort === undefined) {
           return;
@@ -889,7 +1758,14 @@ async function runScenario(scenario: Scenario): Promise<Case> {
           event.assistantMessageEvent.type === "text_delta"
         ) {
           aborted = true;
-          void session.abort();
+          if (prompt.abort.action === "compact") {
+            compaction = runCompact();
+          } else {
+            void session.abort();
+          }
+        } else if (prompt.abort.on === "compaction_start" && event.type === "compaction_start") {
+          aborted = true;
+          setTimeout(() => void session.abort(), prompt.abort.delayMs);
         } else if (
           prompt.abort.on === "tool_execution_start" &&
           event.type === "tool_execution_start"
@@ -899,17 +1775,23 @@ async function runScenario(scenario: Scenario): Promise<Case> {
         }
       });
       let error: string | null = null;
-      try {
-        await session.prompt(
-          prompt.text,
-          prompt.images === undefined ? undefined : { images: prompt.images },
-        );
-      } catch (error_: unknown) {
-        error = error_ instanceof Error ? error_.message : String(error_);
+      if (prompt.compact === undefined) {
+        try {
+          await session.prompt(
+            prompt.text ?? "",
+            prompt.images === undefined ? undefined : { images: prompt.images },
+          );
+        } catch (error_: unknown) {
+          error = error_ instanceof Error ? error_.message : String(error_);
+        }
+      } else {
+        compaction = runCompact(prompt.compact.customInstructions);
       }
+      const compacted = compaction === undefined ? undefined : await compaction;
       await session.waitForIdle();
       abortListener();
       prompts.push({
+        ...(compacted === undefined ? {} : { compact: compacted }),
         requests,
         events: events.flatMap((event) => {
           const recorded = recordEvent(event);
@@ -925,6 +1807,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
         pendingResponses: registration.getPendingResponseCount(),
       });
     }
+    now = T0;
     unsubscribe();
     await session.abort();
     session.dispose();
@@ -958,6 +1841,8 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       ? {}
       : { tokensPerSecond: scenario.tokensPerSecond }),
     files: toJson(scenario.files ?? {}),
+    ...(scenario.settings === undefined ? {} : { settings: scenario.settings }),
+    ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
     phases: toJson(scenario.phases),
   };
   return {
@@ -1843,6 +2728,54 @@ async function runCliScenario(scenario: CliScenario): Promise<Case> {
   return result;
 }
 
+// Print-mode compaction through upstream's real CLI with default settings (reserve 16384, keep
+// 20000): the faux model's 40000-token window and three 39 KB file reads cross the threshold
+// mid-run, so upstream compacts before the next request; the second step continues the compacted
+// session (`--continue`).
+const LARGE_FILE = (name: string): string =>
+  Array.from(
+    { length: 1500 },
+    (_, line) => `${name} line ${String(line).padStart(4, "0")} ${"=".repeat(12)}`,
+  ).join("\n");
+
+function compactionCliScenarios(): CliScenario[] {
+  const answer = (value: string): JsonObject => reply([text(value)]);
+  const faux1 = ["--provider", "faux", "--model", "faux-1"];
+  const overflow = reply([], {
+    stopReason: "error",
+    errorMessage: "prompt is too long: 213462 tokens > 200000 maximum",
+  });
+  return [
+    {
+      name: "print-overflow-nothing-to-compact",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      steps: [{ argv: [...faux1, "-p", "Overflow."], responses: [overflow] }],
+    },
+    {
+      name: "print-threshold-compaction",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      models: [{ id: "faux-1", contextWindow: 40_000 }],
+      files: { "a.txt": LARGE_FILE("a"), "b.txt": LARGE_FILE("b"), "c.txt": LARGE_FILE("c") },
+      steps: [
+        {
+          argv: [...faux1, "-p", "Read a.txt, b.txt and c.txt."],
+          responses: [
+            toolUse(call("read", { path: "a.txt" }, "call-a")),
+            toolUse(call("read", { path: "b.txt" }, "call-b")),
+            toolUse(call("read", { path: "c.txt" }, "call-c")),
+            answer("## Original Request\nRead a.txt, b.txt and c.txt."),
+            answer("All three files read."),
+          ],
+        },
+        {
+          argv: ["--continue", "-p", "What was in b.txt?"],
+          responses: [answer("Numbered b lines.")],
+        },
+      ],
+    },
+  ];
+}
+
 // ---------------------------------------------------------------------------------------------
 // Argument parsing (`cli/args.ts parseArgs`)
 // ---------------------------------------------------------------------------------------------
@@ -2067,6 +3000,11 @@ for (const scenario of scenarios()) {
 }
 writeVectors("vectors/harness/args.json", argsCases());
 writeVectors("vectors/harness/session.json", sessionCases);
+const compactionCases: Case[] = [];
+for (const scenario of compactionScenarios()) {
+  compactionCases.push(await runScenario(scenario));
+}
+writeVectors("vectors/harness/compaction-session.json", compactionCases);
 const printCases: Case[] = [];
 for (const scenario of cliScenarios()) {
   printCases.push(await runCliScenario(scenario));
@@ -2077,4 +3015,9 @@ for (const scenario of configScenarios()) {
   printConfigCases.push(await runCliScenario(scenario));
 }
 writeVectors("vectors/harness/print-config.json", printConfigCases);
+const compactionPrintCases: Case[] = [];
+for (const scenario of compactionCliScenarios()) {
+  compactionPrintCases.push(await runCliScenario(scenario));
+}
+writeVectors("vectors/harness/compaction-print.json", compactionPrintCases);
 writeVectors("vectors/harness/interop.json", await interopCases());
