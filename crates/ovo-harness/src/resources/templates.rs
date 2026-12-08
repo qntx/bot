@@ -189,3 +189,217 @@ pub fn expand_prompt_template(text: &str, templates: &[PromptTemplate]) -> Strin
     let args = parse_command_args(args_string);
     substitute_args(&template.content, &args)
 }
+
+use std::path::Path;
+
+use ovo_ai::text::{js_len, js_slice, js_trim};
+use ovo_config::paths::resolve;
+
+use crate::resources::frontmatter::parse_frontmatter;
+use crate::resources::{MAX_RESOURCE_BYTES, ResourceDiagnostic};
+
+/// Inputs to prompt-template loading.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct LoadTemplatesOptions<'a> {
+    /// Working directory; project templates live under its `.ovo/prompts`.
+    pub cwd: &'a Path,
+    /// Agent directory; user templates live under its `prompts`.
+    pub agent_dir: &'a Path,
+    /// Explicit template paths, trimmed and resolved against `cwd`.
+    pub prompt_paths: &'a [String],
+    /// Whether the user and project default locations load.
+    pub include_defaults: bool,
+    /// Home directory for `~` expansion of the explicit paths.
+    pub home: &'a Path,
+}
+
+impl<'a> LoadTemplatesOptions<'a> {
+    /// Loading options; explicit paths resolve against `cwd` with `home`
+    /// for `~` expansion.
+    #[must_use]
+    pub const fn new(
+        cwd: &'a Path,
+        agent_dir: &'a Path,
+        prompt_paths: &'a [String],
+        include_defaults: bool,
+        home: &'a Path,
+    ) -> Self {
+        Self {
+            cwd,
+            agent_dir,
+            prompt_paths,
+            include_defaults,
+            home,
+        }
+    }
+}
+
+/// The loaded templates and the diagnostics.
+#[derive(Debug, Default)]
+#[non_exhaustive]
+pub struct TemplatesLoad {
+    /// Templates in load order; duplicate names are kept like upstream.
+    pub templates: Vec<PromptTemplate>,
+    /// Warnings in encounter order.
+    pub diagnostics: Vec<ResourceDiagnostic>,
+}
+
+fn read_template_file(file_path: &Path) -> Result<String, String> {
+    let metadata = std::fs::metadata(file_path).map_err(|error| error.to_string())?;
+    if metadata.len() > MAX_RESOURCE_BYTES {
+        return Err(format!(
+            "file exceeds the {} MiB resource limit",
+            MAX_RESOURCE_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = std::fs::read(file_path).map_err(|error| error.to_string())?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+struct TemplateFile {
+    template: Option<PromptTemplate>,
+    diagnostics: Vec<ResourceDiagnostic>,
+}
+
+/// `loadTemplateFromFile`: the name is the basename minus the final `.md`;
+/// the description is the frontmatter string when non-empty, else the
+/// first non-empty body line sliced to 60 UTF-16 units plus `...`.
+fn load_template_file(file_path: &Path) -> TemplateFile {
+    let mut diagnostics = Vec::new();
+    let raw = match read_template_file(file_path) {
+        Ok(raw) => raw,
+        Err(message) => {
+            diagnostics.push(ResourceDiagnostic::warning(
+                message,
+                file_path.to_path_buf(),
+            ));
+            return TemplateFile {
+                template: None,
+                diagnostics,
+            };
+        }
+    };
+    let parsed = match parse_frontmatter(&raw) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            diagnostics.push(ResourceDiagnostic::warning(
+                error.to_string(),
+                file_path.to_path_buf(),
+            ));
+            return TemplateFile {
+                template: None,
+                diagnostics,
+            };
+        }
+    };
+    let file_name = file_path
+        .file_name()
+        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+    let name = file_name
+        .strip_suffix(".md")
+        .map_or_else(|| file_name.clone(), str::to_owned);
+    let frontmatter_description = parsed.string("description").unwrap_or_default();
+    let mut description = frontmatter_description.to_owned();
+    if description.is_empty()
+        && let Some(first_line) = parsed
+            .body
+            .split('\n')
+            .find(|line| !js_trim(line).is_empty())
+    {
+        js_slice(first_line, 0, 60).clone_into(&mut description);
+        if js_len(first_line) > 60 {
+            description.push_str("...");
+        }
+    }
+    let argument_hint = parsed
+        .string("argument-hint")
+        .filter(|hint| !hint.is_empty())
+        .map(str::to_owned);
+    TemplateFile {
+        template: Some(PromptTemplate::new(
+            name,
+            description,
+            argument_hint,
+            parsed.body,
+            file_path.to_path_buf(),
+        )),
+        diagnostics,
+    }
+}
+
+/// `loadTemplatesFromDir`: direct `.md` children only, symlinks followed,
+/// broken symlinks skipped, entries sorted by file name (stated deviation
+/// from upstream's `readdirSync` order).
+fn load_templates_from_dir(dir: &Path) -> TemplatesLoad {
+    let mut result = TemplatesLoad::default();
+    if !dir.try_exists().unwrap_or(false) {
+        return result;
+    }
+    let mut entries: Vec<std::fs::DirEntry> = match std::fs::read_dir(dir) {
+        Ok(entries) => entries.flatten().collect(),
+        Err(_) => return result,
+    };
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        let is_file = if file_type.is_symlink() {
+            std::fs::metadata(entry.path()).is_ok_and(|metadata| metadata.is_file())
+        } else {
+            file_type.is_file()
+        };
+        let name = entry.file_name();
+        if !is_file || !name.to_string_lossy().ends_with(".md") {
+            continue;
+        }
+        let loaded = load_template_file(&entry.path());
+        if let Some(template) = loaded.template {
+            result.templates.push(template);
+        }
+        result.diagnostics.extend(loaded.diagnostics);
+    }
+    result
+}
+
+/// `loadPromptTemplates`: the user and project default directories first,
+/// then the explicit paths in order; missing explicit paths skip silently.
+#[must_use]
+pub fn load_prompt_templates(options: &LoadTemplatesOptions<'_>) -> TemplatesLoad {
+    let resolved_cwd = resolve(&options.cwd.to_string_lossy(), options.cwd, options.home);
+    let mut result = TemplatesLoad::default();
+    if options.include_defaults {
+        let global = load_templates_from_dir(&options.agent_dir.join("prompts"));
+        result.templates.extend(global.templates);
+        result.diagnostics.extend(global.diagnostics);
+        let project = load_templates_from_dir(
+            &resolved_cwd
+                .join(ovo_config::CONFIG_DIR_NAME)
+                .join("prompts"),
+        );
+        result.templates.extend(project.templates);
+        result.diagnostics.extend(project.diagnostics);
+    }
+    for raw_path in options.prompt_paths {
+        let resolved = resolve(raw_path.trim(), &resolved_cwd, options.home);
+        if !resolved.try_exists().unwrap_or(false) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::metadata(&resolved) else {
+            continue;
+        };
+        if metadata.is_dir() {
+            let loaded = load_templates_from_dir(&resolved);
+            result.templates.extend(loaded.templates);
+            result.diagnostics.extend(loaded.diagnostics);
+        } else if metadata.is_file() && resolved.to_string_lossy().ends_with(".md") {
+            let loaded = load_template_file(&resolved);
+            if let Some(template) = loaded.template {
+                result.templates.push(template);
+            }
+            result.diagnostics.extend(loaded.diagnostics);
+        }
+    }
+    result
+}
