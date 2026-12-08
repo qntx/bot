@@ -476,6 +476,10 @@ impl Models {
                 kind: AuthType::OAuth,
             }));
         }
+        // Upstream's `check` probes rather than resolves: an unresolvable
+        // configured value (a missing env var, a failing `!command`) reads
+        // as "not configured", never as an error — the request path is the
+        // only place resolution throws.
         let resolution = self
             .resolve_provider_auth(
                 provider,
@@ -483,7 +487,8 @@ impl Models {
                 &CancellationToken::new(),
             )
             .await
-            .map_err(Self::auth_wrap)?;
+            .ok()
+            .flatten();
         Ok(resolution.map(|r| AuthCheck {
             source: r.source,
             kind: AuthType::ApiKey,

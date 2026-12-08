@@ -1,6 +1,11 @@
 //! `/// parity: HARNESS-PRINT` — replay the upstream print-mode vectors
 //! against the compiled `ovo` binary.
 
+#![allow(
+    dead_code,
+    unreachable_pub,
+    reason = "each integration test binary compiles this module separately and uses a different subset"
+)]
 #![expect(
     clippy::expect_used,
     clippy::indexing_slicing,
@@ -550,4 +555,3 @@ pub fn collect_paths(dir: &Path, out: &mut Vec<PathBuf>) {
         }
     }
 }
-

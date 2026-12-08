@@ -521,6 +521,25 @@ mod tests {
                 && expected["name"].is_null()
                 && !expected["noExtensions"].as_bool().unwrap_or(false);
             assert_supported_fields(name, &parsed, expected);
+            // `missing-value-error`: upstream's parser falls through to its
+            // unknown-flag branch when `--models`/`-xt` end the argv; ovo
+            // deliberately errors `<flag> requires a value` instead.
+            if name == "models-missing-value" || name == "exclude-tools-missing-value" {
+                let flag = if name == "models-missing-value" {
+                    "--models"
+                } else {
+                    "--exclude-tools"
+                };
+                assert!(
+                    parsed.diagnostics.iter().any(|d| {
+                        d.kind == DiagnosticKind::Error
+                            && d.message == format!("{flag} requires a value")
+                    }),
+                    "{name}: {:?}",
+                    parsed.diagnostics
+                );
+                continue;
+            }
             if strict {
                 assert_diagnostics(name, &parsed, expected);
             } else {
@@ -618,6 +637,32 @@ mod tests {
             expected["help"].as_bool().unwrap_or(false),
             "{name}"
         );
+        assert_eq!(
+            parsed.project_trust_override,
+            if expected["projectTrustOverride"].is_null() {
+                None
+            } else {
+                Some(expected["projectTrustOverride"].as_bool().unwrap_or(false))
+            },
+            "{name}"
+        );
+        let list_or_none = |key: &str| {
+            if expected[key].is_null() {
+                None
+            } else {
+                Some(string_list(key))
+            }
+        };
+        assert_eq!(parsed.models_patterns, list_or_none("models"), "{name}");
+        assert_eq!(parsed.exclude_tools, list_or_none("excludeTools"), "{name}");
+        let expected_list_models = if expected["listModels"].is_null() {
+            None
+        } else if let Some(search) = expected["listModels"].as_str() {
+            Some(Some(search.to_owned()))
+        } else {
+            Some(None)
+        };
+        assert_eq!(parsed.list_models, expected_list_models, "{name}");
     }
 
     #[cfg(feature = "test-faux")]

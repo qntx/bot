@@ -356,10 +356,9 @@ fn fuzzy_matches(text: &str, query: &str) -> bool {
 async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>) {
     let available = models.get_available(None).await.unwrap_or_default();
     if available.is_empty() {
-        stdout_write(&format!(
-            "{}\n",
-            ovo_harness::model::format_no_models_available_message(&package_dir())
-        ));
+        let message = ovo_harness::model::format_no_models_available_message(&package_dir());
+        stdout_write(&format!("{message}\n"));
+        stderr_line(&format!("Warning: {message}"));
         return;
     }
     let mut filtered: Vec<&Model> = available.iter().collect();
@@ -763,6 +762,15 @@ fn build_models(
     let models = ovo_ai::providers::builtin_models(create, &Arc::new(http))
         .map_err(|e| fatal(e.to_string()))?;
 
+    // Extension-style providers register before the models.json overlay
+    // composes, exactly like upstream's extension loading order.
+    #[cfg(feature = "test-faux")]
+    if let Some((script_models, responses)) = crate::test_faux::script_from_env().map_err(fatal)? {
+        crate::test_faux::register(&models, &script_models, &responses, frozen_ms)
+            .map_err(fatal)?;
+    }
+    let _ = frozen_ms;
+
     let load = ovo_config::ModelsConfig::load(&agent.models_path());
     for diagnostic in ovo_harness::providers::compose_providers(
         &models,
@@ -773,13 +781,6 @@ fn build_models(
     ) {
         diagnostics.push(diagnostic);
     }
-
-    #[cfg(feature = "test-faux")]
-    if let Some((script_models, responses)) = crate::test_faux::script_from_env().map_err(fatal)? {
-        crate::test_faux::register(&models, &script_models, &responses, frozen_ms)
-            .map_err(fatal)?;
-    }
-    let _ = frozen_ms;
 
     Ok((models, runtime_credentials))
 }

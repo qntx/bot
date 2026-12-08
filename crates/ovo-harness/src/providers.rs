@@ -128,9 +128,9 @@ pub fn compose_api_key_auth(
     auth_header: bool,
     options: &Arc<CompositionEnv>,
 ) -> Option<ApiKeyAuth> {
-    if inherited.is_none() && raw_key.is_none() {
-        return None;
-    }
+    // Upstream composes the auth even with neither inherited nor configured
+    // key — the stored-credential branch of `resolve`/`check` still applies;
+    // only OAuth-only providers get no fabricated API-key login.
     let inherited = inherited.cloned();
     let raw_key = raw_key.map(str::to_owned);
     let id = provider_id.to_owned();
@@ -268,6 +268,13 @@ pub struct AuthComposedProvider {
     pub base: Arc<dyn Provider>,
     /// The composed auth.
     pub auth: ProviderAuth,
+}
+
+impl std::fmt::Debug for AuthComposedProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthComposedProvider")
+            .finish_non_exhaustive()
+    }
 }
 
 impl Provider for AuthComposedProvider {
