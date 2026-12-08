@@ -18,6 +18,7 @@ ovo-agent     = { path = "../crates/ovo-agent" }
 ovo-session   = { path = "../crates/ovo-session" }
 ovo-tools     = { path = "../crates/ovo-tools", features = ["fuzzing"] }
 ovo-config    = { path = "../crates/ovo-config" }
+ovo-harness   = { path = "../crates/ovo-harness" }
 tempfile      = "3"
 
 [[bin]]
@@ -103,5 +104,17 @@ doc  = false
 [[bin]]
 name = "config_keybindings"
 path = "fuzz_targets/config_keybindings.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "resources_frontmatter"
+path = "fuzz_targets/resources_frontmatter.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "resources_template_args"
+path = "fuzz_targets/resources_template_args.rs"
 test = false
 doc  = false
