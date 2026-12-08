@@ -95,7 +95,10 @@ fn file_url_to_path(input: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn normalize(input: &str, home: &Path) -> PathBuf {
+/// utils/paths.ts `normalizePath`: `~`, `~/` (and `~\` on Windows) against
+/// the supplied home, `file://` URLs to paths.
+#[must_use]
+pub fn normalize(input: &str, home: &Path) -> PathBuf {
     let mut normalized = input.to_owned();
     if cfg!(windows) {
         normalized = normalize_windows_shell_path(&normalized);
@@ -163,14 +166,10 @@ fn lexical_resolve_path(path: &Path, base: &Path) -> PathBuf {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "auth and trust modules in the next layer resolve configured paths"
-    )
-)]
-pub(crate) fn resolve(input: &str, base: &Path, home: &Path) -> PathBuf {
+/// Node `resolve` of an input path against a base directory, with `~`
+/// expansion against the supplied home (utils/paths.ts `resolvePath`).
+#[must_use]
+pub fn resolve(input: &str, base: &Path, home: &Path) -> PathBuf {
     let normalized = normalize(input, home);
     let normalized_base = normalize(&base.to_string_lossy(), home);
     lexical_resolve_path(&normalized, &normalized_base)
