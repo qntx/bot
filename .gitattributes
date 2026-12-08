@@ -47,3 +47,6 @@ bun.lock  linguist-generated=true
 *.json  merge=union
 *.yaml  merge=union
 *.yml   merge=union
+
+# Fuzz seeds are byte-frozen inputs, not source
+fuzz/corpus/** -text
