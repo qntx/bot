@@ -18,6 +18,7 @@ ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features =
 ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
 ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
 globset     = { workspace = true }
+ignore      = { workspace = true }
 yaml-rust2  = { workspace = true }
 futures     = { workspace = true }
 regex       = { workspace = true }
