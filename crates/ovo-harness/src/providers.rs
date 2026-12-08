@@ -94,6 +94,54 @@ fn string_headers(raw: &Map<String, Value>) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The composed `check` probe (provider-composer.ts composeApiKeyAuth
+/// L445-L465): never executes a `!command` and never resolves values — a
+/// configured command reads as configured, a missing `$VAR` reads as
+/// unconfigured, everything else defers to `inherited.check ??
+/// inherited.resolve`.
+async fn probe_api_key_configured(
+    input: ApiKeyResolveInput<'_>,
+    inherited: &Option<ApiKeyAuth>,
+    raw_key: Option<&str>,
+) -> Result<Option<String>, String> {
+    async fn inherited_probe(
+        input: ApiKeyResolveInput<'_>,
+        inherited: &Option<ApiKeyAuth>,
+    ) -> Result<Option<String>, String> {
+        match inherited {
+            Some(inherited) => {
+                if let Some(check) = &inherited.check {
+                    return (check)(input).await;
+                }
+                Ok((inherited.resolve)(input).await?.and_then(|r| r.source))
+            }
+            None => Ok(None),
+        }
+    }
+
+    if input.credential.is_some() {
+        if let Some(inherited) = inherited
+            && let Some(check) = &inherited.check
+        {
+            return (check)(input).await;
+        }
+        if input.credential.and_then(|c| c.key.as_ref()).is_some() {
+            return Ok(Some(String::from("stored credential")));
+        }
+        return inherited_probe(input, inherited).await;
+    }
+    if let Some(raw_key) = raw_key {
+        if is_command_config_value(raw_key) {
+            return Ok(Some(String::from("configured API key")));
+        }
+        if !get_missing_config_value_env_var_names(raw_key, input.env).is_empty() {
+            return Ok(None);
+        }
+        return Ok(Some(String::from("configured API key")));
+    }
+    inherited_probe(input, inherited).await
+}
+
 /// `composeApiKeyAuth` (provider-composer.ts L420-L490), without the
 /// extension layer. `inherited` is the base provider's api-key auth.
 /// `raw_key`/`raw_headers`/`auth_header` come from the models.json
@@ -126,40 +174,7 @@ pub fn compose_api_key_auth(
             let inherited = inherited.clone();
             let raw_key = raw_key.clone();
             Box::pin(async move {
-                if input.credential.is_some() {
-                    if let Some(inherited) = &inherited
-                        && let Some(check) = &inherited.check
-                    {
-                        return (check)(input).await;
-                    }
-                    if input.credential.and_then(|c| c.key.as_ref()).is_some() {
-                        return Ok(Some(String::from("stored credential")));
-                    }
-                    return match &inherited {
-                        Some(inherited) => {
-                            Ok((inherited.resolve)(input).await?.and_then(|r| r.source))
-                        }
-                        None => Ok(None),
-                    };
-                }
-                if let Some(raw_key) = &raw_key {
-                    if is_command_config_value(raw_key) {
-                        return Ok(Some(String::from("configured API key")));
-                    }
-                    if !get_missing_config_value_env_var_names(raw_key, input.env).is_empty() {
-                        return Ok(None);
-                    }
-                    return Ok(Some(String::from("configured API key")));
-                }
-                match &inherited {
-                    Some(inherited) => {
-                        if let Some(check) = &inherited.check {
-                            return (check)(input).await;
-                        }
-                        Ok((inherited.resolve)(input).await?.and_then(|r| r.source))
-                    }
-                    None => Ok(None),
-                }
+                probe_api_key_configured(input, &inherited, raw_key.as_deref()).await
             })
         })
     };
@@ -175,58 +190,58 @@ pub fn compose_api_key_auth(
             let id = id.clone();
             let options = Arc::clone(&options);
             Box::pin(async move {
-                let mut result: Option<AuthResult> = if input.credential.is_some() {
-                    match &inherited {
-                        Some(inherited) => (inherited.resolve)(input).await?,
-                        None => match input.credential.and_then(|c| c.key.as_ref()) {
-                            Some(key) => Some(AuthResult {
+                let mut result: Option<AuthResult> =
+                    if input.credential.is_some() {
+                        match &inherited {
+                            Some(inherited) => (inherited.resolve)(input).await?,
+                            None => input.credential.and_then(|c| c.key.as_ref()).map(|key| {
+                                AuthResult {
+                                    auth: ModelAuth {
+                                        api_key: Some(key.clone()),
+                                        ..ModelAuth::default()
+                                    },
+                                    env: input.credential.and_then(|c| c.env.clone()),
+                                    source: Some(String::from("stored credential")),
+                                }
+                            }),
+                        }
+                    } else if let Some(raw_key) = &raw_key {
+                        let key = resolve_or_throw(
+                            raw_key,
+                            &format!("API key for provider \"{id}\""),
+                            input.env,
+                            options.runner.as_ref(),
+                            options.cache.as_ref(),
+                        )
+                        .await?;
+                        match &inherited {
+                            Some(inherited) => {
+                                let credential = ApiKeyCredential {
+                                    key: Some(SecretString::from(key)),
+                                    env: None,
+                                };
+                                (inherited.resolve)(ApiKeyResolveInput {
+                                    credential: Some(&credential),
+                                    env: input.env,
+                                    signal: input.signal,
+                                })
+                                .await?
+                            }
+                            None => Some(AuthResult {
                                 auth: ModelAuth {
-                                    api_key: Some(key.clone()),
+                                    api_key: Some(SecretString::from(key)),
                                     ..ModelAuth::default()
                                 },
-                                env: input.credential.and_then(|c| c.env.clone()),
-                                source: Some(String::from("stored credential")),
-                            }),
-                            None => None,
-                        },
-                    }
-                } else if let Some(raw_key) = &raw_key {
-                    let key = resolve_or_throw(
-                        raw_key,
-                        &format!("API key for provider \"{id}\""),
-                        input.env,
-                        options.runner.as_ref(),
-                        options.cache.as_ref(),
-                    )
-                    .await?;
-                    match &inherited {
-                        Some(inherited) => {
-                            let credential = ApiKeyCredential {
-                                key: Some(SecretString::from(key)),
                                 env: None,
-                            };
-                            (inherited.resolve)(ApiKeyResolveInput {
-                                credential: Some(&credential),
-                                env: input.env,
-                                signal: input.signal,
-                            })
-                            .await?
+                                source: Some(String::from("configured API key")),
+                            }),
                         }
-                        None => Some(AuthResult {
-                            auth: ModelAuth {
-                                api_key: Some(SecretString::from(key)),
-                                ..ModelAuth::default()
-                            },
-                            env: None,
-                            source: Some(String::from("configured API key")),
-                        }),
-                    }
-                } else {
-                    match &inherited {
-                        Some(inherited) => (inherited.resolve)(input).await?,
-                        None => None,
-                    }
-                };
+                    } else {
+                        match &inherited {
+                            Some(inherited) => (inherited.resolve)(input).await?,
+                            None => None,
+                        }
+                    };
                 if let Some(result) = result.as_mut() {
                     let headers =
                         resolve_headers(&id, &raw_headers, input, result, &options).await?;
@@ -385,15 +400,14 @@ fn compose_provider(
 ) -> Result<Arc<dyn Provider>, String> {
     let base_models = base
         .as_ref()
-        .map(|provider| provider.get_all_models().to_vec())
-        .unwrap_or_default();
+        .map_or_default(|provider| provider.get_all_models().to_vec());
     let composed = ovo_config::models::compose_models(provider_id, &base_models, Some(&config))
         .map_err(|error| error.message().to_owned())?;
 
     let inherited = base
         .as_ref()
         .and_then(|provider| provider.auth().api_key.clone());
-    let raw_headers = config.headers().map(string_headers).unwrap_or_default();
+    let raw_headers = config.headers().map_or_default(string_headers);
     let api_key_auth = compose_api_key_auth(
         provider_id,
         inherited.as_ref(),
@@ -410,35 +424,32 @@ fn compose_provider(
             .and_then(|provider| provider.auth().oauth.clone()),
     };
 
-    match base {
-        Some(base) => {
-            let wrapped: Arc<dyn Provider> = Arc::new(AuthComposedProvider { base, auth });
-            let mut overlay = ModelOverlay::new(composed);
-            overlay.name = config.name().map(str::to_owned);
-            overlay.base_url = config.base_url().map(str::to_owned);
-            Ok(overlay_models(wrapped, overlay))
+    if let Some(base) = base {
+        let wrapped: Arc<dyn Provider> = Arc::new(AuthComposedProvider { base, auth });
+        let mut overlay = ModelOverlay::new(composed);
+        overlay.name = config.name().map(str::to_owned);
+        overlay.base_url = config.base_url().map(str::to_owned);
+        Ok(overlay_models(wrapped, overlay))
+    } else {
+        let mut spec = ProviderSpec {
+            id: provider_id.to_owned(),
+            name: config.name().map(str::to_owned),
+            base_url: config.base_url().map(str::to_owned),
+            headers: None,
+            auth,
+            models: composed,
+            api: Some(ApiDispatch::ByApi(apis.clone())),
+            images: BTreeMap::new(),
+            classifiers: BTreeMap::new(),
+            fetch_models: None,
+            filter_models: None,
+            filter_all_models: None,
+        };
+        if spec.name.is_none() {
+            spec.name = Some(provider_id.to_owned());
         }
-        None => {
-            let mut spec = ProviderSpec {
-                id: provider_id.to_owned(),
-                name: config.name().map(str::to_owned),
-                base_url: config.base_url().map(str::to_owned),
-                headers: None,
-                auth,
-                models: composed,
-                api: Some(ApiDispatch::ByApi(apis.clone())),
-                images: BTreeMap::new(),
-                classifiers: BTreeMap::new(),
-                fetch_models: None,
-                filter_models: None,
-                filter_all_models: None,
-            };
-            if spec.name.is_none() {
-                spec.name = Some(provider_id.to_owned());
-            }
-            let provider = create_provider(spec).map_err(|error| error.to_string())?;
-            Ok(Arc::new(provider))
-        }
+        let provider = create_provider(spec).map_err(|error| error.to_string())?;
+        Ok(Arc::new(provider))
     }
 }
 

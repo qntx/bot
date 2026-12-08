@@ -716,7 +716,7 @@ async fn stream_options_carry_thinking_budgets_and_idle_timeout() {
     runtime.close().await;
 }
 
-fn options_thinking_budgets(
+const fn options_thinking_budgets(
     minimal: u64,
     medium: u64,
 ) -> Option<ovo_ai::simple_options::ThinkingBudgets> {

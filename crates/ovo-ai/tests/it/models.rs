@@ -2525,7 +2525,7 @@ impl ovo_ai::provider::ChatApi for NoopChat {
     }
 }
 
-/// `ApiKeyAuth.check` — check_provider_auth prefers the probe hook
+/// `ApiKeyAuth.check` — `check_provider_auth` prefers the probe hook
 /// over resolve, and probe errors propagate (models.ts L702-L715).
 #[tokio::test]
 async fn check_auth_uses_the_check_hook_and_propagates_its_errors() {
@@ -2561,7 +2561,7 @@ async fn check_auth_uses_the_check_hook_and_propagates_its_errors() {
     };
     models.set_provider(Arc::new(failing));
     let error = models.check_auth("failing").await.err();
-    let text = error.map(|e| e.to_string()).unwrap_or_default();
+    let text = error.map_or_default(|e| e.to_string());
     assert!(
         text.contains("API key auth check failed for provider failing"),
         "{text}"

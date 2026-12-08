@@ -227,12 +227,13 @@ pub type ApiKeyResolve = Arc<
         + Sync,
 >;
 
-/// `ApiKeyAuth.check` — probe-only configured-ness. Upstream's check
-/// never executes a `!command` and never resolves values: a configured
-/// command reads as configured, a missing `$VAR` reads as unconfigured,
-/// everything else defers to `inherited.check ?? inherited.resolve`.
-/// Returns the `source` string of upstream's `{type, source}` (`type`
-/// is always `"api_key"` here).
+/// `ApiKeyAuth.check` — probe-only configured-ness.
+///
+/// Upstream's check never executes a `!command` and never resolves
+/// values: a configured command reads as configured, a missing `$VAR`
+/// reads as unconfigured, everything else defers to `inherited.check ??
+/// inherited.resolve`. Returns the `source` string of upstream's
+/// `{type, source}` (`type` is always `"api_key"` here).
 pub type ApiKeyCheck = Arc<
     dyn for<'a> Fn(
             ApiKeyResolveInput<'a>,

@@ -32,7 +32,7 @@ fn pi_to_ovo(text: &str) -> String {
 }
 
 /// `engine-error-text` (parity.json): the V8 `JSON.parse` detail differs
-/// from serde_json's. The detail — after `settings.json: ` to the end of
+/// from `serde_json`'s. The detail — after `settings.json: ` to the end of
 /// the line, after `Failed to parse models.json: ` up to `\n\nFile:` —
 /// blanks out on both sides; the surrounding template compares verbatim.
 fn mask_engine_detail(text: &str) -> String {
@@ -128,7 +128,7 @@ fn run_config_case(case: &Value) -> Result<(), String> {
             let text = content
                 .as_str()
                 .expect("agent file text")
-                .replace("$ROOT", &root.to_string_lossy().into_owned());
+                .replace("$ROOT", &root.to_string_lossy());
             let path = root.join("agent").join(file);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).expect("agent file parent");

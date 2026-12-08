@@ -31,9 +31,7 @@ pub(crate) enum RunError {
 /// same env-value rules as `OVO_CODING_AGENT_DIR` (upstream applies the flag
 /// by setting the variable).
 fn resolve_agent_dir(flag: Option<&str>) -> ovo_config::AgentDir {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default();
+    let home = std::env::var_os("HOME").map_or_default(PathBuf::from);
     if let Some(flag) = flag {
         return ovo_config::AgentDir::resolve(Some(std::ffi::OsStr::new(flag)), &home);
     }
@@ -41,9 +39,7 @@ fn resolve_agent_dir(flag: Option<&str>) -> ovo_config::AgentDir {
 }
 
 fn home_dir() -> PathBuf {
-    std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_default()
+    std::env::var_os("HOME").map_or_default(PathBuf::from)
 }
 
 fn expand_tilde(path: &str) -> PathBuf {

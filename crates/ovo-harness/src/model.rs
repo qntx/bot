@@ -134,6 +134,12 @@ fn valid_thinking_level(level: &str) -> Option<ThinkingLevel> {
     }
 }
 
+/// A scope pattern matches a model by `provider/id` or bare `id`.
+fn glob_scoped_match(pattern: &str, model: &Model) -> bool {
+    glob_match(pattern, &format!("{}/{}", model.provider, model.id))
+        || glob_match(pattern, &model.id)
+}
+
 fn split_thinking_suffix(text: &str) -> Option<(String, ThinkingLevel)> {
     let index = text.rfind(':')?;
     let level = valid_thinking_level(text.get(index + 1..)?)?;
@@ -667,7 +673,6 @@ pub async fn resolve_cli_model(
         ReferenceResult::Ambiguous {
             candidates,
             usable_count,
-            warning: _,
             ..
         } => {
             let mut matches = candidates
@@ -1059,10 +1064,7 @@ pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult
                 ReferenceResult::NotFound { .. } => {
                     matches = models
                         .iter()
-                        .filter(|model| {
-                            glob_match(&glob_pattern, &format!("{}/{}", model.provider, model.id))
-                                || glob_match(&glob_pattern, &model.id)
-                        })
+                        .filter(|model| glob_scoped_match(&glob_pattern, model))
                         .cloned()
                         .collect();
                 }
