@@ -174,7 +174,7 @@ fn diagnostics_json(diagnostics: &[ovo_harness::resources::ResourceDiagnostic]) 
                 });
                 if let Some(collision) = &diagnostic.collision {
                     value["collision"] = serde_json::json!({
-                        "resourceType": collision.resource_type,
+                        "resourceType": collision.resource_type.as_str(),
                         "name": collision.name,
                         "winnerPath": collision.winner_path.to_string_lossy(),
                         "loserPath": collision.loser_path.to_string_lossy(),

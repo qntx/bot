@@ -55,12 +55,33 @@ pub(crate) fn read_resource(path: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// The colliding resource kind, upstream's `resourceType` string values.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ResourceType {
+    /// `"skill"`.
+    Skill,
+    /// `"prompt"`.
+    Prompt,
+}
+
+impl ResourceType {
+    /// Upstream's `resourceType` string.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Skill => "skill",
+            Self::Prompt => "prompt",
+        }
+    }
+}
+
 /// The collision record of a name already taken by an earlier source.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct Collision {
-    /// Always `"skill"` here; upstream shares the shape across resources.
-    pub resource_type: String,
+    /// Which resource kind collided.
+    pub resource_type: ResourceType,
     /// The colliding name.
     pub name: String,
     /// The path that keeps the name.
@@ -491,7 +512,7 @@ fn dedupe_prompts(
                 message: format!("name \"/{}\" collision", template.name),
                 path: template.file_path.clone(),
                 collision: Some(Collision {
-                    resource_type: "prompt".to_owned(),
+                    resource_type: ResourceType::Prompt,
                     name: template.name.clone(),
                     winner_path: winner.file_path.clone(),
                     loser_path: template.file_path.clone(),

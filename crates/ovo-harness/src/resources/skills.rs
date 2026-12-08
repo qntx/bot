@@ -514,7 +514,7 @@ impl SkillCollection {
                     message: format!("name \"{}\" collision", skill.name),
                     path: skill.file_path.clone(),
                     collision: Some(Collision {
-                        resource_type: "skill".to_owned(),
+                        resource_type: crate::resources::ResourceType::Skill,
                         name: skill.name.clone(),
                         winner_path: existing.file_path.clone(),
                         loser_path: skill.file_path.clone(),
