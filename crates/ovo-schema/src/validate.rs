@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 
 use ovo_ai::text::js_len;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::{ToolSchemaValidator, ValidationError, annotations, deep_equal, is_schema_object};
 
@@ -42,6 +42,7 @@ impl<'v> Explainer<'v> {
                 path: String::new(),
                 keyword: "schema".into(),
                 message: "invalid".into(),
+                params: Map::new(),
             });
         }
         out
@@ -99,10 +100,12 @@ impl<'v> Explainer<'v> {
                 _ => Vec::new(),
             };
             if !types.iter().any(|t| type_check(v, t)) {
-                push!(
+                out.push(err_with_params(
+                    path,
                     "type",
-                    format!("expected {}, got {}", types.join(" or "), type_name(v))
-                );
+                    format!("expected {}, got {}", types.join(" or "), type_name(v)),
+                    one_param("type", node.get("type").cloned().unwrap_or_default()),
+                ));
                 return;
             }
         }
@@ -116,10 +119,14 @@ impl<'v> Explainer<'v> {
             push!("const", format!("expected {literal}"));
         }
         if v.is_string() && node.get("type").and_then(Value::as_str) != Some("bytes") {
-            Self::walk_string(node, v, &mut |kw, m| out.push(err(path, kw, m)));
+            Self::walk_string(node, v, &mut |kw, m, params| {
+                out.push(err_with_params(path, kw, m, params));
+            });
         }
         if v.is_number() {
-            Self::walk_number(node, v, &mut |kw, m| out.push(err(path, kw, m)));
+            Self::walk_number(node, v, &mut |kw, m, params| {
+                out.push(err_with_params(path, kw, m, params));
+            });
         }
         if v.is_object() {
             self.walk_object(node, &b, v, path, out);
@@ -220,57 +227,101 @@ impl<'v> Explainer<'v> {
         }
     }
 
-    fn walk_string(node: &Value, v: &Value, push: &mut dyn FnMut(&'static str, String)) {
+    fn walk_string(
+        node: &Value,
+        v: &Value,
+        push: &mut dyn FnMut(&'static str, String, Map<String, Value>),
+    ) {
         let text = v.as_str().unwrap_or_default();
         let n = js_len(text) as f64;
         if let Some(min) = node.get("minLength").and_then(Value::as_f64) {
             if n < min {
-                push("minLength", format!("expected at least {min} characters"));
+                push(
+                    "minLength",
+                    format!("expected at least {min} characters"),
+                    limit_params(min),
+                );
             }
         }
         if let Some(max) = node.get("maxLength").and_then(Value::as_f64) {
             if n > max {
-                push("maxLength", format!("expected at most {max} characters"));
+                push(
+                    "maxLength",
+                    format!("expected at most {max} characters"),
+                    limit_params(max),
+                );
             }
         }
         if let Some(pattern) = node.get("pattern").and_then(Value::as_str)
             && regex::Regex::new(pattern).is_ok_and(|re| !re.is_match(text))
         {
-            push("pattern", format!("expected to match {pattern}"));
+            push(
+                "pattern",
+                format!("expected to match {pattern}"),
+                one_param("pattern", Value::from(pattern)),
+            );
         }
         if let Some(format_name) = node.get("format").and_then(Value::as_str)
             && super::formats::is_format(format_name)
             && !super::formats::format_is_valid(format_name, text)
         {
-            push("format", format!("expected format {format_name}"));
+            push(
+                "format",
+                format!("expected format {format_name}"),
+                one_param("format", Value::from(format_name)),
+            );
         }
     }
 
-    fn walk_number(node: &Value, v: &Value, push: &mut dyn FnMut(&'static str, String)) {
+    fn walk_number(
+        node: &Value,
+        v: &Value,
+        push: &mut dyn FnMut(&'static str, String, Map<String, Value>),
+    ) {
         let Some(n) = v.as_f64() else { return };
         if let Some(min) = node.get("minimum").and_then(Value::as_f64) {
             if n < min {
-                push("minimum", format!("expected >= {min}"));
+                push(
+                    "minimum",
+                    format!("expected >= {min}"),
+                    comparison_params(min, ">="),
+                );
             }
         }
         if let Some(max) = node.get("maximum").and_then(Value::as_f64) {
             if n > max {
-                push("maximum", format!("expected <= {max}"));
+                push(
+                    "maximum",
+                    format!("expected <= {max}"),
+                    comparison_params(max, "<="),
+                );
             }
         }
         if let Some(min) = node.get("exclusiveMinimum").and_then(Value::as_f64) {
             if n <= min {
-                push("exclusiveMinimum", format!("expected > {min}"));
+                push(
+                    "exclusiveMinimum",
+                    format!("expected > {min}"),
+                    comparison_params(min, ">"),
+                );
             }
         }
         if let Some(max) = node.get("exclusiveMaximum").and_then(Value::as_f64) {
             if n >= max {
-                push("exclusiveMaximum", format!("expected < {max}"));
+                push(
+                    "exclusiveMaximum",
+                    format!("expected < {max}"),
+                    comparison_params(max, "<"),
+                );
             }
         }
         if let Some(d) = node.get("multipleOf").and_then(Value::as_f64) {
             if !is_multiple(n, d) {
-                push("multipleOf", format!("expected a multiple of {d}"));
+                push(
+                    "multipleOf",
+                    format!("expected a multiple of {d}"),
+                    one_param("multipleOf", Value::from(d)),
+                );
             }
         }
     }
@@ -289,13 +340,7 @@ impl<'v> Explainer<'v> {
     ) {
         let map = v.as_object().cloned().unwrap_or_default();
         let properties = node.get("properties").and_then(Value::as_object);
-        if let Some(required) = node.get("required").and_then(Value::as_array) {
-            for k in required.iter().filter_map(Value::as_str) {
-                if !map.contains_key(k) {
-                    out.push(err(&pointer(path, k), "required", "missing"));
-                }
-            }
-        }
+        validate_required(&map, node.get("required"), path, out);
         for (k, property) in properties.into_iter().flatten() {
             if let Some(val) = map.get(k) {
                 self.walk(property, b, val, &pointer(path, k), out);
@@ -313,10 +358,11 @@ impl<'v> Explainer<'v> {
             if !matched && node.get("additionalProperties").is_some() {
                 match node.get("additionalProperties") {
                     Some(Value::Bool(false)) => {
-                        out.push(err(
+                        out.push(err_with_params(
                             &pointer(path, k),
                             "additionalProperties",
                             "unknown field",
+                            one_param("additionalProperty", Value::from(k.clone())),
                         ));
                     }
                     Some(add) => self.walk(add, b, val, &pointer(path, k), out),
@@ -337,19 +383,21 @@ impl<'v> Explainer<'v> {
         let count = map.len() as f64;
         if let Some(min) = node.get("minProperties").and_then(Value::as_f64) {
             if count < min {
-                out.push(err(
+                out.push(err_with_params(
                     path,
                     "minProperties",
                     format!("expected at least {min} properties"),
+                    limit_params(min),
                 ));
             }
         }
         if let Some(max) = node.get("maxProperties").and_then(Value::as_f64) {
             if count > max {
-                out.push(err(
+                out.push(err_with_params(
                     path,
                     "maxProperties",
                     format!("expected at most {max} properties"),
+                    limit_params(max),
                 ));
             }
         }
@@ -425,19 +473,21 @@ impl<'v> Explainer<'v> {
         let len = items.len() as f64;
         if let Some(min) = node.get("minItems").and_then(Value::as_f64) {
             if len < min {
-                out.push(err(
+                out.push(err_with_params(
                     path,
                     "minItems",
                     format!("expected at least {min} items"),
+                    limit_params(min),
                 ));
             }
         }
         if let Some(max) = node.get("maxItems").and_then(Value::as_f64) {
             if len > max {
-                out.push(err(
+                out.push(err_with_params(
                     path,
                     "maxItems",
                     format!("expected at most {max} items"),
+                    limit_params(max),
                 ));
             }
         }
@@ -494,6 +544,7 @@ impl<'v> Explainer<'v> {
                             path: pointer(path, &key),
                             keyword: keyword.to_owned(),
                             message: format!("expected one of {}", list_values(&values)),
+                            params: Map::new(),
                         });
                     }
                     Some(i) => {
@@ -674,12 +725,72 @@ impl<'v> Explainer<'v> {
     }
 }
 
+fn validate_required(
+    map: &Map<String, Value>,
+    required: Option<&Value>,
+    path: &str,
+    out: &mut Vec<ValidationError>,
+) {
+    if let Some(required) = required.and_then(Value::as_array) {
+        let missing: Vec<&str> = required
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|key| !map.contains_key(*key))
+            .collect();
+        let params = one_param(
+            "requiredProperties",
+            Value::Array(missing.iter().map(|key| Value::from(*key)).collect()),
+        );
+        for key in missing {
+            out.push(err_with_params(
+                &pointer(path, key),
+                "required",
+                "missing",
+                params.clone(),
+            ));
+        }
+    }
+}
+
 fn err(path: &str, keyword: &str, message: impl Into<String>) -> ValidationError {
+    err_with_params(path, keyword, message, Map::new())
+}
+
+fn err_with_params(
+    path: &str,
+    keyword: &str,
+    message: impl Into<String>,
+    params: Map<String, Value>,
+) -> ValidationError {
     ValidationError {
         path: path.to_owned(),
         keyword: keyword.to_owned(),
         message: message.into(),
+        params,
     }
+}
+
+fn one_param(name: &str, value: Value) -> Map<String, Value> {
+    Map::from_iter([(name.to_owned(), value)])
+}
+
+fn limit_params(limit: f64) -> Map<String, Value> {
+    one_param("limit", numeric_param(limit))
+}
+
+fn comparison_params(limit: f64, comparison: &str) -> Map<String, Value> {
+    Map::from_iter([
+        (String::from("limit"), numeric_param(limit)),
+        (String::from("comparison"), Value::from(comparison)),
+    ])
+}
+
+fn numeric_param(value: f64) -> Value {
+    if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_992.0 {
+        #[expect(clippy::cast_possible_truncation, reason = "range-checked integer")]
+        return Value::from(value as i64);
+    }
+    Value::from(value)
 }
 
 fn pointer(path: &str, key: &str) -> String {

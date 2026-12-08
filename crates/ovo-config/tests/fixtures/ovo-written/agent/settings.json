@@ -1,0 +1,19 @@
+{
+  "futureOvoKey": {
+    "nested": [
+      1,
+      2
+    ]
+  },
+  "terminal": {
+    "futureOvoTerminalKey": "kept"
+  },
+  "defaultProvider": "anthropic",
+  "defaultModel": "claude",
+  "compaction": {
+    "enabled": false
+  },
+  "notices": {
+    "cacheMisses": true
+  }
+}

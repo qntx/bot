@@ -1,0 +1,828 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-config.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+  },
+  "format": "steps over ProjectTrustStore($ROOT/agent) with HOME=$ROOT/home; cwd relative to $ROOT; resolve uses hasUI false and no extensions; files {file, agentDir} present only when changed",
+  "cases": [
+    {
+      "name": "store/decisions-inherit-from-parents",
+      "upstream": "trust-manager.test.ts: stores decisions and inherits from parent directories",
+      "input": {
+        "layout": [
+          "parent/child/"
+        ],
+        "steps": [
+          {
+            "op": "get",
+            "cwd": "parent/child"
+          },
+          {
+            "op": "set",
+            "cwd": "parent",
+            "decision": true
+          },
+          {
+            "op": "get",
+            "cwd": "parent/child"
+          },
+          {
+            "op": "getEntry",
+            "cwd": "parent/child"
+          },
+          {
+            "op": "set",
+            "cwd": "parent/child",
+            "decision": false
+          },
+          {
+            "op": "get",
+            "cwd": "parent/child"
+          },
+          {
+            "op": "get",
+            "cwd": "parent"
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": null,
+            "files": {
+              "file": null,
+              "agentDir": []
+            }
+          },
+          {
+            "files": {
+              "file": {
+                "text": "{\n  \"$ROOT/parent\": true\n}\n"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "value": true
+          },
+          {
+            "value": {
+              "path": "$ROOT/parent",
+              "decision": true
+            }
+          },
+          {
+            "files": {
+              "file": {
+                "text": "{\n  \"$ROOT/parent\": true,\n  \"$ROOT/parent/child\": false\n}\n"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "value": false
+          },
+          {
+            "value": true
+          }
+        ]
+      }
+    },
+    {
+      "name": "resources/detected",
+      "upstream": "trust-manager.test.ts: detects trust-requiring project resources",
+      "input": {
+        "layout": [
+          "p1/.pi/settings.json",
+          "p2/.pi/mcp.json",
+          "p3/.pi/extensions/",
+          "p4/.pi/skills/",
+          "p5/.pi/prompts/",
+          "p6/.pi/themes/",
+          "p7/.pi/SYSTEM.md",
+          "p8/.pi/APPEND_SYSTEM.md",
+          "p9/.pi/other.json",
+          "p10/",
+          "outer/.agents/skills/",
+          "outer/inner/"
+        ],
+        "homeLayout": [
+          ".agents/skills/",
+          "work/"
+        ],
+        "steps": [
+          {
+            "op": "hasResources",
+            "cwd": "p1"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "p2"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "p3"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "p4"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "p5"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "p6"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "p7"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "p8"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "p9"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "p10"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "outer"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "outer/inner"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "home"
+          },
+          {
+            "op": "hasResources",
+            "cwd": "home/work"
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": true,
+            "files": {
+              "file": null,
+              "agentDir": []
+            }
+          },
+          {
+            "value": true
+          },
+          {
+            "value": true
+          },
+          {
+            "value": true
+          },
+          {
+            "value": true
+          },
+          {
+            "value": true
+          },
+          {
+            "value": true
+          },
+          {
+            "value": true
+          },
+          {
+            "value": false
+          },
+          {
+            "value": false
+          },
+          {
+            "value": true
+          },
+          {
+            "value": true
+          },
+          {
+            "value": false
+          },
+          {
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "store/set-many-trust-parent",
+      "upstream": "lane (trust-manager.ts getProjectTrustOptions + setMany)",
+      "input": {
+        "layout": [
+          "project/sub/"
+        ],
+        "steps": [
+          {
+            "op": "set",
+            "cwd": "project/sub",
+            "decision": false
+          },
+          {
+            "op": "options",
+            "cwd": "project/sub",
+            "sessionOnly": true
+          },
+          {
+            "op": "options",
+            "cwd": "project/sub",
+            "sessionOnly": false
+          },
+          {
+            "op": "setMany",
+            "updates": [
+              {
+                "path": "project",
+                "decision": true
+              },
+              {
+                "path": "project/sub",
+                "decision": null
+              }
+            ]
+          },
+          {
+            "op": "get",
+            "cwd": "project/sub"
+          },
+          {
+            "op": "getEntry",
+            "cwd": "project/sub"
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "files": {
+              "file": {
+                "text": "{\n  \"$ROOT/project/sub\": false\n}\n"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "value": [
+              {
+                "label": "Trust",
+                "trusted": true,
+                "updates": [
+                  {
+                    "path": "$ROOT/project/sub",
+                    "decision": true
+                  }
+                ],
+                "savedPath": "$ROOT/project/sub"
+              },
+              {
+                "label": "Trust parent folder ($ROOT/project)",
+                "trusted": true,
+                "updates": [
+                  {
+                    "path": "$ROOT/project",
+                    "decision": true
+                  },
+                  {
+                    "path": "$ROOT/project/sub",
+                    "decision": null
+                  }
+                ],
+                "savedPath": "$ROOT/project"
+              },
+              {
+                "label": "Trust (this session only)",
+                "trusted": true,
+                "updates": []
+              },
+              {
+                "label": "Do not trust",
+                "trusted": false,
+                "updates": [
+                  {
+                    "path": "$ROOT/project/sub",
+                    "decision": false
+                  }
+                ],
+                "savedPath": "$ROOT/project/sub"
+              },
+              {
+                "label": "Do not trust (this session only)",
+                "trusted": false,
+                "updates": []
+              }
+            ],
+            "parent": "$ROOT/project"
+          },
+          {
+            "value": [
+              {
+                "label": "Trust",
+                "trusted": true,
+                "updates": [
+                  {
+                    "path": "$ROOT/project/sub",
+                    "decision": true
+                  }
+                ],
+                "savedPath": "$ROOT/project/sub"
+              },
+              {
+                "label": "Trust parent folder ($ROOT/project)",
+                "trusted": true,
+                "updates": [
+                  {
+                    "path": "$ROOT/project",
+                    "decision": true
+                  },
+                  {
+                    "path": "$ROOT/project/sub",
+                    "decision": null
+                  }
+                ],
+                "savedPath": "$ROOT/project"
+              },
+              {
+                "label": "Do not trust",
+                "trusted": false,
+                "updates": [
+                  {
+                    "path": "$ROOT/project/sub",
+                    "decision": false
+                  }
+                ],
+                "savedPath": "$ROOT/project/sub"
+              }
+            ],
+            "parent": "$ROOT/project"
+          },
+          {
+            "files": {
+              "file": {
+                "text": "{\n  \"$ROOT/project\": true\n}\n"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "value": true
+          },
+          {
+            "value": {
+              "path": "$ROOT/project",
+              "decision": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "store/sorted-keys-null-kept-trailing-newline",
+      "upstream": "lane",
+      "input": {
+        "trustFile": "{\n  \"$ROOT/m\": null,\n  \"$ROOT/Z\": true\n}",
+        "layout": [
+          "zeta/",
+          "alpha/",
+          "middle/",
+          "m/",
+          "Z/"
+        ],
+        "steps": [
+          {
+            "op": "set",
+            "cwd": "zeta",
+            "decision": true
+          },
+          {
+            "op": "set",
+            "cwd": "alpha",
+            "decision": false
+          },
+          {
+            "op": "set",
+            "cwd": "middle",
+            "decision": null
+          },
+          {
+            "op": "get",
+            "cwd": "m"
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "files": {
+              "file": {
+                "text": "{\n  \"$ROOT/Z\": true,\n  \"$ROOT/m\": null,\n  \"$ROOT/zeta\": true\n}\n"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "files": {
+              "file": {
+                "text": "{\n  \"$ROOT/Z\": true,\n  \"$ROOT/alpha\": false,\n  \"$ROOT/m\": null,\n  \"$ROOT/zeta\": true\n}\n"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {},
+          {
+            "value": null
+          }
+        ]
+      }
+    },
+    {
+      "name": "store/symlinked-cwd-is-canonical",
+      "upstream": "lane (trust-manager.ts normalizeCwd)",
+      "input": {
+        "layout": [
+          "real/project/",
+          "link -> real/project"
+        ],
+        "steps": [
+          {
+            "op": "set",
+            "cwd": "link",
+            "decision": true
+          },
+          {
+            "op": "get",
+            "cwd": "real/project"
+          },
+          {
+            "op": "getEntry",
+            "cwd": "link"
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "files": {
+              "file": {
+                "text": "{\n  \"$ROOT/real/project\": true\n}\n"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "value": true
+          },
+          {
+            "value": {
+              "path": "$ROOT/real/project",
+              "decision": true
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "store/invalid-files",
+      "upstream": "lane",
+      "input": {
+        "steps": [
+          {
+            "op": "writeFile",
+            "content": "[]"
+          },
+          {
+            "op": "get"
+          },
+          {
+            "op": "writeFile",
+            "content": "{\n  \"$ROOT/project\": \"yes\"\n}"
+          },
+          {
+            "op": "get",
+            "cwd": "project"
+          },
+          {
+            "op": "set",
+            "cwd": "project",
+            "decision": true
+          },
+          {
+            "op": "writeFile",
+            "content": "{"
+          },
+          {
+            "op": "get"
+          },
+          {
+            "op": "writeFile",
+            "content": "﻿{}"
+          },
+          {
+            "op": "get"
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "files": {
+              "file": {
+                "text": "[]"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "error": "Invalid trust store $ROOT/agent/trust.json: expected an object"
+          },
+          {
+            "files": {
+              "file": {
+                "text": "{\n  \"$ROOT/project\": \"yes\"\n}"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "error": "Invalid trust store $ROOT/agent/trust.json: value for \"$ROOT/project\" must be true, false, or null"
+          },
+          {
+            "error": "Invalid trust store $ROOT/agent/trust.json: value for \"$ROOT/project\" must be true, false, or null"
+          },
+          {
+            "files": {
+              "file": {
+                "text": "{"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "error": "Failed to read trust store $ROOT/agent/trust.json: Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+          },
+          {
+            "files": {
+              "file": {
+                "text": "﻿{}"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "value": null
+          }
+        ]
+      },
+      "classes": [
+        "engine-error-text"
+      ]
+    },
+    {
+      "name": "resolve/saved-do-not-trust",
+      "upstream": "project-trust-saved-decision.test.ts: resolveProjectTrusted honors the saved decision before auto-trust",
+      "input": {
+        "layout": [
+          "plain/"
+        ],
+        "steps": [
+          {
+            "op": "set",
+            "cwd": "plain",
+            "decision": false
+          },
+          {
+            "op": "resolve",
+            "cwd": "plain"
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "files": {
+              "file": {
+                "text": "{\n  \"$ROOT/plain\": false\n}\n"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "value": false
+          }
+        ]
+      }
+    },
+    {
+      "name": "resolve/auto-trust-without-resources",
+      "upstream": "project-trust-saved-decision.test.ts: auto-trusts when no decision is saved",
+      "input": {
+        "layout": [
+          "plain/"
+        ],
+        "steps": [
+          {
+            "op": "resolve",
+            "cwd": "plain"
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": true,
+            "files": {
+              "file": null,
+              "agentDir": []
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "resolve/order",
+      "upstream": "lane (project-trust.ts resolveProjectTrusted, hasUI false)",
+      "input": {
+        "layout": [
+          "res/.pi/settings.json",
+          "res2/.pi/skills/"
+        ],
+        "steps": [
+          {
+            "op": "resolve",
+            "cwd": "res",
+            "override": false
+          },
+          {
+            "op": "resolve",
+            "cwd": "res"
+          },
+          {
+            "op": "resolve",
+            "cwd": "res",
+            "defaultProjectTrust": "always"
+          },
+          {
+            "op": "resolve",
+            "cwd": "res",
+            "defaultProjectTrust": "never"
+          },
+          {
+            "op": "set",
+            "cwd": "res",
+            "decision": true
+          },
+          {
+            "op": "resolve",
+            "cwd": "res",
+            "defaultProjectTrust": "never"
+          },
+          {
+            "op": "resolve",
+            "cwd": "res",
+            "override": false
+          },
+          {
+            "op": "resolve",
+            "cwd": "res2",
+            "defaultProjectTrust": "ask"
+          },
+          {
+            "op": "options",
+            "cwd": "res2",
+            "sessionOnly": true
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": false,
+            "files": {
+              "file": null,
+              "agentDir": []
+            }
+          },
+          {
+            "value": false
+          },
+          {
+            "value": true
+          },
+          {
+            "value": false
+          },
+          {
+            "files": {
+              "file": {
+                "text": "{\n  \"$ROOT/res\": true\n}\n"
+              },
+              "agentDir": [
+                "trust.json"
+              ]
+            }
+          },
+          {
+            "value": true
+          },
+          {
+            "value": false
+          },
+          {
+            "value": false
+          },
+          {
+            "value": [
+              {
+                "label": "Trust",
+                "trusted": true,
+                "updates": [
+                  {
+                    "path": "$ROOT/res2",
+                    "decision": true
+                  }
+                ],
+                "savedPath": "$ROOT/res2"
+              },
+              {
+                "label": "Trust parent folder ($ROOT)",
+                "trusted": true,
+                "updates": [
+                  {
+                    "path": "$ROOT",
+                    "decision": true
+                  },
+                  {
+                    "path": "$ROOT/res2",
+                    "decision": null
+                  }
+                ],
+                "savedPath": "$ROOT"
+              },
+              {
+                "label": "Trust (this session only)",
+                "trusted": true,
+                "updates": []
+              },
+              {
+                "label": "Do not trust",
+                "trusted": false,
+                "updates": [
+                  {
+                    "path": "$ROOT/res2",
+                    "decision": false
+                  }
+                ],
+                "savedPath": "$ROOT/res2"
+              },
+              {
+                "label": "Do not trust (this session only)",
+                "trusted": false,
+                "updates": []
+              }
+            ],
+            "parent": "$ROOT"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -180,7 +180,7 @@
         "packages/coding-agent/src/core/runtime-credentials.ts"
       ],
       "vectors": ["vectors/ai/auth-store.json", "vectors/ai/auth-write.json"],
-      "rust": ["crates/ovo-ai/tests/it/auth.rs", "crates/ovo-ai/tests/it/auth_file.rs"],
+      "rust": ["crates/ovo-config/tests/it/auth_ai_vectors.rs", "crates/ovo-ai/tests/it/auth.rs"],
       "classes": []
     },
     {
@@ -315,6 +315,89 @@
       "vectors": ["vectors/agent/loop.json", "vectors/agent/agent.json"],
       "rust": ["crates/ovo-agent/tests/it/serde.rs"],
       "classes": ["key-order", "wall-clock", "upstream-1.8.0"]
+    },
+    {
+      "id": "CONFIG-SETTINGS",
+      "upstream": [
+        "packages/coding-agent/src/core/settings-manager.ts",
+        "packages/coding-agent/src/core/settings-defaults.ts",
+        "packages/coding-agent/src/core/settings-schema.ts"
+      ],
+      "vectors": ["vectors/config/settings.json"],
+      "rust": ["crates/ovo-config/tests/it/settings_vectors.rs"],
+      "classes": ["engine-error-text", "no-migrations", "settings-ill-typed"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "CONFIG-AUTH",
+      "upstream": [
+        "packages/coding-agent/src/core/auth-storage.ts",
+        "packages/coding-agent/src/core/provider-composer.ts",
+        "packages/coding-agent/src/core/resolve-config-value.ts"
+      ],
+      "vectors": ["vectors/config/auth.json", "vectors/config/resolution.json"],
+      "rust": ["crates/ovo-config/tests/it/auth_vectors.rs"],
+      "classes": ["engine-error-text", "auth-invalid-file"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "CONFIG-MODELS",
+      "upstream": [
+        "packages/coding-agent/src/core/model-config.ts",
+        "packages/coding-agent/src/core/provider-composer.ts",
+        "packages/coding-agent/src/utils/json.ts"
+      ],
+      "vectors": ["vectors/config/models.json"],
+      "rust": ["crates/ovo-config/tests/it/models_vectors.rs"],
+      "classes": ["engine-error-text", "schema-error-enumeration"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "CONFIG-TRUST",
+      "upstream": [
+        "packages/coding-agent/src/core/trust-manager.ts",
+        "packages/coding-agent/src/core/project-trust.ts"
+      ],
+      "vectors": ["vectors/config/trust.json"],
+      "rust": ["crates/ovo-config/tests/it/trust_vectors.rs"],
+      "classes": ["engine-error-text"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "CONFIG-KEYBINDINGS",
+      "upstream": [
+        "packages/coding-agent/src/core/keybindings.ts",
+        "packages/coding-agent/src/core/key-id-schema.ts",
+        "packages/tui/src/keybindings.ts"
+      ],
+      "vectors": ["vectors/config/keybindings.json"],
+      "rust": ["crates/ovo-config/tests/it/keybindings_vectors.rs"],
+      "classes": ["upstream-1.8.0", "no-migrations", "engine-error-text"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "CONFIG-PATHS",
+      "upstream": [
+        "packages/coding-agent/src/config.ts",
+        "packages/coding-agent/src/utils/paths.ts",
+        "packages/coding-agent/src/migrations.ts"
+      ],
+      "vectors": ["vectors/config/paths.json"],
+      "rust": ["crates/ovo-config/src/paths.rs", "crates/ovo-config/tests/it/paths_vectors.rs"],
+      "classes": ["no-migrations"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "CONFIG-INTEROP",
+      "upstream": [
+        "packages/coding-agent/src/core/settings-manager.ts",
+        "packages/coding-agent/src/core/auth-storage.ts",
+        "packages/coding-agent/src/core/trust-manager.ts"
+      ],
+      "vectors": ["vectors/config/interop.json"],
+      "rust": ["crates/ovo-config/tests/it/interop_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
       "id": "SESSION-MANAGER",
@@ -455,13 +538,6 @@
       "classes": []
     },
     {
-      "id": "TOOLS-GREP",
-      "upstream": [
-        "packages/coding-agent/src/core/tools/grep.ts",
-        "packages/coding-agent/src/utils/tools-manager.ts"
-      ],
-      "vectors": ["vectors/tools/grep.json"],
-      "rust": ["crates/ovo-tools/tests/it/grep_vectors.rs"],
       "id": "HARNESS-SESSION",
       "upstream": [
         "packages/coding-agent/src/core/agent-session.ts",
@@ -527,14 +603,6 @@
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
-      "id": "TOOLS-POWERSHELL",
-      "upstream": [
-        "packages/coding-agent/src/core/tools/powershell.ts",
-        "packages/coding-agent/src/utils/shell.ts"
-      ],
-      "vectors": ["vectors/tools/powershell.json"],
-      "rust": ["crates/ovo-tools/tests/it/powershell_vectors.rs"],
-      "classes": [],
       "id": "HARNESS-PRINT",
       "upstream": [
         "packages/coding-agent/src/modes/print-mode.ts",
@@ -575,7 +643,10 @@
     "image-processing": "Images that need decoding or re-encoding (BMP conversion, images over the inline size limits, corrupt image bodies) are not re-encoded: ovo returns upstream's result for an image Photon cannot process; dimensions are read from headers only.",
     "no-compaction": "Compaction is not implemented yet (M3): a context overflow or a recoverable length stop ends the run with the response as it is; upstream omits the response and attempts compact-and-retry.",
     "sigint-handled": "ovo handles SIGINT in print mode like SIGTERM (kill tool process trees, abort, flush, exit 130); upstream does not handle it, so Node dies by the signal and the bash tool's process group keeps running.",
-    "product-identity": "Strings that name the product rather than behaviour (the version printed by --version) are ovo's own."
+    "product-identity": "Strings that name the product rather than behaviour (the version printed by --version) are ovo's own.",
+    "settings-ill-typed": "JSON values of the wrong type are treated as absent by typed settings accessors; upstream often returns the raw value.",
+    "auth-invalid-file": "ovo reports an unparseable auth.json as an error; upstream AuthStorage serves its last snapshot.",
+    "schema-error-enumeration": "TypeBox's error enumeration under anyOf unions is not reproduced; ovo reports the error header, file line and its own per-path list."
   },
   "upstreamTests": {
     "packages/ai/test/abort.test.ts": {
@@ -1166,7 +1237,7 @@
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
     "packages/agent/test/proxy.test.ts": {
-      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE §1, contract agent-loop §8)"
+      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE \u00a71, contract agent-loop \u00a78)"
     },
     "packages/coding-agent/test/tools.test.ts": [
       "TOOLS-READ",
@@ -1232,6 +1303,17 @@
       "HARNESS-ARGS"
     ],
     "packages/coding-agent/test/suite/agent-session-retry-events.test.ts": ["HARNESS-SESSION"],
-    "packages/coding-agent/test/agent-session-retry.test.ts": ["HARNESS-SESSION"]
+    "packages/coding-agent/test/agent-session-retry.test.ts": ["HARNESS-SESSION"],
+    "packages/coding-agent/test/auth-storage.test.ts": ["CONFIG-AUTH"],
+    "packages/coding-agent/test/trust-manager.test.ts": ["CONFIG-TRUST"],
+    "packages/coding-agent/test/project-trust-saved-decision.test.ts": ["CONFIG-TRUST"],
+    "packages/coding-agent/test/keybindings.test.ts": ["CONFIG-KEYBINDINGS"],
+    "packages/coding-agent/test/keybindings-migration.test.ts": ["CONFIG-KEYBINDINGS"],
+    "packages/coding-agent/test/paths.test.ts": ["CONFIG-PATHS"],
+    "packages/coding-agent/test/models-json-error-diagnostic.test.ts": ["CONFIG-MODELS"],
+    "packages/coding-agent/test/settings-manager.test.ts": ["CONFIG-SETTINGS"],
+    "packages/coding-agent/test/settings-manager-bug.test.ts": ["CONFIG-SETTINGS"],
+    "packages/coding-agent/test/settings-manager-compaction.test.ts": ["CONFIG-SETTINGS"],
+    "packages/coding-agent/test/settings-diagnostics.test.ts": ["CONFIG-SETTINGS"]
   }
 }

@@ -1,0 +1,2188 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-config.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+  },
+  "format": "load: ModelConfig.load of input.file; compose: provider catalog without (baseModels) and with models.json (models), registry error",
+  "cases": [
+    {
+      "name": "schema/published-models-schema",
+      "upstream": "lane (packages/coding-agent/schemas/models.schema.json)",
+      "input": {},
+      "expected": {
+        "sha256": "efc75d98adbcf641219b90dc63940b9e793b6432d13a043302eeb85d5a875032",
+        "byteLength": 48683
+      }
+    },
+    {
+      "name": "load/missing-file",
+      "upstream": "lane (model-config.ts ModelConfig.load)",
+      "input": {
+        "file": null
+      },
+      "expected": {
+        "providerIds": [],
+        "providers": {}
+      }
+    },
+    {
+      "name": "load/empty-providers",
+      "upstream": "lane (model-config.ts ModelConfig.load)",
+      "input": {
+        "file": "{\n  \"providers\": {}\n}"
+      },
+      "expected": {
+        "providerIds": [],
+        "providers": {}
+      }
+    },
+    {
+      "name": "load/comments-trailing-commas-and-bom",
+      "upstream": "lane (model-config.ts ModelConfig.load)",
+      "input": {
+        "file": "﻿{\n  // a comment, stripped by stripJsonComments\n  \"$schema\": \"https://pi.dev/schemas/models.json\",\n  \"providers\": {\n    \"my-openai\": {\n      \"name\": \"My OpenAI\",\n      \"baseUrl\": \"https://example.test/v1\",\n      \"apiKey\": \"$MY_KEY\",\n      \"api\": \"openai-completions\",\n      \"headers\": { \"X-Org\": \"!echo org\", \"X-Lit\": \"lit\", },\n      \"authHeader\": true,\n      \"compat\": { \"supportsDeveloperRole\": false },\n      \"models\": [\n        {\n          \"id\": \"m-1\",\n          \"name\": \"Model // not a comment\",\n          \"reasoning\": true,\n          \"input\": [\"text\", \"image\"],\n          \"contextWindow\": 200000,\n          \"maxTokens\": 32768,\n          \"cost\": { \"input\": 1, \"output\": 2, \"cacheRead\": 0.5, \"cacheWrite\": 3 },\n          \"samplingParams\": { \"temperature\": 0.5 },\n          \"samplingParamsByThinkingLevel\": { \"high\": { \"temperature\": 0.1 } },\n          \"headers\": { \"X-Model\": \"1\" },\n          \"thinkingLevelMap\": { \"high\": \"high\", \"off\": null }\n        },\n        { \"id\": \"m-2\" },\n      ],\n      \"modelOverrides\": {\n        \"builtin-1\": { \"name\": \"Renamed\", \"contextWindow\": 1000, \"cost\": { \"input\": 9 } }\n      }\n    },\n    \"radius-like\": { \"oauth\": \"radius\", \"baseUrl\": \"https://radius.test\" }\n  }\n}"
+      },
+      "expected": {
+        "providerIds": [
+          "my-openai",
+          "radius-like"
+        ],
+        "providers": {
+          "my-openai": {
+            "name": "My OpenAI",
+            "baseUrl": "https://example.test/v1",
+            "apiKey": "$MY_KEY",
+            "api": "openai-completions",
+            "headers": {
+              "X-Org": "!echo org",
+              "X-Lit": "lit"
+            },
+            "authHeader": true,
+            "compat": {
+              "supportsDeveloperRole": false
+            },
+            "models": [
+              {
+                "id": "m-1",
+                "name": "Model // not a comment",
+                "reasoning": true,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "contextWindow": 200000,
+                "maxTokens": 32768,
+                "cost": {
+                  "input": 1,
+                  "output": 2,
+                  "cacheRead": 0.5,
+                  "cacheWrite": 3
+                },
+                "samplingParams": {
+                  "temperature": 0.5
+                },
+                "samplingParamsByThinkingLevel": {
+                  "high": {
+                    "temperature": 0.1
+                  }
+                },
+                "headers": {
+                  "X-Model": "1"
+                },
+                "thinkingLevelMap": {
+                  "high": "high",
+                  "off": null
+                }
+              },
+              {
+                "id": "m-2"
+              }
+            ],
+            "modelOverrides": {
+              "builtin-1": {
+                "name": "Renamed",
+                "contextWindow": 1000,
+                "cost": {
+                  "input": 9
+                }
+              }
+            }
+          },
+          "radius-like": {
+            "oauth": "radius",
+            "baseUrl": "https://radius.test"
+          }
+        }
+      }
+    },
+    {
+      "name": "load/invalid-json",
+      "upstream": "lane (model-config.ts ModelConfig.load)",
+      "input": {
+        "file": "{ providers: }"
+      },
+      "expected": {
+        "providerIds": [],
+        "providers": {},
+        "error": "Failed to parse models.json: Expected property name or '}' in JSON at position 2 (line 1 column 3)\n\nFile: $ROOT/agent/models.json"
+      },
+      "classes": [
+        "engine-error-text"
+      ]
+    },
+    {
+      "name": "load/invalid-root-type",
+      "upstream": "lane (model-config.ts ModelConfig.load)",
+      "input": {
+        "file": "[]"
+      },
+      "expected": {
+        "providerIds": [],
+        "providers": {},
+        "error": "Invalid models.json schema:\n  - root: must be object\n\nFile: $ROOT/agent/models.json"
+      }
+    },
+    {
+      "name": "load/missing-providers",
+      "upstream": "lane (model-config.ts ModelConfig.load)",
+      "input": {
+        "file": "{}"
+      },
+      "expected": {
+        "providerIds": [],
+        "providers": {},
+        "error": "Invalid models.json schema:\n  - providers: must have required properties providers\n\nFile: $ROOT/agent/models.json"
+      }
+    },
+    {
+      "name": "load/model-missing-id",
+      "upstream": "lane (model-config.ts ModelConfig.load)",
+      "input": {
+        "file": "{\n  \"providers\": {\n    \"p\": {\n      \"models\": [\n        {\n          \"name\": \"no id\"\n        }\n      ]\n    }\n  }\n}"
+      },
+      "expected": {
+        "providerIds": [],
+        "providers": {},
+        "error": "Invalid models.json schema:\n  - providers.p.models.0.id: must have required properties id\n\nFile: $ROOT/agent/models.json"
+      }
+    },
+    {
+      "name": "load/empty-strings-and-types",
+      "upstream": "lane (model-config.ts ModelConfig.load)",
+      "input": {
+        "file": "{\n  \"providers\": {\n    \"p\": {\n      \"name\": \"\",\n      \"baseUrl\": 7,\n      \"apiKey\": \"\",\n      \"oauth\": \"other\",\n      \"authHeader\": \"yes\",\n      \"models\": [\n        {\n          \"id\": \"a\",\n          \"contextWindow\": 0,\n          \"maxTokens\": -1\n        }\n      ]\n    }\n  }\n}"
+      },
+      "expected": {
+        "providerIds": [],
+        "providers": {},
+        "error": "Invalid models.json schema:\n  - providers.p.name: must not have fewer than 1 characters\n  - providers.p.baseUrl: must be string\n  - providers.p.apiKey: must not have fewer than 1 characters\n  - providers.p.oauth: must be equal to constant\n  - providers.p.authHeader: must be boolean\n  - providers.p.models.0.contextWindow: must be > 0\n  - providers.p.models.0.maxTokens: must be > 0\n\nFile: $ROOT/agent/models.json"
+      }
+    },
+    {
+      "name": "load/nested-defs-and-unions",
+      "upstream": "lane (model-config.ts ModelConfig.load)",
+      "input": {
+        "file": "{\n  \"providers\": {\n    \"p\": {\n      \"api\": \"openai-completions\",\n      \"compat\": {\n        \"supportsTemperature\": \"yes\",\n        \"thinkingFormat\": \"bogus\"\n      },\n      \"models\": [\n        {\n          \"id\": \"a\",\n          \"input\": [\n            \"text\",\n            \"hologram\"\n          ],\n          \"thinkingLevelMap\": {\n            \"high\": 7\n          },\n          \"cost\": {\n            \"input\": \"free\"\n          },\n          \"promptCache\": {\n            \"supported\": \"maybe\"\n          },\n          \"inputLimits\": {\n            \"images\": {\n              \"maxBytes\": \"big\"\n            }\n          },\n          \"samplingParamsByThinkingLevel\": {\n            \"bogusLevel\": {}\n          }\n        }\n      ],\n      \"modelOverrides\": {\n        \"b\": {\n          \"cost\": {\n            \"input\": 1\n          },\n          \"id\": \"not-allowed\"\n        }\n      }\n    }\n  }\n}"
+      },
+      "expected": {
+        "providerIds": [],
+        "providers": {},
+        "error": "Invalid models.json schema:\n  - providers.p.compat.thinkingFormat: must be equal to constant\n  - providers.p.compat.thinkingFormat: must be equal to constant\n  - providers.p.compat.thinkingFormat: must be equal to constant\n  - providers.p.compat.thinkingFormat: must be equal to constant\n  - providers.p.compat.thinkingFormat: must be equal to constant\n  - providers.p.compat.thinkingFormat: must be equal to constant\n  - providers.p.compat.thinkingFormat: must be equal to constant\n  - providers.p.compat.thinkingFormat: must be equal to constant\n\nFile: $ROOT/agent/models.json"
+      },
+      "classes": [
+        "schema-error-enumeration"
+      ]
+    },
+    {
+      "name": "load/unknown-fields-allowed",
+      "upstream": "lane (model-config.ts ModelConfig.load)",
+      "input": {
+        "file": "{\n  \"providers\": {\n    \"p\": {\n      \"api\": \"openai-completions\",\n      \"unknownProviderField\": 1,\n      \"models\": [\n        {\n          \"id\": \"a\",\n          \"unknownModelField\": true\n        }\n      ]\n    }\n  },\n  \"unknownTopField\": 2\n}"
+      },
+      "expected": {
+        "providerIds": [
+          "p"
+        ],
+        "providers": {
+          "p": {
+            "api": "openai-completions",
+            "unknownProviderField": 1,
+            "models": [
+              {
+                "id": "a",
+                "unknownModelField": true
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "compose/base-url-headers-compat-overrides",
+      "upstream": "lane (provider-composer.ts applyModelsJson, applyModelOverride)",
+      "input": {
+        "provider": "groq",
+        "models": {
+          "providers": {
+            "groq": {
+              "baseUrl": "https://proxy.test/v1",
+              "compat": {
+                "supportsStore": false,
+                "openRouterRouting": {
+                  "only": [
+                    "a"
+                  ]
+                }
+              },
+              "modelOverrides": {
+                "openai/gpt-oss-120b": {
+                  "name": "Renamed",
+                  "contextWindow": 1000,
+                  "cost": {
+                    "input": 9
+                  },
+                  "thinkingLevelMap": {
+                    "high": "hi"
+                  },
+                  "compat": {
+                    "openRouterRouting": {
+                      "order": [
+                        "b"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "baseModels": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "GPT OSS 120B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.15,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ],
+        "error": null,
+        "models": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "Renamed",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://proxy.test/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 9,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 1000,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true,
+              "supportsStore": false,
+              "openRouterRouting": {
+                "only": [
+                  "a"
+                ],
+                "order": [
+                  "b"
+                ]
+              }
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "hi",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://proxy.test/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true,
+              "supportsStore": false,
+              "openRouterRouting": {
+                "only": [
+                  "a"
+                ]
+              }
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://proxy.test/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true,
+              "supportsStore": false,
+              "openRouterRouting": {
+                "only": [
+                  "a"
+                ]
+              }
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://proxy.test/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true,
+              "supportsStore": false,
+              "openRouterRouting": {
+                "only": [
+                  "a"
+                ]
+              }
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ]
+      }
+    },
+    {
+      "name": "compose/custom-models-upsert-and-defaults",
+      "upstream": "lane",
+      "input": {
+        "provider": "groq",
+        "models": {
+          "providers": {
+            "groq": {
+              "models": [
+                {
+                  "id": "openai/gpt-oss-120b",
+                  "name": "Replaced",
+                  "contextWindow": 5
+                },
+                {
+                  "id": "brand-new",
+                  "reasoning": true,
+                  "input": [
+                    "text",
+                    "image"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "baseModels": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "GPT OSS 120B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.15,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ],
+        "error": null,
+        "models": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "Replaced",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": false,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 5,
+            "maxTokens": 16384
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          },
+          {
+            "id": "brand-new",
+            "name": "brand-new",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 128000,
+            "maxTokens": 16384
+          }
+        ]
+      }
+    },
+    {
+      "name": "compose/custom-provider",
+      "upstream": "lane",
+      "input": {
+        "provider": "custom",
+        "models": {
+          "providers": {
+            "custom": {
+              "name": "Custom",
+              "baseUrl": "https://custom.test/v1",
+              "api": "openai-completions",
+              "apiKey": "k",
+              "compat": {
+                "supportsDeveloperRole": false
+              },
+              "models": [
+                {
+                  "id": "c1"
+                },
+                {
+                  "id": "c2",
+                  "api": "anthropic-messages",
+                  "baseUrl": "https://other.test"
+                }
+              ],
+              "modelOverrides": {
+                "c1": {
+                  "maxTokens": 7
+                }
+              }
+            }
+          }
+        }
+      },
+      "expected": {
+        "baseModels": [],
+        "error": null,
+        "models": [
+          {
+            "id": "c1",
+            "name": "c1",
+            "api": "openai-completions",
+            "provider": "custom",
+            "baseUrl": "https://custom.test/v1",
+            "reasoning": false,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 128000,
+            "maxTokens": 7,
+            "compat": {
+              "supportsDeveloperRole": false
+            }
+          },
+          {
+            "id": "c2",
+            "name": "c2",
+            "api": "anthropic-messages",
+            "provider": "custom",
+            "baseUrl": "https://other.test",
+            "reasoning": false,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 128000,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsDeveloperRole": false
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "compose/errors-oauth-without-base-url",
+      "upstream": "lane",
+      "input": {
+        "provider": "groq",
+        "models": {
+          "providers": {
+            "custom": {
+              "oauth": "radius"
+            }
+          }
+        }
+      },
+      "expected": {
+        "baseModels": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "GPT OSS 120B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.15,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ],
+        "error": "Provider \"custom\": Provider custom: \"baseUrl\" is required when \"oauth\" is set.",
+        "models": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "GPT OSS 120B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.15,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ]
+      }
+    },
+    {
+      "name": "compose/errors-nothing-specified",
+      "upstream": "lane",
+      "input": {
+        "provider": "groq",
+        "models": {
+          "providers": {
+            "custom": {
+              "name": "Only a name"
+            }
+          }
+        }
+      },
+      "expected": {
+        "baseModels": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "GPT OSS 120B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.15,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ],
+        "error": "Provider \"custom\": Provider custom: must specify \"baseUrl\", \"headers\", \"compat\", \"modelOverrides\", or \"models\".",
+        "models": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "GPT OSS 120B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.15,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ]
+      }
+    },
+    {
+      "name": "compose/errors-no-api",
+      "upstream": "lane",
+      "input": {
+        "provider": "groq",
+        "models": {
+          "providers": {
+            "custom": {
+              "baseUrl": "https://x.test",
+              "apiKey": "k",
+              "models": [
+                {
+                  "id": "m"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "baseModels": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "GPT OSS 120B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.15,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ],
+        "error": "Provider \"custom\": Provider custom, model m: no \"api\" specified. Set at provider or model level.",
+        "models": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "GPT OSS 120B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.15,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ]
+      }
+    },
+    {
+      "name": "compose/errors-no-base-url",
+      "upstream": "lane",
+      "input": {
+        "provider": "groq",
+        "models": {
+          "providers": {
+            "custom": {
+              "api": "openai-completions",
+              "apiKey": "k",
+              "models": [
+                {
+                  "id": "m"
+                }
+              ]
+            }
+          }
+        }
+      },
+      "expected": {
+        "baseModels": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "GPT OSS 120B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.15,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ],
+        "error": "Provider \"custom\": Provider custom: \"baseUrl\" is required when defining custom models.",
+        "models": [
+          {
+            "id": "openai/gpt-oss-120b",
+            "name": "GPT OSS 120B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.15,
+              "output": 0.6,
+              "cacheRead": 0.075,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-20b",
+            "name": "GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "openai/gpt-oss-safeguard-20b",
+            "name": "Safety GPT OSS 20B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text"
+            ],
+            "cost": {
+              "input": 0.075,
+              "output": 0.3,
+              "cacheRead": 0.0375,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 65536,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": null,
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "type": "chat"
+          },
+          {
+            "id": "qwen/qwen3.8-27b",
+            "name": "Qwen3.8 27B",
+            "api": "openai-completions",
+            "provider": "groq",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "reasoning": true,
+            "input": [
+              "text",
+              "image"
+            ],
+            "cost": {
+              "input": 0.8,
+              "output": 4,
+              "cacheRead": 0,
+              "cacheWrite": 0
+            },
+            "contextWindow": 131072,
+            "maxTokens": 16384,
+            "compat": {
+              "supportsStrictMode": true
+            },
+            "thinkingLevelMap": {
+              "off": "none",
+              "minimal": null,
+              "low": "low",
+              "medium": "medium",
+              "high": "high",
+              "xhigh": null,
+              "max": null
+            },
+            "inputLimits": {
+              "images": {
+                "resize": {
+                  "maxWidth": 2000,
+                  "maxHeight": 2000,
+                  "maxBytes": 4718592,
+                  "jpegQuality": 80
+                }
+              }
+            },
+            "type": "chat"
+          }
+        ]
+      }
+    }
+  ]
+}

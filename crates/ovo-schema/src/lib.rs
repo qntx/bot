@@ -654,6 +654,8 @@ pub struct ValidationError {
     pub keyword: String,
     /// The upstream error message.
     pub message: String,
+    /// Keyword parameters in TypeBox/AJV shape, when the keyword has any.
+    pub params: Map<String, Value>,
 }
 
 /// `SchemaError`: the tool's parameter schema failed to compile.

@@ -53,7 +53,11 @@ impl crate::auth::config_value::CommandRunner for ProcessCommandRunner {
         Box::pin(async move {
             let args = args_prefix.iter().cloned().chain([command]);
             let mut cmd = tokio::process::Command::new(&shell);
-            cmd.args(args).kill_on_drop(true);
+            cmd.args(args)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .kill_on_drop(true);
             // Run the shell in its own process group so a timeout
             // kills grandchildren (unix only).
             #[cfg(unix)]

@@ -235,7 +235,25 @@ pub async fn resolve_config_value(
     cache: &CommandCache,
 ) -> Option<String> {
     if is_command_config_value(config) {
-        return cache.run(runner, config).await;
+        return cache.run(runner, &config[1..]).await;
     }
     resolve_template(&parse_config_value_template(config), env)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_config_value_template_splits_literals_and_env_names() {
+        assert_eq!(
+            parse_config_value_template("a$$b$NAME-${OTHER}"),
+            vec![
+                TemplatePart::Literal(String::from("a$b")),
+                TemplatePart::Env(String::from("NAME")),
+                TemplatePart::Literal(String::from("-")),
+                TemplatePart::Env(String::from("OTHER")),
+            ],
+        );
+    }
 }

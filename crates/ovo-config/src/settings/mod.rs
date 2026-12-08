@@ -1,0 +1,768 @@
+//! Settings manager and persistence state machine.
+//!
+//! Values whose JSON type does not match the typed accessor are treated as
+//! absent (upstream returns the raw value). Legacy keys are reported but never
+//! migrated or interpreted.
+
+pub(crate) mod accessors;
+mod accessors_ui;
+mod document;
+mod types;
+
+use std::path::{Path, PathBuf};
+
+use document::deep_merge;
+pub use document::{
+    SettingsError, SettingsErrorKind, SettingsScope, SettingsValueError, SettingsWriteError,
+};
+pub(crate) use document::{mark, mark_nested, persist_merge};
+use ovo_ai::json::{from_str, to_string_pretty};
+use serde_json::{Map, Value};
+pub use types::*;
+
+use crate::dir::{AgentDir, CONFIG_DIR_NAME};
+use crate::storage::{
+    Create, DirMode, FileLock, ensure_dir, read_text, settings_lock_options, write_atomic,
+};
+
+/// Tools enabled at startup when `defaultTools` does not change them.
+pub const DEFAULT_TOOL_NAMES: &[&str] = &["read", "bash", "edit", "write"];
+
+/// Whether a tool selection entry is a `+name` or `-name` modifier.
+#[must_use]
+pub fn is_tool_modifier(entry: &str) -> bool {
+    entry.starts_with('+') || entry.starts_with('-')
+}
+
+/// Validates a tool list from `--tools` or the SDK `tools` option.
+#[must_use]
+pub fn tool_list_error(entries: &[String]) -> Option<String> {
+    let modifiers = entries
+        .iter()
+        .filter(|entry| is_tool_modifier(entry))
+        .count();
+    if modifiers == 0 {
+        return None;
+    }
+    if modifiers < entries.len() {
+        return Some("tool names cannot be mixed with +name or -name entries".to_owned());
+    }
+    entries
+        .iter()
+        .find(|entry| entry.contains('*'))
+        .map(|pattern| {
+            format!("+name and -name entries take exact tool names, not patterns: {pattern}")
+        })
+}
+
+/// Applies ordered `+name` and `-name` entries to `base`.
+#[must_use]
+pub fn apply_tool_modifiers(base: &[String], entries: &[String]) -> Vec<String> {
+    let mut tools = base.to_vec();
+    for entry in entries {
+        if !is_tool_modifier(entry) {
+            continue;
+        }
+        let name = &entry[1..];
+        let index = tools.iter().position(|tool| tool == name);
+        if entry.starts_with('+') && index.is_none() && !name.is_empty() {
+            tools.push(name.to_owned());
+        } else if let Some(index) = index.filter(|_| entry.starts_with('-')) {
+            tools.remove(index);
+        }
+    }
+    tools
+}
+
+#[derive(Debug)]
+enum Backend {
+    Files {
+        global: PathBuf,
+        project: PathBuf,
+    },
+    Memory {
+        global: Option<String>,
+        project: Option<String>,
+    },
+}
+
+/// Settings manager holding global, project, and effective documents.
+///
+/// A JSON value of the wrong type is treated as absent by typed accessors,
+/// matching the documented `settings-ill-typed` behavior. Legacy settings
+/// forms are reported through [`SettingsManager::drain_errors`] and are never
+/// migrated or interpreted.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct SettingsManager {
+    backend: Backend,
+    global: Map<String, Value>,
+    project: Map<String, Value>,
+    effective: Map<String, Value>,
+    trusted: bool,
+    modified_global: Vec<String>,
+    nested_global: Vec<(String, Vec<String>)>,
+    modified_project: Vec<String>,
+    nested_project: Vec<(String, Vec<String>)>,
+    global_load_error: bool,
+    project_load_error: bool,
+    errors: Vec<SettingsError>,
+}
+
+struct LoadOutcome {
+    document: Map<String, Value>,
+    failed: bool,
+    errors: Vec<SettingsError>,
+}
+
+impl SettingsManager {
+    /// Loads settings from `<agentDir>/settings.json` and
+    /// `<cwd>/.ovo/settings.json`.
+    #[must_use]
+    pub fn load(agent_dir: &AgentDir, cwd: &Path, trusted: bool) -> Self {
+        let global = agent_dir.settings_path();
+        let project = crate::paths::lexical(cwd)
+            .join(CONFIG_DIR_NAME)
+            .join("settings.json");
+        let backend = Backend::Files {
+            global: global.clone(),
+            project: project.clone(),
+        };
+        let global_load = load_scope(&backend, SettingsScope::Global, Some(&global), true);
+        let project_load = load_scope(&backend, SettingsScope::Project, Some(&project), trusted);
+        Self::new(backend, global_load, project_load, trusted)
+    }
+
+    /// Creates an in-memory manager whose global document is `settings`.
+    #[must_use]
+    pub fn in_memory(settings: Map<String, Value>) -> Self {
+        let text = to_string_pretty(&Value::Object(settings)).unwrap_or_default();
+        let backend = Backend::Memory {
+            global: Some(text),
+            project: None,
+        };
+        let global_load = load_scope(&backend, SettingsScope::Global, None, true);
+        let project_load = load_scope(&backend, SettingsScope::Project, None, true);
+        Self::new(backend, global_load, project_load, true)
+    }
+
+    fn new(
+        backend: Backend,
+        global_load: LoadOutcome,
+        project_load: LoadOutcome,
+        trusted: bool,
+    ) -> Self {
+        let effective = deep_merge(&global_load.document, &project_load.document);
+        let mut errors = global_load.errors;
+        errors.extend(project_load.errors);
+        Self {
+            backend,
+            global: global_load.document,
+            project: project_load.document,
+            effective,
+            trusted,
+            modified_global: Vec::new(),
+            nested_global: Vec::new(),
+            modified_project: Vec::new(),
+            nested_project: Vec::new(),
+            global_load_error: global_load.failed,
+            project_load_error: project_load.failed,
+            errors,
+        }
+    }
+
+    /// The effective settings document.
+    #[must_use]
+    pub const fn settings(&self) -> &Map<String, Value> {
+        &self.effective
+    }
+
+    /// The global settings document.
+    #[must_use]
+    pub const fn global_settings(&self) -> &Map<String, Value> {
+        &self.global
+    }
+
+    /// The project settings document.
+    #[must_use]
+    pub const fn project_settings(&self) -> &Map<String, Value> {
+        &self.project
+    }
+
+    /// Whether project settings are trusted.
+    #[must_use]
+    pub const fn is_project_trusted(&self) -> bool {
+        self.trusted
+    }
+
+    /// Changes project trust and reloads or drops the project document.
+    pub fn set_project_trusted(&mut self, trusted: bool) {
+        if self.trusted == trusted {
+            return;
+        }
+        self.trusted = trusted;
+        self.modified_project.clear();
+        self.nested_project.clear();
+        if !trusted {
+            self.project = Map::new();
+            self.project_load_error = false;
+            self.recompute();
+            return;
+        }
+        let path = self.path(SettingsScope::Project);
+        let loaded = load_scope(&self.backend, SettingsScope::Project, path.as_deref(), true);
+        self.project = loaded.document;
+        self.project_load_error = loaded.failed;
+        self.errors.extend(loaded.errors);
+        self.recompute();
+    }
+
+    /// Reloads both scopes. A scope that fails to load keeps its old document.
+    pub fn reload(&mut self) {
+        let global_path = self.path(SettingsScope::Global);
+        let loaded = load_scope(
+            &self.backend,
+            SettingsScope::Global,
+            global_path.as_deref(),
+            true,
+        );
+        if loaded.failed {
+            self.global_load_error = true;
+        } else {
+            self.global = loaded.document;
+            self.global_load_error = false;
+        }
+        self.errors.extend(loaded.errors);
+        self.modified_global.clear();
+        self.nested_global.clear();
+        self.modified_project.clear();
+        self.nested_project.clear();
+        let project_path = self.path(SettingsScope::Project);
+        let project_load = load_scope(
+            &self.backend,
+            SettingsScope::Project,
+            project_path.as_deref(),
+            self.trusted,
+        );
+        if project_load.failed {
+            self.project_load_error = true;
+        } else {
+            self.project = project_load.document;
+            self.project_load_error = false;
+        }
+        self.errors.extend(project_load.errors);
+        self.recompute();
+    }
+
+    /// Applies overrides on top of the current effective document.
+    pub fn apply_overrides(&mut self, overrides: &Map<String, Value>) {
+        self.effective = deep_merge(&self.effective, overrides);
+    }
+
+    /// Drains load and write diagnostics recorded since the last drain.
+    pub fn drain_errors(&mut self) -> Vec<SettingsError> {
+        std::mem::take(&mut self.errors)
+    }
+
+    fn path(&self, scope: SettingsScope) -> Option<PathBuf> {
+        match (&self.backend, scope) {
+            (Backend::Files { global, .. }, SettingsScope::Global) => Some(global.clone()),
+            (Backend::Files { project, .. }, SettingsScope::Project) => Some(project.clone()),
+            (Backend::Memory { .. }, _) => None,
+        }
+    }
+
+    fn recompute(&mut self) {
+        self.effective = deep_merge(&self.global, &self.project);
+    }
+
+    pub(crate) fn set_global_value(
+        &mut self,
+        key: &str,
+        value: Option<Value>,
+    ) -> Result<(), SettingsWriteError> {
+        if let Some(value) = value {
+            self.global.insert(key.to_owned(), value);
+        } else {
+            self.global.shift_remove(key);
+        }
+        mark(&mut self.modified_global, key);
+        self.save_global()
+    }
+
+    pub(crate) fn set_global_nested(
+        &mut self,
+        key: &str,
+        nested: &str,
+        value: Value,
+    ) -> Result<(), SettingsWriteError> {
+        if !matches!(self.global.get(key), Some(Value::Object(_))) {
+            self.global
+                .insert(key.to_owned(), Value::Object(Map::new()));
+        }
+        if let Some(Value::Object(object)) = self.global.get_mut(key) {
+            object.insert(nested.to_owned(), value);
+        }
+        mark(&mut self.modified_global, key);
+        mark_nested(&mut self.nested_global, key, nested);
+        self.save_global()
+    }
+
+    pub(crate) fn set_project_value(
+        &mut self,
+        key: &str,
+        value: Value,
+    ) -> Result<(), SettingsWriteError> {
+        if !self.trusted {
+            return Err(SettingsWriteError::Untrusted);
+        }
+        self.project.insert(key.to_owned(), value);
+        mark(&mut self.modified_project, key);
+        self.save_project()
+    }
+
+    pub(crate) fn save_global(&mut self) -> Result<(), SettingsWriteError> {
+        self.recompute();
+        if self.global_load_error {
+            return Err(SettingsWriteError::NotLoaded {
+                scope: SettingsScope::Global,
+                path: self.path(SettingsScope::Global),
+            });
+        }
+        let fields = self.modified_global.clone();
+        let nested = self.nested_global.clone();
+        let result = self.persist(
+            SettingsScope::Global,
+            &self.global.clone(),
+            &fields,
+            &nested,
+        );
+        if result.is_ok() {
+            self.modified_global.clear();
+            self.nested_global.clear();
+        }
+        result
+    }
+
+    fn save_project(&mut self) -> Result<(), SettingsWriteError> {
+        self.recompute();
+        if self.project_load_error {
+            return Err(SettingsWriteError::NotLoaded {
+                scope: SettingsScope::Project,
+                path: self.path(SettingsScope::Project),
+            });
+        }
+        let fields = self.modified_project.clone();
+        let nested = self.nested_project.clone();
+        let result = self.persist(
+            SettingsScope::Project,
+            &self.project.clone(),
+            &fields,
+            &nested,
+        );
+        if result.is_ok() {
+            self.modified_project.clear();
+            self.nested_project.clear();
+        }
+        result
+    }
+
+    fn persist(
+        &mut self,
+        scope: SettingsScope,
+        snapshot: &Map<String, Value>,
+        fields: &[String],
+        nested: &[(String, Vec<String>)],
+    ) -> Result<(), SettingsWriteError> {
+        match &mut self.backend {
+            Backend::Memory { global, project } => {
+                let slot = match scope {
+                    SettingsScope::Global => global,
+                    SettingsScope::Project => project,
+                };
+                let current = slot
+                    .as_deref()
+                    .filter(|text| !text.is_empty())
+                    .map(parse_object_text)
+                    .transpose()
+                    .map_err(|kind| match kind {
+                        SettingsErrorKind::Parse(source) => SettingsWriteError::Parse {
+                            path: PathBuf::new(),
+                            source,
+                        },
+                        _ => SettingsWriteError::NotAnObject {
+                            path: PathBuf::new(),
+                        },
+                    })?
+                    .unwrap_or_default();
+                let merged = persist_merge(&current, snapshot, fields, nested);
+                *slot = Some(to_string_pretty(&Value::Object(merged)).unwrap_or_default());
+                Ok(())
+            }
+            Backend::Files { global, project } => {
+                let path = match scope {
+                    SettingsScope::Global => &*global,
+                    SettingsScope::Project => &*project,
+                };
+                persist_file(path, snapshot, fields, nested)
+            }
+        }
+    }
+}
+
+fn parse_object_text(text: &str) -> Result<Map<String, Value>, SettingsErrorKind> {
+    let value = from_str::<Value>(text).map_err(SettingsErrorKind::Parse)?;
+    match value {
+        Value::Object(object) => Ok(object),
+        _ => Err(SettingsErrorKind::NotAnObject),
+    }
+}
+
+fn legacy_keys(document: &Map<String, Value>) -> Vec<String> {
+    let mut keys = Vec::new();
+    if document.contains_key("queueMode") && !document.contains_key("steeringMode") {
+        keys.push("queueMode".to_owned());
+    }
+    if document.get("websockets").is_some_and(Value::is_boolean)
+        && !document.contains_key("transport")
+    {
+        keys.push("websockets".to_owned());
+    }
+    if document
+        .get("showCacheMissNotices")
+        .is_some_and(Value::is_boolean)
+    {
+        keys.push("showCacheMissNotices".to_owned());
+    }
+    if matches!(document.get("skills"), Some(Value::Object(_))) {
+        keys.push("skills".to_owned());
+    }
+    if let Some(Value::Object(retry)) = document.get("retry")
+        && retry.get("maxDelayMs").is_some_and(Value::is_number)
+    {
+        keys.push("retry.maxDelayMs".to_owned());
+    }
+    keys
+}
+
+fn load_scope(
+    backend: &Backend,
+    scope: SettingsScope,
+    path: Option<&Path>,
+    trusted: bool,
+) -> LoadOutcome {
+    if scope == SettingsScope::Project && !trusted {
+        return LoadOutcome {
+            document: Map::new(),
+            failed: false,
+            errors: Vec::new(),
+        };
+    }
+    let text = match backend {
+        Backend::Memory { global, project } => {
+            let text = match scope {
+                SettingsScope::Global => global.as_deref(),
+                SettingsScope::Project => project.as_deref(),
+            };
+            text.map(str::to_owned)
+        }
+        Backend::Files { global, project } => {
+            let file = match scope {
+                SettingsScope::Global => global,
+                SettingsScope::Project => project,
+            };
+            match read_text(file) {
+                Ok(text) => text,
+                Err(source) => {
+                    return LoadOutcome {
+                        document: Map::new(),
+                        failed: true,
+                        errors: vec![SettingsError {
+                            scope,
+                            path: path.map(Path::to_path_buf),
+                            kind: SettingsErrorKind::Read { source },
+                        }],
+                    };
+                }
+            }
+        }
+    };
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return LoadOutcome {
+            document: Map::new(),
+            failed: false,
+            errors: Vec::new(),
+        };
+    };
+    match parse_object_text(&text) {
+        Ok(document) => {
+            let errors = legacy_keys(&document)
+                .into_iter()
+                .map(|key| SettingsError {
+                    scope,
+                    path: path.map(Path::to_path_buf),
+                    kind: SettingsErrorKind::LegacyKey { key },
+                })
+                .collect();
+            LoadOutcome {
+                document,
+                failed: false,
+                errors,
+            }
+        }
+        Err(kind) => LoadOutcome {
+            document: Map::new(),
+            failed: true,
+            errors: vec![SettingsError {
+                scope,
+                path: path.map(Path::to_path_buf),
+                kind,
+            }],
+        },
+    }
+}
+
+fn persist_file(
+    path: &Path,
+    snapshot: &Map<String, Value>,
+    fields: &[String],
+    nested: &[(String, Vec<String>)],
+) -> Result<(), SettingsWriteError> {
+    let exists = path.exists();
+    let mut lock = if exists {
+        Some(FileLock::acquire(path, &settings_lock_options()).map_err(SettingsWriteError::Lock)?)
+    } else {
+        None
+    };
+    let current = if exists {
+        let text = read_text(path).map_err(|source| SettingsWriteError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        match text.as_deref() {
+            None | Some("") => Map::new(),
+            Some(text) => parse_object_text(text).map_err(|kind| match kind {
+                SettingsErrorKind::Parse(source) => SettingsWriteError::Parse {
+                    path: path.to_path_buf(),
+                    source,
+                },
+                _ => SettingsWriteError::NotAnObject {
+                    path: path.to_path_buf(),
+                },
+            })?,
+        }
+    } else {
+        Map::new()
+    };
+    let merged = persist_merge(&current, snapshot, fields, nested);
+    let text =
+        to_string_pretty(&Value::Object(merged)).map_err(|error| SettingsWriteError::Write {
+            path: path.to_path_buf(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+        })?;
+    if let Some(parent) = path.parent() {
+        ensure_dir(parent, DirMode::Default).map_err(|source| SettingsWriteError::Write {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    }
+    if lock.is_none() {
+        lock = Some(
+            FileLock::acquire(path, &settings_lock_options()).map_err(SettingsWriteError::Lock)?,
+        );
+    }
+    write_atomic(path, &text, Create::Default).map_err(|source| SettingsWriteError::Write {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    drop(lock);
+    Ok(())
+}
+
+pub(crate) fn nested<'a>(
+    document: &'a Map<String, Value>,
+    key: &str,
+    nested: &str,
+) -> Option<&'a Value> {
+    match document.get(key) {
+        Some(Value::Object(object)) => object.get(nested),
+        _ => None,
+    }
+}
+
+pub(crate) fn object<'a>(
+    document: &'a Map<String, Value>,
+    key: &str,
+) -> Option<&'a Map<String, Value>> {
+    document.get(key).and_then(Value::as_object)
+}
+
+pub(crate) fn strings(value: Option<&Value>) -> Option<Vec<String>> {
+    value.and_then(Value::as_array).map(|items| {
+        items
+            .iter()
+            .filter_map(|item| item.as_str().map(str::to_owned))
+            .collect()
+    })
+}
+
+pub(crate) fn bool_value(value: Option<&Value>) -> Option<bool> {
+    value.and_then(Value::as_bool)
+}
+
+pub(crate) fn number_value(value: Option<&Value>) -> Option<f64> {
+    value.and_then(Value::as_f64)
+}
+
+pub(crate) fn js_string(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_owned(),
+        Value::Bool(value) => value.to_string(),
+        Value::Number(number) => {
+            ovo_ai::text::js_number_to_string(number.as_f64().unwrap_or(f64::NAN))
+        }
+        Value::String(text) => text.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| match item {
+                Value::Null => String::new(),
+                _ => js_string(item),
+            })
+            .collect::<Vec<_>>()
+            .join(","),
+        Value::Object(_) => "[object Object]".to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use proptest::prelude::*;
+
+    use super::*;
+    use crate::dir::AgentDir;
+
+    fn manager(root: &Path) -> SettingsManager {
+        let agent = AgentDir::new(root.join("agent"));
+        SettingsManager::load(&agent, &root.join("project"), true)
+    }
+
+    #[test]
+    fn new_modified_keys_append_in_insertion_order() {
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("agent")).unwrap();
+        fs::write(temp.path().join("agent/settings.json"), "{\n  \"z\": 1\n}").unwrap();
+        let mut manager = manager(temp.path());
+        manager.set_theme("dark").unwrap();
+        manager.set_collapse_changelog(true).unwrap();
+        let text = fs::read_to_string(temp.path().join("agent/settings.json")).unwrap();
+        assert!(text.find("theme").unwrap() < text.find("collapseChangelog").unwrap());
+        assert!(text.find('z').unwrap() < text.find("theme").unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_error_keeps_the_modified_set() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        fs::create_dir_all(temp.path().join("agent")).unwrap();
+        let file = temp.path().join("agent/settings.json");
+        fs::write(&file, "{}").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o400)).unwrap();
+        let mut manager = manager(temp.path());
+        assert!(manager.set_theme("dark").is_err());
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        manager.set_collapse_changelog(true).unwrap();
+        let written: Value = from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            written.get("theme"),
+            Some(&Value::String("dark".to_owned()))
+        );
+        assert_eq!(written.get("collapseChangelog"), Some(&Value::Bool(true)));
+    }
+
+    #[test]
+    fn retry_delay_default_matches_ovo_ai() {
+        assert_eq!(60_000.0, ovo_ai::retry::DEFAULT_MAX_AGENT_RETRY_DELAY_MS);
+    }
+
+    #[test]
+    fn js_string_uses_javascript_array_conversion() {
+        assert_eq!(
+            js_string(&serde_json::json!([null, {}, [1]])),
+            ",[object Object],1"
+        );
+    }
+
+    #[test]
+    fn legacy_keys_are_reported_and_not_migrated() {
+        let mut manager = SettingsManager::in_memory(
+            serde_json::json!({"queueMode":"all","websockets":true,"showCacheMissNotices":false,"skills":{},"retry":{"maxDelayMs":1}})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let keys = manager
+            .drain_errors()
+            .into_iter()
+            .filter_map(|error| match error.kind {
+                SettingsErrorKind::LegacyKey { key } => Some(key),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            keys,
+            [
+                "queueMode",
+                "websockets",
+                "showCacheMissNotices",
+                "skills",
+                "retry.maxDelayMs"
+            ]
+        );
+        assert!(manager.global_settings().contains_key("queueMode"));
+        assert!(manager.global_settings().contains_key("websockets"));
+    }
+
+    fn json_object() -> impl Strategy<Value = Map<String, Value>> {
+        proptest::collection::btree_map(
+            "[a-z]{1,8}",
+            prop_oneof![
+                any::<bool>().prop_map(Value::Bool),
+                (0i64..1000).prop_map(Value::from),
+                "[a-z]{0,10}".prop_map(Value::String),
+            ],
+            0..8,
+        )
+        .prop_map(|items| items.into_iter().collect::<Map<String, Value>>())
+    }
+
+    proptest! {
+        #[test]
+        fn theme_write_preserves_document_order(document in json_object()) {
+            let temp = tempfile::tempdir().unwrap();
+            fs::create_dir_all(temp.path().join("agent")).unwrap();
+            let input = Value::Object(document.clone());
+            fs::write(
+                temp.path().join("agent/settings.json"),
+                to_string_pretty(&input).unwrap(),
+            )
+            .unwrap();
+            let mut manager = manager(temp.path());
+            manager.set_theme("dark").unwrap();
+            let written: Value = from_str(
+                &fs::read_to_string(temp.path().join("agent/settings.json")).unwrap(),
+            )
+            .unwrap();
+            let mut expected = document;
+            expected.insert("theme".to_owned(), Value::String("dark".to_owned()));
+            prop_assert_eq!(&written, &Value::Object(expected.clone()));
+            prop_assert_eq!(
+                written.as_object().unwrap().keys().collect::<Vec<_>>(),
+                expected.keys().collect::<Vec<_>>()
+            );
+        }
+    }
+}

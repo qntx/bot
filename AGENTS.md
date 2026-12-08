@@ -32,11 +32,25 @@ cargo +"$(cat .github/nightly-toolchain)" fmt --all -- --check   # group_imports
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo +"$(cat .github/nightly-toolchain)" clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
-cargo hack clippy --each-feature --no-dev-deps -p ovo-ai -p ovo-schema -p ovo-agent -p ovo-session -p ovo-tools -- -D warnings
+cargo hack clippy --each-feature --no-dev-deps -p ovo-ai -p ovo-schema -p ovo-agent -p ovo-session -p ovo-tools -p ovo-config -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
 
 bun run dev       # the desktop app (Tauri dev mode)
+```
+
+Run the live pi/ovo configuration interop locally with the pinned Node
+package present:
+
+```bash
+OVO_REQUIRE_NODE=1 cargo test -p ovo-config --all-features
+```
+
+Refresh the ovo-written interop fixtures before regenerating vectors:
+
+```bash
+OVO_UPDATE_FIXTURES=1 cargo test -p ovo-config --test it interop
+node scripts/parity/generate-config.ts
 ```
 
 Fuzz one target locally (needs the nightly toolchain pinned in

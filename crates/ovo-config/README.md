@@ -1,0 +1,33 @@
+# ovo-config
+
+`ovo-config` is the blocking, runtime-free configuration storage crate of the
+ovo agent harness. It owns the pi-compatible agent-directory layout, path
+rules, atomic file replacement, lock directories, and the persisted
+configuration formats shared with pi.
+
+The public surface covers:
+
+- `AgentDir`: agent/session/project layout resolution and read-only
+  legacy-layout detection. ovo reports legacy layout items but never migrates
+  or otherwise changes the tree.
+- `SettingsManager`: layered global and project settings with typed accessors
+  and unknown-key-preserving writes.
+- `AuthStore` and the `auth` resolution types: `auth.json` credentials, OAuth
+  state, API-key resolution, and models.json/environment fallback.
+- `ModelsConfig` and the `models` module: JSONC-tolerant `models.json`
+  loading, schema diagnostics, and catalog composition over a provider's base
+  models.
+- `TrustStore` and the trust prompt/decision helpers: project trust lookup,
+  canonical path keys, and atomic trust updates.
+- `keybindings`: platform-dependent default keybinding definitions and
+  non-migrating keybindings-file loading.
+
+The crate performs synchronous `std::fs` I/O on the calling thread. It never
+starts a process and never reads the process environment; callers pass home
+directories, environment values, and working directories explicitly. It is
+runtime-free and sits below the async agent crates in the workspace layering.
+
+Behavior mirrors pi 1.7.0 at upstream commit `fc505649`. ovo preserves
+unknown object keys so independent pi and ovo writers can share a config
+tree. Legacy keys and layout items are reported, never renamed, migrated, or
+rewritten.

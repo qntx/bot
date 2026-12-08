@@ -74,6 +74,9 @@ pub struct OAuthCredential {
     pub expires: f64,
     /// Extra provider-specific fields (`[key]: unknown`).
     pub extra: Map<String, Value>,
+    /// JSON object key order at the storage boundary. Empty uses upstream's
+    /// usual `type`, `access`, `refresh`, `expires`, extras order.
+    pub key_order: Vec<String>,
 }
 
 impl PartialEq for OAuthCredential {
@@ -93,6 +96,7 @@ impl std::fmt::Debug for OAuthCredential {
             .field("refresh", &"<redacted>")
             .field("expires", &self.expires)
             .field("extra", &self.extra)
+            .field("key_order", &self.key_order)
             .finish()
     }
 }
@@ -119,6 +123,23 @@ impl Credential {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the finite, integral, safe-range checks above make these casts exact"
+)]
+fn expires_value(expires: f64) -> Value {
+    if expires.is_finite() && expires.fract() == 0.0 && expires.abs() <= 9_007_199_254_740_991.0 {
+        if expires >= 0.0 {
+            Value::from(expires as u64)
+        } else {
+            Value::from(expires as i64)
+        }
+    } else {
+        Value::from(expires)
+    }
+}
+
 /// Serialize as the auth.json object; secrets are written in
 /// plaintext (this impl exists for the store boundary only).
 impl Serialize for Credential {
@@ -140,17 +161,36 @@ impl Serialize for Credential {
                 map.serialize(serializer)
             }
             Self::OAuth(c) => {
-                let mut map = c.extra.clone();
-                map.insert(String::from("type"), Value::from("oauth"));
-                map.insert(
+                let mut values = Map::new();
+                values.insert(String::from("type"), Value::from("oauth"));
+                values.insert(
                     String::from("access"),
                     Value::from(c.access.expose_secret().to_owned()),
                 );
-                map.insert(
+                values.insert(
                     String::from("refresh"),
                     Value::from(c.refresh.expose_secret().to_owned()),
                 );
-                map.insert(String::from("expires"), Value::from(c.expires));
+                values.insert(String::from("expires"), expires_value(c.expires));
+                values.extend(
+                    c.extra
+                        .iter()
+                        .filter(|(key, _)| {
+                            !matches!(key.as_str(), "type" | "access" | "refresh" | "expires")
+                        })
+                        .map(|(key, value)| (key.clone(), value.clone())),
+                );
+                if c.key_order.is_empty() {
+                    return values.serialize(serializer);
+                }
+                let ordered = c
+                    .key_order
+                    .iter()
+                    .filter_map(|key| values.shift_remove(key).map(|value| (key.clone(), value)))
+                    .collect::<Vec<_>>();
+                let mut map = Map::new();
+                map.extend(ordered);
+                map.extend(values);
                 map.serialize(serializer)
             }
         }
@@ -161,6 +201,7 @@ impl<'de> Deserialize<'de> for Credential {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use secrecy::SecretString as S;
         let value = Map::deserialize(deserializer)?;
+        let key_order = value.keys().cloned().collect::<Vec<_>>();
         match value.get("type").and_then(Value::as_str) {
             Some("api_key") => Ok(Self::ApiKey(ApiKeyCredential {
                 key: value
@@ -188,6 +229,7 @@ impl<'de> Deserialize<'de> for Credential {
                             refresh,
                             expires,
                             extra,
+                            key_order,
                         }))
                     }
                     _ => Err(serde::de::Error::custom(
@@ -237,12 +279,6 @@ pub enum AuthError {
     /// auth.json failed validation.
     #[error("invalid auth.json: {0}")]
     InvalidData(String),
-    /// The file store performs IO on the blocking pool and needs a
-    /// running Tokio runtime.
-    #[error(
-        "no Tokio runtime is running: FileCredentialStore performs file IO on the blocking pool"
-    )]
-    NoRuntime,
 }
 
 impl AuthError {
@@ -250,5 +286,61 @@ impl AuthError {
     #[must_use]
     pub fn models(code: ModelsErrorCode, message: impl Into<String>) -> Self {
         Self::Models(ModelsError::new(code, message.into()))
+    }
+}
+
+#[cfg(test)]
+#[expect(clippy::panic, reason = "test assertions fail by panicking")]
+mod tests {
+    use secrecy::ExposeSecret;
+
+    use super::*;
+
+    #[test]
+    fn oauth_serializes_in_the_parsed_key_order() {
+        let decoded: Credential = crate::json::from_str(
+            r#"{"type":"oauth","refresh":"r","access":"a","expires":1700000000000,"future":1}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            crate::json::to_string(&decoded).unwrap(),
+            r#"{"type":"oauth","refresh":"r","access":"a","expires":1700000000000,"future":1}"#
+        );
+
+        let constructed = Credential::OAuth(OAuthCredential {
+            access: SecretString::from("a".to_owned()),
+            refresh: SecretString::from("r".to_owned()),
+            expires: 1_700_000_000_000.0,
+            extra: Map::new(),
+            key_order: Vec::new(),
+        });
+        assert_eq!(
+            crate::json::to_string(&constructed).unwrap(),
+            r#"{"type":"oauth","access":"a","refresh":"r","expires":1700000000000}"#
+        );
+    }
+
+    #[test]
+    fn credential_api_key_round_trips_auth_json_shape() {
+        let mut env = Map::new();
+        env.insert(String::from("TOKEN"), Value::from("env-value"));
+        let credential = Credential::ApiKey(ApiKeyCredential {
+            key: Some(SecretString::from("secret".to_owned())),
+            env: Some(env),
+        });
+
+        let text = crate::json::to_string(&credential).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"api_key","key":"secret","env":{"TOKEN":"env-value"}}"#
+        );
+        let decoded: Credential = crate::json::from_str(&text).unwrap();
+        let Credential::ApiKey(api_key) = decoded else {
+            panic!("expected api key credential");
+        };
+        assert_eq!(
+            api_key.key.as_ref().map(ExposeSecret::expose_secret),
+            Some("secret")
+        );
     }
 }

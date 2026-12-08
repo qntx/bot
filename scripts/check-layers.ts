@@ -3,6 +3,8 @@
 // so features are resolved for that package and the workspace's feature
 // unification cannot hide a leak.
 import { execSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const tree = (args: string) => execSync(`cargo tree ${args}`, { encoding: "utf8" });
 const HTTP_STACK = /\b(reqwest|hyper|rustls|h2)\b/;
@@ -81,24 +83,36 @@ const cargoMetadata = JSON.parse(metadataJson) as {
   }>;
 };
 
+function checkWorkspaceDeps(
+  pkgName: string,
+  allowed: string[],
+  requireNoDefaultFeatures: boolean,
+): void {
+  const pkg = cargoMetadata.packages.find((p) => p.name === pkgName);
+  if (!pkg) {
+    console.error(`${pkgName} not found in workspace metadata`);
+    process.exitCode = 1;
+    return;
+  }
+  const normal = pkg.dependencies.filter((d) => d.kind === null);
+  const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
+  const badWorkspace = workspace
+    .filter(
+      (d) => !allowed.includes(d.name) || (requireNoDefaultFeatures && d.uses_default_features),
+    )
+    .map((d) => (d.uses_default_features ? `${d.name} (default features)` : d.name));
+  if (badWorkspace.length > 0) {
+    console.error(`${pkgName} workspace deps violate the layering: ${badWorkspace.join(", ")}`);
+    process.exitCode = 1;
+  } else {
+    console.log(`layers: ${pkgName} workspace deps are clean`);
+  }
+}
+
 // ovo-session is synchronous and runtime-free (ARCHITECTURE §9): it uses the
 // runtime-free halves of ovo-ai and ovo-agent only, and its whole normal
 // dependency tree holds no async runtime, executor or HTTP transport.
-const sessionPkg = cargoMetadata.packages.find((p) => p.name === "ovo-session");
-if (sessionPkg) {
-  const normal = sessionPkg.dependencies.filter((d) => d.kind === null);
-  const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
-  const badWorkspace = workspace
-    .filter((d) => !["ovo-ai", "ovo-agent"].includes(d.name) || d.uses_default_features)
-    .map((d) => (d.uses_default_features ? `${d.name} (default features)` : d.name));
-  if (badWorkspace.length > 0) {
-    console.error(`ovo-session deps violate the layering: ${badWorkspace.join(", ")}`);
-    process.exitCode = 1;
-  }
-} else {
-  console.error("ovo-session not found in workspace metadata");
-  process.exitCode = 1;
-}
+checkWorkspaceDeps("ovo-session", ["ovo-ai", "ovo-agent"], true);
 forbid("ovo-session", "-p ovo-session -e normal", RUNTIME, "async runtime");
 forbid("ovo-session", "-p ovo-session -e normal", HTTP_STACK, "HTTP stack");
 
@@ -175,21 +189,7 @@ if (cliPkg) {
 // ovo-tools is the host execution layer: it may use tokio `process` (and is
 // the only one of ovo-agent/ovo-session/ovo-tools allowed to do so), while
 // remaining transport-free and depending only on ovo-ai/ovo-agent internally.
-const toolsPkg = cargoMetadata.packages.find((p) => p.name === "ovo-tools");
-if (toolsPkg) {
-  const normal = toolsPkg.dependencies.filter((d) => d.kind === null);
-  const workspace = normal.filter((d) => d.name.startsWith("ovo-")).map((d) => d.name);
-  const badWorkspace = workspace.filter((n) => !["ovo-ai", "ovo-agent"].includes(n));
-  if (badWorkspace.length > 0) {
-    console.error(`ovo-tools workspace deps violate the layering: ${badWorkspace.join(", ")}`);
-    process.exitCode = 1;
-  } else {
-    console.log("layers: ovo-tools workspace deps are clean");
-  }
-} else {
-  console.error("ovo-tools not found in workspace metadata");
-  process.exitCode = 1;
-}
+checkWorkspaceDeps("ovo-tools", ["ovo-ai", "ovo-agent"], false);
 const toolsTree = execSync("cargo tree -p ovo-tools -e normal", { encoding: "utf8" });
 const toolsBanned = /\b(reqwest|hyper|rustls|h2)\b/.exec(toolsTree);
 if (toolsBanned) {
@@ -197,4 +197,44 @@ if (toolsBanned) {
   process.exitCode = 1;
 } else {
   console.log("layers: ovo-tools tree is clean");
+}
+
+// ovo-config is the synchronous, runtime-free configuration layer: it may use
+// only the runtime-free halves of ovo-ai and ovo-schema and must receive every
+// host fact explicitly.
+checkWorkspaceDeps("ovo-config", ["ovo-ai", "ovo-schema"], true);
+forbid("ovo-config", "-p ovo-config -e normal", RUNTIME, "async runtime");
+forbid("ovo-config", "-p ovo-config -e normal", HTTP_STACK, "HTTP stack");
+
+const forbiddenConfigHostAccess =
+  /\bstd::process\b|\bCommand::new\b|\bstd::env::(var|var_os|vars|home_dir|current_dir)\b|\benv::var\(/;
+
+function rustFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      return rustFiles(path);
+    }
+    return entry.isFile() && entry.name.endsWith(".rs") ? [path] : [];
+  });
+}
+
+let configHostAccessFound = false;
+for (const file of rustFiles("crates/ovo-config/src")) {
+  const text = readFileSync(file, "utf8");
+  // Unit-test modules may spawn test binaries and inject test env; the host
+  // prohibition applies to the library artifact, not to cfg(test) code.
+  const testModule = /^#\[cfg\(test\)\]\s*(?:#\[[\s\S]*?\]\s*)*mod\s+tests/m.exec(text);
+  const production = testModule ? text.slice(0, testModule.index) : text;
+  const lines = production.split("\n");
+  for (const [index, line] of lines.entries()) {
+    if (forbiddenConfigHostAccess.test(line)) {
+      console.error(`ovo-config host access is forbidden at ${file}:${index + 1}: ${line.trim()}`);
+      process.exitCode = 1;
+      configHostAccessFound = true;
+    }
+  }
+}
+if (!configHostAccessFound) {
+  console.log("layers: ovo-config sources have no host access");
 }

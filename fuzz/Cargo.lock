@@ -1101,7 +1101,6 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
- "tempfile",
  "thiserror",
  "tokio",
  "tokio-util",
@@ -1116,10 +1115,25 @@ dependencies = [
  "libfuzzer-sys",
  "ovo-agent",
  "ovo-ai",
+ "ovo-config",
  "ovo-schema",
  "ovo-session",
  "ovo-tools",
  "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "ovo-config"
+version = "0.10.0"
+dependencies = [
+ "ovo-ai",
+ "ovo-schema",
+ "regex",
+ "rustix",
+ "secrecy",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

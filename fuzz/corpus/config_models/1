@@ -1,0 +1,1 @@
+{"providers":{"custom":{"baseUrl":"https://example.com","api":"openai-completions","models":[{"id":"m","name":"m","contextWindow":1,"maxTokens":1}]}}}

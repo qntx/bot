@@ -186,6 +186,21 @@ describe("checkUpstreamTests", () => {
     ]);
   });
 
+  test("accepts exact owners introduced by a capability upstream package", () => {
+    const versioned = { ...CAPABILITY, upstreamPackage: "@earendil-works/pi-coding-agent@1.7.0" };
+    const owners = { "packages/coding-agent/test/new.test.ts": ["AI-JSON-JS"] };
+    const parity = {
+      upstream: { commit: "abc", package: "pi", version: "1.5.2" },
+      capabilities: [versioned],
+      upstreamTests: {
+        "packages/ai/test/a.test.ts": ["AI-JSON-JS"],
+        "packages/agent/test/": { milestone: "M2" },
+        ...owners,
+      },
+    };
+    expect(checkUpstreamTests(parity, inventory)).toStrictEqual([]);
+  });
+
   test("rejects invalid owners", () => {
     const owners = {
       "packages/ai/test/a.test.ts": ["AI-NOPE"],
@@ -217,6 +232,21 @@ describe("checkParity vector cross-checks", () => {
     expect(checkParity(parity(), fsWith(files))).toContain(
       "AI-JSON-JS: vector vectors/ai/js-json.json generator script missing: scripts/parity/generate-js-json.ts",
     );
+  });
+
+  test("accepts a config vector written through writeVectors", () => {
+    const path = "vectors/config/settings.json";
+    const files = {
+      ...FILES,
+      [path]: JSON.stringify({
+        generator: { script: "scripts/parity/generate-config.ts", node: "v26.13.0" },
+        cases: [{ name: "x", input: {}, expected: {} }],
+      }),
+      "scripts/parity/generate-config.ts": 'writeVectors("settings.json", format, cases);',
+      "crates/ovo-ai/tests/it/json.rs": `/// parity: AI-JSON-JS\n#[test] fn t() { vector_cases("${path}"); }`,
+    };
+    const capability = { ...CAPABILITY, vectors: [path] };
+    expect(checkParity(parity({ capabilities: [capability] }), fsWith(files))).toStrictEqual([]);
   });
 
   test("rejects a generator script that does not mention the vector path", () => {

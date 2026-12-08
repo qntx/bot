@@ -1,0 +1,401 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-config.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+  },
+  "format": "normalizePath/resolvePath/canonicalizePath/pathsEqual and getAgentDir; layout cases record runMigrations before/after trees",
+  "cases": [
+    {
+      "name": "helpers/posix",
+      "upstream": "paths.test.ts (normalizePath, resolvePath, canonicalizePath, pathsEqual; POSIX forms)",
+      "input": {},
+      "expected": {
+        "normalize": [
+          {
+            "input": "~",
+            "value": "$HOME"
+          },
+          {
+            "input": "~/x/y",
+            "value": "$HOME/x/y"
+          },
+          {
+            "input": "~user/x",
+            "value": "~user/x"
+          },
+          {
+            "input": "./rel",
+            "value": "./rel"
+          },
+          {
+            "input": "a/../b",
+            "value": "a/../b"
+          },
+          {
+            "input": "/abs//x/./y/",
+            "value": "/abs//x/./y/"
+          },
+          {
+            "input": "file:///tmp/a%20b",
+            "value": "/tmp/a b"
+          },
+          {
+            "input": "file://localhost/etc/x",
+            "value": "/etc/x"
+          },
+          {
+            "input": "@at",
+            "value": "@at"
+          },
+          {
+            "input": "",
+            "value": ""
+          },
+          {
+            "input": "~\\x",
+            "value": "~\\x"
+          }
+        ],
+        "resolve": [
+          {
+            "input": "~",
+            "base": "$ROOT/base",
+            "value": "$HOME"
+          },
+          {
+            "input": "~/x/y",
+            "base": "$ROOT/base",
+            "value": "$HOME/x/y"
+          },
+          {
+            "input": "~user/x",
+            "base": "$ROOT/base",
+            "value": "$ROOT/base/~user/x"
+          },
+          {
+            "input": "./rel",
+            "base": "$ROOT/base",
+            "value": "$ROOT/base/rel"
+          },
+          {
+            "input": "a/../b",
+            "base": "$ROOT/base",
+            "value": "$ROOT/base/b"
+          },
+          {
+            "input": "/abs//x/./y/",
+            "base": "$ROOT/base",
+            "value": "/abs/x/y"
+          },
+          {
+            "input": "file:///tmp/a%20b",
+            "base": "$ROOT/base",
+            "value": "/tmp/a b"
+          },
+          {
+            "input": "file://localhost/etc/x",
+            "base": "$ROOT/base",
+            "value": "/etc/x"
+          },
+          {
+            "input": "@at",
+            "base": "$ROOT/base",
+            "value": "$ROOT/base/@at"
+          },
+          {
+            "input": "~\\x",
+            "base": "$ROOT/base",
+            "value": "$ROOT/base/~\\x"
+          }
+        ],
+        "canonical": [
+          {
+            "input": "$ROOT/link/dir",
+            "value": "$ROOT/real/dir"
+          },
+          {
+            "input": "$ROOT/rel",
+            "value": "$ROOT/real/dir"
+          },
+          {
+            "input": "$ROOT/rel/../dir",
+            "value": "$ROOT/dir"
+          },
+          {
+            "input": "$ROOT/missing/x",
+            "value": "$ROOT/missing/x"
+          },
+          {
+            "input": "$ROOT/loop-a",
+            "value": "$ROOT/loop-a"
+          },
+          {
+            "input": "$ROOT/real/dir/",
+            "value": "$ROOT/real/dir"
+          }
+        ],
+        "equal": [
+          {
+            "left": "/a/b",
+            "right": "/a/b/",
+            "value": true,
+            "key": "/a/b"
+          },
+          {
+            "left": "/a/b",
+            "right": "/a/./b",
+            "value": true,
+            "key": "/a/b"
+          },
+          {
+            "left": "/a/B",
+            "right": "/a/b",
+            "value": false,
+            "key": "/a/B"
+          },
+          {
+            "left": "/a/b/..",
+            "right": "/a",
+            "value": true,
+            "key": "/a"
+          }
+        ]
+      }
+    },
+    {
+      "name": "agent-dir/env",
+      "upstream": "lane (config.ts getAgentDir)",
+      "input": {},
+      "expected": {
+        "withEnv": [
+          {
+            "env": "",
+            "value": "$HOME/.pi/agent"
+          },
+          {
+            "env": "~/agent",
+            "value": "$HOME/agent"
+          },
+          {
+            "env": "/custom/agent",
+            "value": "/custom/agent"
+          },
+          {
+            "env": "relative/agent",
+            "value": "relative/agent"
+          },
+          {
+            "env": "file:///tmp/agent",
+            "value": "/tmp/agent"
+          }
+        ],
+        "unset": "$HOME/.pi/agent"
+      }
+    },
+    {
+      "name": "layout/current",
+      "upstream": "lane (migrations.ts runMigrations)",
+      "input": {
+        "agent": {
+          "auth.json": "{}",
+          "settings.json": "{}",
+          "prompts/": ""
+        },
+        "project": {}
+      },
+      "expected": {
+        "before": {
+          "agent": [
+            "auth.json",
+            "prompts/",
+            "settings.json"
+          ],
+          "project": []
+        },
+        "result": {
+          "migratedAuthProviders": [],
+          "deprecationWarnings": []
+        },
+        "after": {
+          "agent": [
+            "auth.json",
+            "prompts/",
+            "settings.json"
+          ],
+          "project": []
+        }
+      }
+    },
+    {
+      "name": "layout/oauth-json-and-api-keys",
+      "upstream": "lane (migrations.ts migrateAuthToAuthJson)",
+      "input": {
+        "agent": {
+          "oauth.json": "{\"anthropic\":{\"access\":\"a\",\"refresh\":\"r\",\"expires\":1}}",
+          "settings.json": "{\"apiKeys\":{\"anthropic\":\"k1\",\"openai\":\"k2\"},\"theme\":\"dark\"}"
+        },
+        "project": {}
+      },
+      "expected": {
+        "before": {
+          "agent": [
+            "oauth.json",
+            "settings.json"
+          ],
+          "project": []
+        },
+        "result": {
+          "migratedAuthProviders": [
+            "anthropic",
+            "openai"
+          ],
+          "deprecationWarnings": []
+        },
+        "after": {
+          "agent": [
+            "auth.json",
+            "oauth.json.migrated",
+            "settings.json"
+          ],
+          "project": []
+        }
+      }
+    },
+    {
+      "name": "layout/auth-json-present-blocks-auth-migration",
+      "upstream": "lane (migrations.ts migrateAuthToAuthJson)",
+      "input": {
+        "agent": {
+          "auth.json": "{}",
+          "oauth.json": "{}",
+          "settings.json": "{\"apiKeys\":{\"a\":\"k\"}}"
+        },
+        "project": {}
+      },
+      "expected": {
+        "before": {
+          "agent": [
+            "auth.json",
+            "oauth.json",
+            "settings.json"
+          ],
+          "project": []
+        },
+        "result": {
+          "migratedAuthProviders": [],
+          "deprecationWarnings": []
+        },
+        "after": {
+          "agent": [
+            "auth.json",
+            "oauth.json",
+            "settings.json"
+          ],
+          "project": []
+        }
+      }
+    },
+    {
+      "name": "layout/root-sessions-tools-commands",
+      "upstream": "lane (migrations.ts sessions, tools→bin, commands→prompts)",
+      "input": {
+        "agent": {
+          "s1.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/w\"}\n",
+          "notes.jsonl": "{\"type\":\"other\"}\n",
+          "tools/fd": "",
+          "tools/rg": "",
+          "tools/custom.ts": "",
+          "commands/c.md": ""
+        },
+        "project": {
+          ".pi/commands/p.md": "",
+          ".pi/hooks/": ""
+        }
+      },
+      "expected": {
+        "before": {
+          "agent": [
+            "commands/",
+            "commands/c.md",
+            "notes.jsonl",
+            "s1.jsonl",
+            "tools/",
+            "tools/custom.ts",
+            "tools/fd",
+            "tools/rg"
+          ],
+          "project": [
+            ".pi/",
+            ".pi/commands/",
+            ".pi/commands/p.md",
+            ".pi/hooks/"
+          ]
+        },
+        "result": {
+          "migratedAuthProviders": [],
+          "deprecationWarnings": [
+            "Global tools/ directory contains custom tools. Custom tools have been merged into extensions.",
+            "Project hooks/ directory found. Hooks have been renamed to extensions."
+          ]
+        },
+        "after": {
+          "agent": [
+            "bin/",
+            "bin/fd",
+            "bin/rg",
+            "notes.jsonl",
+            "prompts/",
+            "prompts/c.md",
+            "sessions/",
+            "sessions/--w--/",
+            "sessions/--w--/s1.jsonl",
+            "tools/",
+            "tools/custom.ts"
+          ],
+          "project": [
+            ".pi/",
+            ".pi/hooks/",
+            ".pi/prompts/",
+            ".pi/prompts/p.md"
+          ]
+        }
+      }
+    },
+    {
+      "name": "layout/commands-with-prompts-kept",
+      "upstream": "lane",
+      "input": {
+        "agent": {
+          "commands/c.md": "",
+          "prompts/p.md": ""
+        },
+        "project": {}
+      },
+      "expected": {
+        "before": {
+          "agent": [
+            "commands/",
+            "commands/c.md",
+            "prompts/",
+            "prompts/p.md"
+          ],
+          "project": []
+        },
+        "result": {
+          "migratedAuthProviders": [],
+          "deprecationWarnings": []
+        },
+        "after": {
+          "agent": [
+            "commands/",
+            "commands/c.md",
+            "prompts/",
+            "prompts/p.md"
+          ],
+          "project": []
+        }
+      }
+    }
+  ]
+}
