@@ -1,6 +1,5 @@
 //! Replay of upstream harness session vectors.
 
-use ovo_config::SettingsManager;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -9,6 +8,7 @@ use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_ai::types::content::ImageContent;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::{ModelThinkingLevel, ThinkingLevel};
+use ovo_config::SettingsManager;
 use ovo_harness::tools::{ToolsOption, parse_tools_option};
 use ovo_harness::{RuntimeOptions, SessionEvent, SessionRuntime};
 use ovo_session::{CreateOptions, OpenOptions, SessionStore};

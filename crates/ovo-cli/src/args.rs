@@ -10,7 +10,6 @@
 //! does.
 
 use ovo_ai::types::model::ModelThinkingLevel;
-
 use secrecy::SecretString;
 
 /// Diagnostic severity, upstream `type: "warning" | "error"`.

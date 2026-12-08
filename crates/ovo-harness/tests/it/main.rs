@@ -22,11 +22,11 @@
 
 mod session_vectors;
 
-use ovo_config::SettingsManager;
 use std::sync::Arc;
 
 use futures::StreamExt;
 use ovo_ai::models::{CreateModelsOptions, create_models};
+use ovo_config::SettingsManager;
 use ovo_harness::{RuntimeOptions, SessionEvent, SessionRuntime};
 use ovo_session::{CreateOptions, OpenOptions, SessionManager, SessionStore, SystemSources};
 use ovo_testkit::faux::{

@@ -20,11 +20,10 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde_json::Value;
-
 use common::{
     align_duration_presence, collect_jsonl, compare, encoded_cwd, mask, normalize_root, padded_root,
 };
+use serde_json::Value;
 
 /// `.pi` path segments in the upstream vectors map to `.ovo` for ovo.
 fn pi_to_ovo(text: &str) -> String {
