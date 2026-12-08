@@ -652,7 +652,7 @@ async fn resolve_initial_model(
                 scoped.model.provider == saved.provider && scoped.model.id == saved.id
             })
         });
-        let chosen = saved_in_scope.or(options.scoped_models.first());
+        let chosen = saved_in_scope.or_else(|| options.scoped_models.first());
         if let Some(chosen) = chosen {
             let thinking = if options.thinking_level.is_none() {
                 chosen.thinking_level.map(ModelThinkingLevel::from)
@@ -685,27 +685,28 @@ fn resolve_thinking_level(
     scoped_thinking: Option<ModelThinkingLevel>,
 ) -> ModelThinkingLevel {
     let explicit = options.thinking_level.or(scoped_thinking);
-    let mut thinking = if let Some(level) = explicit {
-        level
-    } else if snapshot.has_existing {
-        if snapshot.has_thinking_entry {
-            thinking_from_wire(&snapshot.existing_context.thinking_level)
+    let fallback = || {
+        if snapshot.has_existing {
+            if snapshot.has_thinking_entry {
+                thinking_from_wire(&snapshot.existing_context.thinking_level)
+            } else {
+                options
+                    .settings
+                    .default_thinking_level()
+                    .unwrap_or(ModelThinkingLevel::Medium)
+            }
         } else {
-            options
-                .settings
-                .default_thinking_level()
+            let per_model = model.and_then(|model| {
+                options
+                    .settings
+                    .model_thinking_level(model.provider.as_str(), &model.id)
+            });
+            per_model
+                .or_else(|| options.settings.default_thinking_level())
                 .unwrap_or(ModelThinkingLevel::Medium)
         }
-    } else {
-        let per_model = model.and_then(|model| {
-            options
-                .settings
-                .model_thinking_level(model.provider.as_str(), &model.id)
-        });
-        per_model
-            .or_else(|| options.settings.default_thinking_level())
-            .unwrap_or(ModelThinkingLevel::Medium)
     };
+    let mut thinking = explicit.unwrap_or_else(fallback);
     if let Some(model) = model {
         thinking = clamp_thinking_level(model, thinking);
     } else {
@@ -815,12 +816,14 @@ fn build_agent(
     stream_options.base.max_retry_delay_ms = Some(provider_retry.max_retry_delay_ms);
     // sdk.ts L342-L346: the provider-retry timeout wins; otherwise the HTTP
     // idle timeout applies, `0` meaning upstream's ceiling.
-    let idle_ms = options.settings.http_idle_timeout_ms().unwrap_or(300_000.0) as u64;
+    let idle_ms = ovo_config::settings::json_number_as_u64(
+        options.settings.http_idle_timeout_ms().unwrap_or(300_000.0),
+    );
     let idle_fallback = if idle_ms == 0 { 2_147_483_647 } else { idle_ms };
     stream_options.base.timeout_ms = Some(
         provider_retry
             .timeout_ms
-            .map_or(idle_fallback, |t| t as u64),
+            .map_or(idle_fallback, ovo_config::settings::json_number_as_u64),
     );
     stream_options.thinking_budgets = options
         .settings
@@ -904,9 +907,11 @@ impl SessionRuntime {
                 let retry = options.settings.retry_settings();
                 RetryConfig {
                     enabled: retry.enabled,
-                    max_retries: retry.max_retries as u32,
-                    base_delay_ms: retry.base_delay_ms as u64,
-                    max_agent_delay_ms: retry.max_agent_delay_ms as u64,
+                    max_retries: ovo_config::settings::json_number_as_u32(retry.max_retries),
+                    base_delay_ms: ovo_config::settings::json_number_as_u64(retry.base_delay_ms),
+                    max_agent_delay_ms: ovo_config::settings::json_number_as_u64(
+                        retry.max_agent_delay_ms,
+                    ),
                 }
             },
         });

@@ -9,7 +9,6 @@
 #![expect(
     clippy::expect_used,
     clippy::indexing_slicing,
-    clippy::tests_outside_test_module,
     clippy::excessive_nesting,
     clippy::too_many_lines,
     clippy::cognitive_complexity,

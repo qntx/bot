@@ -1,10 +1,10 @@
-//! `AuthStoreCredentials` — the async `ovo_ai::auth::CredentialStore`
-//! over the blocking `ovo_config::AuthStore`, with upstream
-//! `AuthStorage.read`'s lazy key resolution (auth-storage.ts L443-L449):
-//! a stored api-key value is a config value resolved at read time through
-//! the credential's own `env` overlay — `$NAME`/`${NAME}` templates and
-//! cached `!command` execution — and a value that does not resolve reads
-//! as keyless.
+//! `AuthStoreCredentials` — the async credential store over `ovo_config::AuthStore`.
+//!
+//! Upstream `AuthStorage.read`'s lazy key resolution (auth-storage.ts
+//! L443-L449): a stored api-key value is a config value resolved at read
+//! time through the credential's own `env` overlay — `$NAME`/`${NAME}`
+//! templates and cached `!command` execution — and a value that does not
+//! resolve reads as keyless.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -15,7 +15,7 @@ use ovo_ai::auth::env::{Env, OverlayEnv};
 use ovo_ai::auth::store::{CredentialStore, ModifyFn};
 use ovo_ai::auth::types::{AuthError, Credential, CredentialInfo};
 use ovo_ai::models_error::ModelsErrorCode;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret as _, SecretString};
 
 /// Async credential store over the blocking auth.json store.
 ///
@@ -57,14 +57,14 @@ impl AuthStoreCredentials {
         }
     }
 
-    fn auth_error(provider_id: &str, error: ovo_config::auth::AuthStoreError) -> AuthError {
+    fn auth_error(provider_id: &str, error: &ovo_config::auth::AuthStoreError) -> AuthError {
         AuthError::models(
             ModelsErrorCode::Auth,
             format!("Credential store operation failed for {provider_id}: {error}"),
         )
     }
 
-    fn join_error(error: tokio::task::JoinError) -> AuthError {
+    fn join_error(error: &tokio::task::JoinError) -> AuthError {
         AuthError::models(
             ModelsErrorCode::Auth,
             format!("blocking credential store task failed: {error}"),
@@ -76,8 +76,8 @@ impl AuthStoreCredentials {
         let provider = provider_id.to_owned();
         tokio::task::spawn_blocking(move || store.read(&provider))
             .await
-            .map_err(Self::join_error)?
-            .map_err(|error| Self::auth_error(provider_id, error))
+            .map_err(|error| Self::join_error(&error))?
+            .map_err(|error| Self::auth_error(provider_id, &error))
     }
 
     /// `AuthStorage.read`'s resolution: templates through the credential
@@ -91,15 +91,14 @@ impl AuthStoreCredentials {
         let Some(key) = api_key.key.as_ref() else {
             return credential;
         };
-        use secrecy::ExposeSecret as _;
         let raw = key.expose_secret().to_owned();
         let overlay = api_key.env.clone().unwrap_or_default();
         let scoped = OverlayEnv::new(&overlay, self.env.as_ref());
         let resolved =
             resolve_config_value(&raw, &scoped, self.runner.as_ref(), self.cache.as_ref()).await;
         let mut out = credential.clone();
-        if let Credential::ApiKey(api_key) = &mut out {
-            api_key.key = resolved.map(SecretString::from);
+        if let Credential::ApiKey(out_key) = &mut out {
+            out_key.key = resolved.map(SecretString::from);
         }
         out
     }
@@ -126,8 +125,8 @@ impl CredentialStore for AuthStoreCredentials {
             let store = Arc::clone(&self.store);
             tokio::task::spawn_blocking(move || store.list())
                 .await
-                .map_err(Self::join_error)?
-                .map_err(|error| Self::auth_error("", error))
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::auth_error("", &error))
         })
     }
 
@@ -158,8 +157,8 @@ impl CredentialStore for AuthStoreCredentials {
             let write = next.clone();
             tokio::task::spawn_blocking(move || store.set(&provider, write))
                 .await
-                .map_err(Self::join_error)?
-                .map_err(|error| Self::auth_error(provider_id, error))?;
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::auth_error(provider_id, &error))?;
             Ok(Some(next))
         })
     }
@@ -173,8 +172,8 @@ impl CredentialStore for AuthStoreCredentials {
             let provider = provider_id.to_owned();
             tokio::task::spawn_blocking(move || store.remove(&provider))
                 .await
-                .map_err(Self::join_error)?
-                .map_err(|error| Self::auth_error(provider_id, error))
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::auth_error(provider_id, &error))
         })
     }
 }

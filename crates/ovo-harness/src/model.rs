@@ -726,9 +726,11 @@ pub async fn resolve_cli_model(
     }
 }
 
-/// `findInitialModel` steps 2-4 (model-resolver.ts L566-L599): the settings
-/// default provider/model when that provider has configured auth, then the
-/// per-provider defaults over the available models, then the first available.
+/// `findInitialModel` steps 2-4 (model-resolver.ts L566-L599).
+///
+/// The settings default provider/model when that provider has configured
+/// auth, then the per-provider defaults over the available models, then
+/// the first available.
 ///
 /// # Errors
 /// Returns [`ModelError::Auth`] when availability resolution fails.
@@ -1020,21 +1022,23 @@ fn glob_match(pattern: &str, candidate: &str) -> bool {
     glob.compile_matcher().is_match(candidate)
 }
 
-/// `resolveModelScopeFromModels` (model-resolver.ts L332-L406): exact
-/// first, globs over `provider/id` and the bare id, `:level` suffixes,
-/// no-match/invalid-thinking-level/ambiguous diagnostics. Every model in
-/// `models` is usable, so credentials cannot choose between providers.
+/// `resolveModelScopeFromModels` (model-resolver.ts L332-L406).
+///
+/// Exact first, globs over `provider/id` and the bare id, `:level`
+/// suffixes, no-match/invalid-thinking-level/ambiguous diagnostics.
+/// Every model in `models` is usable, so credentials cannot choose
+/// between providers.
 #[must_use]
 pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult {
     let usable = |_provider: &str| true;
     let mut result = ScopeResult::default();
-    let add = |model: &Model, thinking_level: Option<ThinkingLevel>, result: &mut ScopeResult| {
-        if !result
+    let add = |model: &Model, thinking_level: Option<ThinkingLevel>, out: &mut ScopeResult| {
+        if !out
             .scoped_models
             .iter()
             .any(|scoped| same_model(&scoped.model, model))
         {
-            result.scoped_models.push(ScopedModel {
+            out.scoped_models.push(ScopedModel {
                 model: model.clone(),
                 thinking_level,
             });
@@ -1042,8 +1046,10 @@ pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult
     };
     for pattern in patterns {
         if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
-            let (glob_pattern, thinking_level) = split_thinking_suffix(pattern)
-                .map_or((pattern.clone(), None), |(base, level)| (base, Some(level)));
+            let (glob_pattern, thinking_level) = split_thinking_suffix(pattern).map_or_else(
+                || (pattern.clone(), None),
+                |(base, level)| (base, Some(level)),
+            );
             let exact = resolve_reference_mode(
                 &glob_pattern,
                 None,

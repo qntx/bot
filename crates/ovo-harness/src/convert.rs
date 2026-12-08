@@ -129,7 +129,6 @@ pub fn filter_blocked_images(messages: Vec<Message>) -> Vec<Message> {
             let blocks = match &message {
                 Message::User(user) => match &user.content {
                     TextOrBlocksWithImages::Blocks(blocks) => Some(blocks.clone()),
-                    TextOrBlocksWithImages::Text(_) => None,
                     _ => None,
                 },
                 Message::ToolResult(result) => Some(result.content.clone()),

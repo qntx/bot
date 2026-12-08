@@ -2,7 +2,6 @@
 //! against the compiled `ovo` binary.
 
 #![expect(
-    clippy::expect_used,
     clippy::tests_outside_test_module,
     reason = "the vector replay orchestrates subprocesses against frozen shapes"
 )]

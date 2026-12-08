@@ -710,7 +710,10 @@ async fn stream_options_carry_thinking_budgets_and_idle_timeout() {
         .expect("prompt");
     drop(collect(&mut run).await);
     let seen = captured.lock().expect("captured").clone().expect("request");
-    assert_eq!(seen.thinking_budgets, options_thinking_budgets(111, 333));
+    assert_eq!(
+        seen.thinking_budgets,
+        Some(options_thinking_budgets(111, 333))
+    );
     // No provider-retry timeout: the idle timeout is the fallback.
     assert_eq!(seen.base.timeout_ms, Some(42_000));
     runtime.close().await;
@@ -719,13 +722,13 @@ async fn stream_options_carry_thinking_budgets_and_idle_timeout() {
 const fn options_thinking_budgets(
     minimal: u64,
     medium: u64,
-) -> Option<ovo_ai::simple_options::ThinkingBudgets> {
-    Some(ovo_ai::simple_options::ThinkingBudgets {
+) -> ovo_ai::simple_options::ThinkingBudgets {
+    ovo_ai::simple_options::ThinkingBudgets {
         minimal: Some(minimal),
         low: None,
         medium: Some(medium),
         high: None,
-    })
+    }
 }
 
 /// The provider-retry timeout wins over the idle timeout, and an idle

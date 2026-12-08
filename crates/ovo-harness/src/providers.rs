@@ -1,9 +1,10 @@
-//! models.json provider composition (`provider-composer.ts
-//! `composeApiKeyAuth`/`composeModelProvider` and model-runtime.ts
-//! `composeProvider`): the models.json overlay over a builtin provider
-//! catalog, and the one resolution chain runtime → auth.json →
-//! models.json → environment shared by auth checks, availability, and
-//! requests.
+//! models.json provider composition.
+//!
+//! `provider-composer.ts` `composeApiKeyAuth`/`composeModelProvider` and
+//! model-runtime.ts `composeProvider`: the models.json overlay over a
+//! builtin provider catalog, and the one resolution chain runtime →
+//! auth.json → models.json → environment shared by auth checks,
+//! availability, and requests.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -101,12 +102,12 @@ fn string_headers(raw: &Map<String, Value>) -> Vec<(String, String)> {
 /// inherited.resolve`.
 async fn probe_api_key_configured(
     input: ApiKeyResolveInput<'_>,
-    inherited: &Option<ApiKeyAuth>,
+    inherited: Option<&ApiKeyAuth>,
     raw_key: Option<&str>,
 ) -> Result<Option<String>, String> {
     async fn inherited_probe(
         input: ApiKeyResolveInput<'_>,
-        inherited: &Option<ApiKeyAuth>,
+        inherited: Option<&ApiKeyAuth>,
     ) -> Result<Option<String>, String> {
         match inherited {
             Some(inherited) => {
@@ -142,8 +143,9 @@ async fn probe_api_key_configured(
     inherited_probe(input, inherited).await
 }
 
-/// `composeApiKeyAuth` (provider-composer.ts L420-L490), without the
-/// extension layer. `inherited` is the base provider's api-key auth.
+/// `composeApiKeyAuth` (provider-composer.ts L420-L490), without the extension layer.
+///
+/// `inherited` is the base provider's api-key auth.
 /// `raw_key`/`raw_headers`/`auth_header` come from the models.json
 /// provider entry.
 /// See module docs; public because the test-faux feature of the CLI composes the extension key through it.
@@ -174,7 +176,7 @@ pub fn compose_api_key_auth(
             let inherited = inherited.clone();
             let raw_key = raw_key.clone();
             Box::pin(async move {
-                probe_api_key_configured(input, &inherited, raw_key.as_deref()).await
+                probe_api_key_configured(input, inherited.as_ref(), raw_key.as_deref()).await
             })
         })
     };
@@ -190,66 +192,101 @@ pub fn compose_api_key_auth(
             let id = id.clone();
             let options = Arc::clone(&options);
             Box::pin(async move {
-                let mut result: Option<AuthResult> =
-                    if input.credential.is_some() {
-                        match &inherited {
-                            Some(inherited) => (inherited.resolve)(input).await?,
-                            None => input.credential.and_then(|c| c.key.as_ref()).map(|key| {
-                                AuthResult {
-                                    auth: ModelAuth {
-                                        api_key: Some(key.clone()),
-                                        ..ModelAuth::default()
-                                    },
-                                    env: input.credential.and_then(|c| c.env.clone()),
-                                    source: Some(String::from("stored credential")),
-                                }
-                            }),
-                        }
-                    } else if let Some(raw_key) = &raw_key {
-                        let key = resolve_or_throw(
-                            raw_key,
-                            &format!("API key for provider \"{id}\""),
-                            input.env,
-                            options.runner.as_ref(),
-                            options.cache.as_ref(),
-                        )
-                        .await?;
-                        match &inherited {
-                            Some(inherited) => {
-                                let credential = ApiKeyCredential {
-                                    key: Some(SecretString::from(key)),
-                                    env: None,
-                                };
-                                (inherited.resolve)(ApiKeyResolveInput {
-                                    credential: Some(&credential),
-                                    env: input.env,
-                                    signal: input.signal,
-                                })
-                                .await?
-                            }
-                            None => Some(AuthResult {
-                                auth: ModelAuth {
-                                    api_key: Some(SecretString::from(key)),
-                                    ..ModelAuth::default()
-                                },
-                                env: None,
-                                source: Some(String::from("configured API key")),
-                            }),
-                        }
-                    } else {
-                        match &inherited {
-                            Some(inherited) => (inherited.resolve)(input).await?,
-                            None => None,
-                        }
-                    };
-                if let Some(result) = result.as_mut() {
-                    let headers =
-                        resolve_headers(&id, &raw_headers, input, result, &options).await?;
-                    result.auth = with_configured_auth(&result.auth, headers, auth_header)?;
-                }
-                Ok(result)
+                resolve_composed_api_key(
+                    input,
+                    inherited.as_ref(),
+                    raw_key.as_deref(),
+                    &raw_headers,
+                    auth_header,
+                    &id,
+                    &options,
+                )
+                .await
             })
         }),
+    }
+}
+
+/// The composed `resolve` (provider-composer.ts L466-L490): credential
+/// first, then the configured key resolved through the inherited auth so
+/// its env overlay applies, then headers over the merged explicit env.
+async fn resolve_composed_api_key(
+    input: ApiKeyResolveInput<'_>,
+    inherited: Option<&ApiKeyAuth>,
+    raw_key: Option<&str>,
+    raw_headers: &[(String, String)],
+    auth_header: bool,
+    id: &str,
+    options: &Arc<CompositionEnv>,
+) -> Result<Option<AuthResult>, String> {
+    let mut result: Option<AuthResult> = if input.credential.is_some() {
+        match inherited {
+            Some(inherited) => (inherited.resolve)(input).await?,
+            None => input
+                .credential
+                .and_then(|c| c.key.as_ref())
+                .map(|key| AuthResult {
+                    auth: ModelAuth {
+                        api_key: Some(key.clone()),
+                        ..ModelAuth::default()
+                    },
+                    env: input.credential.and_then(|c| c.env.clone()),
+                    source: Some(String::from("stored credential")),
+                }),
+        }
+    } else if let Some(raw_key) = raw_key {
+        resolve_configured_key(input, inherited, raw_key, id, options).await?
+    } else {
+        match inherited {
+            Some(inherited) => (inherited.resolve)(input).await?,
+            None => None,
+        }
+    };
+    if let Some(result) = result.as_mut() {
+        let headers = resolve_headers(id, raw_headers, input, result, options).await?;
+        result.auth = with_configured_auth(&result.auth, headers, auth_header)?;
+    }
+    Ok(result)
+}
+
+/// The configured-key branch of `resolve`: the key resolves through the
+/// inherited auth when one exists, else stands alone.
+async fn resolve_configured_key(
+    input: ApiKeyResolveInput<'_>,
+    inherited: Option<&ApiKeyAuth>,
+    raw_key: &str,
+    id: &str,
+    options: &Arc<CompositionEnv>,
+) -> Result<Option<AuthResult>, String> {
+    let key = resolve_or_throw(
+        raw_key,
+        &format!("API key for provider \"{id}\""),
+        input.env,
+        options.runner.as_ref(),
+        options.cache.as_ref(),
+    )
+    .await?;
+    match inherited {
+        Some(inherited) => {
+            let credential = ApiKeyCredential {
+                key: Some(SecretString::from(key)),
+                env: None,
+            };
+            (inherited.resolve)(ApiKeyResolveInput {
+                credential: Some(&credential),
+                env: input.env,
+                signal: input.signal,
+            })
+            .await
+        }
+        None => Ok(Some(AuthResult {
+            auth: ModelAuth {
+                api_key: Some(SecretString::from(key)),
+                ..ModelAuth::default()
+            },
+            env: None,
+            source: Some(String::from("configured API key")),
+        })),
     }
 }
 
@@ -453,22 +490,22 @@ fn compose_provider(
     }
 }
 
-/// `ModelConfig.load` + `rebuildProviders`: register every models.json
-/// provider composition into the registry. Returns the upstream
-/// diagnostics: one warning carrying the `models.json error: …` text —
-/// the load error and every per-provider composition error joined by
-/// blank lines (model-runtime.ts `getError`).
+/// `ModelConfig.load` + `rebuildProviders`: register every models.json provider composition.
+///
+/// Returns the upstream diagnostics: one warning carrying the
+/// `models.json error: …` text — the load error and every per-provider
+/// composition error joined by blank lines (model-runtime.ts `getError`).
 #[must_use]
 pub fn compose_providers(
     models: &ovo_ai::models::Models,
     load: &ovo_config::models::ModelsLoad,
-    runner: Arc<dyn CommandRunner>,
-    cache: Arc<CommandCache>,
-    apis: BTreeMap<String, Arc<dyn ChatApi>>,
+    runner: &Arc<dyn CommandRunner>,
+    cache: &Arc<CommandCache>,
+    apis: &BTreeMap<String, Arc<dyn ChatApi>>,
 ) -> Vec<Diagnostic> {
     let composition_env = Arc::new(CompositionEnv {
-        runner: Arc::clone(&runner),
-        cache: Arc::clone(&cache),
+        runner: Arc::clone(runner),
+        cache: Arc::clone(cache),
     });
     let mut errors: Vec<String> = Vec::new();
     if let Some(error) = load.error.as_ref() {
@@ -480,7 +517,7 @@ pub fn compose_providers(
                 continue;
             };
             let base = models.get_provider(provider_id);
-            match compose_provider(provider_id, base, config, &composition_env, &apis) {
+            match compose_provider(provider_id, base, config, &composition_env, apis) {
                 Ok(provider) => models.set_provider(provider),
                 Err(error) => errors.push(format!("Provider \"{provider_id}\": {error}")),
             }

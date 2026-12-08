@@ -31,6 +31,15 @@ pub(crate) struct Diagnostic {
     pub message: String,
 }
 
+/// `--list-models` modes: bare lists everything, a query filters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListModels {
+    /// `--list-models` without a search term.
+    Bare,
+    /// `--list-models <query>` — fuzzy search.
+    Query(String),
+}
+
 /// The parsed command line, print-mode slice.
 #[expect(
     clippy::struct_excessive_bools,
@@ -71,7 +80,7 @@ pub(crate) struct Args {
     /// `--models` — comma-separated scope patterns.
     pub models_patterns: Option<Vec<String>>,
     /// `--list-models` — `Some(None)` without a search, `Some(Some(_))` with.
-    pub list_models: Option<Option<String>>,
+    pub list_models: Option<ListModels>,
     /// `--exclude-tools` / `-xt`.
     pub exclude_tools: Option<Vec<String>>,
     /// `--approve` / `--no-approve` — the project-trust override.
@@ -319,10 +328,10 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
                 && !value.starts_with('-')
                 && !value.starts_with('@')
             {
-                result.list_models = Some(Some(value.clone()));
+                result.list_models = Some(ListModels::Query(value.clone()));
                 consumed += 1;
             } else {
-                result.list_models = Some(None);
+                result.list_models = Some(ListModels::Bare);
             }
         }
         "--resume"
@@ -524,20 +533,8 @@ mod tests {
             // `missing-value-error`: upstream's parser falls through to its
             // unknown-flag branch when `--models`/`-xt` end the argv; ovo
             // deliberately errors `<flag> requires a value` instead.
-            if name == "models-missing-value" || name == "exclude-tools-missing-value" {
-                let flag = if name == "models-missing-value" {
-                    "--models"
-                } else {
-                    "--exclude-tools"
-                };
-                assert!(
-                    parsed.diagnostics.iter().any(|d| {
-                        d.kind == DiagnosticKind::Error
-                            && d.message == format!("{flag} requires a value")
-                    }),
-                    "{name}: {:?}",
-                    parsed.diagnostics
-                );
+            if let Some(flag) = missing_value_flag(name) {
+                assert_missing_value_error(name, flag, &parsed);
                 continue;
             }
             if strict {
@@ -546,6 +543,32 @@ mod tests {
                 assert_rejection(name, &argv, &parsed);
             }
         }
+    }
+
+    /// `missing-value-error` cases name their flag; anything else is none.
+    #[cfg(feature = "test-faux")]
+    fn missing_value_flag(name: &str) -> Option<&'static str> {
+        match name {
+            "models-missing-value" => Some("--models"),
+            "exclude-tools-missing-value" => Some("--exclude-tools"),
+            _ => None,
+        }
+    }
+
+    /// `missing-value-error`: upstream's parser falls through to its
+    /// unknown-flag branch when `--models`/`-xt` end the argv; ovo
+    /// deliberately errors `<flag> requires a value` instead.
+    #[cfg(feature = "test-faux")]
+    fn assert_missing_value_error(name: &str, flag: &str, parsed: &Args) {
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.kind == DiagnosticKind::Error
+                    && d.message == format!("{flag} requires a value")),
+            "{name}: {:?}",
+            parsed.diagnostics
+        );
     }
 
     /// The supported fields (and the diagnostics, for rejection cases) match
@@ -557,16 +580,7 @@ mod tests {
             expected["print"].as_bool().unwrap_or(false),
             "{name}"
         );
-        let string_list = |key: &str| {
-            expected[key]
-                .as_array()
-                .expect("list")
-                .iter()
-                .map(|m| m.as_str().expect("item").to_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(parsed.messages, string_list("messages"), "{name}");
-        assert_eq!(parsed.file_args, string_list("fileArgs"), "{name}");
+        assert_list_fields(name, parsed, expected);
         assert_eq!(
             parsed.provider.as_deref(),
             expected["provider"].as_str(),
@@ -592,14 +606,6 @@ mod tests {
                 .expect("s")
                 .to_owned()),
             expected["thinking"].as_str().map(str::to_owned),
-            "{name}"
-        );
-        assert_eq!(
-            parsed.tools,
-            expected["tools"].as_array().map(|tools| tools
-                .iter()
-                .map(|t| t.as_str().expect("t").to_owned())
-                .collect::<Vec<_>>()),
             "{name}"
         );
         assert_eq!(
@@ -646,6 +652,30 @@ mod tests {
             },
             "{name}"
         );
+    }
+
+    /// The list-shaped supported fields: messages, file args, tools, the
+    /// scope patterns, exclude-tools, list-models.
+    #[cfg(feature = "test-faux")]
+    fn assert_list_fields(name: &str, parsed: &Args, expected: &serde_json::Value) {
+        let string_list = |key: &str| {
+            expected[key]
+                .as_array()
+                .expect("list")
+                .iter()
+                .map(|m| m.as_str().expect("item").to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(parsed.messages, string_list("messages"), "{name}");
+        assert_eq!(parsed.file_args, string_list("fileArgs"), "{name}");
+        assert_eq!(
+            parsed.tools,
+            expected["tools"].as_array().map(|tools| tools
+                .iter()
+                .map(|t| t.as_str().expect("t").to_owned())
+                .collect::<Vec<_>>()),
+            "{name}"
+        );
         let list_or_none = |key: &str| {
             if expected[key].is_null() {
                 None
@@ -658,9 +688,9 @@ mod tests {
         let expected_list_models = if expected["listModels"].is_null() {
             None
         } else if let Some(search) = expected["listModels"].as_str() {
-            Some(Some(search.to_owned()))
+            Some(ListModels::Query(search.to_owned()))
         } else {
-            Some(None)
+            Some(ListModels::Bare)
         };
         assert_eq!(parsed.list_models, expected_list_models, "{name}");
     }

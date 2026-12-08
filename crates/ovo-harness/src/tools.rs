@@ -112,9 +112,10 @@ pub fn create_tool_name_matcher(entries: &[String]) -> impl Fn(&str) -> bool + S
     }
 }
 
-/// Initial selected names for a tools option over the `defaultTools` base
-/// (sdk.ts L283: the setting replaces `DEFAULT_TOOL_NAMES`, and modifiers
-/// apply to it). Patterns are preserved here; the loadout resolves them
+/// Initial selected names for a tools option over the `defaultTools` base.
+///
+/// sdk.ts L283: the setting replaces `DEFAULT_TOOL_NAMES`, and modifiers
+/// apply to it. Patterns are preserved here; the loadout resolves them
 /// against registered tools.
 ///
 /// # Errors

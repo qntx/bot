@@ -8,10 +8,10 @@
     clippy::excessive_nesting,
     clippy::too_many_lines,
     clippy::cognitive_complexity,
-    clippy::shadow_unrelated,
     clippy::collapsible_if,
-    clippy::disallowed_methods,
-    reason = "the vector replay orchestrates subprocesses against frozen shapes"
+    clippy::unwrap_in_result,
+    reason = "the vector replay orchestrates subprocesses against frozen shapes; \
+              panics are how a vector test fails"
 )]
 
 mod common;
@@ -81,7 +81,6 @@ fn write_work_files(work: &Path, input: &Value) {
         for file in executables {
             let mapped = pi_to_ovo(file.as_str().expect("executable name"));
             let path = work.join(&mapped);
-            #[expect(clippy::filetype_is_file, reason = "chmod needs no metadata")]
             {
                 use std::os::unix::fs::PermissionsExt;
                 let mut permissions = std::fs::metadata(&path).expect("exec meta").permissions();

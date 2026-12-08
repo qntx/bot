@@ -318,18 +318,16 @@ fn select_session(
 /// `formatTokenCount` (list-models.ts): 200000 → `200K`, 16384 → `16.4K`.
 fn format_token_count(count: u64) -> String {
     if count >= 1_000_000 {
-        let millions = count as f64 / 1_000_000.0;
-        if (millions % 1.0).abs() < f64::EPSILON {
-            return format!("{}M", millions as u64);
+        if count.is_multiple_of(1_000_000) {
+            return format!("{}M", count / 1_000_000);
         }
-        return format!("{millions:.1}M");
+        return format!("{:.1}M", count as f64 / 1_000_000.0);
     }
     if count >= 1_000 {
-        let thousands = count as f64 / 1_000.0;
-        if (thousands % 1.0).abs() < f64::EPSILON {
-            return format!("{}K", thousands as u64);
+        if count.is_multiple_of(1_000) {
+            return format!("{}K", count / 1_000);
         }
-        return format!("{thousands:.1}K");
+        return format!("{:.1}K", count as f64 / 1_000.0);
     }
     count.to_string()
 }
@@ -403,20 +401,20 @@ async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>)
         "provider", "model", "context", "max-out", "thinking", "images",
     ];
     let mut widths = [0usize; 6];
-    for (index, header) in headers.iter().enumerate() {
-        widths[index] = header.len();
+    for (width, header) in widths.iter_mut().zip(headers.iter()) {
+        *width = header.len();
     }
     for row in &rows {
-        for (index, cell) in row.iter().enumerate() {
-            widths[index] = widths[index].max(cell.len());
+        for (width, cell) in widths.iter_mut().zip(row.iter()) {
+            *width = (*width).max(cell.len());
         }
     }
     let mut out = String::new();
-    let line = |cells: &[String; 6], widths: &[usize; 6]| -> String {
+    let line = |cells: &[String; 6], col_widths: &[usize; 6]| -> String {
         cells
             .iter()
-            .enumerate()
-            .map(|(index, cell)| format!("{cell:<width$}", width = widths[index]))
+            .zip(col_widths.iter())
+            .map(|(cell, width)| format!("{cell:<width$}", width = *width))
             .collect::<Vec<_>>()
             .join("  ")
     };
@@ -468,8 +466,12 @@ async fn run_print(
 
     // `--list-models` runs after runtime creation exactly like upstream
     // (main.ts L955-L968) and exits 0 regardless of model availability.
-    if let Some(search) = &args.list_models {
-        list_models(&models, search.as_deref()).await;
+    if let Some(mode) = &args.list_models {
+        let search = match mode {
+            crate::args::ListModels::Bare => None,
+            crate::args::ListModels::Query(query) => Some(query.as_str()),
+        };
+        list_models(&models, search).await;
         return Ok(ExitCode::SUCCESS);
     }
 
@@ -643,8 +645,7 @@ async fn assemble_runtime(
         .models_patterns
         .clone()
         .or_else(|| settings.enabled_models());
-    let mut scoped_models = Vec::new();
-    if let Some(patterns) = patterns
+    let scoped_models = if let Some(patterns) = patterns
         && !patterns.is_empty()
     {
         // main.ts never catches a modelRuntime.getAvailable failure: an
@@ -659,20 +660,24 @@ async fn assemble_runtime(
                 diagnostic.message,
             ));
         }
-        scoped_models = scope.scoped_models;
-    }
+        scope.scoped_models
+    } else {
+        Vec::new()
+    };
 
     let runtime = build_runtime(
         args,
         &session_cwd,
-        executor,
-        &sources,
-        Arc::clone(&models),
-        resolved,
-        selected.manager,
-        settings,
-        scoped_models,
-        &runtime_credentials,
+        RuntimeParts {
+            executor,
+            sources: &sources,
+            models: Arc::clone(&models),
+            resolved,
+            manager: selected.manager,
+            settings,
+            scoped_models,
+            runtime_credentials: &runtime_credentials,
+        },
     )
     .await?;
 
@@ -784,7 +789,9 @@ fn build_models(
         http_config.idle_timeout = if idle == 0.0 {
             None
         } else {
-            Some(std::time::Duration::from_millis(idle as u64))
+            Some(std::time::Duration::from_millis(
+                ovo_config::settings::json_number_as_u64(idle),
+            ))
         };
     }
     let http = ovo_ai::http::client::HttpClient::new(http_config);
@@ -799,13 +806,14 @@ fn build_models(
     let stored = ovo_harness::credentials::AuthStoreCredentials::new(
         auth_store,
         Arc::clone(&env),
-        runner,
-        cache,
+        Arc::clone(&runner),
+        Arc::clone(&cache),
     );
     let runtime_credentials = Arc::new(ovo_ai::auth::store::RuntimeCredentials::new(Box::new(
         stored,
     )));
-    let credentials: Arc<dyn ovo_ai::auth::store::CredentialStore> = runtime_credentials.clone();
+    let credentials: Arc<dyn ovo_ai::auth::store::CredentialStore> =
+        Arc::<ovo_ai::auth::store::RuntimeCredentials>::clone(&runtime_credentials);
     let mut create = CreateModelsOptions::default();
     create.env = Some(env);
     create.credentials = Some(credentials);
@@ -825,9 +833,9 @@ fn build_models(
     for diagnostic in ovo_harness::providers::compose_providers(
         &models,
         &load,
-        Arc::new(ovo_ai::auth::resolve::ProcessCommandRunner::default()),
-        Arc::new(ovo_ai::auth::config_value::CommandCache::default()),
-        std::collections::BTreeMap::new(),
+        &runner,
+        &cache,
+        &std::collections::BTreeMap::new(),
     ) {
         diagnostics.push(diagnostic);
     }
@@ -878,18 +886,34 @@ struct ResolvedModel {
 /// Assemble `RuntimeOptions` from the resolved pieces and construct the
 /// runtime. main.ts L939-L942: with a CLI thinking level and a model, re-set
 /// the runtime's own (clamped) level so the session records it.
-async fn build_runtime(
-    args: &Args,
-    session_cwd: &str,
-    executor: &Arc<ovo_tools::LocalExecutor>,
-    sources: &Arc<dyn ovo_session::Sources>,
+/// The assembled pieces `build_runtime` consumes, grouped so the runtime
+/// constructor reads like upstream's single createAgentSession call.
+struct RuntimeParts<'a> {
+    executor: &'a Arc<ovo_tools::LocalExecutor>,
+    sources: &'a Arc<dyn ovo_session::Sources>,
     models: Arc<ovo_ai::models::Models>,
     resolved: ResolvedModel,
     manager: SessionManager,
     settings: ovo_config::SettingsManager,
     scoped_models: Vec<ovo_harness::model::ScopedModel>,
-    runtime_credentials: &Arc<ovo_ai::auth::store::RuntimeCredentials>,
+    runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
+}
+
+async fn build_runtime(
+    args: &Args,
+    session_cwd: &str,
+    parts: RuntimeParts<'_>,
 ) -> Result<Option<Arc<SessionRuntime>>, RunError> {
+    let RuntimeParts {
+        executor,
+        sources,
+        models,
+        resolved,
+        manager,
+        settings,
+        scoped_models,
+        runtime_credentials,
+    } = parts;
     let tools = parse_tools_option(args.tools.clone(), args.no_tools)
         .map_err(|e| fatal(format!("--tools: {e}")))?;
     let executor_clone: Arc<ovo_tools::LocalExecutor> = Arc::clone(executor);
