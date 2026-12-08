@@ -20,6 +20,7 @@
     reason = "the replay prints the per-case byte-check table for the report"
 )]
 
+mod resources_trust;
 mod resources_vectors;
 mod session_vectors;
 
