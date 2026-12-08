@@ -28,7 +28,7 @@ use ovo_ai::types::message::{AssistantMessage, Message, SystemMessage, UserMessa
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
 use crate::system_prompt::{
@@ -40,10 +40,6 @@ use crate::tools::{
     uses_default_tools,
 };
 use crate::writer::{SessionWriter, message_entry};
-
-const MAX_RETRIES: u32 = 3;
-const BASE_DELAY_MS: u64 = 2_000;
-const MAX_AGENT_DELAY_MS: u64 = 60_000;
 
 /// The active tool set produced by `apply_tool_loadout`.
 type ActiveTools = Vec<Arc<dyn ovo_agent::AgentTool>>;
@@ -65,48 +61,12 @@ pub struct RuntimeOptions {
     pub exclude_tools: Vec<String>,
     /// Scoped models from `--models`/`enabledModels` (main.ts L527-L548).
     pub scoped_models: Vec<crate::model::ScopedModel>,
-    /// Settings `defaultProvider`/`defaultModel` for `findInitialModel`.
-    pub default_provider: Option<String>,
-    /// Settings `defaultModel`.
-    pub default_model: Option<String>,
-    /// Settings `defaultThinkingLevel` (sdk.ts L253-L278).
-    pub default_thinking_level: Option<ModelThinkingLevel>,
-    /// Settings `modelThinkingLevels` (`provider/id` keys).
-    pub model_thinking_levels: Vec<(String, ModelThinkingLevel)>,
-    /// `retry.enabled` — agent-session automatic retry switch.
-    pub retry_enabled: bool,
-    /// `retry.maxRetries` (agent-session.ts L3989).
-    pub retry_max_retries: u32,
-    /// `retry.baseDelayMs` (agent-session.ts L1293).
-    pub retry_base_delay_ms: u64,
-    /// `retry.maxAgentDelayMs` — the agent-side retry ceiling.
-    pub retry_max_agent_delay_ms: u64,
-    /// `providerRetry.maxRetryDelayMs` — the transport ceiling (sdk.ts L341-L349).
-    pub provider_retry_max_delay_ms: u64,
-    /// `providerRetry.timeoutMs` (sdk.ts L437); unset falls back to the
-    /// HTTP idle timeout exactly like upstream's `??` chain.
-    pub provider_retry_timeout_ms: Option<u64>,
-    /// `httpIdleTimeoutMs` — the stream-timeout fallback, `0` meaning
-    /// upstream's 2147483647 ms ceiling (sdk.ts L342-L343).
-    pub http_idle_timeout_ms: u64,
-    /// `defaultTools` — replaces the built-in default selection when set
-    /// (sdk.ts L283).
-    pub default_tools: Option<Vec<String>>,
-    /// `shellCommandPrefix` for the bash tool (agent-session.ts L3835).
-    pub shell_command_prefix: Option<String>,
-    /// `shellPath` for the bash tool (agent-session.ts L3836).
-    pub shell_path: Option<PathBuf>,
-    /// `images.blockImages` — the convert-to-LLM image filter (sdk.ts L296-L320).
-    pub block_images: bool,
-    /// `images.autoResize` — the read tool's image resizing (agent-session.ts
-    /// L3834, threaded through the tool context).
-    pub image_auto_resize: bool,
-    /// `steeringMode` (sdk.ts L433).
-    pub steering_mode: QueueMode,
-    /// `followUpMode` (sdk.ts L434).
-    pub follow_up_mode: QueueMode,
-    /// `thinkingBudgets` (sdk.ts L436).
-    pub thinking_budgets: Option<ovo_ai::simple_options::ThinkingBudgets>,
+    /// The session-cwd settings manager — upstream passes it into
+    /// createAgentSession and reads the getters where it uses them.
+    pub settings: ovo_config::SettingsManager,
+    /// Home directory for `shellPath` tilde expansion (environment, not a
+    /// setting).
+    pub home: PathBuf,
     /// Tool process executor.
     pub executor: Arc<dyn Executor>,
     /// Async task spawner.
@@ -140,6 +100,7 @@ impl RuntimeOptions {
     pub fn new(
         cwd: PathBuf,
         models: Arc<ovo_ai::models::Models>,
+        settings: ovo_config::SettingsManager,
         executor: Arc<dyn Executor>,
         spawner: Arc<dyn Spawn>,
         sources: Arc<dyn Sources>,
@@ -153,31 +114,25 @@ impl RuntimeOptions {
             tools: ToolsOption::Default,
             exclude_tools: Vec::new(),
             scoped_models: Vec::new(),
-            default_provider: None,
-            default_model: None,
-            default_thinking_level: None,
-            model_thinking_levels: Vec::new(),
-            retry_enabled: true,
-            retry_max_retries: MAX_RETRIES,
-            retry_base_delay_ms: BASE_DELAY_MS,
-            retry_max_agent_delay_ms: MAX_AGENT_DELAY_MS,
-            provider_retry_max_delay_ms: 60_000,
-            provider_retry_timeout_ms: None,
-            http_idle_timeout_ms: 300_000,
-            default_tools: None,
-            shell_command_prefix: None,
-            shell_path: None,
-            block_images: false,
-            image_auto_resize: true,
-            steering_mode: QueueMode::OneAtATime,
-            follow_up_mode: QueueMode::OneAtATime,
-            thinking_budgets: None,
+            settings,
+            home: PathBuf::new(),
             executor,
             spawner,
             sources,
             package_dir,
             identity: None,
         }
+    }
+}
+
+/// `SettingsManager` is shared across the runtime's async tasks, so it
+/// must be thread-safe; this static assert fails to compile otherwise.
+#[cfg(test)]
+mod settings_thread_safety {
+    #[test]
+    fn settings_manager_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ovo_config::SettingsManager>();
     }
 }
 
@@ -351,7 +306,7 @@ impl Shared {
     async fn append(
         &self,
         entry: NewEntry,
-    ) -> Result<Vec<serde_json::Map<String, Value>>, crate::writer::WriteError> {
+    ) -> Result<Vec<Map<String, Value>>, crate::writer::WriteError> {
         let result = self.writer.append(entry).await;
         if let Err(error) = &result {
             self.lock().persist_error = Some(error.clone());
@@ -395,11 +350,7 @@ impl Listener {
 }
 
 impl Listener {
-    fn record_appended_entries(
-        &self,
-        kind: EntryKind,
-        appended: &[serde_json::Map<String, Value>],
-    ) {
+    fn record_appended_entries(&self, kind: EntryKind, appended: &[Map<String, Value>]) {
         for entry in appended {
             if let Some(id) = entry.get("id").and_then(Value::as_str) {
                 self.shared.lock().entries.push((kind, id.to_owned()));
@@ -618,7 +569,7 @@ struct SessionSnapshot {
     session_id: String,
     session_file: Option<PathBuf>,
     existing_context: ovo_session::SessionContext,
-    branch_entries: Vec<serde_json::Map<String, Value>>,
+    branch_entries: Vec<Map<String, Value>>,
     has_existing: bool,
     has_thinking_entry: bool,
 }
@@ -649,6 +600,33 @@ impl SessionSnapshot {
     }
 }
 
+/// `SteeringMode` settings value to the agent's queue mode.
+fn queue_mode(mode: ovo_config::settings::SteeringMode) -> QueueMode {
+    match mode.as_str() {
+        "all" => QueueMode::All,
+        _ => QueueMode::OneAtATime,
+    }
+}
+
+/// Convert ovo-config's raw `thinkingBudgets` map to the typed stream
+/// option; only numeric level budgets carry over.
+fn thinking_budgets_from_raw(
+    raw: &Map<String, Value>,
+) -> Option<ovo_ai::simple_options::ThinkingBudgets> {
+    let number = |key: &str| raw.get(key).and_then(Value::as_u64);
+    let budgets = ovo_ai::simple_options::ThinkingBudgets {
+        minimal: number("minimal"),
+        low: number("low"),
+        medium: number("medium"),
+        high: number("high"),
+    };
+    (budgets.minimal.is_some()
+        || budgets.low.is_some()
+        || budgets.medium.is_some()
+        || budgets.high.is_some())
+    .then_some(budgets)
+}
+
 /// Resolve the initial model (main.ts L536-L560 + sdk.ts `findInitialModel`):
 /// an explicit `--model` wins; a non-empty scope with no continued session
 /// picks the saved default when it is in scope, else the first scoped model;
@@ -662,7 +640,10 @@ async fn resolve_initial_model(
         return Ok((Some(model), None, None));
     }
     if !options.scoped_models.is_empty() && !snapshot.has_existing {
-        let saved = match (&options.default_provider, &options.default_model) {
+        let saved = match (
+            &options.settings.default_provider(),
+            &options.settings.default_model(),
+        ) {
             (Some(provider), Some(model_id)) => options.models.get_model(provider, model_id),
             _ => None,
         };
@@ -686,8 +667,8 @@ async fn resolve_initial_model(
         &snapshot.branch_entries,
         snapshot.has_existing,
         &options.package_dir,
-        options.default_provider.as_deref(),
-        options.default_model.as_deref(),
+        options.settings.default_provider().as_deref(),
+        options.settings.default_model().as_deref(),
     )
     .await?;
     Ok((model, fallback, None))
@@ -711,20 +692,18 @@ fn resolve_thinking_level(
             thinking_from_wire(&snapshot.existing_context.thinking_level)
         } else {
             options
-                .default_thinking_level
+                .settings
+                .default_thinking_level()
                 .unwrap_or(ModelThinkingLevel::Medium)
         }
     } else {
         let per_model = model.and_then(|model| {
-            let key = format!("{}/{}", model.provider, model.id);
             options
-                .model_thinking_levels
-                .iter()
-                .find(|(name, _)| *name == key)
-                .map(|(_, level)| *level)
+                .settings
+                .model_thinking_level(model.provider.as_str(), &model.id)
         });
         per_model
-            .or(options.default_thinking_level)
+            .or_else(|| options.settings.default_thinking_level())
             .unwrap_or(ModelThinkingLevel::Medium)
     };
     if let Some(model) = model {
@@ -745,14 +724,16 @@ fn build_tool_loadout(
     snapshot: &SessionSnapshot,
 ) -> Result<(Arc<ToolRegistry>, ActiveTools, Vec<String>), CreateError> {
     let mut tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
-    tool_context.images.auto_resize = options.image_auto_resize;
+    tool_context.images.auto_resize = options.settings.image_auto_resize();
     let mut bash_options = ovo_tools::BashOptions::default();
-    bash_options
-        .command_prefix
-        .clone_from(&options.shell_command_prefix);
-    bash_options.shell_path.clone_from(&options.shell_path);
+    bash_options.command_prefix = options.settings.shell_command_prefix();
+    bash_options.shell_path = options
+        .settings
+        .shell_path(&options.home)
+        .map(PathBuf::from);
     let registry = Arc::new(ToolRegistry::new(&tool_context, bash_options));
-    let selected = selected_tool_names(&options.tools, options.default_tools.as_deref())?;
+    let selected =
+        selected_tool_names(&options.tools, options.settings.default_tools().as_deref())?;
     let (current, requested) = if uses_default_tools(&options.tools) && snapshot.has_existing {
         match restored_tool_names(
             &snapshot.branch_entries,
@@ -830,17 +811,21 @@ fn build_agent(
         .collect::<Vec<_>>();
     let mut stream_options = SimpleStreamOptions::default();
     stream_options.base.identity.clone_from(&options.identity);
-    stream_options.base.max_retry_delay_ms = Some(options.provider_retry_max_delay_ms as f64);
+    let provider_retry = options.settings.provider_retry_settings();
+    stream_options.base.max_retry_delay_ms = Some(provider_retry.max_retry_delay_ms);
     // sdk.ts L342-L346: the provider-retry timeout wins; otherwise the HTTP
     // idle timeout applies, `0` meaning upstream's ceiling.
-    let idle_fallback = if options.http_idle_timeout_ms == 0 {
-        2_147_483_647
-    } else {
-        options.http_idle_timeout_ms
-    };
-    stream_options.base.timeout_ms =
-        Some(options.provider_retry_timeout_ms.unwrap_or(idle_fallback));
-    stream_options.thinking_budgets = options.thinking_budgets;
+    let idle_ms = options.settings.http_idle_timeout_ms().unwrap_or(300_000.0) as u64;
+    let idle_fallback = if idle_ms == 0 { 2_147_483_647 } else { idle_ms };
+    stream_options.base.timeout_ms = Some(
+        provider_retry
+            .timeout_ms
+            .map_or(idle_fallback, |t| t as u64),
+    );
+    stream_options.thinking_budgets = options
+        .settings
+        .thinking_budgets()
+        .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
     stream_options.base.session_id = Some(snapshot.session_id.clone());
     let models = Arc::clone(&options.models);
     let stream_fn = move |model: &Model,
@@ -863,11 +848,11 @@ fn build_agent(
     agent_options.initial_state.tools = Vec::new();
     agent_options.initial_state.messages = messages;
     agent_options.hooks = Arc::new(Hooks {
-        block_images: options.block_images,
+        block_images: options.settings.block_images(),
     });
     agent_options.stream_options = stream_options;
-    agent_options.steering_mode = options.steering_mode;
-    agent_options.follow_up_mode = options.follow_up_mode;
+    agent_options.steering_mode = queue_mode(options.settings.steering_mode());
+    agent_options.follow_up_mode = queue_mode(options.settings.follow_up_mode());
     agent_options.listener = Some(Arc::new(Listener {
         shared: Arc::clone(shared),
     }));
@@ -915,11 +900,14 @@ impl SessionRuntime {
             state: Mutex::new(MutableState::default()),
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
-            retry: RetryConfig {
-                enabled: options.retry_enabled,
-                max_retries: options.retry_max_retries,
-                base_delay_ms: options.retry_base_delay_ms,
-                max_agent_delay_ms: options.retry_max_agent_delay_ms,
+            retry: {
+                let retry = options.settings.retry_settings();
+                RetryConfig {
+                    enabled: retry.enabled,
+                    max_retries: retry.max_retries as u32,
+                    base_delay_ms: retry.base_delay_ms as u64,
+                    max_agent_delay_ms: retry.max_agent_delay_ms as u64,
+                }
             },
         });
         let agent = build_agent(&options, &snapshot, thinking, model.clone(), &shared);

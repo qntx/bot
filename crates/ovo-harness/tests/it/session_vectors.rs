@@ -1,5 +1,6 @@
 //! Replay of upstream harness session vectors.
 
+use ovo_config::SettingsManager;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -599,6 +600,7 @@ async fn run_case(case: &Value) -> usize {
         let mut options = RuntimeOptions::new(
             work.clone(),
             Arc::clone(&models),
+            SettingsManager::in_memory(Map::new()),
             Arc::new(LocalExecutor::new()),
             Arc::new(TokioSpawn),
             sources.clone(),

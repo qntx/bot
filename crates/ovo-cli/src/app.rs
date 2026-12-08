@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use futures::StreamExt;
-use ovo_ai::models::CreateModelsOptions;
+use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_harness::tools::parse_tools_option;
 use ovo_harness::{RuntimeOptions, SessionRuntime};
@@ -618,7 +618,7 @@ async fn assemble_runtime(
     if let Some(message) = stored_cwd_missing_message(&selected.manager, &session_cwd, &cwd_string)
     {
         stderr_line(&message);
-        let empty = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
+        let empty = create_models(CreateModelsOptions::default());
         return Ok((None, sources, empty));
     }
 
@@ -674,7 +674,7 @@ async fn assemble_runtime(
         Arc::clone(&models),
         resolved,
         selected.manager,
-        &settings,
+        settings,
         scoped_models,
         &runtime_credentials,
     )
@@ -720,25 +720,6 @@ fn stored_cwd_missing_message(
         "Stored session working directory does not exist: {session_cwd}\nSession file: {}\nCurrent working directory: {cwd_string}",
         file.display()
     ))
-}
-
-/// `thinkingBudgets` settings object → the stream-option budgets; non-numeric
-/// entries are ignored exactly like upstream's partial-budget merge.
-fn thinking_budgets_from_raw(
-    raw: &serde_json::Map<String, serde_json::Value>,
-) -> Option<ovo_ai::simple_options::ThinkingBudgets> {
-    let number = |key: &str| raw.get(key).and_then(serde_json::Value::as_u64);
-    let budgets = ovo_ai::simple_options::ThinkingBudgets {
-        minimal: number("minimal"),
-        low: number("low"),
-        medium: number("medium"),
-        high: number("high"),
-    };
-    (budgets.minimal.is_some()
-        || budgets.low.is_some()
-        || budgets.medium.is_some()
-        || budgets.high.is_some())
-    .then_some(budgets)
 }
 
 /// `applyHttpProxySettings` (http-dispatcher.ts L45-L50) as a pure snapshot:
@@ -909,7 +890,7 @@ async fn build_runtime(
     models: Arc<ovo_ai::models::Models>,
     resolved: ResolvedModel,
     manager: SessionManager,
-    settings: &ovo_config::SettingsManager,
+    settings: ovo_config::SettingsManager,
     scoped_models: Vec<ovo_harness::model::ScopedModel>,
     runtime_credentials: &Arc<ovo_ai::auth::store::RuntimeCredentials>,
 ) -> Result<Option<Arc<SessionRuntime>>, RunError> {
@@ -920,6 +901,7 @@ async fn build_runtime(
     let mut options = RuntimeOptions::new(
         PathBuf::from(session_cwd),
         Arc::clone(&models),
+        settings,
         trait_executor,
         Arc::new(TokioSpawn),
         Arc::clone(sources),
@@ -930,35 +912,7 @@ async fn build_runtime(
     options.tools = tools;
     options.exclude_tools = args.exclude_tools.clone().unwrap_or_default();
     options.scoped_models = scoped_models;
-    options.default_provider = settings.default_provider();
-    options.default_model = settings.default_model();
-    options.default_thinking_level = settings.default_thinking_level();
-    options.model_thinking_levels = settings.all_model_thinking_levels();
-    let retry = settings.retry_settings();
-    options.retry_enabled = retry.enabled;
-    options.retry_max_retries = retry.max_retries as u32;
-    options.retry_base_delay_ms = retry.base_delay_ms as u64;
-    options.retry_max_agent_delay_ms = retry.max_agent_delay_ms as u64;
-    let provider_retry = settings.provider_retry_settings();
-    options.provider_retry_max_delay_ms = provider_retry.max_retry_delay_ms as u64;
-    options.provider_retry_timeout_ms = provider_retry.timeout_ms.map(|timeout| timeout as u64);
-    if let Ok(idle) = settings.http_idle_timeout_ms() {
-        options.http_idle_timeout_ms = idle as u64;
-    }
-    options.default_tools = settings.default_tools();
-    options.shell_command_prefix = settings.shell_command_prefix();
-    options.shell_path = settings.shell_path(&home_dir()).map(PathBuf::from);
-    options.block_images = settings.block_images();
-    options.image_auto_resize = settings.image_auto_resize();
-    let queue_mode = |mode: ovo_config::settings::SteeringMode| match mode.as_str() {
-        "all" => ovo_agent::QueueMode::All,
-        _ => ovo_agent::QueueMode::OneAtATime,
-    };
-    options.steering_mode = queue_mode(settings.steering_mode());
-    options.follow_up_mode = queue_mode(settings.follow_up_mode());
-    options.thinking_budgets = settings
-        .thinking_budgets()
-        .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
+    options.home = home_dir();
 
     // `--api-key` becomes a non-persistent runtime override on the resolved
     // model's provider, exactly where main.ts L907-L915 sets it.
@@ -1125,20 +1079,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-
-    #[test]
-    fn thinking_budgets_from_raw_reads_only_numeric_levels() {
-        let mut raw = serde_json::Map::new();
-        raw.insert("minimal".to_owned(), serde_json::Value::from(100));
-        raw.insert("low".to_owned(), serde_json::Value::from("not a number"));
-        raw.insert("high".to_owned(), serde_json::Value::from(900));
-        let budgets = thinking_budgets_from_raw(&raw).expect("budgets");
-        assert_eq!(budgets.minimal, Some(100));
-        assert_eq!(budgets.low, None);
-        assert_eq!(budgets.medium, None);
-        assert_eq!(budgets.high, Some(900));
-        assert!(thinking_budgets_from_raw(&serde_json::Map::new()).is_none());
-    }
 
     #[test]
     fn proxy_env_snapshot_fills_only_unset_proxy_variables() {

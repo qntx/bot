@@ -22,6 +22,7 @@
 
 mod session_vectors;
 
+use ovo_config::SettingsManager;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -72,6 +73,7 @@ async fn runtime_for(
     let options = RuntimeOptions::new(
         cwd.to_path_buf(),
         models_with(faux),
+        SettingsManager::in_memory(serde_json::Map::new()),
         Arc::new(LocalExecutor::new()),
         Arc::new(TokioSpawn),
         sources,
@@ -477,6 +479,7 @@ async fn prompt_without_any_model_is_no_model() {
     let options = RuntimeOptions::new(
         temp.path().to_path_buf(),
         empty_models,
+        SettingsManager::in_memory(serde_json::Map::new()),
         Arc::new(LocalExecutor::new()),
         Arc::new(TokioSpawn),
         sources,
@@ -597,6 +600,7 @@ async fn tools_allow_selects_exact_tools_and_prompt_rules() {
     let mut options = RuntimeOptions::new(
         temp.path().to_path_buf(),
         models_with(&faux),
+        SettingsManager::in_memory(serde_json::Map::new()),
         Arc::new(LocalExecutor::new()),
         Arc::new(TokioSpawn),
         sources,
@@ -680,21 +684,23 @@ async fn stream_options_carry_thinking_budgets_and_idle_timeout() {
     let session = store
         .create(&temp.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
-    let mut options = RuntimeOptions::new(
+    let options = RuntimeOptions::new(
         temp.path().to_path_buf(),
         models_with(&faux),
+        SettingsManager::in_memory(
+            serde_json::json!({
+                "thinkingBudgets": {"minimal": 111, "medium": 333},
+                "httpIdleTimeoutMs": 42_000,
+            })
+            .as_object()
+            .expect("map")
+            .clone(),
+        ),
         Arc::new(LocalExecutor::new()),
         Arc::new(TokioSpawn),
         sources,
         temp.path().to_path_buf(),
     );
-    options.thinking_budgets = Some(ovo_ai::simple_options::ThinkingBudgets {
-        minimal: Some(111),
-        low: None,
-        medium: Some(333),
-        high: None,
-    });
-    options.http_idle_timeout_ms = 42_000;
     let runtime = SessionRuntime::new(options, session)
         .await
         .expect("runtime");
@@ -752,16 +758,23 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
     let session = store
         .create(&temp.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
-    let mut options = RuntimeOptions::new(
+    let options = RuntimeOptions::new(
         temp.path().to_path_buf(),
         models_with(&faux),
+        SettingsManager::in_memory(
+            serde_json::json!({
+                "retry": {"provider": {"timeoutMs": 5_000}},
+                "httpIdleTimeoutMs": 0,
+            })
+            .as_object()
+            .expect("map")
+            .clone(),
+        ),
         Arc::new(LocalExecutor::new()),
         Arc::new(TokioSpawn),
         sources,
         temp.path().to_path_buf(),
     );
-    options.provider_retry_timeout_ms = Some(5_000);
-    options.http_idle_timeout_ms = 0;
     let runtime = SessionRuntime::new(options, session)
         .await
         .expect("runtime");
@@ -798,15 +811,20 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
     let session2 = store2
         .create(&temp2.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
-    let mut options2 = RuntimeOptions::new(
+    let options2 = RuntimeOptions::new(
         temp2.path().to_path_buf(),
         models_with(&faux2),
+        SettingsManager::in_memory(
+            serde_json::json!({"httpIdleTimeoutMs": 0})
+                .as_object()
+                .expect("map")
+                .clone(),
+        ),
         Arc::new(LocalExecutor::new()),
         Arc::new(TokioSpawn),
         sources2,
         temp2.path().to_path_buf(),
     );
-    options2.http_idle_timeout_ms = 0;
     let runtime2 = SessionRuntime::new(options2, session2)
         .await
         .expect("runtime");
@@ -838,17 +856,24 @@ async fn queue_modes_and_auto_resize_construct_end_to_end() {
     let session = store
         .create(&temp.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
-    let mut options = RuntimeOptions::new(
+    let options = RuntimeOptions::new(
         temp.path().to_path_buf(),
         models_with(&faux),
+        SettingsManager::in_memory(
+            serde_json::json!({
+                "steeringMode": "all",
+                "followUpMode": "all",
+                "images": {"autoResize": false},
+            })
+            .as_object()
+            .expect("map")
+            .clone(),
+        ),
         Arc::new(LocalExecutor::new()),
         Arc::new(TokioSpawn),
         sources,
         temp.path().to_path_buf(),
     );
-    options.steering_mode = ovo_agent::QueueMode::All;
-    options.follow_up_mode = ovo_agent::QueueMode::All;
-    options.image_auto_resize = false;
     let runtime = SessionRuntime::new(options, session)
         .await
         .expect("runtime");
