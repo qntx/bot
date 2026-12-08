@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- scenarios, phases and prompts run strictly in order */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */
@@ -1631,20 +1631,24 @@ const sleep = async (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
-// Whether the tool's process group outlives the CLI: polled until the group is gone or a deadline
-// far beyond any teardown latency, so machine load cannot turn "killed" into "survived". A
-// surviving group is killed afterwards.
+// Whether the tool's process group outlives the CLI: its live (non-zombie) members are polled until
+// none remain or a deadline far beyond any teardown latency, so machine load cannot turn "killed"
+// into "survived". Zombies are dead: where the reaper of orphans does not wait for them, a killed
+// group's processes linger as zombies, which `kill(-pgid, 0)` still reports. A surviving group is
+// killed afterwards.
 async function toolGroupSurvived(cwd: string): Promise<boolean> {
   const pidFile = join(cwd, "tool.pid");
   const group = Number(readFileSync(pidFile, "utf8").trim());
   rmSync(pidFile);
   const alive = (): boolean => {
-    try {
-      process.kill(-group, 0);
-      return true;
-    } catch {
-      return false;
-    }
+    const listing = execFileSync("ps", ["-eo", "pid,pgid,stat"], { encoding: "utf8" });
+    return listing
+      .split("\n")
+      .slice(1)
+      .some((line) => {
+        const [, pgid, stat] = line.trim().split(/\s+/);
+        return Number(pgid) === group && stat !== undefined && !stat.startsWith("Z");
+      });
   };
   const deadline = RealDate.now() + 10_000;
   while (alive() && RealDate.now() < deadline) {

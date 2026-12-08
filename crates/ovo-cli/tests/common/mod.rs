@@ -357,10 +357,10 @@ pub fn run_case(case: &Value) -> Result<(), String> {
         // commandSurvived: does the tool's process group outlive the binary?
         // `tool.pid` holds the shell pid, which is also the tool's process
         // group id (the bash tool starts every command in a group of its
-        // own). The file is deleted before the work-file snapshot. The group
-        // is polled until it is gone or a deadline far beyond any teardown
-        // latency, so machine load cannot turn "killed" into "survived"; a
-        // surviving group is SIGKILLed.
+        // own). The file is deleted before the work-file snapshot. The group's
+        // live (non-zombie) members are polled until none remain or a
+        // deadline far beyond any teardown latency, so machine load cannot
+        // turn "killed" into "survived"; a surviving group is SIGKILLed.
         let mut survived = false;
         let mut survivor_detail = String::new();
         if step["signal"].is_object() {
@@ -369,20 +369,15 @@ pub fn run_case(case: &Value) -> Result<(), String> {
             drop(std::fs::remove_file(&pid_file));
             let group: i64 = pid_text.trim().parse().unwrap_or(0);
             if group > 0 {
-                let alive = |group: i64| -> bool {
-                    Command::new("kill")
-                        .args(["-0", &format!("-{group}")])
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::null())
-                        .status()
-                        .is_ok_and(|s| s.success())
-                };
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-                while alive(group) && std::time::Instant::now() < deadline {
+                let mut members = live_group_members(group);
+                while !members.is_empty() && std::time::Instant::now() < deadline {
                     std::thread::sleep(std::time::Duration::from_millis(50));
+                    members = live_group_members(group);
                 }
-                survived = alive(group);
+                survived = !members.is_empty();
                 if survived {
+                    survivor_detail = members.join("; ");
                     drop(
                         Command::new("kill")
                             .args(["-KILL", &format!("-{group}")])
@@ -390,20 +385,6 @@ pub fn run_case(case: &Value) -> Result<(), String> {
                             .stderr(Stdio::null())
                             .status(),
                     );
-                    if let Ok(ps) = Command::new("ps")
-                        .args(["-eo", "pid,pgid,command"])
-                        .output()
-                    {
-                        survivor_detail = String::from_utf8_lossy(&ps.stdout)
-                            .lines()
-                            .filter(|line| {
-                                let mut fields = line.split_whitespace();
-                                fields.nth(1).and_then(|p| p.parse::<i64>().ok()) == Some(group)
-                            })
-                            .map(str::to_owned)
-                            .collect::<Vec<_>>()
-                            .join("; ");
-                    }
                 }
             }
         }
@@ -584,6 +565,34 @@ pub fn collect_paths(dir: &Path, out: &mut Vec<PathBuf>) {
             }
         }
     }
+}
+
+/// The live members of process group `group` as `ps` lines (`pid pgid
+/// stat command`). Zombies are dead: in a container whose init does not
+/// reap, a killed tool's processes stay as zombies, which `kill -0` still
+/// reports as present.
+fn live_group_members(group: i64) -> Vec<String> {
+    // A missing `ps` must fail the test, not read as "no survivors".
+    let ps = Command::new("ps")
+        .args(["-eo", "pid,pgid,stat,args"])
+        .output()
+        .expect("ps lists processes");
+    let listing = String::from_utf8_lossy(&ps.stdout);
+    let header = listing.lines().next().unwrap_or_default();
+    assert!(
+        header.contains("PGID") && header.contains("STAT"),
+        "ps without pgid/stat columns: {header}"
+    );
+    listing
+        .lines()
+        .filter(|line| {
+            let mut fields = line.split_whitespace();
+            let pgid = fields.nth(1).and_then(|p| p.parse::<i64>().ok());
+            let stat = fields.next().unwrap_or("Z");
+            pgid == Some(group) && !stat.starts_with('Z')
+        })
+        .map(str::to_owned)
+        .collect()
 }
 
 #[cfg(test)]
