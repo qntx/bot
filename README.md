@@ -71,11 +71,13 @@ Implemented today: print mode with the six built-in providers of `ovo-ai`,
 the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 `ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
 `PATH` — ovo does not download them), sessions, resume, automatic retry of
-transient provider errors. Not yet implemented (absent, not stubbed):
-interactive mode, JSON and RPC modes, settings files, `auth.json`/OAuth,
-`models.json`, project trust, AGENTS.md/skills/prompt templates, compaction
-(a context overflow ends the run with the provider's error), slash commands,
-extensions, MCP, HTML export.
+transient provider errors, and context compaction: automatic compaction at
+the model's threshold, one compact-and-retry recovery for context overflow
+or recoverable truncation, and manual compaction through the embedding API.
+Not yet implemented (absent, not stubbed): interactive mode, JSON and RPC
+modes, settings files, `auth.json`/OAuth, `models.json`, project trust,
+AGENTS.md/skills/prompt templates, slash commands, extensions, MCP, HTML
+export.
 
 ## Repository layout
 

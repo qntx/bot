@@ -8,6 +8,11 @@
     clippy::shadow_unrelated,
     clippy::option_if_let_else,
     clippy::disallowed_methods,
+    clippy::panic,
+    clippy::items_after_statements,
+    clippy::excessive_nesting,
+    clippy::cast_possible_truncation,
+    clippy::needless_collect,
     reason = "subprocess integration tests"
 )]
 
@@ -79,6 +84,10 @@ impl Root {
     }
 
     fn command(&self, argv: &[&str]) -> Command {
+        self.command_at(argv, 1_767_323_045_678)
+    }
+
+    fn command_at(&self, argv: &[&str], clock_ms: i64) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ovo"));
         command
             .args(argv)
@@ -90,7 +99,7 @@ impl Root {
             .env("TZ", "UTC")
             .env("OVO_CODING_AGENT_DIR", self.path().join("agent"))
             .env("OVO_PACKAGE_DIR", "/pi-package")
-            .env("OVO_TEST_CLOCK_MS", "1767323045678")
+            .env("OVO_TEST_CLOCK_MS", clock_ms.to_string())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -138,6 +147,34 @@ impl Root {
                 output.status.code().unwrap_or(-1),
             )
         }
+    }
+
+    fn run_at(
+        &self,
+        argv: &[&str],
+        script_content: &str,
+        stdin_text: &str,
+        clock_ms: i64,
+    ) -> (String, String, i32) {
+        let script = self.write_script(script_content);
+        let log = self.path().join("requests.jsonl");
+        let mut command = self.command_at(argv, clock_ms);
+        command
+            .env("OVO_TEST_FAUX_SCRIPT", &script)
+            .env("OVO_TEST_FAUX_LOG", &log);
+        let mut child = command.spawn().expect("spawn");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(stdin_text.as_bytes())
+            .expect("stdin write");
+        let output = child.wait_with_output().expect("wait");
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            output.status.code().unwrap_or(-1),
+        )
     }
 
     fn session_files(&self) -> Vec<PathBuf> {
@@ -451,4 +488,229 @@ fn interop_pi_to_ovo() {
         step2["stdout"].as_str().expect("stdout"),
         "{stderr}"
     );
+}
+
+fn normalize_placeholders(value: &mut serde_json::Value, root: &Root) {
+    let root_text = root.path().to_string_lossy().into_owned();
+    let cwd = root_text.clone();
+    let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
+    let encoded: String = stripped
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    fn walk(value: &mut serde_json::Value, root_text: &str, encoded: &str) {
+        match value {
+            serde_json::Value::String(text) => {
+                *text = text
+                    .replace(encoded, "$ENCODED_ROOT")
+                    .replace(root_text, "$ROOT");
+            }
+            serde_json::Value::Object(map) => {
+                let keys: Vec<String> = map.keys().cloned().collect();
+                for key in keys {
+                    let replacement = key
+                        .replace(encoded, "$ENCODED_ROOT")
+                        .replace(root_text, "$ROOT");
+                    if let Some(mut child) = map.shift_remove(&key) {
+                        walk(&mut child, root_text, encoded);
+                        map.insert(replacement, child);
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, root_text, encoded);
+                }
+            }
+            _ => {}
+        }
+    }
+    walk(value, &root_text, &encoded);
+}
+
+/// parity: HARNESS-COMPACTION-PRINT
+#[test]
+fn interop_pi_compacted_to_ovo() {
+    // Materialise pi's step-1 session of `print-threshold-compaction` and
+    // continue it with ovo exactly as pi's step 2.
+    let case = ovo_testkit::support::vector_cases("vectors/harness/compaction-print.json")
+        .into_iter()
+        .find(|c| c["name"].as_str() == Some("print-threshold-compaction"))
+        .expect("case");
+    let input = &case["input"];
+    let step1 = &case["expected"]["steps"][0];
+    let step2 = &case["expected"]["steps"][1];
+    let (session_key, lines) = step1["sessions"]
+        .as_object()
+        .expect("sessions")
+        .iter()
+        .next()
+        .expect("one session");
+
+    let root = Root::new();
+    for (file, text) in input["files"].as_object().expect("files") {
+        std::fs::write(
+            root.path().join("work").join(file),
+            text.as_str().expect("file"),
+        )
+        .expect("write work file");
+    }
+    let cwd = root.path().to_string_lossy().into_owned();
+    let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
+    let encoded_inner: String = stripped
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let real_key = session_key
+        .replace("$ENCODED_ROOT", &encoded_inner)
+        .replace("$ROOT", &root.path().to_string_lossy());
+    let target = root.path().join(&real_key);
+    std::fs::create_dir_all(target.parent().expect("parent")).expect("mkdir");
+    let mut content = String::new();
+    for line in lines.as_array().expect("lines") {
+        let mut line = line.clone();
+        substitute_placeholders_in_value(&mut line, &root.path().to_string_lossy(), &encoded_inner);
+        content.push_str(&ovo_ai::json::to_string(&line).expect("line json"));
+        content.push('\n');
+    }
+    std::fs::write(&target, content).expect("session write");
+
+    let script_content = serde_json::json!({
+        "models": input["models"],
+        "responses": step2["responses"],
+    })
+    .to_string();
+    let argv: Vec<String> = step2["argv"]
+        .as_array()
+        .expect("argv")
+        .iter()
+        .map(|a| a.as_str().expect("arg").to_owned())
+        .collect();
+    let argv_ref: Vec<&str> = argv.iter().map(String::as_str).collect();
+    let t0 = input["t0"].as_i64().expect("t0");
+    let (stdout, stderr, code) = root.run_at(&argv_ref, &script_content, "", t0 + 1000);
+    assert_eq!(code, step2["exitCode"].as_i64().expect("exit") as i32);
+    assert_eq!(
+        stdout,
+        step2["stdout"].as_str().expect("stdout"),
+        "{stderr}"
+    );
+    assert_eq!(stderr, step2["stderr"].as_str().expect("stderr"));
+
+    let mut requests: Vec<serde_json::Value> =
+        std::fs::read_to_string(root.path().join("requests.jsonl"))
+            .expect("requests")
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_str(line).expect("request json"))
+            .collect();
+    let mut actual_requests = serde_json::Value::Array(std::mem::take(&mut requests));
+    normalize_placeholders(&mut actual_requests, &root);
+    if let Some(diff) = first_difference("requests", &actual_requests, &step2["requests"]) {
+        panic!("{diff}");
+    }
+
+    let mut actual_sessions = serde_json::Map::new();
+    for path in root.session_files() {
+        let relative = path
+            .strip_prefix(root.path())
+            .expect("relative")
+            .to_string_lossy()
+            .into_owned();
+        let lines: Vec<serde_json::Value> = std::fs::read_to_string(path)
+            .expect("session")
+            .lines()
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_str(line).expect("line json"))
+            .collect();
+        actual_sessions.insert(relative, serde_json::Value::Array(lines));
+    }
+    let mut sessions = serde_json::Value::Object(actual_sessions);
+    normalize_placeholders(&mut sessions, &root);
+    if let Some(diff) = first_difference("sessions", &sessions, &step2["sessions"]) {
+        panic!("{diff}");
+    }
+}
+
+fn first_difference(
+    path: &str,
+    actual: &serde_json::Value,
+    expected: &serde_json::Value,
+) -> Option<String> {
+    if actual == expected {
+        return None;
+    }
+    match (actual, expected) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(e)) => {
+            for key in a
+                .keys()
+                .chain(e.keys())
+                .collect::<std::collections::BTreeSet<_>>()
+            {
+                if let Some(diff) = first_difference(
+                    &format!("{path}.{key}"),
+                    a.get(key).unwrap_or(&serde_json::Value::Null),
+                    e.get(key).unwrap_or(&serde_json::Value::Null),
+                ) {
+                    return Some(diff);
+                }
+            }
+            None
+        }
+        (serde_json::Value::Array(a), serde_json::Value::Array(e)) if a.len() == e.len() => {
+            for (i, (x, y)) in a.iter().zip(e).enumerate() {
+                if let Some(diff) = first_difference(&format!("{path}[{i}]"), x, y) {
+                    return Some(diff);
+                }
+            }
+            None
+        }
+        _ => Some(format!(
+            "{path}: actual {} expected {}",
+            concise_json(actual),
+            concise_json(expected)
+        )),
+    }
+}
+
+fn concise_json(value: &serde_json::Value) -> String {
+    let text = value.to_string();
+    if text.len() > 500 {
+        format!("{}…", &text[..500])
+    } else {
+        text
+    }
+}
+
+fn substitute_placeholders_in_value(value: &mut serde_json::Value, root: &str, encoded: &str) {
+    match value {
+        serde_json::Value::String(text) => {
+            *text = text
+                .replace("$ENCODED_ROOT", encoded)
+                .replace("$ROOT", root);
+        }
+        serde_json::Value::Object(map) => {
+            for child in map.values_mut() {
+                substitute_placeholders_in_value(child, root, encoded);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                substitute_placeholders_in_value(item, root, encoded);
+            }
+        }
+        _ => {}
+    }
 }
