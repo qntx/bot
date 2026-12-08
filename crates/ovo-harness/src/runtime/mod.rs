@@ -77,6 +77,18 @@ pub struct RuntimeOptions {
     pub package_dir: PathBuf,
     /// Client identity for provider requests.
     pub identity: Option<ClientIdentity>,
+    /// Project context files for the system prompt.
+    pub context_files: Vec<crate::resources::context::ContextFile>,
+    /// Custom system prompt replacing the preamble (empty-none semantics
+    /// resolved by the resource loader already).
+    pub custom_prompt: Option<String>,
+    /// Append-system-prompt pieces joined with `\n\n`.
+    pub append_system_prompt: String,
+    /// Loaded skills: model-invocable ones render in the system prompt,
+    /// every one expands `/skill:<name>` commands.
+    pub skills: Vec<crate::resources::skills::Skill>,
+    /// Loaded prompt templates for `/template` expansion.
+    pub prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
 }
 
 impl std::fmt::Debug for RuntimeOptions {
@@ -121,6 +133,11 @@ impl RuntimeOptions {
             sources,
             package_dir,
             identity: None,
+            context_files: Vec::new(),
+            custom_prompt: None,
+            append_system_prompt: String::new(),
+            skills: Vec::new(),
+            prompt_templates: Vec::new(),
         }
     }
 }
@@ -435,6 +452,9 @@ impl AgentListener for Listener {
 /// Event stream of one prompt. It closes after [`SessionEvent::AgentSettled`].
 pub struct PromptRun {
     receiver: mpsc::Receiver<SessionEvent>,
+    /// Skill expansion failure of this prompt, as `(skill file, message)`;
+    /// print mode writes it as `Extension error (<path>): <message>`.
+    pub expansion_error: Option<(PathBuf, String)>,
 }
 
 impl std::fmt::Debug for PromptRun {
@@ -465,6 +485,8 @@ pub struct SessionRuntime {
     package_dir: PathBuf,
     active_tools: Mutex<Vec<String>>,
     system_base: Mutex<SystemPromptOptions>,
+    skills: Vec<crate::resources::skills::Skill>,
+    prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
     session_id: String,
     session_file: Option<PathBuf>,
     model_fallback_message: Option<String>,
@@ -880,6 +902,23 @@ fn build_system_prompt_base(
     prompt_options.tool_snippets = registry.snippets().to_vec();
     prompt_options.tool_guidelines = registry.guidelines().to_vec();
     prompt_options
+        .custom_prompt
+        .clone_from(&options.custom_prompt);
+    prompt_options
+        .append_system_prompt
+        .clone_from(&options.append_system_prompt);
+    prompt_options.context_files = options
+        .context_files
+        .iter()
+        .map(|file| {
+            crate::system_prompt::ContextFile::new(
+                file.path.to_string_lossy().into_owned(),
+                file.content.clone(),
+            )
+        })
+        .collect();
+    prompt_options.skills.clone_from(&options.skills);
+    prompt_options
 }
 
 impl SessionRuntime {
@@ -930,6 +969,8 @@ impl SessionRuntime {
         Ok(Self {
             agent,
             shared,
+            skills: options.skills.clone(),
+            prompt_templates: options.prompt_templates.clone(),
             models: options.models,
             spawner: options.spawner,
             sources: options.sources,
@@ -1100,6 +1141,15 @@ impl SessionRuntime {
             });
         }
 
+        // agent-session.ts L2279-L2281: the skill command expands first,
+        // then the prompt templates; a skill read/parse failure keeps the
+        // original text and surfaces as an expansion error the caller
+        // prints (print mode writes it like an extension error).
+        let (text, expansion_error) =
+            crate::resources::expand::expand_skill_command(&text, &self.skills);
+        let text =
+            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+
         let now = self.sources.now_ms();
         let mut starting = Vec::new();
         if let Some(system) = self.system_patch(now) {
@@ -1159,7 +1209,10 @@ impl SessionRuntime {
             )
             .await;
         }));
-        Ok(PromptRun { receiver })
+        Ok(PromptRun {
+            receiver,
+            expansion_error,
+        })
     }
 
     /// Abort the active run and cancel retry sleep.

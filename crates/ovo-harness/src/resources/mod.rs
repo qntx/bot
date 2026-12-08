@@ -7,6 +7,7 @@ use ovo_config::paths::{resolve, resource_path_key};
 
 pub(crate) mod collect;
 pub mod context;
+pub mod expand;
 pub mod frontmatter;
 pub(crate) mod patterns;
 pub mod skills;
@@ -442,6 +443,37 @@ fn discover_prompt_file(options: &ResourceOptions, name: &str) -> Option<PathBuf
     None
 }
 
+/// `dedupePrompts`: the first occurrence of a name survives; later
+/// duplicates report a collision after every load diagnostic.
+fn dedupe_prompts(
+    load: templates::TemplatesLoad,
+) -> (Vec<PromptTemplate>, Vec<ResourceDiagnostic>) {
+    let mut seen_names = std::collections::HashSet::new();
+    let mut templates_out: Vec<PromptTemplate> = Vec::new();
+    let mut diagnostics = load.diagnostics;
+    for template in load.templates {
+        if seen_names.insert(template.name.clone()) {
+            templates_out.push(template);
+        } else if let Some(winner) = templates_out
+            .iter()
+            .find(|known: &&PromptTemplate| known.name == template.name)
+        {
+            diagnostics.push(ResourceDiagnostic {
+                kind: ResourceDiagnosticKind::Collision,
+                message: format!("name \"/{}\" collision", template.name),
+                path: template.file_path.clone(),
+                collision: Some(Collision {
+                    resource_type: "prompt".to_owned(),
+                    name: template.name.clone(),
+                    winner_path: winner.file_path.clone(),
+                    loser_path: template.file_path.clone(),
+                }),
+            });
+        }
+    }
+    (templates_out, diagnostics)
+}
+
 /// `DefaultResourceLoader.reload` limited to context files, system
 /// prompts, skills, and prompt templates.
 #[must_use]
@@ -543,31 +575,7 @@ pub fn load_resources(options: &ResourceOptions) -> Resources {
             &options.home,
         ))
     };
-    // `dedupePrompts`: the first occurrence of a name survives; later
-    // duplicates report a collision after every load diagnostic.
-    let mut seen_names = std::collections::HashSet::new();
-    let mut templates_out = Vec::new();
-    let mut prompt_diagnostics = prompts_load.diagnostics;
-    for template in prompts_load.templates {
-        if seen_names.insert(template.name.clone()) {
-            templates_out.push(template);
-        } else if let Some(winner) = templates_out
-            .iter()
-            .find(|known: &&PromptTemplate| known.name == template.name)
-        {
-            prompt_diagnostics.push(ResourceDiagnostic {
-                kind: ResourceDiagnosticKind::Collision,
-                message: format!("name \"/{}\" collision", template.name),
-                path: template.file_path.clone(),
-                collision: Some(Collision {
-                    resource_type: "prompt".to_owned(),
-                    name: template.name.clone(),
-                    winner_path: winner.file_path.clone(),
-                    loser_path: template.file_path.clone(),
-                }),
-            });
-        }
-    }
+    let (templates_out, prompt_diagnostics) = dedupe_prompts(prompts_load);
 
     Resources {
         context_files,
