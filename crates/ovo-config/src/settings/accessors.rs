@@ -704,6 +704,14 @@ impl SettingsManager {
         normalize_non_empty(string(self.settings(), "shellPath"), home)
     }
 
+    /// `httpProxy` — the proxy URL applied to provider traffic when the
+    /// process environment sets neither `HTTP_PROXY` nor `HTTPS_PROXY`
+    /// (http-dispatcher.ts `applyHttpProxySettings`).
+    #[must_use]
+    pub fn http_proxy(&self) -> Option<String> {
+        string(self.settings(), "httpProxy").filter(|proxy| !proxy.trim().is_empty())
+    }
+
     /// Sets or removes the shell path.
     ///
     /// # Errors

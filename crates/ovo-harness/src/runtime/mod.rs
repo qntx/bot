@@ -83,8 +83,30 @@ pub struct RuntimeOptions {
     pub retry_max_agent_delay_ms: u64,
     /// `providerRetry.maxRetryDelayMs` — the transport ceiling (sdk.ts L341-L349).
     pub provider_retry_max_delay_ms: u64,
-    /// `providerRetry.timeoutMs` (sdk.ts L437).
-    pub provider_retry_timeout_ms: u64,
+    /// `providerRetry.timeoutMs` (sdk.ts L437); unset falls back to the
+    /// HTTP idle timeout exactly like upstream's `??` chain.
+    pub provider_retry_timeout_ms: Option<u64>,
+    /// `httpIdleTimeoutMs` — the stream-timeout fallback, `0` meaning
+    /// upstream's 2147483647 ms ceiling (sdk.ts L342-L343).
+    pub http_idle_timeout_ms: u64,
+    /// `defaultTools` — replaces the built-in default selection when set
+    /// (sdk.ts L283).
+    pub default_tools: Option<Vec<String>>,
+    /// `shellCommandPrefix` for the bash tool (agent-session.ts L3835).
+    pub shell_command_prefix: Option<String>,
+    /// `shellPath` for the bash tool (agent-session.ts L3836).
+    pub shell_path: Option<PathBuf>,
+    /// `images.blockImages` — the convert-to-LLM image filter (sdk.ts L296-L320).
+    pub block_images: bool,
+    /// `images.autoResize` — the read tool's image resizing (agent-session.ts
+    /// L3834, threaded through the tool context).
+    pub image_auto_resize: bool,
+    /// `steeringMode` (sdk.ts L433).
+    pub steering_mode: QueueMode,
+    /// `followUpMode` (sdk.ts L434).
+    pub follow_up_mode: QueueMode,
+    /// `thinkingBudgets` (sdk.ts L436).
+    pub thinking_budgets: Option<ovo_ai::simple_options::ThinkingBudgets>,
     /// Tool process executor.
     pub executor: Arc<dyn Executor>,
     /// Async task spawner.
@@ -140,7 +162,16 @@ impl RuntimeOptions {
             retry_base_delay_ms: BASE_DELAY_MS,
             retry_max_agent_delay_ms: MAX_AGENT_DELAY_MS,
             provider_retry_max_delay_ms: 60_000,
-            provider_retry_timeout_ms: 300_000,
+            provider_retry_timeout_ms: None,
+            http_idle_timeout_ms: 300_000,
+            default_tools: None,
+            shell_command_prefix: None,
+            shell_path: None,
+            block_images: false,
+            image_auto_resize: true,
+            steering_mode: QueueMode::OneAtATime,
+            follow_up_mode: QueueMode::OneAtATime,
+            thinking_budgets: None,
             executor,
             spawner,
             sources,
@@ -205,11 +236,21 @@ pub enum PromptError {
     Agent,
 }
 
-struct Hooks;
+struct Hooks {
+    block_images: bool,
+}
 
 impl AgentHooks for Hooks {
     fn convert_to_llm<'a>(&'a self, messages: &'a [AgentMessage]) -> BoxFuture<'a, Vec<Message>> {
-        Box::pin(async move { crate::convert::convert_to_llm(messages) })
+        let block_images = self.block_images;
+        Box::pin(async move {
+            let converted = crate::convert::convert_to_llm(messages);
+            if block_images {
+                crate::convert::filter_blocked_images(converted)
+            } else {
+                converted
+            }
+        })
     }
 }
 
@@ -698,9 +739,15 @@ fn build_tool_loadout(
     options: &RuntimeOptions,
     snapshot: &SessionSnapshot,
 ) -> Result<(Arc<ToolRegistry>, ActiveTools, Vec<String>), CreateError> {
-    let tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
-    let registry = Arc::new(ToolRegistry::new(&tool_context));
-    let selected = selected_tool_names(&options.tools)?;
+    let mut tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
+    tool_context.images.auto_resize = options.image_auto_resize;
+    let mut bash_options = ovo_tools::BashOptions::default();
+    bash_options
+        .command_prefix
+        .clone_from(&options.shell_command_prefix);
+    bash_options.shell_path.clone_from(&options.shell_path);
+    let registry = Arc::new(ToolRegistry::new(&tool_context, bash_options));
+    let selected = selected_tool_names(&options.tools, options.default_tools.as_deref())?;
     let (current, requested) = if uses_default_tools(&options.tools) && snapshot.has_existing {
         match restored_tool_names(
             &snapshot.branch_entries,
@@ -779,7 +826,16 @@ fn build_agent(
     let mut stream_options = SimpleStreamOptions::default();
     stream_options.base.identity.clone_from(&options.identity);
     stream_options.base.max_retry_delay_ms = Some(options.provider_retry_max_delay_ms as f64);
-    stream_options.base.timeout_ms = Some(options.provider_retry_timeout_ms);
+    // sdk.ts L342-L346: the provider-retry timeout wins; otherwise the HTTP
+    // idle timeout applies, `0` meaning upstream's ceiling.
+    let idle_fallback = if options.http_idle_timeout_ms == 0 {
+        2_147_483_647
+    } else {
+        options.http_idle_timeout_ms
+    };
+    stream_options.base.timeout_ms =
+        Some(options.provider_retry_timeout_ms.unwrap_or(idle_fallback));
+    stream_options.thinking_budgets = options.thinking_budgets;
     stream_options.base.session_id = Some(snapshot.session_id.clone());
     let models = Arc::clone(&options.models);
     let stream_fn = move |model: &Model,
@@ -801,10 +857,12 @@ fn build_agent(
     agent_options.initial_state.thinking_level = Some(thinking);
     agent_options.initial_state.tools = Vec::new();
     agent_options.initial_state.messages = messages;
-    agent_options.hooks = Arc::new(Hooks);
+    agent_options.hooks = Arc::new(Hooks {
+        block_images: options.block_images,
+    });
     agent_options.stream_options = stream_options;
-    agent_options.steering_mode = QueueMode::OneAtATime;
-    agent_options.follow_up_mode = QueueMode::OneAtATime;
+    agent_options.steering_mode = options.steering_mode;
+    agent_options.follow_up_mode = options.follow_up_mode;
     agent_options.listener = Some(Arc::new(Listener {
         shared: Arc::clone(shared),
     }));
@@ -1262,10 +1320,11 @@ async fn post_run_step(
 
     let messages = agent.state().messages;
     let assistant = last_assistant(&messages);
-    let retryable = assistant.as_ref().is_some_and(|assistant| {
-        !is_context_overflow(assistant, Some(context_window))
-            && is_retryable_assistant_error(assistant)
-    });
+    let retryable = shared.retry.enabled
+        && assistant.as_ref().is_some_and(|assistant| {
+            !is_context_overflow(assistant, Some(context_window))
+                && is_retryable_assistant_error(assistant)
+        });
     if !retryable {
         let (failed_attempt, final_error) = {
             let mut state = shared.lock();

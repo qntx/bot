@@ -161,14 +161,23 @@ pub fn create_tool_name_matcher(entries: &[String]) -> impl Fn(&str) -> bool + S
     }
 }
 
-/// Initial selected names for a tools option. Patterns are preserved here;
-/// the loadout resolves them against registered tools.
+/// Initial selected names for a tools option over the `defaultTools` base
+/// (sdk.ts L283: the setting replaces `DEFAULT_TOOL_NAMES`, and modifiers
+/// apply to it). Patterns are preserved here; the loadout resolves them
+/// against registered tools.
 ///
 /// # Errors
 /// Returns [`ToolsError`] for invalid lists.
-pub fn selected_tool_names(option: &ToolsOption) -> Result<Vec<String>, ToolsError> {
+pub fn selected_tool_names(
+    option: &ToolsOption,
+    settings_default: Option<&[String]>,
+) -> Result<Vec<String>, ToolsError> {
+    let base: Vec<String> = settings_default.map_or_else(
+        || DEFAULT_TOOL_NAMES.map(str::to_owned).to_vec(),
+        <[String]>::to_vec,
+    );
     match option {
-        ToolsOption::Default => Ok(DEFAULT_TOOL_NAMES.map(str::to_owned).to_vec()),
+        ToolsOption::Default => Ok(base),
         ToolsOption::None => Ok(Vec::new()),
         ToolsOption::Allow(entries) => {
             validate_tool_list(entries)?;
@@ -176,10 +185,7 @@ pub fn selected_tool_names(option: &ToolsOption) -> Result<Vec<String>, ToolsErr
         }
         ToolsOption::Modify(entries) => {
             validate_tool_list(entries)?;
-            Ok(apply_tool_modifiers(
-                &DEFAULT_TOOL_NAMES.map(str::to_owned),
-                entries,
-            ))
+            Ok(apply_tool_modifiers(&base, entries))
         }
     }
 }
@@ -242,11 +248,13 @@ fn normalize_guidelines(guidelines: &[String]) -> Vec<String> {
 }
 
 impl ToolRegistry {
-    /// Construct the registry for a tool context.
+    /// Construct the registry for a tool context. The bash options carry
+    /// the `shellCommandPrefix`/`shellPath` settings values (agent-session.ts
+    /// L3835-L3836 — ovo-tools itself never learns about settings).
     #[must_use]
-    pub fn new(context: &ToolContext) -> Self {
+    pub fn new(context: &ToolContext, bash_options: BashOptions) -> Self {
         let read = ReadTool::new(context);
-        let bash = BashTool::new(context, BashOptions::default());
+        let bash = BashTool::new(context, bash_options);
         let powershell = PowerShellTool::new(context);
         let edit = EditTool::new(context);
         let write = WriteTool::new(context);
@@ -485,7 +493,7 @@ mod tests {
             Arc::new(ovo_tools::LocalExecutor::new()),
         )
         .expect("context");
-        let registry = ToolRegistry::new(&context);
+        let registry = ToolRegistry::new(&context, BashOptions::default());
         assert_eq!(
             registry.names(),
             [

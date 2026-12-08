@@ -621,7 +621,8 @@ async fn assemble_runtime(
 
     validate_flag_combinations(args)?;
 
-    let (models, runtime_credentials) = build_models(frozen_ms, agent, &mut diagnostics)?;
+    let (models, runtime_credentials) =
+        build_models(frozen_ms, agent, &mut diagnostics, &settings)?;
 
     if let Some(message) = stored_cwd_missing_message(&selected.manager, &session_cwd, &cwd_string)
     {
@@ -707,6 +708,25 @@ fn stored_cwd_missing_message(
     ))
 }
 
+/// `thinkingBudgets` settings object → the stream-option budgets; non-numeric
+/// entries are ignored exactly like upstream's partial-budget merge.
+fn thinking_budgets_from_raw(
+    raw: &serde_json::Map<String, serde_json::Value>,
+) -> Option<ovo_ai::simple_options::ThinkingBudgets> {
+    let number = |key: &str| raw.get(key).and_then(serde_json::Value::as_u64);
+    let budgets = ovo_ai::simple_options::ThinkingBudgets {
+        minimal: number("minimal"),
+        low: number("low"),
+        medium: number("medium"),
+        high: number("high"),
+    };
+    (budgets.minimal.is_some()
+        || budgets.low.is_some()
+        || budgets.medium.is_some()
+        || budgets.high.is_some())
+    .then_some(budgets)
+}
+
 /// `buildSessionOptions` validation order: provider/model/api-key.
 fn validate_flag_combinations(args: &Args) -> Result<(), RunError> {
     if args.provider.is_some() && args.model.is_none() {
@@ -732,6 +752,7 @@ fn build_models(
     frozen_ms: Option<i64>,
     agent: &ovo_config::AgentDir,
     diagnostics: &mut Vec<ovo_harness::diagnostics::Diagnostic>,
+    startup_settings: &ovo_config::SettingsManager,
 ) -> Result<
     (
         Arc<ovo_ai::models::Models>,
@@ -739,13 +760,40 @@ fn build_models(
     ),
     RunError,
 > {
-    let http =
-        ovo_ai::http::client::HttpClient::new(ovo_ai::http::client::HttpClientConfig::default());
+    let mut http_config = ovo_ai::http::client::HttpClientConfig::default();
+    // `applyHttpProxySettings` (http-dispatcher.ts L45-L50): the setting
+    // supplies the proxy only when the process environment does not;
+    // ovo passes the pair into the client configuration instead of
+    // mutating the process environment.
+    if let Some(proxy) = startup_settings.http_proxy() {
+        let mut env_snapshot = serde_json::Map::new();
+        for (key, value) in std::env::vars() {
+            env_snapshot.insert(key, serde_json::Value::from(value));
+        }
+        for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
+            if !env_snapshot.contains_key(key) {
+                env_snapshot.insert(key.to_owned(), serde_json::Value::from(proxy.trim()));
+            }
+        }
+        http_config.env = Some(env_snapshot);
+    }
+    // `configureHttpDispatcher`: the idle timeout, `0` disabling it.
+    if let Ok(idle) = startup_settings.http_idle_timeout_ms() {
+        http_config.idle_timeout = if idle == 0.0 {
+            None
+        } else {
+            Some(std::time::Duration::from_millis(idle as u64))
+        };
+    }
+    let http = ovo_ai::http::client::HttpClient::new(http_config);
     let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ovo_ai::auth::env::ProcessEnv);
     let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> =
         Arc::new(ovo_ai::auth::resolve::ProcessCommandRunner::default());
     let cache = Arc::new(ovo_ai::auth::config_value::CommandCache::default());
     let auth_store = Arc::new(ovo_config::AuthStore::new(&agent.auth_path()));
+    // pi writes `auth.json` = `{}` at startup; the store creates it on first
+    // locked access, so startup performs one regardless of later use.
+    drop(auth_store.list());
     let stored = ovo_harness::credentials::AuthStoreCredentials::new(
         auth_store,
         Arc::clone(&env),
@@ -868,9 +916,24 @@ async fn build_runtime(
     options.retry_max_agent_delay_ms = retry.max_agent_delay_ms as u64;
     let provider_retry = settings.provider_retry_settings();
     options.provider_retry_max_delay_ms = provider_retry.max_retry_delay_ms as u64;
-    if let Some(timeout) = provider_retry.timeout_ms {
-        options.provider_retry_timeout_ms = timeout as u64;
+    options.provider_retry_timeout_ms = provider_retry.timeout_ms.map(|timeout| timeout as u64);
+    if let Ok(idle) = settings.http_idle_timeout_ms() {
+        options.http_idle_timeout_ms = idle as u64;
     }
+    options.default_tools = settings.default_tools();
+    options.shell_command_prefix = settings.shell_command_prefix();
+    options.shell_path = settings.shell_path(&home_dir()).map(PathBuf::from);
+    options.block_images = settings.block_images();
+    options.image_auto_resize = settings.image_auto_resize();
+    let queue_mode = |mode: ovo_config::settings::SteeringMode| match mode.as_str() {
+        "all" => ovo_agent::QueueMode::All,
+        _ => ovo_agent::QueueMode::OneAtATime,
+    };
+    options.steering_mode = queue_mode(settings.steering_mode());
+    options.follow_up_mode = queue_mode(settings.follow_up_mode());
+    options.thinking_budgets = settings
+        .thinking_budgets()
+        .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
 
     // `--api-key` becomes a non-persistent runtime override on the resolved
     // model's provider, exactly where main.ts L907-L915 sets it.

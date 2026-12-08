@@ -331,6 +331,16 @@ fn faux_for(input: &Value) -> FauxProvider {
                 .get("maxTokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(16_384),
+            input: model.get("input").and_then(Value::as_array).map(|input| {
+                input
+                    .iter()
+                    .filter_map(|entry| match entry.as_str() {
+                        Some("text") => Some(ovo_ai::types::model::ModelInputModality::Text),
+                        Some("image") => Some(ovo_ai::types::model::ModelInputModality::Image),
+                        _ => None,
+                    })
+                    .collect()
+            }),
         })
         .collect();
     faux_provider(FauxOptions {

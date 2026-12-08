@@ -29,6 +29,27 @@ fn pi_to_ovo(text: &str) -> String {
     text.replace(".pi", ".ovo")
 }
 
+/// `engine-error-text` (parity.json): the V8 `JSON.parse` detail differs
+/// from serde_json's. The detail — after `settings.json: ` to the end of
+/// the line, after `Failed to parse models.json: ` up to `\n\nFile:` —
+/// blanks out on both sides; the surrounding template compares verbatim.
+fn mask_engine_detail(text: &str) -> String {
+    let mut out = text.to_owned();
+    for (marker, terminator) in [
+        ("settings.json: ", "\n"),
+        ("Failed to parse models.json: ", "\n\nFile:"),
+    ] {
+        if let Some(start) = out.find(marker) {
+            let detail_start = start + marker.len();
+            let detail_end = out[detail_start..]
+                .find(terminator)
+                .map_or(out.len(), |index| detail_start + index);
+            out.replace_range(detail_start..detail_end, "<engine-detail>");
+        }
+    }
+    out
+}
+
 fn write_work_files(work: &Path, input: &Value) {
     if let Some(files) = input["files"].as_object() {
         for (file, content) in files {
@@ -201,7 +222,7 @@ fn run_config_case(case: &Value) -> Result<(), String> {
 
         let actual = serde_json::json!({
             "stdout": pi_to_ovo(&stdout.replace(root.to_string_lossy().as_ref(), "$ROOT")),
-            "stderr": pi_to_ovo(&stderr.replace(root.to_string_lossy().as_ref(), "$ROOT")),
+            "stderr": mask_engine_detail(&pi_to_ovo(&stderr.replace(root.to_string_lossy().as_ref(), "$ROOT"))),
             "exitCode": exit_code,
         });
         let no_migrations = name == "config-legacy-oauth-json";
@@ -219,24 +240,20 @@ fn run_config_case(case: &Value) -> Result<(), String> {
                 expected_stderr.push('\n');
             }
         }
-        // `no-migrations`: upstream migrates oauth.json into auth.json and
-        // the run uses the migrated access token; ovo only warns about the
-        // legacy layout, so the run fails keyless like config-no-key.
+        // `no-migrations`: upstream silently migrates oauth.json into
+        // auth.json; ovo only warns about the legacy layout. The run itself
+        // is identical — the `--api-key` runtime override decides the auth.
         let expected = if no_migrations {
             serde_json::json!({
-                "stdout": "",
-                "stderr": format!(
-                    "Warning: old pi layout in $ROOT/agent: legacy OAuth credentials $ROOT/agent/oauth.json\n\
-                     No API key found for faux.\n\n\
-                     Use /login to log into a provider via OAuth or API key. See:\n  \
-                     /pi-package/docs/providers.md\n  /pi-package/docs/models.md\n"
-                ),
-                "exitCode": 1,
+                "stdout": step["stdout"],
+                "stderr": "Warning: old pi layout in $ROOT/agent: legacy OAuth credentials $ROOT/agent/oauth.json
+            ",
+                "exitCode": step["exitCode"],
             })
         } else {
             serde_json::json!({
                 "stdout": step["stdout"],
-                "stderr": expected_stderr,
+                "stderr": mask_engine_detail(&expected_stderr),
                 "exitCode": step["exitCode"],
             })
         };
@@ -255,11 +272,7 @@ fn run_config_case(case: &Value) -> Result<(), String> {
             .map(|line| serde_json::from_str(line).expect("request json"))
             .collect();
         let mut actual_requests = Value::Array(requests);
-        let mut expected_requests = if no_migrations {
-            Value::Array(Vec::new())
-        } else {
-            step["requests"].clone()
-        };
+        let mut expected_requests = step["requests"].clone();
         normalize_root(&mut actual_requests, &root, &encoded);
         mask(&mut actual_requests, false);
         mask(&mut expected_requests, false);
@@ -276,11 +289,7 @@ fn run_config_case(case: &Value) -> Result<(), String> {
         collect_jsonl(&root.join("custom"), &root, &mut sessions);
         collect_jsonl(&work, &root, &mut sessions);
         let mut actual_sessions = Value::Object(sessions);
-        let mut expected_sessions = if no_migrations {
-            Value::Object(serde_json::Map::new())
-        } else {
-            step["sessions"].clone()
-        };
+        let mut expected_sessions = step["sessions"].clone();
         normalize_root(&mut actual_sessions, &root, &encoded);
         mask(&mut actual_sessions, false);
         mask(&mut expected_sessions, false);
