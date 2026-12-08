@@ -550,7 +550,7 @@
       ],
       "vectors": ["vectors/harness/session.json"],
       "rust": ["crates/ovo-harness/tests/it/session_vectors.rs"],
-      "classes": ["wall-clock", "key-order", "no-compaction"],
+      "classes": ["wall-clock", "key-order"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -617,7 +617,7 @@
         "crates/ovo-cli/tests/cli.rs",
         "crates/ovo-cli/tests/common/mod.rs"
       ],
-      "classes": ["wall-clock", "key-order", "no-compaction", "sigint-handled", "product-identity"],
+      "classes": ["wall-clock", "key-order", "sigint-handled", "product-identity"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -637,7 +637,6 @@
       "classes": [
         "wall-clock",
         "key-order",
-        "no-compaction",
         "product-identity",
         "models-store",
         "untrusted-project-settings",
@@ -677,6 +676,46 @@
         "wall-clock"
       ],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "HARNESS-COMPACTION",
+      "upstream": [
+        "packages/coding-agent/src/core/compaction/compaction.ts",
+        "packages/coding-agent/src/core/compaction/utils.ts",
+        "packages/coding-agent/src/core/compaction/branch-summarization.ts",
+        "packages/coding-agent/src/core/usage-totals.ts"
+      ],
+      "vectors": ["vectors/harness/compaction.json"],
+      "rust": ["crates/ovo-harness/tests/it/compaction_vectors.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "HARNESS-COMPACTION-SESSION",
+      "upstream": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/compaction/compaction.ts",
+        "packages/coding-agent/src/core/settings-manager.ts"
+      ],
+      "vectors": ["vectors/harness/compaction-session.json"],
+      "rust": ["crates/ovo-harness/tests/it/session_vectors.rs"],
+      "classes": ["wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "HARNESS-COMPACTION-PRINT",
+      "upstream": [
+        "packages/coding-agent/src/modes/print-mode.ts",
+        "packages/coding-agent/src/core/agent-session.ts"
+      ],
+      "vectors": ["vectors/harness/compaction-print.json"],
+      "rust": [
+        "crates/ovo-cli/tests/print_vectors.rs",
+        "crates/ovo-cli/tests/cli.rs",
+        "crates/ovo-cli/tests/interop.rs"
+      ],
+      "classes": ["wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     }
   ],
   "classes": {
@@ -684,7 +723,7 @@
     "input-limits": "Numbers outside the f64 range and nesting deeper than 128 levels are rejected; JSON.parse accepts them.",
     "key-order": "Session, RPC and config data are compared by value; object key order may differ where upstream order depends on assignment order.",
     "engine-error-text": "V8 JSON.parse error details are masked; the surrounding template is compared verbatim.",
-    "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared. durationMs presence itself is wall-clock dependent \u2014 lazy.ts L71 stamps the message before event-stream.ts L98 creates the stream clock whose L127 gate writes durationMs only when the timestamp is not earlier, so an actual message missing durationMs aligns to a numeric expected one.",
+    "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared. durationMs presence itself is wall-clock dependent — lazy.ts L71 stamps the message before event-stream.ts L98 creates the stream clock whose L127 gate writes durationMs only when the timestamp is not earlier, so an actual message missing durationMs aligns to a numeric expected one.",
     "schema-formats": "Format checks use the jsonschema crate's implementations; the decision may differ from TypeBox on edge cases, messages match.",
     "sdk-headers": "Headers the upstream SDK injects (x-stainless-*) and the client identity User-Agent are not compared; only headers pi sets explicitly are.",
     "upstream-1.8.0": "Rust implements pi 1.8.0 semantics where the pinned generator package (1.5.2) differs; the replay removes the 1.8.0-only entries listed in the case input and asserts them separately.",
@@ -692,7 +731,6 @@
     "missing-cwd": "Opening a session without a usable cwd (header without a string cwd, empty or missing file) needs an explicit cwd; upstream falls back to process.cwd().",
     "js-date-legacy": "Date strings outside the ECMAScript date-time format that V8's legacy parser accepts (e.g. \"Jan 1 2025\", \"2025/01/01\") are NaN in ovo.",
     "image-processing": "Images that need decoding or re-encoding (BMP conversion, images over the inline size limits, corrupt image bodies) are not re-encoded: ovo returns upstream's result for an image Photon cannot process; dimensions are read from headers only.",
-    "no-compaction": "Compaction is not implemented yet (M3): a context overflow or a recoverable length stop ends the run with the response as it is; upstream omits the response and attempts compact-and-retry.",
     "sigint-handled": "ovo handles SIGINT in print mode like SIGTERM (kill tool process trees, abort, flush, exit 130); upstream does not handle it, so Node dies by the signal and the bash tool's process group keeps running.",
     "product-identity": "Strings that name the product rather than behaviour (the version printed by --version) are ovo's own.",
     "settings-ill-typed": "JSON values of the wrong type are treated as absent by typed settings accessors; upstream often returns the raw value.",
@@ -1267,6 +1305,51 @@
     "packages/coding-agent/test/suite/regressions/8989-fork-compaction-label-boundary.test.ts": [
       "SESSION-MANAGER"
     ],
+    "packages/coding-agent/test/compaction.test.ts": ["HARNESS-COMPACTION"],
+    "packages/coding-agent/test/compaction-serialization.test.ts": ["HARNESS-COMPACTION"],
+    "packages/coding-agent/test/compaction-nested-calls.test.ts": ["HARNESS-COMPACTION"],
+    "packages/coding-agent/test/compaction-summary-reasoning.test.ts": ["HARNESS-COMPACTION"],
+    "packages/coding-agent/test/branch-summarization.test.ts": ["HARNESS-COMPACTION"],
+    "packages/coding-agent/test/agent-session-compaction.test.ts": ["HARNESS-COMPACTION-SESSION"],
+    "packages/coding-agent/test/agent-session-auto-compaction-queue.test.ts": [
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/agent-session-compaction.test.ts": [
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/agent-session-compaction-model-overrides.test.ts": [
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/regressions/11227-recovery-omits-tool-results.test.ts": [
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/regressions/5217-compaction-reason.test.ts": [
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/regressions/6647-compaction-retries-transient-stream-drop.test.ts": [
+      "HARNESS-COMPACTION",
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/regressions/7048-compaction-truncated-summary.test.ts": [
+      "HARNESS-COMPACTION",
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/regressions/7253-manual-compact-during-response.test.ts": [
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/regressions/8328-zero-usage-auto-compaction.test.ts": [
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/regressions/9340-9777-auto-compaction-cancellation.test.ts": [
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/regressions/pre-prompt-compaction-no-continue.test.ts": [
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/suite/regressions/copilot-request-size-overflow.test.ts": [
+      "HARNESS-COMPACTION-SESSION"
+    ],
+    "packages/coding-agent/test/settings-manager-compaction.test.ts": ["CONFIG-SETTINGS"],
     "packages/coding-agent/test/sdk-session-manager.test.ts": {
       "milestone": "M3",
       "capability": "SESSION-MANAGER"
@@ -1294,7 +1377,7 @@
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
     "packages/agent/test/proxy.test.ts": {
-      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE \u00a71, contract agent-loop \u00a78)"
+      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE §1, contract agent-loop §8)"
     },
     "packages/coding-agent/test/tools.test.ts": [
       "TOOLS-READ",
@@ -1370,7 +1453,6 @@
     "packages/coding-agent/test/models-json-error-diagnostic.test.ts": ["CONFIG-MODELS"],
     "packages/coding-agent/test/settings-manager.test.ts": ["CONFIG-SETTINGS"],
     "packages/coding-agent/test/settings-manager-bug.test.ts": ["CONFIG-SETTINGS"],
-    "packages/coding-agent/test/settings-manager-compaction.test.ts": ["CONFIG-SETTINGS"],
     "packages/coding-agent/test/settings-diagnostics.test.ts": ["CONFIG-SETTINGS"]
   }
 }

@@ -84,6 +84,12 @@ test = false
 doc  = false
 
 [[bin]]
+name = "compaction_prepare"
+path = "fuzz_targets/compaction_prepare.rs"
+test = false
+doc  = false
+
+[[bin]]
 name = "config_auth"
 path = "fuzz_targets/config_auth.rs"
 test = false
@@ -122,5 +128,11 @@ doc  = false
 [[bin]]
 name = "resources_skill"
 path = "fuzz_targets/resources_skill.rs"
+test = false
+doc  = false
+
+[[bin]]
+name = "compaction_serialize"
+path = "fuzz_targets/compaction_serialize.rs"
 test = false
 doc  = false

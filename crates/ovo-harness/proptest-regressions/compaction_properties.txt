@@ -1,0 +1,4 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically updated by proptest when a failure is persisted.
+cc 158d8dbeb2792190af2de7b17291530bbaffa85a4517213e5e0daeb478b88ee2 # shrinks to generated = [User("a"), User("aa   aaaaaaaa aa "), ToolResult("a", " a aa  aa  a aaaa  aa  a "), AssistantText("a  aa    aa a a  aa a"), User("a     aa a a a     a ")], keep_recent = 20
+cc ae53f90fa14fd14432fdeb044baea3891933e863156abe05ee7713c553d5d34a # shrinks to generated = [AssistantToolCall("a"), User("aa  a  a "), User(" aa a"), User("aa aa aa  aa aa a aaa"), AssistantText("a  a a  a"), ToolResult("a", " aaaaa aa  a a aa"), ToolResult("d", "vu k      t  o stwqxfw")], keep_recent = 25

@@ -43,14 +43,20 @@ impl ovo_agent::Spawn for TokioSpawn {
 }
 
 struct VectorSources {
-    now: i64,
+    now: Mutex<i64>,
     counter: Mutex<u64>,
-    session_id: Mutex<Option<String>>,
+    ids: Mutex<std::collections::VecDeque<String>>,
+}
+
+impl VectorSources {
+    fn set_now(&self, now: i64) {
+        *self.now.lock().expect("now") = now;
+    }
 }
 
 impl ovo_session::Sources for VectorSources {
     fn now_ms(&self) -> i64 {
-        self.now
+        *self.now.lock().expect("now")
     }
 
     fn random_uuid(&self) -> String {
@@ -63,10 +69,10 @@ impl ovo_session::Sources for VectorSources {
     }
 
     fn uuid_v7(&self) -> String {
-        self.session_id
+        self.ids
             .lock()
-            .expect("session id")
-            .clone()
+            .expect("session ids")
+            .pop_front()
             .expect("vector session id")
     }
 }
@@ -253,7 +259,7 @@ fn get_path<'a>(mut value: &'a Value, path: &str) -> Option<&'a Value> {
     Some(value)
 }
 
-fn assert_json_equal(case: &str, actual: &Value, expected: &Value) {
+pub(super) fn assert_json_equal(case: &str, actual: &Value, expected: &Value) {
     if js_value_eq(actual, expected) {
         return;
     }
@@ -466,50 +472,43 @@ fn work_files(dir: &Path) -> Value {
     Value::Object(files)
 }
 
-fn adjust_expected(case: &str, expected: &mut Value) {
-    if case != "length-stop" {
-        return;
-    }
-    // Upstream's recoverable-length path goes through compaction: agent-session.ts
-    // `_checkCompaction` treats length as recoverable and `_runAutoCompaction` appends
-    // a context edit after prepareCompaction declines in this slice. ovo has no
-    // compaction yet, so remove exactly that persistence/event pair and assert the
-    // unrecovered print outcome instead.
-    for phase in expected
-        .get_mut("phases")
-        .and_then(Value::as_array_mut)
-        .expect("phases")
-    {
-        if let Some(lines) = phase.get_mut("sessionLines").and_then(Value::as_array_mut) {
-            lines.retain(|line| line.get("type").and_then(Value::as_str) != Some("context_edit"));
-        }
-        for prompt in phase
-            .get_mut("prompts")
-            .and_then(Value::as_array_mut)
-            .expect("prompts")
+async fn collect_compaction_run(
+    mut run: ovo_harness::CompactionRun,
+    runtime: Arc<SessionRuntime>,
+    abort_delay: Option<u64>,
+) -> (Vec<Value>, Value) {
+    let mut events = Vec::new();
+    let mut abort_spawned = false;
+    while let Some(event) = run.next().await {
+        if !abort_spawned
+            && let Some(delay) = abort_delay
+            && matches!(event, SessionEvent::CompactionStart { .. })
         {
-            if let Some(events) = prompt.get_mut("events").and_then(Value::as_array_mut) {
-                events.retain(|event| {
-                    event.get("type").and_then(Value::as_str) != Some("entry_appended")
-                });
-            }
-            prompt.as_object_mut().expect("prompt object").insert(
-                "print".to_owned(),
-                json!({
-                    "stdout":"Cut off\n",
-                    "stderr":"Response was truncated: the model reached its output token limit.\n",
-                    "exitCode":1,
-                }),
-            );
+            abort_spawned = true;
+            let runtime = Arc::clone(&runtime);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                runtime.abort().await;
+            });
+        }
+        if let Some(recorded) = record_event(&event) {
+            events.push(recorded);
         }
     }
+    let compact = match run.outcome().await {
+        Ok(result) => json!({
+            "result": serde_json::to_value(result).expect("compaction result"),
+            "error": Value::Null,
+        }),
+        Err(error) => json!({"error": error.to_string()}),
+    };
+    (events, compact)
 }
 
 async fn run_case(case: &Value) -> usize {
     let name = case.get("name").and_then(Value::as_str).expect("case name");
     let input = case.get("input").expect("input");
-    let mut expected = case.get("expected").expect("expected").clone();
-    adjust_expected(name, &mut expected);
+    let expected = case.get("expected").expect("expected").clone();
 
     // Upstream's scenarioRoot: realpathSync(os.tmpdir()) plus
     // mkdtemp("ovo-harness-") and a padding directory, exactly 128 characters.
@@ -532,6 +531,23 @@ async fn run_case(case: &Value) -> usize {
         .expect("files")
     {
         std::fs::write(work.join(file), content.as_str().expect("file text")).expect("write input");
+    }
+    if let Some(seed) = input.get("seed") {
+        let file = seed.get("file").and_then(Value::as_str).expect("seed file");
+        let mut bytes = String::new();
+        for line in seed
+            .get("lines")
+            .and_then(Value::as_array)
+            .expect("seed lines")
+        {
+            bytes.push_str(
+                &ovo_ai::json::to_string(line)
+                    .expect("seed line json")
+                    .replace("$ROOT", &root_text),
+            );
+            bytes.push('\n');
+        }
+        std::fs::write(sessions.join(file), bytes).expect("write seed session");
     }
 
     let faux = faux_for(input);
@@ -562,14 +578,72 @@ async fn run_case(case: &Value) -> usize {
                 .and_then(|stem| stem.strip_suffix(".jsonl"))
                 .map(str::to_owned)
         });
+    let mut ids = std::collections::VecDeque::new();
+    let opens_seeded_session = input
+        .get("phases")
+        .and_then(Value::as_array)
+        .and_then(|phases| phases.first())
+        .is_some_and(|phase| phase.get("open").and_then(Value::as_bool) == Some(true));
+    if !opens_seeded_session {
+        ids.push_back(first_session_id.expect("vector session id"));
+    }
+    let mut previous_summary_id: Option<&str> = None;
+    for request in expected
+        .get("phases")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .flat_map(|phase| {
+            phase
+                .get("prompts")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .flat_map(|prompt| {
+            prompt
+                .get("requests")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+    {
+        let is_summarization = request
+            .get("context")
+            .and_then(|context| context.get("messages"))
+            .and_then(Value::as_array)
+            .and_then(|messages| messages.first())
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_str)
+            .is_some_and(|content| {
+                content.starts_with("You are a context summarization assistant.")
+            });
+        let id = request
+            .get("options")
+            .and_then(|options| options.get("sessionId"))
+            .and_then(Value::as_str);
+        if is_summarization
+            && let Some(id) = id
+            && previous_summary_id != Some(id)
+        {
+            ids.push_back(id.to_owned());
+        }
+        if is_summarization {
+            previous_summary_id = id;
+        }
+    }
     let sources = Arc::new(VectorSources {
-        now,
+        now: Mutex::new(now),
         counter: Mutex::new(0),
-        session_id: Mutex::new(first_session_id),
+        ids: Mutex::new(ids),
     });
 
     let mut actual_phases = Vec::new();
-    let mut previous_file: Option<PathBuf> = None;
+    let mut previous_file: Option<PathBuf> = input
+        .get("seed")
+        .and_then(|seed| seed.get("file"))
+        .and_then(Value::as_str)
+        .map(|file| sessions.join(file));
     let mut byte_checked = 0usize;
     for (phase_index, phase_input) in input
         .get("phases")
@@ -597,10 +671,17 @@ async fn run_case(case: &Value) -> usize {
                 })
                 .expect("create session")
         };
+        let mut settings_document = Map::new();
+        if let Some(compaction) = input
+            .get("settings")
+            .and_then(|settings| settings.get("compaction"))
+        {
+            settings_document.insert("compaction".to_owned(), compaction.clone());
+        }
         let mut options = RuntimeOptions::new(
             work.clone(),
             Arc::clone(&models),
-            SettingsManager::in_memory(Map::new()),
+            SettingsManager::in_memory(settings_document),
             Arc::new(LocalExecutor::new()),
             Arc::new(TokioSpawn),
             sources.clone(),
@@ -643,6 +724,7 @@ async fn run_case(case: &Value) -> usize {
         });
         let mut actual_prompts = Vec::new();
         for prompt_input in create_prompts(phase_input) {
+            sources.set_now(now + prompt_input.get("at").and_then(Value::as_i64).unwrap_or(0));
             let requests = Arc::new(Mutex::new(Vec::new()));
             faux.set_responses(request_recorder(
                 prompt_input
@@ -651,81 +733,140 @@ async fn run_case(case: &Value) -> usize {
                     .expect("responses"),
                 &requests,
             ));
-            let images = prompt_input
-                .get("images")
-                .and_then(Value::as_array)
-                .map_or_else(Vec::new, |images| {
-                    images
-                        .iter()
-                        .map(|image| {
-                            serde_json::from_value::<ImageContent>(image.clone()).expect("image")
-                        })
-                        .collect()
-                });
-            let prompt_result = runtime
-                .prompt(
-                    prompt_input
-                        .get("text")
-                        .and_then(Value::as_str)
-                        .expect("text")
-                        .to_owned(),
-                    images,
-                )
-                .await;
             let mut error = None;
             let mut events = Vec::new();
-            if let Ok(mut run) = prompt_result {
-                let mut abort_spawned = false;
-                while let Some(event) = run.next().await {
-                    if !abort_spawned && let Some(abort) = prompt_input.get("abort") {
-                        let on = abort.get("on").and_then(Value::as_str);
-                        let text_delta = matches!(
-                            &event,
-                            SessionEvent::MessageUpdate { assistant_message_event, .. }
-                                if serde_json::to_value(assistant_message_event)
-                                    .expect("assistant event")
-                                    .get("type")
-                                    .and_then(Value::as_str)
-                                    == Some("text_delta")
-                        );
-                        if on == Some("text_delta") && text_delta {
-                            abort_spawned = true;
-                            let runtime = Arc::clone(&runtime);
-                            tokio::spawn(async move {
-                                runtime.abort().await;
-                            });
-                        } else if on == Some("tool_execution_start")
-                            && matches!(event, SessionEvent::ToolExecutionStart { .. })
-                        {
-                            abort_spawned = true;
-                            let runtime = Arc::clone(&runtime);
-                            let delay = abort.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
-                            tokio::spawn(async move {
-                                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-                                runtime.abort().await;
-                            });
+            let mut compact = None;
+            if let Some(compact_input) = prompt_input.get("compact") {
+                let run = runtime
+                    .compact(
+                        compact_input
+                            .get("customInstructions")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    )
+                    .await;
+                let abort_delay = prompt_input
+                    .get("abort")
+                    .filter(|abort| {
+                        abort.get("on").and_then(Value::as_str) == Some("compaction_start")
+                    })
+                    .and_then(|abort| abort.get("delayMs").and_then(Value::as_u64));
+                let (compact_events, outcome) =
+                    collect_compaction_run(run, Arc::clone(&runtime), abort_delay).await;
+                events.extend(compact_events);
+                compact = Some(outcome);
+            } else {
+                let images = prompt_input
+                    .get("images")
+                    .and_then(Value::as_array)
+                    .map_or_else(Vec::new, |images| {
+                        images
+                            .iter()
+                            .map(|image| {
+                                serde_json::from_value::<ImageContent>(image.clone())
+                                    .expect("image")
+                            })
+                            .collect()
+                    });
+                let prompt_result = runtime
+                    .prompt(
+                        prompt_input
+                            .get("text")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        images,
+                    )
+                    .await;
+                if let Ok(mut run) = prompt_result {
+                    let mut abort_spawned = false;
+                    let mut compaction_task = None;
+                    while let Some(event) = run.next().await {
+                        if !abort_spawned && let Some(abort) = prompt_input.get("abort") {
+                            let on = abort.get("on").and_then(Value::as_str);
+                            let text_delta = matches!(
+                                &event,
+                                SessionEvent::MessageUpdate { assistant_message_event, .. }
+                                    if serde_json::to_value(assistant_message_event)
+                                        .expect("assistant event")
+                                        .get("type")
+                                        .and_then(Value::as_str)
+                                        == Some("text_delta")
+                            );
+                            if on == Some("text_delta") && text_delta {
+                                abort_spawned = true;
+                                if abort.get("action").and_then(Value::as_str) == Some("compact") {
+                                    let runtime = Arc::clone(&runtime);
+                                    compaction_task = Some(tokio::spawn(async move {
+                                        let run = runtime.compact(None).await;
+                                        collect_compaction_run(run, Arc::clone(&runtime), None)
+                                            .await
+                                    }));
+                                } else {
+                                    let runtime = Arc::clone(&runtime);
+                                    tokio::spawn(async move {
+                                        runtime.abort().await;
+                                    });
+                                }
+                            } else if on == Some("tool_execution_start")
+                                && matches!(event, SessionEvent::ToolExecutionStart { .. })
+                            {
+                                abort_spawned = true;
+                                let runtime = Arc::clone(&runtime);
+                                let delay =
+                                    abort.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(std::time::Duration::from_millis(delay))
+                                        .await;
+                                    runtime.abort().await;
+                                });
+                            } else if on == Some("compaction_start")
+                                && matches!(event, SessionEvent::CompactionStart { .. })
+                            {
+                                abort_spawned = true;
+                                let runtime = Arc::clone(&runtime);
+                                let delay =
+                                    abort.get("delayMs").and_then(Value::as_u64).unwrap_or(0);
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(std::time::Duration::from_millis(delay))
+                                        .await;
+                                    runtime.abort().await;
+                                });
+                            }
+                        }
+                        if let Some(recorded) = record_event(&event) {
+                            events.push(recorded);
                         }
                     }
-                    if let Some(recorded) = record_event(&event) {
-                        events.push(recorded);
+                    if let Some(task) = compaction_task {
+                        let (compact_events, outcome) = task.await.expect("compaction task");
+                        events.extend(compact_events);
+                        compact = Some(outcome);
                     }
+                } else if let Err(prompt_error) = prompt_result {
+                    error = Some(prompt_error.to_string());
                 }
-            } else if let Err(prompt_error) = prompt_result {
-                error = Some(prompt_error.to_string());
             }
             let print = error.as_ref().map_or_else(
                 || print_outcome(&runtime),
                 |error| json!({"stdout":"","stderr":format!("{error}\n"),"exitCode":1}),
             );
-            actual_prompts.push(json!({
-                "requests": requests.lock().expect("requests").clone(),
-                "events": events,
-                "error": error,
-                "print": print,
-                "systemPrompt": runtime.system_prompt(),
-                "activeTools": runtime.active_tool_names(),
-                "pendingResponses": faux.pending_count(),
-            }));
+            let mut actual = Map::new();
+            if let Some(compact) = compact {
+                actual.insert("compact".to_owned(), compact);
+            }
+            actual.insert(
+                "requests".to_owned(),
+                json!(requests.lock().expect("requests").clone()),
+            );
+            actual.insert("events".to_owned(), json!(events));
+            actual.insert("error".to_owned(), error.map_or(Value::Null, Value::String));
+            actual.insert("print".to_owned(), print);
+            actual.insert("systemPrompt".to_owned(), json!(runtime.system_prompt()));
+            actual.insert("activeTools".to_owned(), json!(runtime.active_tool_names()));
+            actual.insert("pendingResponses".to_owned(), json!(faux.pending_count()));
+            actual_prompts.push(Value::Object(actual));
+            sources.set_now(now);
         }
         runtime.close().await;
         let file = runtime.session_file().expect("session file");
@@ -835,6 +976,26 @@ async fn harness_session_vectors_without_realtime_aborts() {
 #[tokio::test(flavor = "current_thread")]
 async fn harness_session_vectors_realtime_aborts() {
     for case in vector_cases("vectors/harness/session.json") {
+        if has_abort(&case) {
+            run_case(&case).await;
+        }
+    }
+}
+
+/// parity: HARNESS-COMPACTION-SESSION
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn harness_compaction_session_vectors_without_realtime_aborts() {
+    for case in vector_cases("vectors/harness/compaction-session.json") {
+        if !has_abort(&case) {
+            run_case(&case).await;
+        }
+    }
+}
+
+/// parity: HARNESS-COMPACTION-SESSION
+#[tokio::test(flavor = "current_thread")]
+async fn harness_compaction_session_vectors_realtime_aborts() {
+    for case in vector_cases("vectors/harness/compaction-session.json") {
         if has_abort(&case) {
             run_case(&case).await;
         }

@@ -75,23 +75,25 @@ Implemented today: print mode with the six built-in providers of `ovo-ai`,
 the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 `ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
 `PATH` — ovo does not download them), sessions, resume, automatic retry of
-transient provider errors. Startup reads the same configuration surface as
-pi: the agent dir (`settings.json` — default model/provider/thinking level,
-default tools, retry, shell, image, queue-mode, proxy and timeout settings;
-`auth.json` API-key credentials with `!command`/`$VAR` indirection;
-`models.json` custom providers and overlays), the project trust store
-(untrusted project settings are never read; `--approve`/`--no-approve`
-override), and the legacy-layout warning for pi's old `~/.pi` paths.
-Resource loading is pi-compatible: project context files
-(`AGENTS.override.md`/`AGENTS.md`/`CLAUDE.md` discovery up the tree with
-git-worktree shadowing), `SYSTEM.md`/`APPEND_SYSTEM.md` plus the
+transient provider errors, and context compaction: automatic compaction at
+the model's threshold, one compact-and-retry recovery for context overflow
+or recoverable truncation, and manual compaction through the embedding API.
+Startup reads the same configuration surface as pi: the agent dir
+(`settings.json` — default model/provider/thinking level, default tools,
+retry, shell, image, queue-mode, proxy and timeout settings; `auth.json`
+API-key credentials with `!command`/`$VAR` indirection; `models.json` custom
+providers and overlays), the project trust store (untrusted project settings
+are never read; `--approve`/`--no-approve` override), and the legacy-layout
+warning for pi's old `~/.pi` paths. Resource loading is pi-compatible:
+project context files (`AGENTS.override.md`/`AGENTS.md`/`CLAUDE.md`
+discovery up the tree with git-worktree shadowing),
+`SYSTEM.md`/`APPEND_SYSTEM.md` plus the
 `--system-prompt`/`--append-system-prompt` flags, skills expanding
 `/skill:name` and prompt templates expanding `/name args` — everything
 gated by project trust, stricter than pi in one place: an untrusted
 project yields only the agent-dir context file where pi still reads the
 tree. Every resource file is capped at 4 MiB. Not yet implemented
-(absent, not stubbed): interactive mode, JSON and RPC modes, compaction
-(a context overflow ends the run with the provider's error), extensions,
+(absent, not stubbed): interactive mode, JSON and RPC modes, extensions,
 packages, themes, MCP, OAuth login/refresh (a stored OAuth credential
 reads as unconfigured), slash commands other than template/skill
 expansion, HTML export.

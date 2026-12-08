@@ -71,3 +71,18 @@ export {
   resolveToCwd,
 } from "../../node_modules/pi-coding-agent-1.7.0/dist/core/tools/path-utils.js";
 export { detectSupportedImageMimeType } from "../../node_modules/pi-coding-agent-1.7.0/dist/utils/mime.js";
+// Compaction internals of pi-coding-agent-1.7.0 that its package entry does not export, used by
+// generate-compaction.ts.
+export {
+  completeSummarization,
+  estimateContextTokens as estimateCompactionContextTokens,
+  estimateProjectedContextTokens,
+  getSummarizationFailure,
+  prepareCompaction,
+} from "../../node_modules/pi-coding-agent-1.7.0/dist/core/compaction/compaction.js";
+export {
+  computeFileLists,
+  createFileOps,
+  extractFileOpsFromMessage,
+  formatFileOperations,
+} from "../../node_modules/pi-coding-agent-1.7.0/dist/core/compaction/utils.js";
