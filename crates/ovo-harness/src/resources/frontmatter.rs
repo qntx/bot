@@ -65,7 +65,7 @@ fn js_index_of(text: &str, needle: &str, from: usize) -> Option<usize> {
 }
 
 /// Strip one leading U+FEFF (upstream `stripBom`).
-fn strip_bom(text: &str) -> &str {
+pub(crate) fn strip_bom(text: &str) -> &str {
     text.strip_prefix('\u{feff}').unwrap_or(text)
 }
 

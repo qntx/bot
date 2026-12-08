@@ -221,7 +221,7 @@ const IGNORE_FILE_NAMES: [&str; 3] = [".gitignore", ".ignore", ".fdignore"];
 /// upstream `prefixIgnorePattern`: comment and empty lines dropped, `!`
 /// negation and leading `/` handled, everything prefixed by the ignore
 /// file's directory relative to the walk root.
-fn prefix_ignore_pattern(line: &str, prefix: &str) -> Option<String> {
+pub(crate) fn prefix_ignore_pattern(line: &str, prefix: &str) -> Option<String> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return None;
@@ -254,7 +254,7 @@ fn prefix_ignore_pattern(line: &str, prefix: &str) -> Option<String> {
 
 /// One ignore file's patterns added to the shared list, capped at
 /// [`MAX_RESOURCE_BYTES`] like every resource read.
-fn add_ignore_rules(patterns: &mut Vec<String>, dir: &Path, root: &Path) {
+pub(crate) fn add_ignore_rules(patterns: &mut Vec<String>, dir: &Path, root: &Path) {
     let relative_dir = pathdiff(dir, root);
     let prefix = if relative_dir.is_empty() {
         String::new()
@@ -277,7 +277,7 @@ fn add_ignore_rules(patterns: &mut Vec<String>, dir: &Path, root: &Path) {
 
 /// `relative` as a posix path, `""` for the root itself. The walks never
 /// escape the root, so no `..` handling is needed.
-fn pathdiff(path: &Path, root: &Path) -> String {
+pub(crate) fn pathdiff(path: &Path, root: &Path) -> String {
     path.strip_prefix(root).map_or_else(
         |_| String::new(),
         |rest| {
@@ -291,7 +291,7 @@ fn pathdiff(path: &Path, root: &Path) -> String {
 
 /// A resource file read as lossy UTF-8 (Node replaces invalid sequences),
 /// capped at [`MAX_RESOURCE_BYTES`].
-fn read_resource(path: &Path) -> Result<String, String> {
+pub(crate) fn read_resource(path: &Path) -> Result<String, String> {
     let metadata = std::fs::metadata(path).map_err(|error| error.to_string())?;
     if metadata.len() > MAX_RESOURCE_BYTES {
         return Err(format!(
@@ -303,7 +303,7 @@ fn read_resource(path: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-fn ignores(patterns: &[String], root: &Path, rel_path: &str) -> bool {
+pub(crate) fn ignores(patterns: &[String], root: &Path, rel_path: &str) -> bool {
     if patterns.is_empty() {
         return false;
     }
@@ -414,7 +414,7 @@ struct WalkState {
     visited: HashSet<String>,
 }
 
-fn entry_kind(entry: &std::fs::DirEntry) -> Option<(bool, bool)> {
+pub(crate) fn entry_kind(entry: &std::fs::DirEntry) -> Option<(bool, bool)> {
     let file_type = entry.file_type().ok()?;
     if file_type.is_symlink() {
         let metadata = std::fs::metadata(entry.path()).ok()?;
