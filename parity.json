@@ -1446,6 +1446,12 @@
     "packages/coding-agent/test/block-images.test.ts": ["HARNESS-PRINT-CONFIG"],
     "packages/coding-agent/test/sdk-stream-options.test.ts": ["HARNESS-PRINT-CONFIG"],
     "packages/coding-agent/test/http-dispatcher.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/frontmatter.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/skills.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/prompt-templates.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/resource-loader.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/system-prompt.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/sdk-skills.test.ts": ["HARNESS-RESOURCES"],
     "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts": [
       "HARNESS-ARGS"
     ],
