@@ -6,6 +6,20 @@ use std::path::PathBuf;
 use ovo_ai::text::js_trim;
 
 use crate::resources::frontmatter::strip_frontmatter;
+
+/// The skill file re-read failure of a `/skill:` expansion.
+///
+/// Carries the skill's file path and the read or frontmatter error
+/// message. The prompt keeps its original text; print mode writes this
+/// as an extension error.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct ExpansionError {
+    /// The skill file that failed to read.
+    pub skill_file: PathBuf,
+    /// The error message.
+    pub message: String,
+}
 use crate::resources::read_resource;
 use crate::resources::skills::Skill;
 
@@ -16,7 +30,7 @@ use crate::resources::skills::Skill;
 /// read) and its frontmatter stripped; a read failure returns the original
 /// text and the error the runtime surfaces as an extension error.
 #[must_use]
-pub fn expand_skill_command(text: &str, skills: &[Skill]) -> (String, Option<(PathBuf, String)>) {
+pub fn expand_skill_command(text: &str, skills: &[Skill]) -> (String, Option<ExpansionError>) {
     if !text.starts_with("/skill:") {
         return (text.to_owned(), None);
     }
@@ -30,7 +44,13 @@ pub fn expand_skill_command(text: &str, skills: &[Skill]) -> (String, Option<(Pa
     let content = match read_resource(&skill.file_path) {
         Ok(content) => content,
         Err(error) => {
-            return (text.to_owned(), Some((skill.file_path.clone(), error)));
+            return (
+                text.to_owned(),
+                Some(ExpansionError {
+                    skill_file: skill.file_path.clone(),
+                    message: error,
+                }),
+            );
         }
     };
     let body = match strip_frontmatter(&content) {
@@ -38,7 +58,10 @@ pub fn expand_skill_command(text: &str, skills: &[Skill]) -> (String, Option<(Pa
         Err(error) => {
             return (
                 text.to_owned(),
-                Some((skill.file_path.clone(), error.to_string())),
+                Some(ExpansionError {
+                    skill_file: skill.file_path.clone(),
+                    message: error.to_string(),
+                }),
             );
         }
     };
@@ -79,11 +102,12 @@ mod tests {
         created.set_len(MAX_RESOURCE_BYTES + 1).expect("set_len");
         let (text, error) = expand_skill_command("/skill:demo", &[skill(file.clone())]);
         assert_eq!(text, "/skill:demo");
-        let (error_path, message) = error.expect("expansion error");
-        assert_eq!(error_path, file);
+        let error = error.expect("expansion error");
+        assert_eq!(error.skill_file, file);
         assert!(
-            message.contains("exceeds the 4 MiB resource limit"),
-            "{message}"
+            error.message.contains("exceeds the 4 MiB resource limit"),
+            "{}",
+            error.message
         );
     }
 
@@ -101,7 +125,9 @@ mod tests {
         std::os::unix::fs::symlink(&fifo, &file).expect("symlink");
         let (text, error) = expand_skill_command("/skill:demo", &[skill(file)]);
         assert_eq!(text, "/skill:demo");
-        let (_, message) = error.expect("expansion error");
-        assert_eq!(message, "not a regular file");
+        assert_eq!(
+            error.expect("expansion error").message,
+            "not a regular file"
+        );
     }
 }

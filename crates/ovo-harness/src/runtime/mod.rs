@@ -433,9 +433,9 @@ impl AgentListener for Listener {
 /// Event stream of one prompt. It closes after [`SessionEvent::AgentSettled`].
 pub struct PromptRun {
     receiver: mpsc::Receiver<SessionEvent>,
-    /// Skill expansion failure of this prompt, as `(skill file, message)`;
-    /// print mode writes it as `Extension error (<path>): <message>`.
-    pub expansion_error: Option<(PathBuf, String)>,
+    /// Skill expansion failure of this prompt; print mode writes it as
+    /// `Extension error (<path>): <message>`.
+    pub expansion_error: Option<crate::resources::expand::ExpansionError>,
 }
 
 impl std::fmt::Debug for PromptRun {

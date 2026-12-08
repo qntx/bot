@@ -495,8 +495,12 @@ async fn run_print(
             Ok(mut run) => {
                 // print-mode.ts onError: a skill expansion failure writes
                 // like an extension error before the run's output.
-                if let Some((path, message)) = &run.expansion_error {
-                    stderr_line(&format!("Extension error ({}): {message}", path.display()));
+                if let Some(error) = &run.expansion_error {
+                    stderr_line(&format!(
+                        "Extension error ({}): {}",
+                        error.skill_file.display(),
+                        error.message
+                    ));
                 }
                 while run.next().await.is_some() {}
             }
