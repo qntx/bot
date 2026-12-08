@@ -1,11 +1,20 @@
 //! Resource loading: frontmatter, prompt templates, skills, and context
 //! files (part 2 lands module by module).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use ovo_config::paths::{resolve, resource_path_key};
+
+pub(crate) mod collect;
+pub mod context;
 pub mod frontmatter;
+pub(crate) mod patterns;
 pub mod skills;
 pub mod templates;
+
+use context::ContextFile;
+use skills::Skill;
+use templates::PromptTemplate;
 
 /// Every resource file read is capped at 4 MiB.
 ///
@@ -72,5 +81,502 @@ impl ResourceDiagnosticKind {
             Self::Warning => "warning",
             Self::Collision => "collision",
         }
+    }
+}
+
+/// Everything the resource orchestration needs (resource-loader.ts's
+/// reload inputs plus the settings entries the package manager reads).
+///
+/// Project-scope inputs are dropped when `trusted` is false, stricter
+/// than upstream for context files and equal to it everywhere else (the
+/// upstream settings manager hides project settings untrusted).
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the shape mirrors upstream's CLI flags one to one"
+)]
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct ResourceOptions {
+    /// The working directory.
+    pub cwd: PathBuf,
+    /// The agent directory.
+    pub agent_dir: PathBuf,
+    /// The home directory for `~` expansion.
+    pub home: PathBuf,
+    /// Whether the project is trusted.
+    pub trusted: bool,
+    /// Global settings `skills` entries.
+    pub global_skills: Vec<String>,
+    /// Project settings `skills` entries.
+    pub project_skills: Vec<String>,
+    /// Global settings `prompts` entries.
+    pub global_prompts: Vec<String>,
+    /// Project settings `prompts` entries.
+    pub project_prompts: Vec<String>,
+    /// `--no-context-files`.
+    pub no_context_files: bool,
+    /// `--system-prompt`; `None` discovers, `Some("")` disables.
+    pub system_prompt: Option<String>,
+    /// `--append-system-prompt` values; empty discovers.
+    pub append_system_prompt: Vec<String>,
+    /// `--skill` paths.
+    pub skill_paths: Vec<String>,
+    /// `--no-skills` keeps only the explicit paths.
+    pub no_skills: bool,
+    /// `--prompt-template` paths.
+    pub prompt_template_paths: Vec<String>,
+    /// `--no-prompt-templates` keeps only the explicit paths.
+    pub no_prompt_templates: bool,
+}
+
+impl ResourceOptions {
+    /// Options with discovery enabled and no settings entries or CLI input.
+    #[must_use]
+    pub fn new(cwd: &Path, agent_dir: &Path, home: &Path, trusted: bool) -> Self {
+        Self {
+            cwd: cwd.to_path_buf(),
+            agent_dir: agent_dir.to_path_buf(),
+            home: home.to_path_buf(),
+            trusted,
+            global_skills: Vec::new(),
+            project_skills: Vec::new(),
+            global_prompts: Vec::new(),
+            project_prompts: Vec::new(),
+            no_context_files: false,
+            system_prompt: None,
+            append_system_prompt: Vec::new(),
+            skill_paths: Vec::new(),
+            no_skills: false,
+            prompt_template_paths: Vec::new(),
+            no_prompt_templates: false,
+        }
+    }
+}
+
+/// The orchestration result.
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct Resources {
+    /// Context files, agent directory first then ancestors root to cwd.
+    pub context_files: Vec<ContextFile>,
+    /// The custom system prompt when one replaces the preamble.
+    pub custom_prompt: Option<String>,
+    /// The append-system-prompt pieces joined with `\n\n`.
+    pub append_system_prompt: String,
+    /// Loaded skills in precedence order.
+    pub skills: Vec<Skill>,
+    /// Skill loading diagnostics.
+    pub skill_diagnostics: Vec<ResourceDiagnostic>,
+    /// Loaded prompt templates in precedence order, first name winning.
+    pub templates: Vec<PromptTemplate>,
+    /// Prompt template loading diagnostics.
+    pub prompt_diagnostics: Vec<ResourceDiagnostic>,
+    /// Warning texts (the CLI prints them as `Warning: …`).
+    pub warnings: Vec<String>,
+}
+
+struct Weighted {
+    path: PathBuf,
+    enabled: bool,
+    rank: u8,
+}
+
+struct WeightedPaths {
+    entries: Vec<Weighted>,
+    seen: std::collections::HashSet<PathBuf>,
+}
+
+impl WeightedPaths {
+    fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            seen: std::collections::HashSet::new(),
+        }
+    }
+
+    /// `addResource`: first insertion of a path string wins.
+    fn add(&mut self, path: PathBuf, enabled: bool, rank: u8) {
+        if self.seen.insert(path.clone()) {
+            self.entries.push(Weighted {
+                path,
+                enabled,
+                rank,
+            });
+        }
+    }
+
+    /// `toResolvedPaths`: stable precedence sort, realpath dedupe, then
+    /// only the enabled paths in order.
+    fn finish(self) -> Vec<PathBuf> {
+        let mut entries = self.entries;
+        entries.sort_by_key(|entry| entry.rank);
+        let mut seen_keys = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for entry in entries {
+            if !entry.enabled {
+                continue;
+            }
+            if seen_keys.insert(resource_path_key(&entry.path)) {
+                out.push(entry.path);
+            }
+        }
+        out
+    }
+}
+
+const RANK_PROJECT_LOCAL: u8 = 0;
+const RANK_PROJECT_AUTO: u8 = 1;
+const RANK_USER_LOCAL: u8 = 2;
+const RANK_USER_AUTO: u8 = 3;
+
+/// `resolveLocalEntries`: plain entries resolve and collect; pattern
+/// entries only enable or disable what the plain ones found.
+fn resolve_local_entries(
+    entries: &[String],
+    base_dir: &Path,
+    home: &Path,
+    skills: bool,
+    rank: u8,
+    target: &mut WeightedPaths,
+) {
+    if entries.is_empty() {
+        return;
+    }
+    let (plain, patterns) = patterns::split_patterns(entries);
+    let resolved_plain: Vec<PathBuf> = plain
+        .iter()
+        .map(|entry| resolve(entry.trim(), base_dir, home))
+        .collect();
+    let all_files = collect::collect_files_from_paths(&resolved_plain, skills);
+    let enabled = patterns::apply_patterns(&all_files, &patterns, base_dir);
+    for file in all_files {
+        target.add(file.clone(), enabled.contains(&file), rank);
+    }
+}
+
+/// The ancestor `.agents/skills` directories of a trusted project,
+/// excluding the user's own `~/.agents/skills` (upstream compares with
+/// `pathsEqual` against the same canonical form).
+fn project_agents_skill_dirs(cwd: &Path, home: &Path) -> Vec<PathBuf> {
+    let user_agents = home.join(".agents").join("skills");
+    let user_key = resource_path_key(&user_agents);
+    collect::collect_ancestor_agents_skill_dirs(cwd)
+        .into_iter()
+        .filter(|dir| resource_path_key(dir) != user_key)
+        .collect()
+}
+
+/// The settings-and-discovery resolution of one resource kind: project
+/// entries, then user entries, then auto-discovered directories, merged
+/// into precedence order with realpath dedupe (package-manager.ts
+/// `resolve`/`addAutoDiscoveredResources` limited to skills or prompts).
+fn resolve_kind(
+    options: &ResourceOptions,
+    skills: bool,
+    project_entries: &[String],
+    global_entries: &[String],
+) -> Vec<PathBuf> {
+    let cwd = &options.cwd;
+    let project_base = cwd.join(ovo_config::CONFIG_DIR_NAME);
+    let global_base = options.agent_dir.clone();
+    let mut target = WeightedPaths::new();
+    if options.trusted {
+        resolve_local_entries(
+            project_entries,
+            &project_base,
+            &options.home,
+            skills,
+            RANK_PROJECT_LOCAL,
+            &mut target,
+        );
+    }
+    resolve_local_entries(
+        global_entries,
+        &global_base,
+        &options.home,
+        skills,
+        RANK_USER_LOCAL,
+        &mut target,
+    );
+    // Auto-discovery. The override matching uses the whole settings entry
+    // list of the owning scope, not only the pattern entries.
+    let mut add_auto = |collected: Vec<PathBuf>, rank: u8, overrides: &[String], base: &Path| {
+        for path in collected {
+            let enabled = patterns::is_enabled_by_overrides(&path, overrides, base);
+            target.add(path, enabled, rank);
+        }
+    };
+    if skills {
+        if options.trusted {
+            add_auto(
+                collect::collect_skill_entries(
+                    &project_base.join("skills"),
+                    collect::SkillMode::Pi,
+                ),
+                RANK_PROJECT_AUTO,
+                project_entries,
+                &project_base,
+            );
+            for agents_dir in project_agents_skill_dirs(cwd, &options.home) {
+                let base = agents_dir
+                    .parent()
+                    .map_or_else(|| agents_dir.clone(), Path::to_path_buf);
+                add_auto(
+                    collect::collect_skill_entries(&agents_dir, collect::SkillMode::Agents),
+                    RANK_PROJECT_AUTO,
+                    project_entries,
+                    &base,
+                );
+            }
+        }
+        add_auto(
+            collect::collect_skill_entries(&global_base.join("skills"), collect::SkillMode::Pi),
+            RANK_USER_AUTO,
+            global_entries,
+            &global_base,
+        );
+        let user_agents = options.home.join(".agents").join("skills");
+        let user_agents_base = options.home.join(".agents");
+        add_auto(
+            collect::collect_skill_entries(&user_agents, collect::SkillMode::Agents),
+            RANK_USER_AUTO,
+            global_entries,
+            &user_agents_base,
+        );
+    } else {
+        if options.trusted {
+            add_auto(
+                collect::collect_auto_prompt_entries(&project_base.join("prompts")),
+                RANK_PROJECT_AUTO,
+                project_entries,
+                &project_base,
+            );
+        }
+        add_auto(
+            collect::collect_auto_prompt_entries(&global_base.join("prompts")),
+            RANK_USER_AUTO,
+            global_entries,
+            &global_base,
+        );
+    }
+    target.finish()
+}
+
+/// `mapSkillPath`: an auto-discovered directory holding a `SKILL.md`
+/// resolves to that file. Everything else passes through unchanged.
+fn map_skill_path(path: PathBuf) -> PathBuf {
+    let is_dir = std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir());
+    if !is_dir {
+        return path;
+    }
+    let skill_file = path.join("SKILL.md");
+    if skill_file.try_exists().unwrap_or(false) {
+        skill_file
+    } else {
+        path
+    }
+}
+
+/// `mergePaths`: first occurrence by realpath key wins; CLI inputs trim
+/// and resolve against the working directory.
+fn merge_paths(
+    primary: Vec<PathBuf>,
+    additional: &[String],
+    cwd: &Path,
+    home: &Path,
+) -> Vec<PathBuf> {
+    let mut merged = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let additional: Vec<PathBuf> = additional
+        .iter()
+        .map(|entry| resolve(entry.trim(), cwd, home))
+        .collect();
+    for path in primary.into_iter().chain(additional) {
+        if seen.insert(resource_path_key(&path)) {
+            merged.push(path);
+        }
+    }
+    merged
+}
+
+/// `resolvePromptInput`: an existing path yields its BOM-stripped
+/// content; a read error warns and keeps the literal; anything else is
+/// the literal itself. Empty input means none.
+fn resolve_prompt_input(
+    input: &str,
+    description: &str,
+    cwd: &Path,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    if input.is_empty() {
+        return None;
+    }
+    let path = if Path::new(input).is_absolute() {
+        PathBuf::from(input)
+    } else {
+        cwd.join(input)
+    };
+    if path.try_exists().unwrap_or(false) {
+        return match skills::read_resource(&path) {
+            Ok(content) => Some(frontmatter::strip_bom(&content).to_owned()),
+            Err(error) => {
+                warnings.push(format!(
+                    "Could not read {description} file {input}: {error}"
+                ));
+                Some(input.to_owned())
+            }
+        };
+    }
+    Some(input.to_owned())
+}
+
+fn discover_prompt_file(options: &ResourceOptions, name: &str) -> Option<PathBuf> {
+    let project = options.cwd.join(ovo_config::CONFIG_DIR_NAME).join(name);
+    if options.trusted && project.try_exists().unwrap_or(false) {
+        return Some(project);
+    }
+    let global = options.agent_dir.join(name);
+    if global.try_exists().unwrap_or(false) {
+        return Some(global);
+    }
+    None
+}
+
+/// `DefaultResourceLoader.reload` limited to context files, system
+/// prompts, skills, and prompt templates.
+#[must_use]
+pub fn load_resources(options: &ResourceOptions) -> Resources {
+    let mut warnings = Vec::new();
+    let context_files = if options.no_context_files {
+        Vec::new()
+    } else {
+        let (files, context_warnings) =
+            context::load_project_context_files(&options.cwd, &options.agent_dir, options.trusted);
+        warnings.extend(context_warnings);
+        files
+    };
+    let system_source = options.system_prompt.clone().map_or_else(
+        || {
+            discover_prompt_file(options, "SYSTEM.md")
+                .map(|path| path.to_string_lossy().into_owned())
+        },
+        Some,
+    );
+    let custom_prompt = system_source.and_then(|source| {
+        resolve_prompt_input(&source, "system prompt", &options.cwd, &mut warnings)
+    });
+    let append_sources: Vec<String> = if options.append_system_prompt.is_empty() {
+        discover_prompt_file(options, "APPEND_SYSTEM.md")
+            .map_or_else(Vec::new, |path| vec![path.to_string_lossy().into_owned()])
+    } else {
+        options.append_system_prompt.clone()
+    };
+    let append_parts: Vec<String> = append_sources
+        .iter()
+        .filter_map(|source| {
+            resolve_prompt_input(source, "append system prompt", &options.cwd, &mut warnings)
+        })
+        .collect();
+    let append_system_prompt = append_parts.join("\n\n");
+
+    let enabled_skills = if options.no_skills {
+        Vec::new()
+    } else {
+        resolve_kind(
+            options,
+            true,
+            &options.project_skills,
+            &options.global_skills,
+        )
+        .into_iter()
+        .map(map_skill_path)
+        .collect()
+    };
+    let skill_paths = merge_paths(
+        enabled_skills,
+        &options.skill_paths,
+        &options.cwd,
+        &options.home,
+    );
+    let skills_load = if options.no_skills && skill_paths.is_empty() {
+        skills::SkillsLoad::default()
+    } else {
+        skills::load_skills(&skills::LoadSkillsOptions::new(
+            &options.cwd,
+            &options.agent_dir,
+            &skill_paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            false,
+            &options.home,
+        ))
+    };
+
+    let enabled_prompts = if options.no_prompt_templates {
+        Vec::new()
+    } else {
+        resolve_kind(
+            options,
+            false,
+            &options.project_prompts,
+            &options.global_prompts,
+        )
+    };
+    let prompt_paths = merge_paths(
+        enabled_prompts,
+        &options.prompt_template_paths,
+        &options.cwd,
+        &options.home,
+    );
+    let prompts_load = if options.no_prompt_templates && prompt_paths.is_empty() {
+        templates::TemplatesLoad::default()
+    } else {
+        templates::load_prompt_templates(&templates::LoadTemplatesOptions::new(
+            &options.cwd,
+            &options.agent_dir,
+            &prompt_paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            false,
+            &options.home,
+        ))
+    };
+    // `dedupePrompts`: the first occurrence of a name survives; later
+    // duplicates report a collision after every load diagnostic.
+    let mut seen_names = std::collections::HashSet::new();
+    let mut templates_out = Vec::new();
+    let mut prompt_diagnostics = prompts_load.diagnostics;
+    for template in prompts_load.templates {
+        if seen_names.insert(template.name.clone()) {
+            templates_out.push(template);
+        } else if let Some(winner) = templates_out
+            .iter()
+            .find(|known: &&PromptTemplate| known.name == template.name)
+        {
+            prompt_diagnostics.push(ResourceDiagnostic {
+                kind: ResourceDiagnosticKind::Collision,
+                message: format!("name \"/{}\" collision", template.name),
+                path: template.file_path.clone(),
+                collision: Some(Collision {
+                    resource_type: "prompt".to_owned(),
+                    name: template.name.clone(),
+                    winner_path: winner.file_path.clone(),
+                    loser_path: template.file_path.clone(),
+                }),
+            });
+        }
+    }
+
+    Resources {
+        context_files,
+        custom_prompt,
+        append_system_prompt,
+        skills: skills_load.skills,
+        skill_diagnostics: skills_load.diagnostics,
+        templates: templates_out,
+        prompt_diagnostics,
+        warnings,
     }
 }
