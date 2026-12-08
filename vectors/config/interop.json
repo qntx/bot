@@ -168,7 +168,7 @@
             "mode": "600"
           },
           "agent/trust.json": {
-            "text": "{\n  \"$ROOT/project\": true,\n  \"$ROOT/later\": true\n}\n"
+            "text": "{\n  \"$ROOT/later\": true,\n  \"$ROOT/project\": true\n}\n"
           },
           "project/.pi/settings.json": {
             "text": "{\n  \"skills\": [\n    \"./pi-skill\"\n  ]\n}"

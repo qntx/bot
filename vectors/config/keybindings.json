@@ -154,7 +154,8 @@
       "input": {
         "platform": {
           "windows": false,
-          "wsl": false
+          "wsl": false,
+          "macos": false
         }
       },
       "expected": {
@@ -639,16 +640,16 @@
           {
             "id": "app.tree.foldOrUp",
             "defaultKeys": [
-              "alt+left",
-              "ctrl+left"
+              "ctrl+left",
+              "alt+left"
             ],
             "description": "Fold tree branch or move up"
           },
           {
             "id": "app.tree.unfoldOrDown",
             "defaultKeys": [
-              "alt+right",
-              "ctrl+right"
+              "ctrl+right",
+              "alt+right"
             ],
             "description": "Unfold tree branch or move down"
           },

@@ -3038,6 +3038,14 @@ function keybindingsCases(): Case[] {
     if (def.id === "tui.editor.deleteCharForward") {
       def.defaultKeys = ["delete", "shift+delete", "ctrl+d"];
     }
+    // keybindings.ts orders the tree arrow keys by process.platform === "darwin"; this case is
+    // the explicit non-Darwin platform, independent of the generating host.
+    if (def.id === "app.tree.foldOrUp") {
+      def.defaultKeys = ["ctrl+left", "alt+left"];
+    }
+    if (def.id === "app.tree.unfoldOrDown") {
+      def.defaultKeys = ["ctrl+right", "alt+right"];
+    }
   }
   const cases: Case[] = [
     { name: "key-id/grammar", upstream: "lane (key-id-schema.ts)", input: {}, expected: grammar },
@@ -3054,7 +3062,7 @@ function keybindingsCases(): Case[] {
       name: "defaults/non-windows",
       upstream: "keybindings.test.ts: keeps non-Windows defaults on other platforms",
       classes: ["upstream-1.8.0"],
-      input: { platform: { windows: false, wsl: false } },
+      input: { platform: { windows: false, wsl: false, macos: false } },
       expected: { definitions },
     },
   ];
@@ -3359,6 +3367,9 @@ async function ovoWrittenCase(): Promise<Case | undefined> {
     settings.setProjectSkillPaths(["./pi-skill"]);
     await settings.flush();
     await auth.modify("openai", answer({ type: "api_key", key: "sk-fixture-openai" }));
+    // An existing directory: trust keys of missing paths keep the unresolved spelling, so a
+    // missing `later` would sort by /var vs /private/var on macOS and by its name on Linux.
+    mkdirSync(join(root, "later"), { recursive: true });
     trust.set(join(root, "later"), true);
     const after = {
       "agent/settings.json": fileSnapshot(join(agentDir, "settings.json"), false),
