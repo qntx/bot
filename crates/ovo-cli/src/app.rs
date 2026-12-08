@@ -511,7 +511,14 @@ async fn run_print(
             .prompt(text, prompt_images.unwrap_or_default())
             .await
         {
-            Ok(mut run) => while run.next().await.is_some() {},
+            Ok(mut run) => {
+                // print-mode.ts onError: a skill expansion failure writes
+                // like an extension error before the run's output.
+                if let Some((path, message)) = &run.expansion_error {
+                    stderr_line(&format!("Extension error ({}): {message}", path.display()));
+                }
+                while run.next().await.is_some() {}
+            }
             Err(error) => {
                 prompt_error = Some(match &error {
                     ovo_harness::PromptError::Persist(write) => write_error_detail(write),
@@ -560,6 +567,23 @@ fn project_trust(
         // trust store is a fatal startup error, never a silent denial.
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// The string entries of a settings array key (`skills`/`prompts`):
+/// non-strings drop out like upstream's typed settings validation.
+fn settings_entries(
+    document: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Vec<String> {
+    document
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .map_or_else(Vec::new, |entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry.as_str().map(str::to_owned))
+                .collect()
+        })
 }
 
 /// `collectSettingsDiagnostics` (settings-diagnostics.ts): the store's own
@@ -632,6 +656,36 @@ async fn assemble_runtime(
         ovo_config::SettingsManager::load(agent, Path::new(&session_cwd), session_trusted);
     diagnostics.extend(settings_diagnostics(&mut settings));
 
+    // Resource loading (DefaultResourceLoader.reload): context files,
+    // system prompts, skills, and prompt templates resolve against the
+    // session working directory under its own trust state. The warnings
+    // print during runtime creation below, exactly where upstream's
+    // reload console.errors fire inside createAgentSession.
+    let mut resource_options = ovo_harness::resources::ResourceOptions::new(
+        Path::new(&session_cwd),
+        agent.path(),
+        &home_dir(),
+        session_trusted,
+    );
+    resource_options.global_skills = settings_entries(settings.global_settings(), "skills");
+    resource_options.project_skills = settings_entries(settings.project_settings(), "skills");
+    resource_options.global_prompts = settings_entries(settings.global_settings(), "prompts");
+    resource_options.project_prompts = settings_entries(settings.project_settings(), "prompts");
+    resource_options.no_context_files = args.no_context_files;
+    resource_options
+        .system_prompt
+        .clone_from(&args.system_prompt);
+    resource_options
+        .append_system_prompt
+        .clone_from(&args.append_system_prompt);
+    resource_options.skill_paths.clone_from(&args.skill_paths);
+    resource_options.no_skills = args.no_skills;
+    resource_options
+        .prompt_template_paths
+        .clone_from(&args.prompt_template_paths);
+    resource_options.no_prompt_templates = args.no_prompt_templates;
+    let resources = ovo_harness::resources::load_resources(&resource_options);
+
     validate_flag_combinations(args)?;
 
     let (models, runtime_credentials) =
@@ -677,6 +731,7 @@ async fn assemble_runtime(
             settings,
             scoped_models,
             runtime_credentials: &runtime_credentials,
+            resources: &resources,
         },
     )
     .await?;
@@ -897,6 +952,7 @@ struct RuntimeParts<'a> {
     settings: ovo_config::SettingsManager,
     scoped_models: Vec<ovo_harness::model::ScopedModel>,
     runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
+    resources: &'a ovo_harness::resources::Resources,
 }
 
 async fn build_runtime(
@@ -913,6 +969,7 @@ async fn build_runtime(
         settings,
         scoped_models,
         runtime_credentials,
+        resources,
     } = parts;
     let tools = parse_tools_option(args.tools.clone(), args.no_tools)
         .map_err(|e| fatal(format!("--tools: {e}")))?;
@@ -943,6 +1000,19 @@ async fn build_runtime(
         runtime_credentials
             .set_runtime_api_key(model.provider.as_str(), key.expose_secret())
             .await;
+    }
+
+    options.context_files.clone_from(&resources.context_files);
+    options.custom_prompt.clone_from(&resources.custom_prompt);
+    options
+        .append_system_prompt
+        .clone_from(&resources.append_system_prompt);
+    options.skills.clone_from(&resources.skills);
+    options.prompt_templates.clone_from(&resources.templates);
+    // Upstream's resource warnings print inside createAgentSession's
+    // reload, before the diagnostics collected so far.
+    for warning in &resources.warnings {
+        stderr_line(&format!("Warning: {warning}"));
     }
 
     let runtime = Arc::new(SessionRuntime::new(options, manager).await.map_err(|e| {
