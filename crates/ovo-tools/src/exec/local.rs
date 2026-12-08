@@ -19,8 +19,6 @@ use crate::exec::{
     KillPolicy, Shell, ShellExit, resolve_shell_config,
 };
 
-const EXIT_STDIO_GRACE: Duration = Duration::from_millis(100);
-
 #[expect(
     clippy::disallowed_methods,
     reason = "Windows shutdown cleanup intentionally blocks like upstream spawnSync while polling for its two-second timeout"
@@ -414,14 +412,14 @@ async fn run_local(
     let mut stdout_ended = stdout.is_none();
     let mut stderr_ended = stderr.is_none();
 
-    let started = Instant::now();
+    let started = tokio::time::Instant::now();
     let mut status = None;
     let mut shell_exit_after = None::<Duration>;
     let mut cancelled = false;
     let mut timed_out = false;
-    let mut shell_exit_at_timeout = None::<ShellExit>;
     let mut idle: Option<Pin<Box<tokio::time::Sleep>>> = None;
     let timeout_duration = request.policy.timeout.map(resolved_timeout);
+    let exit_stdio_grace = request.policy.exit_stdio_grace;
     let mut timeout = timeout_duration.map(|duration| Box::pin(tokio::time::sleep(duration)));
     let cancel = request.signal.cancelled();
     tokio::pin!(cancel);
@@ -438,7 +436,7 @@ async fn run_local(
                 if stdout_ended && stderr_ended {
                     break;
                 }
-                idle = Some(Box::pin(tokio::time::sleep(EXIT_STDIO_GRACE)));
+                idle = Some(Box::pin(tokio::time::sleep(exit_stdio_grace)));
             }
             result = async {
                 if let Some(pipe) = stdout.as_mut() {
@@ -452,7 +450,7 @@ async fn run_local(
                     Ok(count) => {
                         drop(sender.send(PipeBytes::Stdout(copy_read_bytes(&stdout_buffer, count))));
                         if status.is_some() {
-                            idle = Some(Box::pin(tokio::time::sleep(EXIT_STDIO_GRACE)));
+                            idle = Some(Box::pin(tokio::time::sleep(exit_stdio_grace)));
                         }
                     }
                 }
@@ -472,7 +470,7 @@ async fn run_local(
                     Ok(count) => {
                         drop(sender.send(PipeBytes::Stderr(copy_read_bytes(&stderr_buffer, count))));
                         if status.is_some() {
-                            idle = Some(Box::pin(tokio::time::sleep(EXIT_STDIO_GRACE)));
+                            idle = Some(Box::pin(tokio::time::sleep(exit_stdio_grace)));
                         }
                     }
                 }
@@ -493,12 +491,6 @@ async fn run_local(
                 if let Some(timeout) = &mut timeout { timeout.as_mut().await } else { std::future::pending::<()>().await }
             }, if !timed_out => {
                 timed_out = true;
-                if let (Some(after), Some(exit)) = (shell_exit_after, status) {
-                    shell_exit_at_timeout = Some(ShellExit {
-                        exit_code: exit_code(exit),
-                        after_seconds: (after.as_secs_f64() * 10.0).round() / 10.0,
-                    });
-                }
                 if let Some(active) = &guard {
                     active.kill();
                 }
@@ -521,9 +513,22 @@ async fn run_local(
         };
         let code = exit_code(status);
         if timed_out {
+            let deadline = timeout_duration.unwrap_or_default();
+            // A shell exit counts only if it was observed before the deadline.
+            // Recording it in the timeout branch left that to `select!`, which
+            // picks at random among ready branches: a shell whose exit was
+            // observed in the same wake-up as the deadline was reported as
+            // exited or not by chance, and when reported, with an
+            // `after_seconds` past the deadline.
+            let shell_exit = shell_exit_after
+                .filter(|after| *after < deadline)
+                .map(|after| ShellExit {
+                    exit_code: code,
+                    after_seconds: (after.as_secs_f64() * 10.0).round() / 10.0,
+                });
             Err(ExecError::TimedOut {
-                timeout: timeout_duration.unwrap_or_default(),
-                shell_exit: shell_exit_at_timeout,
+                timeout: deadline,
+                shell_exit,
             })
         } else {
             Ok(ExecExit { code: Some(code) })
