@@ -340,15 +340,24 @@ fn sigterm_and_sigint_kill_the_child_tree() {
         assert_eq!(output.status.code(), Some(code), "{signal}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(stderr, "This operation was aborted\n", "{signal}");
-        // No pid from the child tree survives.
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // No pid from the child tree survives: polled until every pid is
+        // gone or a deadline far beyond any teardown latency, so machine
+        // load cannot turn "killed" into "survived".
         let pids = std::fs::read_to_string(&pid_file).unwrap_or_default();
         for pid in pids.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let alive = Command::new("kill")
-                .args(["-0", pid])
-                .status()
-                .is_ok_and(|s| s.success());
-            assert!(!alive, "{signal}: pid {pid} survived");
+            let alive = || {
+                Command::new("kill")
+                    .args(["-0", pid])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while alive() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!alive(), "{signal}: pid {pid} survived");
         }
         // Last two session entries: aborted tool result, then aborted assistant.
         let files = root.session_files();

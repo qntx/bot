@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 /// <reference types="node" />
 /* oxlint-disable no-await-in-loop -- scenarios, phases and prompts run strictly in order */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */
@@ -995,7 +995,9 @@ type CliScenario = {
 const CLI = join(dirname(fileURLToPath(codingAgentEntry)), "cli.js");
 const PRELOAD = fileURLToPath(new URL("harness-preload.js", import.meta.url));
 const EXTENSION = fileURLToPath(new URL("harness-faux-extension.js", import.meta.url));
-const SIGNAL_COMMAND = "echo started > started.txt; sleep 31";
+// The tool shell records its pid, which is also its process group id (the bash tool starts every
+// command in a group of its own), so the survival check observes that exact group.
+const SIGNAL_COMMAND = "echo $$ > tool.pid; echo started > started.txt; sleep 31";
 
 function cliScenarios(): CliScenario[] {
   const answer = (value: string): JsonObject => reply([text(value)]);
@@ -1272,13 +1274,30 @@ const sleep = async (ms: number): Promise<void> =>
     setTimeout(resolve, ms);
   });
 
-function survivors(): boolean {
-  const result = spawnSync("pgrep", ["-f", "sleep 31"], { encoding: "utf8" });
-  const alive = result.status === 0;
-  if (alive) {
-    spawnSync("pkill", ["-f", "sleep 31"]);
+// Whether the tool's process group outlives the CLI: polled until the group is gone or a deadline
+// far beyond any teardown latency, so machine load cannot turn "killed" into "survived". A
+// surviving group is killed afterwards.
+async function toolGroupSurvived(cwd: string): Promise<boolean> {
+  const pidFile = join(cwd, "tool.pid");
+  const group = Number(readFileSync(pidFile, "utf8").trim());
+  rmSync(pidFile);
+  const alive = (): boolean => {
+    try {
+      process.kill(-group, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const deadline = RealDate.now() + 10_000;
+  while (alive() && RealDate.now() < deadline) {
+    await sleep(50);
   }
-  return alive;
+  if (!alive()) {
+    return false;
+  }
+  process.kill(-group, "SIGKILL");
+  return true;
 }
 
 async function runCliStep(
@@ -1339,7 +1358,7 @@ async function runCliStep(
   const { code, signal } = await exited;
   await sleep(200);
   if (step.signal !== undefined) {
-    alive = survivors();
+    alive = await toolGroupSurvived(cwd);
   }
   const sessions: Record<string, Json> = {};
   walkJsonl(join(root, "agent"), root, sessions);

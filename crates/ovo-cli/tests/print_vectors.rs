@@ -320,21 +320,55 @@ fn run_case(case: &Value) -> Result<(), String> {
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         let exit_code = output.status.code();
 
-        // commandSurvived: does a `sleep 3x` process outlive the binary?
+        // commandSurvived: does the tool's process group outlive the binary?
+        // `tool.pid` holds the shell pid, which is also the tool's process
+        // group id (the bash tool starts every command in a group of its
+        // own). The file is deleted before the work-file snapshot. The group
+        // is polled until it is gone or a deadline far beyond any teardown
+        // latency, so machine load cannot turn "killed" into "survived"; a
+        // surviving group is SIGKILLed.
         let mut survived = false;
+        let mut survivor_detail = String::new();
         if step["signal"].is_object() {
-            std::thread::sleep(std::time::Duration::from_millis(200));
-            if let Ok(pgrep) = Command::new("pgrep").args(["-f", "sleep 3"]).output() {
-                survived = !pgrep.stdout.is_empty()
-                    && String::from_utf8_lossy(&pgrep.stdout).lines().any(|pid| {
-                        Command::new("ps")
-                            .args(["-p", pid.trim(), "-o", "command="])
-                            .output()
-                            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("sleep 3"))
-                    });
-            }
-            if survived {
-                drop(Command::new("pkill").args(["-f", "sleep 3"]).status());
+            let pid_file = work.join("tool.pid");
+            let pid_text = std::fs::read_to_string(&pid_file).unwrap_or_default();
+            drop(std::fs::remove_file(&pid_file));
+            let group: i64 = pid_text.trim().parse().unwrap_or(0);
+            if group > 0 {
+                let alive = |group: i64| -> bool {
+                    Command::new("kill")
+                        .args(["-0", &format!("-{group}")])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status()
+                        .is_ok_and(|s| s.success())
+                };
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                while alive(group) && std::time::Instant::now() < deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                survived = alive(group);
+                if survived {
+                    drop(
+                        Command::new("kill")
+                            .args(["-KILL", &format!("-{group}")])
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
+                            .status(),
+                    );
+                    if let Ok(ps) = Command::new("ps").args(["-eo", "pid,pgid,command"]).output() {
+                        survivor_detail = String::from_utf8_lossy(&ps.stdout)
+                            .lines()
+                            .filter(|line| {
+                                let mut fields = line.split_whitespace();
+                                drop(fields.next());
+                                fields.next().and_then(|p| p.parse::<i64>().ok()) == Some(group)
+                            })
+                            .map(str::to_owned)
+                            .collect::<Vec<_>>()
+                            .join("; ");
+                    }
+                }
             }
         }
 
@@ -381,7 +415,7 @@ fn run_case(case: &Value) -> Result<(), String> {
             };
             if survived != expected_survived {
                 failures.push(format!(
-                    "{name}[{index}].commandSurvived: actual {survived} expected {expected_survived}"
+                    "{name}[{index}].commandSurvived: actual {survived} expected {expected_survived} live: {survivor_detail}"
                 ));
             }
         }

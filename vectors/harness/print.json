@@ -9186,7 +9186,7 @@
                     "id": "call-long",
                     "name": "bash",
                     "arguments": {
-                      "command": "echo started > started.txt; sleep 31"
+                      "command": "echo $$ > tool.pid; echo started > started.txt; sleep 31"
                     }
                   }
                 ],
@@ -9594,7 +9594,7 @@
                         "id": "call-long",
                         "name": "bash",
                         "arguments": {
-                          "command": "echo started > started.txt; sleep 31"
+                          "command": "echo $$ > tool.pid; echo started > started.txt; sleep 31"
                         }
                       }
                     ],
@@ -9603,10 +9603,10 @@
                     "model": "faux-1",
                     "usage": {
                       "input": 0,
-                      "output": 14,
+                      "output": 19,
                       "cacheRead": 0,
                       "cacheWrite": 1311,
-                      "totalTokens": 1325,
+                      "totalTokens": 1330,
                       "cost": {
                         "input": 0,
                         "output": 0,
@@ -9725,7 +9725,7 @@
                     "id": "call-long",
                     "name": "bash",
                     "arguments": {
-                      "command": "echo started > started.txt; sleep 31"
+                      "command": "echo $$ > tool.pid; echo started > started.txt; sleep 31"
                     }
                   }
                 ],
@@ -10133,7 +10133,7 @@
                         "id": "call-long",
                         "name": "bash",
                         "arguments": {
-                          "command": "echo started > started.txt; sleep 31"
+                          "command": "echo $$ > tool.pid; echo started > started.txt; sleep 31"
                         }
                       }
                     ],
@@ -10142,10 +10142,10 @@
                     "model": "faux-1",
                     "usage": {
                       "input": 0,
-                      "output": 14,
+                      "output": 19,
                       "cacheRead": 0,
                       "cacheWrite": 1311,
-                      "totalTokens": 1325,
+                      "totalTokens": 1330,
                       "cost": {
                         "input": 0,
                         "output": 0,
