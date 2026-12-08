@@ -7,35 +7,17 @@
   "capabilities": [
     {
       "id": "AI-JSON-JS",
-      "upstream": [
-        "packages/coding-agent/src/core/session-manager.ts"
-      ],
-      "vectors": [
-        "vectors/ai/js-json.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/json.rs"
-      ],
-      "classes": [
-        "lone-surrogates",
-        "input-limits"
-      ]
+      "upstream": ["packages/coding-agent/src/core/session-manager.ts"],
+      "vectors": ["vectors/ai/js-json.json"],
+      "rust": ["crates/ovo-ai/tests/it/json.rs"],
+      "classes": ["lone-surrogates", "input-limits"]
     },
     {
       "id": "AI-TYPES-SERDE",
-      "upstream": [
-        "packages/ai/src/types.ts",
-        "packages/ai/src/providers/model-schema.ts"
-      ],
-      "vectors": [
-        "vectors/ai/types.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/types.rs"
-      ],
-      "classes": [
-        "key-order"
-      ]
+      "upstream": ["packages/ai/src/types.ts", "packages/ai/src/providers/model-schema.ts"],
+      "vectors": ["vectors/ai/types.json"],
+      "rust": ["crates/ovo-ai/tests/it/types.rs"],
+      "classes": ["key-order"]
     },
     {
       "id": "AI-JSON-PARTIAL",
@@ -43,197 +25,100 @@
         "packages/ai/src/utils/streaming-json.ts",
         "packages/ai/src/utils/json-parse.ts"
       ],
-      "vectors": [
-        "vectors/ai/streaming-json.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/streaming_json.rs"
-      ],
-      "classes": [
-        "engine-error-text",
-        "lone-surrogates"
-      ]
+      "vectors": ["vectors/ai/streaming-json.json"],
+      "rust": ["crates/ovo-ai/tests/it/streaming_json.rs"],
+      "classes": ["engine-error-text", "lone-surrogates"]
     },
     {
       "id": "AI-STREAM-PROTOCOL",
-      "upstream": [
-        "packages/ai/src/utils/event-stream.ts"
-      ],
-      "vectors": [
-        "vectors/ai/stream.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/stream.rs"
-      ],
-      "classes": [
-        "key-order"
-      ]
+      "upstream": ["packages/ai/src/utils/event-stream.ts"],
+      "vectors": ["vectors/ai/stream.json"],
+      "rust": ["crates/ovo-ai/tests/it/stream.rs"],
+      "classes": ["key-order"]
     },
     {
       "id": "AI-STREAM-DURATION",
-      "upstream": [
-        "packages/ai/src/utils/event-stream.ts"
-      ],
+      "upstream": ["packages/ai/src/utils/event-stream.ts"],
       "vectors": [],
-      "rust": [
-        "crates/ovo-ai/src/stream/accumulator.rs"
-      ],
+      "rust": ["crates/ovo-ai/src/stream/accumulator.rs"],
       "classes": []
     },
     {
       "id": "AI-TRANSCRIPT",
-      "upstream": [
-        "packages/ai/src/utils/transcript.ts"
-      ],
-      "vectors": [
-        "vectors/ai/transcript.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/transcript.rs"
-      ],
-      "classes": [
-        "key-order"
-      ]
+      "upstream": ["packages/ai/src/utils/transcript.ts"],
+      "vectors": ["vectors/ai/transcript.json"],
+      "rust": ["crates/ovo-ai/tests/it/transcript.rs"],
+      "classes": ["key-order"]
     },
     {
       "id": "AI-TRANSFORM-MESSAGES",
-      "upstream": [
-        "packages/ai/src/api/transform-messages.ts"
-      ],
-      "vectors": [
-        "vectors/ai/transform.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/transcript.rs"
-      ],
-      "classes": [
-        "key-order",
-        "wall-clock"
-      ]
+      "upstream": ["packages/ai/src/api/transform-messages.ts"],
+      "vectors": ["vectors/ai/transform.json"],
+      "rust": ["crates/ovo-ai/tests/it/transcript.rs"],
+      "classes": ["key-order", "wall-clock"]
     },
     {
       "id": "AI-SANITIZE",
-      "upstream": [
-        "packages/ai/src/utils/sanitize-unicode.ts",
-        "packages/ai/src/utils/text.ts"
-      ],
-      "vectors": [
-        "vectors/ai/text.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/transcript.rs"
-      ],
-      "classes": [
-        "lone-surrogates"
-      ]
+      "upstream": ["packages/ai/src/utils/sanitize-unicode.ts", "packages/ai/src/utils/text.ts"],
+      "vectors": ["vectors/ai/text.json"],
+      "rust": ["crates/ovo-ai/tests/it/transcript.rs"],
+      "classes": ["lone-surrogates"]
     },
     {
       "id": "AI-IDENTITY",
-      "upstream": [
-        "packages/ai/src/utils/identity.ts"
-      ],
-      "vectors": [
-        "vectors/ai/identity.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/transcript.rs"
-      ],
+      "upstream": ["packages/ai/src/utils/identity.ts"],
+      "vectors": ["vectors/ai/identity.json"],
+      "rust": ["crates/ovo-ai/tests/it/transcript.rs"],
       "classes": []
     },
     {
       "id": "AI-ESTIMATE",
-      "upstream": [
-        "packages/ai/src/utils/estimate.ts"
-      ],
-      "vectors": [
-        "vectors/ai/estimate.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/ai_utils.rs"
-      ],
+      "upstream": ["packages/ai/src/utils/estimate.ts"],
+      "vectors": ["vectors/ai/estimate.json"],
+      "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
       "classes": []
     },
     {
       "id": "AI-OVERFLOW",
-      "upstream": [
-        "packages/ai/src/utils/overflow.ts"
-      ],
-      "vectors": [
-        "vectors/ai/overflow.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/ai_utils.rs"
-      ],
+      "upstream": ["packages/ai/src/utils/overflow.ts"],
+      "vectors": ["vectors/ai/overflow.json"],
+      "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
       "classes": []
     },
     {
       "id": "AI-RETRY-POLICY",
-      "upstream": [
-        "packages/ai/src/utils/retry.ts"
-      ],
-      "vectors": [
-        "vectors/ai/retry.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/ai_utils.rs",
-        "crates/ovo-ai/tests/it/http_policy.rs"
-      ],
+      "upstream": ["packages/ai/src/utils/retry.ts"],
+      "vectors": ["vectors/ai/retry.json"],
+      "rust": ["crates/ovo-ai/tests/it/ai_utils.rs", "crates/ovo-ai/tests/it/http_policy.rs"],
       "classes": []
     },
     {
       "id": "AI-COST",
-      "upstream": [
-        "packages/ai/src/models.ts"
-      ],
-      "vectors": [
-        "vectors/ai/cost.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/ai_utils.rs"
-      ],
+      "upstream": ["packages/ai/src/models.ts"],
+      "vectors": ["vectors/ai/cost.json"],
+      "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
       "classes": []
     },
     {
       "id": "AI-SIMPLE-OPTIONS",
-      "upstream": [
-        "packages/ai/src/api/simple-options.ts"
-      ],
-      "vectors": [
-        "vectors/ai/simple-options.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/ai_utils.rs"
-      ],
+      "upstream": ["packages/ai/src/api/simple-options.ts"],
+      "vectors": ["vectors/ai/simple-options.json"],
+      "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
       "classes": []
     },
     {
       "id": "AI-SCHEMA-COERCE",
-      "upstream": [
-        "packages/schema/src/coerce.ts"
-      ],
-      "vectors": [
-        "vectors/ai/schema-coerce.json"
-      ],
-      "rust": [
-        "crates/ovo-schema/tests/it/schema.rs"
-      ],
+      "upstream": ["packages/schema/src/coerce.ts"],
+      "vectors": ["vectors/ai/schema-coerce.json"],
+      "rust": ["crates/ovo-schema/tests/it/schema.rs"],
       "classes": []
     },
     {
       "id": "AI-SCHEMA-VALIDATE",
-      "upstream": [
-        "packages/ai/src/utils/validation.ts",
-        "packages/schema/src/explain.ts"
-      ],
-      "vectors": [
-        "vectors/ai/schema-validate.json"
-      ],
-      "rust": [
-        "crates/ovo-schema/tests/it/schema.rs"
-      ],
-      "classes": [
-        "schema-formats"
-      ]
+      "upstream": ["packages/ai/src/utils/validation.ts", "packages/schema/src/explain.ts"],
+      "vectors": ["vectors/ai/schema-validate.json"],
+      "rust": ["crates/ovo-schema/tests/it/schema.rs"],
+      "classes": ["schema-formats"]
     },
     {
       "id": "AI-HTTP-RETRY",
@@ -242,51 +127,29 @@
         "node_modules/@anthropic-ai/sdk@0.129.0",
         "node_modules/openai@7.19.0"
       ],
-      "vectors": [
-        "vectors/ai/http-retry.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/http_policy.rs"
-      ],
+      "vectors": ["vectors/ai/http-retry.json"],
+      "rust": ["crates/ovo-ai/tests/it/http_policy.rs"],
       "classes": []
     },
     {
       "id": "AI-ERROR-BODY",
-      "upstream": [
-        "packages/ai/src/utils/error-body.ts"
-      ],
-      "vectors": [
-        "vectors/ai/http-error-body.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/http_policy.rs"
-      ],
+      "upstream": ["packages/ai/src/utils/error-body.ts"],
+      "vectors": ["vectors/ai/http-error-body.json"],
+      "rust": ["crates/ovo-ai/tests/it/http_policy.rs"],
       "classes": []
     },
     {
       "id": "AI-HTTP-PROXY",
-      "upstream": [
-        "packages/ai/src/utils/node-http-proxy.ts"
-      ],
-      "vectors": [
-        "vectors/ai/http-proxy.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/http_policy.rs"
-      ],
+      "upstream": ["packages/ai/src/utils/node-http-proxy.ts"],
+      "vectors": ["vectors/ai/http-proxy.json"],
+      "rust": ["crates/ovo-ai/tests/it/http_policy.rs"],
       "classes": []
     },
     {
       "id": "AI-HTTP-HEADERS",
-      "upstream": [
-        "packages/ai/src/models.ts"
-      ],
-      "vectors": [
-        "vectors/ai/http-headers.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/http_policy.rs"
-      ],
+      "upstream": ["packages/ai/src/models.ts"],
+      "vectors": ["vectors/ai/http-headers.json"],
+      "rust": ["crates/ovo-ai/tests/it/http_policy.rs"],
       "classes": []
     },
     {
@@ -295,12 +158,8 @@
         "node_modules/@anthropic-ai/sdk@0.129.0 internal/decoders/line.js + core/streaming.js",
         "node_modules/openai@7.19.0 internal/decoders/line.js + core/streaming.js"
       ],
-      "vectors": [
-        "vectors/ai/sse.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/http_sse.rs"
-      ],
+      "vectors": ["vectors/ai/sse.json"],
+      "rust": ["crates/ovo-ai/tests/it/http_sse.rs"],
       "classes": []
     },
     {
@@ -309,13 +168,8 @@
         "packages/ai/src/env-api-keys.ts",
         "packages/coding-agent/src/core/resolve-config-value.ts"
       ],
-      "vectors": [
-        "vectors/ai/auth-apikey.json",
-        "vectors/ai/auth-config.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/auth.rs"
-      ],
+      "vectors": ["vectors/ai/auth-apikey.json", "vectors/ai/auth-config.json"],
+      "rust": ["crates/ovo-ai/tests/it/auth.rs"],
       "classes": []
     },
     {
@@ -325,14 +179,8 @@
         "packages/coding-agent/src/core/auth-storage.ts",
         "packages/coding-agent/src/core/runtime-credentials.ts"
       ],
-      "vectors": [
-        "vectors/ai/auth-store.json",
-        "vectors/ai/auth-write.json"
-      ],
-      "rust": [
-        "crates/ovo-config/tests/it/auth_ai_vectors.rs",
-        "crates/ovo-ai/tests/it/auth.rs"
-      ],
+      "vectors": ["vectors/ai/auth-store.json", "vectors/ai/auth-write.json"],
+      "rust": ["crates/ovo-config/tests/it/auth_ai_vectors.rs", "crates/ovo-ai/tests/it/auth.rs"],
       "classes": []
     },
     {
@@ -341,58 +189,29 @@
         "packages/ai/src/api/anthropic-messages.ts",
         "packages/ai/src/utils/openrouter-cost.ts"
       ],
-      "vectors": [
-        "vectors/ai/anthropic-request.json",
-        "vectors/ai/anthropic-stream.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/anthropic.rs",
-        "crates/ovo-ai/tests/it/anthropic_stream.rs"
-      ],
-      "classes": [
-        "sdk-headers",
-        "key-order",
-        "wall-clock"
-      ]
+      "vectors": ["vectors/ai/anthropic-request.json", "vectors/ai/anthropic-stream.json"],
+      "rust": ["crates/ovo-ai/tests/it/anthropic.rs", "crates/ovo-ai/tests/it/anthropic_stream.rs"],
+      "classes": ["sdk-headers", "key-order", "wall-clock"]
     },
     {
       "id": "AI-CONSTRAINED-SAMPLING",
-      "upstream": [
-        "packages/ai/src/api/constrained-sampling.ts"
-      ],
-      "vectors": [
-        "vectors/ai/constrained-sampling.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/constrained_sampling.rs"
-      ],
+      "upstream": ["packages/ai/src/api/constrained-sampling.ts"],
+      "vectors": ["vectors/ai/constrained-sampling.json"],
+      "rust": ["crates/ovo-ai/tests/it/constrained_sampling.rs"],
       "classes": []
     },
     {
       "id": "AI-OPENROUTER-COST",
-      "upstream": [
-        "packages/ai/src/utils/openrouter-cost.ts"
-      ],
-      "vectors": [
-        "vectors/ai/openrouter-cost.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/ai_utils.rs"
-      ],
+      "upstream": ["packages/ai/src/utils/openrouter-cost.ts"],
+      "vectors": ["vectors/ai/openrouter-cost.json"],
+      "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
       "classes": []
     },
     {
       "id": "AI-CATALOG-EMBED",
-      "upstream": [
-        "packages/ai/src/model-catalog.ts",
-        "packages/ai/src/providers/all.ts"
-      ],
-      "vectors": [
-        "vectors/ai/catalog.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/catalog.rs"
-      ],
+      "upstream": ["packages/ai/src/model-catalog.ts", "packages/ai/src/providers/all.ts"],
+      "vectors": ["vectors/ai/catalog.json"],
+      "rust": ["crates/ovo-ai/tests/it/catalog.rs"],
       "classes": []
     },
     {
@@ -407,40 +226,22 @@
         "packages/ai/src/providers/xai.ts",
         "packages/ai/src/auth/helpers.ts"
       ],
-      "vectors": [
-        "vectors/ai/providers.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/providers.rs"
-      ],
+      "vectors": ["vectors/ai/providers.json"],
+      "rust": ["crates/ovo-ai/tests/it/providers.rs"],
       "classes": []
     },
     {
       "id": "AI-FAUX",
-      "upstream": [
-        "packages/ai/src/providers/faux.ts"
-      ],
-      "vectors": [
-        "vectors/ai/faux.json"
-      ],
-      "rust": [
-        "crates/ovo-testkit/tests/faux.rs",
-        "crates/ovo-ai/tests/it/models.rs"
-      ],
+      "upstream": ["packages/ai/src/providers/faux.ts"],
+      "vectors": ["vectors/ai/faux.json"],
+      "rust": ["crates/ovo-testkit/tests/faux.rs", "crates/ovo-ai/tests/it/models.rs"],
       "classes": []
     },
     {
       "id": "AI-SHORT-HASH",
-      "upstream": [
-        "packages/ai/src/utils/hash.ts",
-        "packages/ai/src/api/openai-prompt-cache.ts"
-      ],
-      "vectors": [
-        "vectors/ai/hash.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/ai_utils.rs"
-      ],
+      "upstream": ["packages/ai/src/utils/hash.ts", "packages/ai/src/api/openai-prompt-cache.ts"],
+      "vectors": ["vectors/ai/hash.json"],
+      "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
       "classes": []
     },
     {
@@ -452,15 +253,9 @@
         "packages/ai/src/api/openai-prompt-cache.ts",
         "packages/ai/src/utils/hash.ts"
       ],
-      "vectors": [
-        "vectors/ai/openai-completions-request.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/openai_completions.rs"
-      ],
-      "classes": [
-        "sdk-headers"
-      ]
+      "vectors": ["vectors/ai/openai-completions-request.json"],
+      "rust": ["crates/ovo-ai/tests/it/openai_completions.rs"],
+      "classes": ["sdk-headers"]
     },
     {
       "id": "AI-API-OPENAI-COMPLETIONS-STREAM",
@@ -470,16 +265,9 @@
         "packages/ai/src/utils/error-body.ts",
         "packages/ai/src/utils/provider-retry.ts"
       ],
-      "vectors": [
-        "vectors/ai/openai-completions-stream.json"
-      ],
-      "rust": [
-        "crates/ovo-ai/tests/it/openai_completions_stream.rs"
-      ],
-      "classes": [
-        "engine-error-text",
-        "wall-clock"
-      ]
+      "vectors": ["vectors/ai/openai-completions-stream.json"],
+      "rust": ["crates/ovo-ai/tests/it/openai_completions_stream.rs"],
+      "classes": ["engine-error-text", "wall-clock"]
     },
     {
       "id": "AI-API-OPENAI-RESPONSES",
@@ -498,75 +286,35 @@
         "crates/ovo-ai/tests/it/openai_responses.rs",
         "crates/ovo-ai/tests/it/openai_responses_stream.rs"
       ],
-      "classes": [
-        "sdk-headers",
-        "engine-error-text",
-        "wall-clock"
-      ]
+      "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
     },
     {
       "id": "AI-MODELS-REGISTRY",
-      "upstream": [
-        "packages/ai/src/models.ts",
-        "packages/ai/src/models-store.ts"
-      ],
+      "upstream": ["packages/ai/src/models.ts", "packages/ai/src/models-store.ts"],
       "vectors": [],
-      "rust": [
-        "crates/ovo-ai/tests/it/models.rs"
-      ],
+      "rust": ["crates/ovo-ai/tests/it/models.rs"],
       "classes": []
     },
     {
       "id": "AGENT-LOOP",
-      "upstream": [
-        "packages/agent/src/agent-loop.ts",
-        "packages/agent/src/types.ts"
-      ],
-      "vectors": [
-        "vectors/agent/loop.json"
-      ],
-      "rust": [
-        "crates/ovo-agent/tests/it/loop_vectors.rs"
-      ],
-      "classes": [
-        "wall-clock",
-        "key-order",
-        "upstream-1.8.0"
-      ]
+      "upstream": ["packages/agent/src/agent-loop.ts", "packages/agent/src/types.ts"],
+      "vectors": ["vectors/agent/loop.json"],
+      "rust": ["crates/ovo-agent/tests/it/loop_vectors.rs"],
+      "classes": ["wall-clock", "key-order", "upstream-1.8.0"]
     },
     {
       "id": "AGENT-STATE",
-      "upstream": [
-        "packages/agent/src/agent.ts"
-      ],
-      "vectors": [
-        "vectors/agent/agent.json"
-      ],
-      "rust": [
-        "crates/ovo-agent/tests/it/agent_vectors.rs"
-      ],
-      "classes": [
-        "wall-clock",
-        "key-order"
-      ]
+      "upstream": ["packages/agent/src/agent.ts"],
+      "vectors": ["vectors/agent/agent.json"],
+      "rust": ["crates/ovo-agent/tests/it/agent_vectors.rs"],
+      "classes": ["wall-clock", "key-order"]
     },
     {
       "id": "AGENT-TYPES-SERDE",
-      "upstream": [
-        "packages/agent/src/types.ts"
-      ],
-      "vectors": [
-        "vectors/agent/loop.json",
-        "vectors/agent/agent.json"
-      ],
-      "rust": [
-        "crates/ovo-agent/tests/it/serde.rs"
-      ],
-      "classes": [
-        "key-order",
-        "wall-clock",
-        "upstream-1.8.0"
-      ]
+      "upstream": ["packages/agent/src/types.ts"],
+      "vectors": ["vectors/agent/loop.json", "vectors/agent/agent.json"],
+      "rust": ["crates/ovo-agent/tests/it/serde.rs"],
+      "classes": ["key-order", "wall-clock", "upstream-1.8.0"]
     },
     {
       "id": "CONFIG-SETTINGS",
@@ -575,17 +323,9 @@
         "packages/coding-agent/src/core/settings-defaults.ts",
         "packages/coding-agent/src/core/settings-schema.ts"
       ],
-      "vectors": [
-        "vectors/config/settings.json"
-      ],
-      "rust": [
-        "crates/ovo-config/tests/it/settings_vectors.rs"
-      ],
-      "classes": [
-        "engine-error-text",
-        "no-migrations",
-        "settings-ill-typed"
-      ],
+      "vectors": ["vectors/config/settings.json"],
+      "rust": ["crates/ovo-config/tests/it/settings_vectors.rs"],
+      "classes": ["engine-error-text", "no-migrations", "settings-ill-typed"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -595,17 +335,9 @@
         "packages/coding-agent/src/core/provider-composer.ts",
         "packages/coding-agent/src/core/resolve-config-value.ts"
       ],
-      "vectors": [
-        "vectors/config/auth.json",
-        "vectors/config/resolution.json"
-      ],
-      "rust": [
-        "crates/ovo-config/tests/it/auth_vectors.rs"
-      ],
-      "classes": [
-        "engine-error-text",
-        "auth-invalid-file"
-      ],
+      "vectors": ["vectors/config/auth.json", "vectors/config/resolution.json"],
+      "rust": ["crates/ovo-config/tests/it/auth_vectors.rs"],
+      "classes": ["engine-error-text", "auth-invalid-file"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -615,16 +347,9 @@
         "packages/coding-agent/src/core/provider-composer.ts",
         "packages/coding-agent/src/utils/json.ts"
       ],
-      "vectors": [
-        "vectors/config/models.json"
-      ],
-      "rust": [
-        "crates/ovo-config/tests/it/models_vectors.rs"
-      ],
-      "classes": [
-        "engine-error-text",
-        "schema-error-enumeration"
-      ],
+      "vectors": ["vectors/config/models.json"],
+      "rust": ["crates/ovo-config/tests/it/models_vectors.rs"],
+      "classes": ["engine-error-text", "schema-error-enumeration"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -633,15 +358,9 @@
         "packages/coding-agent/src/core/trust-manager.ts",
         "packages/coding-agent/src/core/project-trust.ts"
       ],
-      "vectors": [
-        "vectors/config/trust.json"
-      ],
-      "rust": [
-        "crates/ovo-config/tests/it/trust_vectors.rs"
-      ],
-      "classes": [
-        "engine-error-text"
-      ],
+      "vectors": ["vectors/config/trust.json"],
+      "rust": ["crates/ovo-config/tests/it/trust_vectors.rs"],
+      "classes": ["engine-error-text"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -651,17 +370,9 @@
         "packages/coding-agent/src/core/key-id-schema.ts",
         "packages/tui/src/keybindings.ts"
       ],
-      "vectors": [
-        "vectors/config/keybindings.json"
-      ],
-      "rust": [
-        "crates/ovo-config/tests/it/keybindings_vectors.rs"
-      ],
-      "classes": [
-        "upstream-1.8.0",
-        "no-migrations",
-        "engine-error-text"
-      ],
+      "vectors": ["vectors/config/keybindings.json"],
+      "rust": ["crates/ovo-config/tests/it/keybindings_vectors.rs"],
+      "classes": ["upstream-1.8.0", "no-migrations", "engine-error-text"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -671,16 +382,9 @@
         "packages/coding-agent/src/utils/paths.ts",
         "packages/coding-agent/src/migrations.ts"
       ],
-      "vectors": [
-        "vectors/config/paths.json"
-      ],
-      "rust": [
-        "crates/ovo-config/src/paths.rs",
-        "crates/ovo-config/tests/it/paths_vectors.rs"
-      ],
-      "classes": [
-        "no-migrations"
-      ],
+      "vectors": ["vectors/config/paths.json"],
+      "rust": ["crates/ovo-config/src/paths.rs", "crates/ovo-config/tests/it/paths_vectors.rs"],
+      "classes": ["no-migrations"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -690,12 +394,8 @@
         "packages/coding-agent/src/core/auth-storage.ts",
         "packages/coding-agent/src/core/trust-manager.ts"
       ],
-      "vectors": [
-        "vectors/config/interop.json"
-      ],
-      "rust": [
-        "crates/ovo-config/tests/it/interop_vectors.rs"
-      ],
+      "vectors": ["vectors/config/interop.json"],
+      "rust": ["crates/ovo-config/tests/it/interop_vectors.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -705,45 +405,24 @@
         "packages/coding-agent/src/core/session-manager.ts",
         "packages/coding-agent/src/core/messages.ts"
       ],
-      "vectors": [
-        "vectors/session/manager.json"
-      ],
-      "rust": [
-        "crates/ovo-session/tests/it/manager_vectors.rs"
-      ],
-      "classes": [
-        "no-migrations",
-        "missing-cwd"
-      ],
+      "vectors": ["vectors/session/manager.json"],
+      "rust": ["crates/ovo-session/tests/it/manager_vectors.rs"],
+      "classes": ["no-migrations", "missing-cwd"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
       "id": "SESSION-JS-DATE",
-      "upstream": [
-        "packages/coding-agent/src/core/session-manager.ts"
-      ],
-      "vectors": [
-        "vectors/session/js-date.json"
-      ],
-      "rust": [
-        "crates/ovo-session/src/js.rs"
-      ],
-      "classes": [
-        "js-date-legacy"
-      ],
+      "upstream": ["packages/coding-agent/src/core/session-manager.ts"],
+      "vectors": ["vectors/session/js-date.json"],
+      "rust": ["crates/ovo-session/src/js.rs"],
+      "classes": ["js-date-legacy"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
       "id": "SESSION-INTEROP",
-      "upstream": [
-        "packages/coding-agent/src/core/session-manager.ts"
-      ],
-      "vectors": [
-        "vectors/session/interop.json"
-      ],
-      "rust": [
-        "crates/ovo-session/tests/it/interop.rs"
-      ],
+      "upstream": ["packages/coding-agent/src/core/session-manager.ts"],
+      "vectors": ["vectors/session/interop.json"],
+      "rust": ["crates/ovo-session/tests/it/interop.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -761,56 +440,32 @@
         "packages/coding-agent/src/core/tools/ls.ts",
         "packages/coding-agent/src/core/tools/powershell.ts"
       ],
-      "vectors": [
-        "vectors/tools/schema.json",
-        "vectors/tools/search-schema.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/tests/it/schema_vectors.rs"
-      ],
+      "vectors": ["vectors/tools/schema.json", "vectors/tools/search-schema.json"],
+      "rust": ["crates/ovo-tools/tests/it/schema_vectors.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
       "id": "TOOLS-TRUNCATE",
-      "upstream": [
-        "packages/coding-agent/src/core/tools/truncate.ts"
-      ],
-      "vectors": [
-        "vectors/tools/truncate.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/tests/it/truncate_vectors.rs",
-        "crates/ovo-tools/src/truncate.rs"
-      ],
+      "upstream": ["packages/coding-agent/src/core/tools/truncate.ts"],
+      "vectors": ["vectors/tools/truncate.json"],
+      "rust": ["crates/ovo-tools/tests/it/truncate_vectors.rs", "crates/ovo-tools/src/truncate.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
       "id": "TOOLS-MIME",
-      "upstream": [
-        "packages/coding-agent/src/utils/mime.ts"
-      ],
-      "vectors": [
-        "vectors/tools/mime.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/src/image.rs"
-      ],
+      "upstream": ["packages/coding-agent/src/utils/mime.ts"],
+      "vectors": ["vectors/tools/mime.json"],
+      "rust": ["crates/ovo-tools/src/image.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
       "id": "TOOLS-EDIT-DIFF",
-      "upstream": [
-        "packages/coding-agent/src/core/tools/edit-diff.ts"
-      ],
-      "vectors": [
-        "vectors/tools/edit-diff.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/src/edit_diff.rs"
-      ],
+      "upstream": ["packages/coding-agent/src/core/tools/edit-diff.ts"],
+      "vectors": ["vectors/tools/edit-diff.json"],
+      "rust": ["crates/ovo-tools/src/edit_diff.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -824,15 +479,9 @@
         "packages/coding-agent/src/utils/image-process.ts",
         "packages/coding-agent/src/utils/exif-orientation.ts"
       ],
-      "vectors": [
-        "vectors/tools/read.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/tests/it/read_vectors.rs"
-      ],
-      "classes": [
-        "image-processing"
-      ],
+      "vectors": ["vectors/tools/read.json"],
+      "rust": ["crates/ovo-tools/tests/it/read_vectors.rs"],
+      "classes": ["image-processing"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -841,12 +490,8 @@
         "packages/coding-agent/src/core/tools/write.ts",
         "packages/coding-agent/src/core/tools/path-utils.ts"
       ],
-      "vectors": [
-        "vectors/tools/write.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/tests/it/write_vectors.rs"
-      ],
+      "vectors": ["vectors/tools/write.json"],
+      "rust": ["crates/ovo-tools/tests/it/write_vectors.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -856,12 +501,8 @@
         "packages/coding-agent/src/core/tools/edit.ts",
         "packages/coding-agent/src/core/tools/edit-diff.ts"
       ],
-      "vectors": [
-        "vectors/tools/edit.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/tests/it/edit_vectors.rs"
-      ],
+      "vectors": ["vectors/tools/edit.json"],
+      "rust": ["crates/ovo-tools/tests/it/edit_vectors.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -873,15 +514,9 @@
         "packages/coding-agent/src/utils/output-files.ts",
         "packages/coding-agent/src/utils/shell.ts"
       ],
-      "vectors": [
-        "vectors/tools/bash.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/tests/it/bash_vectors.rs"
-      ],
-      "classes": [
-        "wall-clock"
-      ],
+      "vectors": ["vectors/tools/bash.json"],
+      "rust": ["crates/ovo-tools/tests/it/bash_vectors.rs"],
+      "classes": ["wall-clock"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -892,20 +527,14 @@
         "packages/coding-agent/src/utils/child-process.ts"
       ],
       "vectors": [],
-      "rust": [
-        "crates/ovo-tools/tests/it/exec.rs"
-      ],
+      "rust": ["crates/ovo-tools/tests/it/exec.rs"],
       "classes": []
     },
     {
       "id": "TOOLS-MUTATION-QUEUE",
-      "upstream": [
-        "packages/coding-agent/src/core/tools/file-mutation-queue.ts"
-      ],
+      "upstream": ["packages/coding-agent/src/core/tools/file-mutation-queue.ts"],
       "vectors": [],
-      "rust": [
-        "crates/ovo-tools/tests/it/queue.rs"
-      ],
+      "rust": ["crates/ovo-tools/tests/it/queue.rs"],
       "classes": []
     },
     {
@@ -919,33 +548,17 @@
         "packages/coding-agent/src/core/auth-guidance.ts",
         "packages/coding-agent/test/suite/harness.ts"
       ],
-      "vectors": [
-        "vectors/harness/session.json"
-      ],
-      "rust": [
-        "crates/ovo-harness/tests/it/session_vectors.rs"
-      ],
-      "classes": [
-        "wall-clock",
-        "key-order",
-        "no-compaction"
-      ],
+      "vectors": ["vectors/harness/session.json"],
+      "rust": ["crates/ovo-harness/tests/it/session_vectors.rs"],
+      "classes": ["wall-clock", "key-order", "no-compaction"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
       "id": "HARNESS-ARGS",
-      "upstream": [
-        "packages/coding-agent/src/cli/args.ts"
-      ],
-      "vectors": [
-        "vectors/harness/args.json"
-      ],
-      "rust": [
-        "crates/ovo-cli/src/args.rs"
-      ],
-      "classes": [
-        "missing-value-error"
-      ],
+      "upstream": ["packages/coding-agent/src/cli/args.ts"],
+      "vectors": ["vectors/harness/args.json"],
+      "rust": ["crates/ovo-cli/src/args.rs"],
+      "classes": ["missing-value-error"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -954,12 +567,8 @@
         "packages/coding-agent/src/core/tools/grep.ts",
         "packages/coding-agent/src/utils/tools-manager.ts"
       ],
-      "vectors": [
-        "vectors/tools/grep.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/tests/it/grep_vectors.rs"
-      ],
+      "vectors": ["vectors/tools/grep.json"],
+      "rust": ["crates/ovo-tools/tests/it/grep_vectors.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -969,26 +578,16 @@
         "packages/coding-agent/src/core/tools/find.ts",
         "packages/coding-agent/src/utils/tools-manager.ts"
       ],
-      "vectors": [
-        "vectors/tools/find.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/tests/it/find_vectors.rs"
-      ],
+      "vectors": ["vectors/tools/find.json"],
+      "rust": ["crates/ovo-tools/tests/it/find_vectors.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
       "id": "TOOLS-LS",
-      "upstream": [
-        "packages/coding-agent/src/core/tools/ls.ts"
-      ],
-      "vectors": [
-        "vectors/tools/ls.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/tests/it/ls_vectors.rs"
-      ],
+      "upstream": ["packages/coding-agent/src/core/tools/ls.ts"],
+      "vectors": ["vectors/tools/ls.json"],
+      "rust": ["crates/ovo-tools/tests/it/ls_vectors.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -998,12 +597,8 @@
         "packages/coding-agent/src/core/tools/powershell.ts",
         "packages/coding-agent/src/utils/shell.ts"
       ],
-      "vectors": [
-        "vectors/tools/powershell.json"
-      ],
-      "rust": [
-        "crates/ovo-tools/tests/it/powershell_vectors.rs"
-      ],
+      "vectors": ["vectors/tools/powershell.json"],
+      "rust": ["crates/ovo-tools/tests/it/powershell_vectors.rs"],
       "classes": [],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
@@ -1016,21 +611,13 @@
         "packages/coding-agent/src/cli/file-processor.ts",
         "packages/coding-agent/src/core/session-cwd.ts"
       ],
-      "vectors": [
-        "vectors/harness/print.json"
-      ],
+      "vectors": ["vectors/harness/print.json"],
       "rust": [
         "crates/ovo-cli/tests/print_vectors.rs",
         "crates/ovo-cli/tests/cli.rs",
         "crates/ovo-cli/tests/common/mod.rs"
       ],
-      "classes": [
-        "wall-clock",
-        "key-order",
-        "no-compaction",
-        "sigint-handled",
-        "product-identity"
-      ],
+      "classes": ["wall-clock", "key-order", "no-compaction", "sigint-handled", "product-identity"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -1045,12 +632,8 @@
         "packages/coding-agent/src/core/settings-diagnostics.ts",
         "packages/coding-agent/src/cli/list-models.ts"
       ],
-      "vectors": [
-        "vectors/harness/print-config.json"
-      ],
-      "rust": [
-        "crates/ovo-cli/tests/print_config_vectors.rs"
-      ],
+      "vectors": ["vectors/harness/print-config.json"],
+      "rust": ["crates/ovo-cli/tests/print_config_vectors.rs"],
       "classes": [
         "wall-clock",
         "key-order",
@@ -1070,16 +653,9 @@
         "packages/coding-agent/src/core/session-manager.ts",
         "packages/coding-agent/src/main.ts"
       ],
-      "vectors": [
-        "vectors/harness/interop.json"
-      ],
-      "rust": [
-        "crates/ovo-cli/tests/interop.rs"
-      ],
-      "classes": [
-        "wall-clock",
-        "key-order"
-      ],
+      "vectors": ["vectors/harness/interop.json"],
+      "rust": ["crates/ovo-cli/tests/interop.rs"],
+      "classes": ["wall-clock", "key-order"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     }
   ],
@@ -1111,23 +687,13 @@
     "packages/ai/test/abort.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/anthropic-auth-token.test.ts": [
-      "AI-API-ANTHROPIC",
-      "AI-PROVIDERS-CORE"
-    ],
-    "packages/ai/test/anthropic-cache-write-1h-cost.test.ts": [
-      "AI-API-ANTHROPIC",
-      "AI-COST"
-    ],
-    "packages/ai/test/anthropic-eager-tool-input-compat.test.ts": [
-      "AI-API-ANTHROPIC"
-    ],
+    "packages/ai/test/anthropic-auth-token.test.ts": ["AI-API-ANTHROPIC", "AI-PROVIDERS-CORE"],
+    "packages/ai/test/anthropic-cache-write-1h-cost.test.ts": ["AI-API-ANTHROPIC", "AI-COST"],
+    "packages/ai/test/anthropic-eager-tool-input-compat.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-eager-tool-input-e2e.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/anthropic-empty-thinking-signature-compat.test.ts": [
-      "AI-API-ANTHROPIC"
-    ],
+    "packages/ai/test/anthropic-empty-thinking-signature-compat.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-error-tool-result-images.test.ts": [
       "AI-API-ANTHROPIC",
       "AI-TRANSFORM-MESSAGES"
@@ -1140,9 +706,7 @@
       "milestone": "M5",
       "capability": "AI-API-ANTHROPIC"
     },
-    "packages/ai/test/anthropic-force-adaptive-thinking.test.ts": [
-      "AI-API-ANTHROPIC"
-    ],
+    "packages/ai/test/anthropic-force-adaptive-thinking.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-long-cache-retention-e2e.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
@@ -1150,9 +714,7 @@
       "milestone": "M5",
       "capability": "AI-API-ANTHROPIC"
     },
-    "packages/ai/test/anthropic-mid-conversation-effort.test.ts": [
-      "AI-API-ANTHROPIC"
-    ],
+    "packages/ai/test/anthropic-mid-conversation-effort.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-oauth.test.ts": {
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
@@ -1160,28 +722,18 @@
     "packages/ai/test/anthropic-opus-4-8-smoke.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/anthropic-sse-parsing.test.ts": [
-      "AI-API-ANTHROPIC"
-    ],
-    "packages/ai/test/anthropic-strict-tool-fallback.test.ts": [
-      "AI-API-ANTHROPIC"
-    ],
+    "packages/ai/test/anthropic-sse-parsing.test.ts": ["AI-API-ANTHROPIC"],
+    "packages/ai/test/anthropic-strict-tool-fallback.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-strict-tool-schema.test.ts": [
       "AI-API-ANTHROPIC",
       "AI-CONSTRAINED-SAMPLING"
     ],
-    "packages/ai/test/anthropic-temperature-compat.test.ts": [
-      "AI-API-ANTHROPIC"
-    ],
+    "packages/ai/test/anthropic-temperature-compat.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-thinking-binding-e2e.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/anthropic-thinking-disable.test.ts": [
-      "AI-API-ANTHROPIC"
-    ],
-    "packages/ai/test/anthropic-tool-name-normalization.test.ts": [
-      "AI-API-ANTHROPIC"
-    ],
+    "packages/ai/test/anthropic-thinking-disable.test.ts": ["AI-API-ANTHROPIC"],
+    "packages/ai/test/anthropic-tool-name-normalization.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/azure-models.test.ts": {
       "milestone": "M5",
       "capability": "AI-API-AZURE"
@@ -1270,9 +822,7 @@
       "milestone": "M6",
       "capability": "AI-CLASSIFIER"
     },
-    "packages/ai/test/clamp-max-tokens.test.ts": [
-      "AI-SIMPLE-OPTIONS"
-    ],
+    "packages/ai/test/clamp-max-tokens.test.ts": ["AI-SIMPLE-OPTIONS"],
     "packages/ai/test/cloudflare-ai-binding.test.ts": {
       "milestone": "M5",
       "capability": "AI-API-CLOUDFLARE"
@@ -1292,12 +842,8 @@
       "milestone": "M5",
       "capability": "AI-PROVIDERS-ALL"
     },
-    "packages/ai/test/constrained-sampling.test.ts": [
-      "AI-CONSTRAINED-SAMPLING"
-    ],
-    "packages/ai/test/context-estimate.test.ts": [
-      "AI-ESTIMATE"
-    ],
+    "packages/ai/test/constrained-sampling.test.ts": ["AI-CONSTRAINED-SAMPLING"],
+    "packages/ai/test/context-estimate.test.ts": ["AI-ESTIMATE"],
     "packages/ai/test/context-overflow.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
@@ -1307,18 +853,10 @@
     "packages/ai/test/empty.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/env-api-keys.test.ts": [
-      "AI-AUTH-APIKEY"
-    ],
-    "packages/ai/test/error-body.test.ts": [
-      "AI-ERROR-BODY"
-    ],
-    "packages/ai/test/event-stream.test.ts": [
-      "AI-STREAM-PROTOCOL"
-    ],
-    "packages/ai/test/faux-provider.test.ts": [
-      "AI-FAUX"
-    ],
+    "packages/ai/test/env-api-keys.test.ts": ["AI-AUTH-APIKEY"],
+    "packages/ai/test/error-body.test.ts": ["AI-ERROR-BODY"],
+    "packages/ai/test/event-stream.test.ts": ["AI-STREAM-PROTOCOL"],
+    "packages/ai/test/faux-provider.test.ts": ["AI-FAUX"],
     "packages/ai/test/fetch-option.test.ts": {
       "excluded": "tests the JavaScript fetch injection option; ovo injects its HTTP client instead"
     },
@@ -1383,9 +921,7 @@
       "milestone": "M5",
       "capability": "AI-API-VERTEX"
     },
-    "packages/ai/test/identity.test.ts": [
-      "AI-IDENTITY"
-    ],
+    "packages/ai/test/identity.test.ts": ["AI-IDENTITY"],
     "packages/ai/test/image-model-data.test.ts": {
       "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
@@ -1402,16 +938,12 @@
     "packages/ai/test/interleaved-thinking.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/json-parse.test.ts": [
-      "AI-JSON-PARTIAL"
-    ],
+    "packages/ai/test/json-parse.test.ts": ["AI-JSON-PARTIAL"],
     "packages/ai/test/kimi-coding-oauth.test.ts": {
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
     },
-    "packages/ai/test/lax-message-content.test.ts": [
-      "AI-TRANSFORM-MESSAGES"
-    ],
+    "packages/ai/test/lax-message-content.test.ts": ["AI-TRANSFORM-MESSAGES"],
     "packages/ai/test/lazy-module-load.test.ts": {
       "excluded": "tests lazy dynamic imports of provider modules, a JavaScript bundling concern"
     },
@@ -1423,9 +955,7 @@
       "milestone": "M5",
       "capability": "AI-API-CODEX"
     },
-    "packages/ai/test/message-types.test.ts": [
-      "AI-TYPES-SERDE"
-    ],
+    "packages/ai/test/message-types.test.ts": ["AI-TYPES-SERDE"],
     "packages/ai/test/meta-oauth.test.ts": {
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
@@ -1455,18 +985,10 @@
     "packages/ai/test/model-data-validation.test.ts": {
       "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
-    "packages/ai/test/model-types.test.ts": [
-      "AI-MODELS-REGISTRY"
-    ],
-    "packages/ai/test/models-entry.test.ts": [
-      "AI-MODELS-REGISTRY"
-    ],
-    "packages/ai/test/models-runtime.test.ts": [
-      "AI-MODELS-REGISTRY"
-    ],
-    "packages/ai/test/node-http-proxy.test.ts": [
-      "AI-HTTP-PROXY"
-    ],
+    "packages/ai/test/model-types.test.ts": ["AI-MODELS-REGISTRY"],
+    "packages/ai/test/models-entry.test.ts": ["AI-MODELS-REGISTRY"],
+    "packages/ai/test/models-runtime.test.ts": ["AI-MODELS-REGISTRY"],
+    "packages/ai/test/node-http-proxy.test.ts": ["AI-HTTP-PROXY"],
     "packages/ai/test/oauth-auth.test.ts": {
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
@@ -1497,15 +1019,11 @@
     "packages/ai/test/openai-completions-cache-control-format.test.ts": [
       "AI-API-OPENAI-COMPLETIONS"
     ],
-    "packages/ai/test/openai-completions-empty-tools.test.ts": [
-      "AI-API-OPENAI-COMPLETIONS"
-    ],
+    "packages/ai/test/openai-completions-empty-tools.test.ts": ["AI-API-OPENAI-COMPLETIONS"],
     "packages/ai/test/openai-completions-non-null-assistant-content.test.ts": [
       "AI-API-OPENAI-COMPLETIONS"
     ],
-    "packages/ai/test/openai-completions-prompt-cache.test.ts": [
-      "AI-API-OPENAI-COMPLETIONS"
-    ],
+    "packages/ai/test/openai-completions-prompt-cache.test.ts": ["AI-API-OPENAI-COMPLETIONS"],
     "packages/ai/test/openai-completions-provider-stream-event.test.ts": [
       "AI-API-OPENAI-COMPLETIONS-STREAM"
     ],
@@ -1518,24 +1036,14 @@
     "packages/ai/test/openai-completions-response-model.test.ts": [
       "AI-API-OPENAI-COMPLETIONS-STREAM"
     ],
-    "packages/ai/test/openai-completions-retry.test.ts": [
-      "AI-API-OPENAI-COMPLETIONS-STREAM"
-    ],
-    "packages/ai/test/openai-completions-thinking-as-text.test.ts": [
-      "AI-API-OPENAI-COMPLETIONS"
-    ],
+    "packages/ai/test/openai-completions-retry.test.ts": ["AI-API-OPENAI-COMPLETIONS-STREAM"],
+    "packages/ai/test/openai-completions-thinking-as-text.test.ts": ["AI-API-OPENAI-COMPLETIONS"],
     "packages/ai/test/openai-completions-thinking-token-budget.test.ts": [
       "AI-API-OPENAI-COMPLETIONS"
     ],
-    "packages/ai/test/openai-completions-tool-choice.test.ts": [
-      "AI-API-OPENAI-COMPLETIONS"
-    ],
-    "packages/ai/test/openai-completions-tool-result-images.test.ts": [
-      "AI-API-OPENAI-COMPLETIONS"
-    ],
-    "packages/ai/test/openai-completions-vllm-priority.test.ts": [
-      "AI-API-OPENAI-COMPLETIONS"
-    ],
+    "packages/ai/test/openai-completions-tool-choice.test.ts": ["AI-API-OPENAI-COMPLETIONS"],
+    "packages/ai/test/openai-completions-tool-result-images.test.ts": ["AI-API-OPENAI-COMPLETIONS"],
+    "packages/ai/test/openai-completions-vllm-priority.test.ts": ["AI-API-OPENAI-COMPLETIONS"],
     "packages/ai/test/openai-decisions.test.ts": {
       "milestone": "M6",
       "capability": "AI-CLASSIFIER"
@@ -1543,45 +1051,21 @@
     "packages/ai/test/openai-responses-cache-affinity-e2e.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/openai-responses-chatgpt-sign-in.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
-    "packages/ai/test/openai-responses-compat.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
-    "packages/ai/test/openai-responses-empty-tool-result.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
-    "packages/ai/test/openai-responses-foreign-toolcall-id.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
-    "packages/ai/test/openai-responses-message-id.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
-    "packages/ai/test/openai-responses-mid-convo-effort.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
-    "packages/ai/test/openai-responses-namespace.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
-    "packages/ai/test/openai-responses-partial-json-cleanup.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
-    "packages/ai/test/openai-responses-prompt-cache.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
+    "packages/ai/test/openai-responses-chatgpt-sign-in.test.ts": ["AI-API-OPENAI-RESPONSES"],
+    "packages/ai/test/openai-responses-compat.test.ts": ["AI-API-OPENAI-RESPONSES"],
+    "packages/ai/test/openai-responses-empty-tool-result.test.ts": ["AI-API-OPENAI-RESPONSES"],
+    "packages/ai/test/openai-responses-foreign-toolcall-id.test.ts": ["AI-API-OPENAI-RESPONSES"],
+    "packages/ai/test/openai-responses-message-id.test.ts": ["AI-API-OPENAI-RESPONSES"],
+    "packages/ai/test/openai-responses-mid-convo-effort.test.ts": ["AI-API-OPENAI-RESPONSES"],
+    "packages/ai/test/openai-responses-namespace.test.ts": ["AI-API-OPENAI-RESPONSES"],
+    "packages/ai/test/openai-responses-partial-json-cleanup.test.ts": ["AI-API-OPENAI-RESPONSES"],
+    "packages/ai/test/openai-responses-prompt-cache.test.ts": ["AI-API-OPENAI-RESPONSES"],
     "packages/ai/test/openai-responses-reasoning-replay-e2e.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/openai-responses-terminal-event.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
-    "packages/ai/test/openai-responses-tool-result-images.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
-    "packages/ai/test/openai-responses-usage-limit.test.ts": [
-      "AI-API-OPENAI-RESPONSES"
-    ],
+    "packages/ai/test/openai-responses-terminal-event.test.ts": ["AI-API-OPENAI-RESPONSES"],
+    "packages/ai/test/openai-responses-tool-result-images.test.ts": ["AI-API-OPENAI-RESPONSES"],
+    "packages/ai/test/openai-responses-usage-limit.test.ts": ["AI-API-OPENAI-RESPONSES"],
     "packages/ai/test/opencode-model-generation.test.ts": {
       "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
@@ -1592,9 +1076,7 @@
     "packages/ai/test/openrouter-cache-write-repro.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/openrouter-cost.test.ts": [
-      "AI-OPENROUTER-COST"
-    ],
+    "packages/ai/test/openrouter-cost.test.ts": ["AI-OPENROUTER-COST"],
     "packages/ai/test/openrouter-images.test.ts": {
       "milestone": "M6",
       "capability": "AI-IMAGES"
@@ -1610,9 +1092,7 @@
       "milestone": "M5",
       "capability": "AI-PROVIDER-DYNAMIC"
     },
-    "packages/ai/test/overflow.test.ts": [
-      "AI-OVERFLOW"
-    ],
+    "packages/ai/test/overflow.test.ts": ["AI-OVERFLOW"],
     "packages/ai/test/pi-messages.test.ts": {
       "milestone": "M5",
       "capability": "AI-API-PI-MESSAGES"
@@ -1630,9 +1110,7 @@
       "AI-API-OPENAI-COMPLETIONS-STREAM",
       "AI-API-OPENAI-RESPONSES"
     ],
-    "packages/ai/test/provider-retry.test.ts": [
-      "AI-HTTP-RETRY"
-    ],
+    "packages/ai/test/provider-retry.test.ts": ["AI-HTTP-RETRY"],
     "packages/ai/test/providers.test.ts": {
       "milestone": "M5",
       "capability": "AI-PROVIDERS-ALL"
@@ -1658,18 +1136,12 @@
     "packages/ai/test/responseid.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/retry.test.ts": [
-      "AI-RETRY-POLICY"
-    ],
-    "packages/ai/test/sampling-options.test.ts": [
-      "AI-SIMPLE-OPTIONS"
-    ],
+    "packages/ai/test/retry.test.ts": ["AI-RETRY-POLICY"],
+    "packages/ai/test/sampling-options.test.ts": ["AI-SIMPLE-OPTIONS"],
     "packages/ai/test/stream.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/streaming-json.test.ts": [
-      "AI-JSON-PARTIAL"
-    ],
+    "packages/ai/test/streaming-json.test.ts": ["AI-JSON-PARTIAL"],
     "packages/ai/test/streaming-tool-arguments.test.ts": [
       "AI-API-ANTHROPIC",
       "AI-API-OPENAI-COMPLETIONS-STREAM",
@@ -1679,21 +1151,15 @@
       "milestone": "M5",
       "capability": "AI-CONSTRAINED-SAMPLING"
     },
-    "packages/ai/test/supports-xhigh.test.ts": [
-      "AI-COST"
-    ],
-    "packages/ai/test/system-message-replay.test.ts": [
-      "AI-TRANSCRIPT"
-    ],
+    "packages/ai/test/supports-xhigh.test.ts": ["AI-COST"],
+    "packages/ai/test/system-message-replay.test.ts": ["AI-TRANSCRIPT"],
     "packages/ai/test/telemetry-options.test.ts": {
       "excluded": "pi-telemetry is replaced by tracing in the Rust port"
     },
     "packages/ai/test/telemetry.test.ts": {
       "excluded": "pi-telemetry is replaced by tracing in the Rust port"
     },
-    "packages/ai/test/text.test.ts": [
-      "AI-TRANSCRIPT"
-    ],
+    "packages/ai/test/text.test.ts": ["AI-TRANSCRIPT"],
     "packages/ai/test/together-models.test.ts": {
       "milestone": "M5",
       "capability": "AI-PROVIDERS-ALL"
@@ -1710,15 +1176,11 @@
     "packages/ai/test/total-tokens.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/transcript-tool-changes.test.ts": [
-      "AI-TRANSCRIPT"
-    ],
+    "packages/ai/test/transcript-tool-changes.test.ts": ["AI-TRANSCRIPT"],
     "packages/ai/test/transform-messages-copilot-openai-to-anthropic.test.ts": [
       "AI-TRANSFORM-MESSAGES"
     ],
-    "packages/ai/test/transform-messages-cross-model-thinking.test.ts": [
-      "AI-TRANSFORM-MESSAGES"
-    ],
+    "packages/ai/test/transform-messages-cross-model-thinking.test.ts": ["AI-TRANSFORM-MESSAGES"],
     "packages/ai/test/typesafe-system-one.test.ts": {
       "milestone": "M6",
       "capability": "AI-CLASSIFIER"
@@ -1729,20 +1191,13 @@
     "packages/ai/test/uuid.test.ts": {
       "excluded": "UUIDs come from the uuid crate rather than a hand-rolled generator; the session id rules are tested with M3 sessions"
     },
-    "packages/ai/test/validation-probes.test.ts": [
-      "AI-SCHEMA-VALIDATE"
-    ],
-    "packages/ai/test/validation.test.ts": [
-      "AI-SCHEMA-VALIDATE"
-    ],
+    "packages/ai/test/validation-probes.test.ts": ["AI-SCHEMA-VALIDATE"],
+    "packages/ai/test/validation.test.ts": ["AI-SCHEMA-VALIDATE"],
     "packages/ai/test/xai-oauth.test.ts": {
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
     },
-    "packages/ai/test/xai-responses.test.ts": [
-      "AI-API-OPENAI-RESPONSES",
-      "AI-PROVIDERS-CORE"
-    ],
+    "packages/ai/test/xai-responses.test.ts": ["AI-API-OPENAI-RESPONSES", "AI-PROVIDERS-CORE"],
     "packages/ai/test/xhigh.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
@@ -1763,57 +1218,27 @@
     "packages/schema/test/builders.test.ts": {
       "excluded": "tests the TypeBox builder API; ovo tool schemas are plain JSON Schema values"
     },
-    "packages/schema/test/coerce-typebox.test.ts": [
-      "AI-SCHEMA-COERCE"
-    ],
-    "packages/schema/test/coerce.test.ts": [
-      "AI-SCHEMA-COERCE"
-    ],
-    "packages/schema/test/conformance.test.ts": [
-      "AI-SCHEMA-VALIDATE"
-    ],
-    "packages/schema/test/equal.test.ts": [
-      "AI-SCHEMA-VALIDATE"
-    ],
+    "packages/schema/test/coerce-typebox.test.ts": ["AI-SCHEMA-COERCE"],
+    "packages/schema/test/coerce.test.ts": ["AI-SCHEMA-COERCE"],
+    "packages/schema/test/conformance.test.ts": ["AI-SCHEMA-VALIDATE"],
+    "packages/schema/test/equal.test.ts": ["AI-SCHEMA-VALIDATE"],
     "packages/schema/test/shared.test.ts": {
       "excluded": "tests the TypeBox builder API; ovo tool schemas are plain JSON Schema values"
     },
     "packages/schema/test/typebox-static.test.ts": {
       "excluded": "TypeScript type-level checks of TypeBox static types"
     },
-    "packages/schema/test/validator.test.ts": [
-      "AI-SCHEMA-VALIDATE"
-    ],
-    "packages/coding-agent/test/session-manager/build-context.test.ts": [
-      "SESSION-MANAGER"
-    ],
-    "packages/coding-agent/test/session-manager/custom-session-id.test.ts": [
-      "SESSION-MANAGER"
-    ],
-    "packages/coding-agent/test/session-manager/file-operations.test.ts": [
-      "SESSION-MANAGER"
-    ],
-    "packages/coding-agent/test/session-manager/labels.test.ts": [
-      "SESSION-MANAGER"
-    ],
-    "packages/coding-agent/test/session-manager/load-entries.test.ts": [
-      "SESSION-MANAGER"
-    ],
-    "packages/coding-agent/test/session-manager/migration.test.ts": [
-      "SESSION-MANAGER"
-    ],
-    "packages/coding-agent/test/session-manager/save-entry.test.ts": [
-      "SESSION-MANAGER"
-    ],
-    "packages/coding-agent/test/session-manager/tree-traversal.test.ts": [
-      "SESSION-MANAGER"
-    ],
-    "packages/coding-agent/test/session-context-edit.test.ts": [
-      "SESSION-MANAGER"
-    ],
-    "packages/coding-agent/test/session-info-modified-timestamp.test.ts": [
-      "SESSION-MANAGER"
-    ],
+    "packages/schema/test/validator.test.ts": ["AI-SCHEMA-VALIDATE"],
+    "packages/coding-agent/test/session-manager/build-context.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-manager/custom-session-id.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-manager/file-operations.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-manager/labels.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-manager/load-entries.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-manager/migration.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-manager/save-entry.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-manager/tree-traversal.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-context-edit.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-info-modified-timestamp.test.ts": ["SESSION-MANAGER"],
     "packages/coding-agent/test/suite/regressions/7497-session-discovery-symlink.test.ts": [
       "SESSION-MANAGER"
     ],
@@ -1840,15 +1265,9 @@
       "milestone": "M3",
       "note": "split per file across M3 to M6 as each milestone starts"
     },
-    "packages/agent/test/agent-loop.test.ts": [
-      "AGENT-LOOP"
-    ],
-    "packages/agent/test/agent.test.ts": [
-      "AGENT-STATE"
-    ],
-    "packages/agent/test/e2e.test.ts": [
-      "AGENT-STATE"
-    ],
+    "packages/agent/test/agent-loop.test.ts": ["AGENT-LOOP"],
+    "packages/agent/test/agent.test.ts": ["AGENT-STATE"],
+    "packages/agent/test/e2e.test.ts": ["AGENT-STATE"],
     "packages/agent/test/agent-tool-typebox.test.ts": {
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
@@ -1866,143 +1285,70 @@
       "TOOLS-FIND",
       "TOOLS-LS"
     ],
-    "packages/coding-agent/test/edit-diff-window.test.ts": [
-      "TOOLS-EDIT-DIFF",
-      "TOOLS-EDIT"
-    ],
-    "packages/coding-agent/test/edit-tool-diff-before-write.test.ts": [
-      "TOOLS-EDIT-DIFF"
-    ],
-    "packages/coding-agent/test/edit-tool-legacy-input.test.ts": [
-      "TOOLS-EDIT",
-      "TOOLS-SCHEMA"
-    ],
+    "packages/coding-agent/test/edit-diff-window.test.ts": ["TOOLS-EDIT-DIFF", "TOOLS-EDIT"],
+    "packages/coding-agent/test/edit-tool-diff-before-write.test.ts": ["TOOLS-EDIT-DIFF"],
+    "packages/coding-agent/test/edit-tool-legacy-input.test.ts": ["TOOLS-EDIT", "TOOLS-SCHEMA"],
     "packages/coding-agent/test/edit-tool-no-full-redraw.test.ts": {
       "excluded": "TUI renderer behaviour; renderers are out of scope of ovo-tools"
     },
-    "packages/coding-agent/test/file-mutation-queue.test.ts": [
-      "TOOLS-MUTATION-QUEUE"
-    ],
-    "packages/coding-agent/test/path-utils.test.ts": [
-      "TOOLS-READ"
-    ],
-    "packages/coding-agent/test/read-streaming.test.ts": [
-      "TOOLS-READ"
-    ],
+    "packages/coding-agent/test/file-mutation-queue.test.ts": ["TOOLS-MUTATION-QUEUE"],
+    "packages/coding-agent/test/path-utils.test.ts": ["TOOLS-READ"],
+    "packages/coding-agent/test/read-streaming.test.ts": ["TOOLS-READ"],
     "packages/coding-agent/test/read-line-range-display.test.ts": {
       "excluded": "TUI, session tree and HTML renderers of read arguments; renderers are out of scope of ovo-tools"
     },
-    "packages/coding-agent/test/truncate-surrogates.test.ts": [
-      "TOOLS-TRUNCATE"
-    ],
-    "packages/coding-agent/test/builtin-tool-strict-mode.test.ts": [
-      "TOOLS-SCHEMA"
-    ],
-    "packages/coding-agent/test/tool-system-prompt-contributions.test.ts": [
-      "TOOLS-SCHEMA"
-    ],
-    "packages/coding-agent/test/shell-kill-process-tree.test.ts": [
-      "TOOLS-EXEC"
-    ],
-    "packages/coding-agent/test/shell-path-exists.test.ts": [
-      "TOOLS-EXEC"
-    ],
-    "packages/coding-agent/test/windows-shell-config.test.ts": [
-      "TOOLS-EXEC"
-    ],
-    "packages/coding-agent/test/bash-close-hang-windows.test.ts": [
-      "TOOLS-EXEC"
-    ],
-    "packages/coding-agent/test/image-process.test.ts": [
-      "TOOLS-MIME",
-      "TOOLS-READ"
-    ],
+    "packages/coding-agent/test/truncate-surrogates.test.ts": ["TOOLS-TRUNCATE"],
+    "packages/coding-agent/test/builtin-tool-strict-mode.test.ts": ["TOOLS-SCHEMA"],
+    "packages/coding-agent/test/tool-system-prompt-contributions.test.ts": ["TOOLS-SCHEMA"],
+    "packages/coding-agent/test/shell-kill-process-tree.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/shell-path-exists.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/windows-shell-config.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/bash-close-hang-windows.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/image-process.test.ts": ["TOOLS-MIME", "TOOLS-READ"],
     "packages/coding-agent/test/image-processing.test.ts": {
       "excluded": "Photon image resizing and re-encoding; ovo does not re-encode images (parity class image-processing)"
     },
     "packages/coding-agent/test/suite/regressions/11613-bash-timeout-after-shell-exit.test.ts": [
       "TOOLS-EXEC"
     ],
-    "packages/coding-agent/test/suite/regressions/5208-late-bash-output.test.ts": [
-      "TOOLS-BASH"
-    ],
+    "packages/coding-agent/test/suite/regressions/5208-late-bash-output.test.ts": ["TOOLS-BASH"],
     "packages/coding-agent/test/suite/regressions/5303-bash-output-truncation.test.ts": [
       "TOOLS-EXEC"
     ],
-    "packages/coding-agent/test/suite/regressions/6596-taskkill-enoent.test.ts": [
-      "TOOLS-EXEC"
-    ],
+    "packages/coding-agent/test/suite/regressions/6596-taskkill-enoent.test.ts": ["TOOLS-EXEC"],
     "packages/coding-agent/test/grep-operations.test.ts": {
       "excluded": "GrepOperations injection is not ported; ovo tools run rg through the Executor"
     },
-    "packages/coding-agent/test/find-abort-before-spawn.test.ts": [
-      "TOOLS-FIND"
-    ],
-    "packages/coding-agent/test/suite/regressions/3302-find-path-glob.test.ts": [
-      "TOOLS-FIND"
-    ],
+    "packages/coding-agent/test/find-abort-before-spawn.test.ts": ["TOOLS-FIND"],
+    "packages/coding-agent/test/suite/regressions/3302-find-path-glob.test.ts": ["TOOLS-FIND"],
     "packages/coding-agent/test/suite/regressions/3303-find-nested-gitignore.test.ts": [
       "TOOLS-FIND"
     ],
     "packages/coding-agent/test/suite/regressions/6104-find-root-relativization.test.ts": [
       "TOOLS-FIND"
     ],
-    "packages/coding-agent/test/powershell-config.test.ts": [
-      "TOOLS-POWERSHELL"
-    ],
-    "packages/coding-agent/test/powershell-tool.test.ts": [
-      "TOOLS-POWERSHELL"
-    ],
+    "packages/coding-agent/test/powershell-config.test.ts": ["TOOLS-POWERSHELL"],
+    "packages/coding-agent/test/powershell-tool.test.ts": ["TOOLS-POWERSHELL"],
     "packages/coding-agent/test/tools-manager.test.ts": {
       "excluded": "rg/fd download manager is not ported: ovo-tools opens no network connections; lookup order is tested with TOOLS-GREP/TOOLS-FIND"
     },
-    "packages/coding-agent/test/print-mode.test.ts": [
-      "HARNESS-PRINT"
-    ],
-    "packages/coding-agent/test/initial-message.test.ts": [
-      "HARNESS-PRINT"
-    ],
+    "packages/coding-agent/test/print-mode.test.ts": ["HARNESS-PRINT"],
+    "packages/coding-agent/test/initial-message.test.ts": ["HARNESS-PRINT"],
     "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts": [
       "HARNESS-ARGS"
     ],
-    "packages/coding-agent/test/suite/agent-session-retry-events.test.ts": [
-      "HARNESS-SESSION"
-    ],
-    "packages/coding-agent/test/agent-session-retry.test.ts": [
-      "HARNESS-SESSION"
-    ],
-    "packages/coding-agent/test/auth-storage.test.ts": [
-      "CONFIG-AUTH"
-    ],
-    "packages/coding-agent/test/trust-manager.test.ts": [
-      "CONFIG-TRUST"
-    ],
-    "packages/coding-agent/test/project-trust-saved-decision.test.ts": [
-      "CONFIG-TRUST"
-    ],
-    "packages/coding-agent/test/keybindings.test.ts": [
-      "CONFIG-KEYBINDINGS"
-    ],
-    "packages/coding-agent/test/keybindings-migration.test.ts": [
-      "CONFIG-KEYBINDINGS"
-    ],
-    "packages/coding-agent/test/paths.test.ts": [
-      "CONFIG-PATHS"
-    ],
-    "packages/coding-agent/test/models-json-error-diagnostic.test.ts": [
-      "CONFIG-MODELS"
-    ],
-    "packages/coding-agent/test/settings-manager.test.ts": [
-      "CONFIG-SETTINGS"
-    ],
-    "packages/coding-agent/test/settings-manager-bug.test.ts": [
-      "CONFIG-SETTINGS"
-    ],
-    "packages/coding-agent/test/settings-manager-compaction.test.ts": [
-      "CONFIG-SETTINGS"
-    ],
-    "packages/coding-agent/test/settings-diagnostics.test.ts": [
-      "CONFIG-SETTINGS"
-    ]
+    "packages/coding-agent/test/suite/agent-session-retry-events.test.ts": ["HARNESS-SESSION"],
+    "packages/coding-agent/test/agent-session-retry.test.ts": ["HARNESS-SESSION"],
+    "packages/coding-agent/test/auth-storage.test.ts": ["CONFIG-AUTH"],
+    "packages/coding-agent/test/trust-manager.test.ts": ["CONFIG-TRUST"],
+    "packages/coding-agent/test/project-trust-saved-decision.test.ts": ["CONFIG-TRUST"],
+    "packages/coding-agent/test/keybindings.test.ts": ["CONFIG-KEYBINDINGS"],
+    "packages/coding-agent/test/keybindings-migration.test.ts": ["CONFIG-KEYBINDINGS"],
+    "packages/coding-agent/test/paths.test.ts": ["CONFIG-PATHS"],
+    "packages/coding-agent/test/models-json-error-diagnostic.test.ts": ["CONFIG-MODELS"],
+    "packages/coding-agent/test/settings-manager.test.ts": ["CONFIG-SETTINGS"],
+    "packages/coding-agent/test/settings-manager-bug.test.ts": ["CONFIG-SETTINGS"],
+    "packages/coding-agent/test/settings-manager-compaction.test.ts": ["CONFIG-SETTINGS"],
+    "packages/coding-agent/test/settings-diagnostics.test.ts": ["CONFIG-SETTINGS"]
   }
 }

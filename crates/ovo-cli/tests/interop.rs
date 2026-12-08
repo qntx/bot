@@ -684,15 +684,17 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
 
     // Fixtures written with configuration files continue with the same
     // files; `fauxApiKey` null registers the faux provider without a key.
-    let agent_files: Vec<(String, String)> = next["agentFiles"]
-        .as_object()
-        .map(|files| {
-            files
-                .iter()
-                .map(|(file, text)| (file.clone(), text.as_str().unwrap_or_default().to_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let agent_files: Vec<(String, String)> =
+        next["agentFiles"]
+            .as_object()
+            .map_or_else(Vec::new, |files| {
+                files
+                    .iter()
+                    .map(|(file, text)| {
+                        (file.clone(), text.as_str().unwrap_or_default().to_owned())
+                    })
+                    .collect()
+            });
     let faux_key = next
         .get("agentFiles")
         .map(|_| next["fauxApiKey"].as_str().unwrap_or_default().to_owned());

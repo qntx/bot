@@ -165,7 +165,14 @@ const cliPkg = cargoMetadata.packages.find((p) => p.name === "ovo-cli");
 if (cliPkg) {
   const normal = cliPkg.dependencies.filter((d) => d.kind === null && !d.optional);
   const workspace = normal.filter((d) => d.name.startsWith("ovo-")).map((d) => d.name);
-  const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-session", "ovo-tools", "ovo-harness", "ovo-config"]);
+  const allowed = new Set([
+    "ovo-ai",
+    "ovo-agent",
+    "ovo-session",
+    "ovo-tools",
+    "ovo-harness",
+    "ovo-config",
+  ]);
   const badWorkspace = workspace.filter((n) => !allowed.has(n));
   if (badWorkspace.length > 0) {
     console.error(`ovo-cli workspace deps violate the layering: ${badWorkspace.join(", ")}`);
