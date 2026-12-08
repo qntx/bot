@@ -68,6 +68,14 @@ pub(crate) struct Args {
     pub no_session: bool,
     /// `--session-dir`.
     pub session_dir: Option<String>,
+    /// `--models` — comma-separated scope patterns.
+    pub models_patterns: Option<Vec<String>>,
+    /// `--list-models` — `Some(None)` without a search, `Some(Some(_))` with.
+    pub list_models: Option<Option<String>>,
+    /// `--exclude-tools` / `-xt`.
+    pub exclude_tools: Option<Vec<String>>,
+    /// `--approve` / `--no-approve` — the project-trust override.
+    pub project_trust_override: Option<bool>,
     /// `--version` / `-v`.
     pub version: bool,
     /// `--help` / `-h`.
@@ -147,6 +155,8 @@ fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
                 });
             }
         }
+        "--models" => result.models_patterns = Some(split_list(value)),
+        "--exclude-tools" | "-xt" => result.exclude_tools = Some(split_list(value)),
         _ => {
             let tools = split_list(value);
             if let Err(error) = validate_tool_list(&tools) {
@@ -204,9 +214,13 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         "--no-session" => result.no_session = true,
         "--no-tools" | "-nt" => result.no_tools = true,
         "--provider" | "--model" | "--api-key" | "--session" | "--session-dir" | "--thinking"
-        | "--tools" | "-t" => {
+        | "--tools" | "-t" | "--models" | "--exclude-tools" | "-xt" => {
             let Some(value) = next else {
-                let name = if arg == "-t" { "--tools" } else { arg.as_str() };
+                let name = match arg.as_str() {
+                    "-t" => "--tools",
+                    "-xt" => "--exclude-tools",
+                    _ => arg.as_str(),
+                };
                 result.diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::Error,
                     message: format!("{name} requires a value"),
@@ -231,20 +245,16 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         "--mode"
         | "--session-id"
         | "--fork"
-        | "--models"
         | "--system-prompt"
         | "--append-system-prompt"
         | "--name"
         | "-n"
-        | "--exclude-tools"
-        | "-xt"
         | "--extension"
         | "-e"
         | "--skill"
         | "--prompt-template"
         | "--theme"
-        | "--export"
-        | "--agent-dir" => {
+        | "--export" => {
             if next.is_some() {
                 consumed += 1;
             }
@@ -257,10 +267,15 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
             unsupported(result, arg);
         }
         "--list-models" => {
-            if next.is_some_and(|value| !value.starts_with('-') && !value.starts_with('@')) {
+            if let Some(value) = next
+                && !value.starts_with('-')
+                && !value.starts_with('@')
+            {
+                result.list_models = Some(Some(value.clone()));
                 consumed += 1;
+            } else {
+                result.list_models = Some(None);
             }
-            unsupported(result, arg);
         }
         "--resume"
         | "-r"
@@ -277,13 +292,11 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         | "--no-context-files"
         | "-nc"
         | "--verbose"
-        | "--approve"
-        | "-a"
-        | "--no-approve"
-        | "-na"
         | "--offline" => {
             unsupported(result, arg);
         }
+        "--approve" | "-a" => result.project_trust_override = Some(true),
+        "--no-approve" | "-na" => result.project_trust_override = Some(false),
         _ => {
             parse_fallback(result, arg, next, seen_positional, &mut consumed);
         }

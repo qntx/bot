@@ -220,6 +220,7 @@ enum ReferenceResult {
     Ambiguous {
         candidates: Vec<Model>,
         usable_count: usize,
+        thinking_level: Option<ThinkingLevel>,
         warning: Option<String>,
     },
     NotFound {
@@ -337,6 +338,7 @@ fn select_reference(
     Some(ReferenceResult::Ambiguous {
         candidates,
         usable_count: usable_others.len(),
+        thinking_level: None,
         warning: None,
     })
 }
@@ -391,13 +393,14 @@ fn select_fuzzy(matches: Vec<Model>, usable: &dyn Fn(&str) -> bool) -> Option<Re
         } else {
             usable_matches.len()
         },
+        thinking_level: None,
         warning: None,
     })
 }
 
 fn resolve_text(
     text: &str,
-    strict_suffix: bool,
+    suffix_mode: SuffixMode,
     fuzzy: bool,
     pool: &[Model],
     usable: &dyn Fn(&str) -> bool,
@@ -408,8 +411,10 @@ fn resolve_text(
     if fuzzy && let Some(fuzzy_result) = select_fuzzy(fuzzy_matches(text, pool), usable) {
         return fuzzy_result;
     }
-    if let Some((base, level)) = split_thinking_suffix(text) {
-        let inner = resolve_text(&base, strict_suffix, fuzzy, pool, usable);
+    if suffix_mode != SuffixMode::None
+        && let Some((base, level)) = split_thinking_suffix(text)
+    {
+        let inner = resolve_text(&base, suffix_mode, fuzzy, pool, usable);
         return match inner {
             ReferenceResult::Resolved {
                 model,
@@ -424,15 +429,17 @@ fn resolve_text(
                 candidates,
                 usable_count,
                 warning,
+                ..
             } => ReferenceResult::Ambiguous {
                 candidates,
                 usable_count,
+                thinking_level: if warning.is_none() { Some(level) } else { None },
                 warning,
             },
             not_found @ ReferenceResult::NotFound { .. } => not_found,
         };
     }
-    if strict_suffix {
+    if suffix_mode != SuffixMode::Lenient {
         return ReferenceResult::NotFound { target: None };
     }
     let Some(index) = text.rfind(':') else {
@@ -441,7 +448,7 @@ fn resolve_text(
     let suffix = text.get(index + 1..).unwrap_or_default();
     let inner = resolve_text(
         text.get(..index).unwrap_or_default(),
-        strict_suffix,
+        suffix_mode,
         fuzzy,
         pool,
         usable,
@@ -457,10 +464,12 @@ fn resolve_text(
         ReferenceResult::Ambiguous {
             candidates,
             usable_count,
+            thinking_level,
             ..
         } => ReferenceResult::Ambiguous {
             candidates,
             usable_count,
+            thinking_level,
             warning: Some(format!(
                 "Invalid thinking level \"{suffix}\" in pattern \"{text}\". Using default instead."
             )),
@@ -469,11 +478,33 @@ fn resolve_text(
     }
 }
 
+/// `thinkingSuffix` modes (`ModelReferenceRequest.thinkingSuffix`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SuffixMode {
+    /// The suffix stays part of the id.
+    None,
+    /// A valid thinking level parses; anything else stays part of the id.
+    Strict,
+    /// Like strict, but an invalid suffix drops with a warning.
+    Lenient,
+}
+
 fn resolve_reference(
     text: &str,
     provider: Option<&str>,
     models: &[Model],
     usable: &dyn Fn(&str) -> bool,
+) -> ReferenceResult {
+    resolve_reference_mode(text, provider, models, usable, SuffixMode::Strict, true)
+}
+
+fn resolve_reference_mode(
+    text: &str,
+    provider: Option<&str>,
+    models: &[Model],
+    usable: &dyn Fn(&str) -> bool,
+    suffix_mode: SuffixMode,
+    fuzzy: bool,
 ) -> ReferenceResult {
     let text = text.trim();
     if text.is_empty() {
@@ -490,7 +521,7 @@ fn resolve_reference(
                 .collect()
         },
     );
-    let result = resolve_text(text, true, true, &pool, usable);
+    let result = resolve_text(text, suffix_mode, fuzzy, &pool, usable);
     if !matches!(result, ReferenceResult::NotFound { .. }) {
         return result;
     }
@@ -637,6 +668,7 @@ pub async fn resolve_cli_model(
             candidates,
             usable_count,
             warning: _,
+            ..
         } => {
             let mut matches = candidates
                 .iter()
@@ -884,4 +916,206 @@ mod tests {
         assert_eq!(model.provider.as_str(), "faux");
         assert_eq!(model.id, "faux-1");
     }
+}
+
+/// A model selected by a scope pattern, with the pattern's explicit
+/// thinking level when present (`ScopedModel`).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ScopedModel {
+    /// The selected model.
+    pub model: Model,
+    /// Thinking level explicitly set in the pattern (`provider/*:high`).
+    pub thinking_level: Option<ThinkingLevel>,
+}
+
+/// Why a scope pattern produced a warning (`ModelScopeDiagnostic.code`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScopeDiagnosticCode {
+    /// `no-match`.
+    NoMatch,
+    /// `invalid-thinking-level`.
+    InvalidThinkingLevel,
+    /// `ambiguous`.
+    Ambiguous,
+}
+
+/// One model-scope warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScopeDiagnostic {
+    /// Diagnostic code.
+    pub code: ScopeDiagnosticCode,
+    /// Message text.
+    pub message: String,
+    /// The pattern that produced it.
+    pub pattern: String,
+}
+
+/// `resolveModelScopeFromModels` outcome.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct ScopeResult {
+    /// Scoped models in pattern order, deduplicated.
+    pub scoped_models: Vec<ScopedModel>,
+    /// Warnings in pattern order.
+    pub diagnostics: Vec<ScopeDiagnostic>,
+}
+
+fn ambiguous_scope_diagnostic(pattern: &str, candidates: &[Model]) -> ScopeDiagnostic {
+    let mut providers: Vec<String> = candidates
+        .iter()
+        .map(|model| model.provider.to_string())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    providers.sort();
+    ScopeDiagnostic {
+        code: ScopeDiagnosticCode::Ambiguous,
+        message: format!(
+            "Pattern \"{pattern}\" matches several providers: {}. Use provider/id to choose one.",
+            providers.join(", ")
+        ),
+        pattern: pattern.to_owned(),
+    }
+}
+
+/// Glob matching in minimatch's `nocase` mode (`*`/`?` never cross `/`,
+/// backslash escapes). Extglob forms (`+(a|b)`, `!(x)`) are unsupported
+/// (class `minimatch-extglob`): they simply fail to match. A pattern
+/// globset cannot parse (an unterminated `[`, which minimatch treats as
+/// a literal) only exact-matches.
+fn glob_match(pattern: &str, candidate: &str) -> bool {
+    let Ok(glob) = globset::GlobBuilder::new(pattern)
+        .case_insensitive(true)
+        .literal_separator(true)
+        .backslash_escape(true)
+        .build()
+    else {
+        return false;
+    };
+    glob.compile_matcher().is_match(candidate)
+}
+
+/// `resolveModelScopeFromModels` (model-resolver.ts L332-L406): exact
+/// first, globs over `provider/id` and the bare id, `:level` suffixes,
+/// no-match/invalid-thinking-level/ambiguous diagnostics. Every model in
+/// `models` is usable, so credentials cannot choose between providers.
+#[must_use]
+pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult {
+    let usable = |_provider: &str| true;
+    let mut result = ScopeResult::default();
+    let mut add = |model: &Model, thinking_level: Option<ThinkingLevel>, result: &mut ScopeResult| {
+        if !result
+            .scoped_models
+            .iter()
+            .any(|scoped| same_model(&scoped.model, model))
+        {
+            result.scoped_models.push(ScopedModel {
+                model: model.clone(),
+                thinking_level,
+            });
+        }
+    };
+    for pattern in patterns {
+        if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
+            let (glob_pattern, thinking_level) = split_thinking_suffix(pattern)
+                .map_or((pattern.clone(), None), |(base, level)| (base, Some(level)));
+            let exact = resolve_reference_mode(
+                &glob_pattern,
+                None,
+                models,
+                &usable,
+                SuffixMode::None,
+                false,
+            );
+            let mut matches: Vec<Model> = Vec::new();
+            match exact {
+                ReferenceResult::Resolved { model, .. } => matches.push(model),
+                ReferenceResult::Ambiguous { candidates, .. } => {
+                    result
+                        .diagnostics
+                        .push(ambiguous_scope_diagnostic(pattern, &candidates));
+                    matches = candidates;
+                }
+                ReferenceResult::NotFound { .. } => {
+                    matches = models
+                        .iter()
+                        .filter(|model| {
+                            glob_match(&glob_pattern, &format!("{}/{}", model.provider, model.id))
+                                || glob_match(&glob_pattern, &model.id)
+                        })
+                        .cloned()
+                        .collect();
+                }
+            }
+            if matches.is_empty() {
+                result.diagnostics.push(ScopeDiagnostic {
+                    code: ScopeDiagnosticCode::NoMatch,
+                    message: format!("No models match pattern \"{pattern}\""),
+                    pattern: pattern.clone(),
+                });
+            }
+            for model in &matches {
+                add(model, thinking_level, &mut result);
+            }
+            continue;
+        }
+
+        let resolved = resolve_reference_mode(
+            pattern,
+            None,
+            models,
+            &usable,
+            SuffixMode::Lenient,
+            true,
+        );
+        let (matches, thinking_level) = match &resolved {
+            ReferenceResult::Resolved {
+                model,
+                thinking_level,
+                warning,
+            } => {
+                if let Some(warning) = warning {
+                    result.diagnostics.push(ScopeDiagnostic {
+                        code: ScopeDiagnosticCode::InvalidThinkingLevel,
+                        message: warning.clone(),
+                        pattern: pattern.clone(),
+                    });
+                }
+                (vec![model.clone()], *thinking_level)
+            }
+            ReferenceResult::Ambiguous {
+                candidates,
+                thinking_level,
+                warning,
+                ..
+            } => {
+                if let Some(warning) = warning {
+                    result.diagnostics.push(ScopeDiagnostic {
+                        code: ScopeDiagnosticCode::InvalidThinkingLevel,
+                        message: warning.clone(),
+                        pattern: pattern.clone(),
+                    });
+                }
+                result
+                    .diagnostics
+                    .push(ambiguous_scope_diagnostic(pattern, candidates));
+                (candidates.clone(), *thinking_level)
+            }
+            ReferenceResult::NotFound { .. } => {
+                result.diagnostics.push(ScopeDiagnostic {
+                    code: ScopeDiagnosticCode::NoMatch,
+                    message: format!("No models match pattern \"{pattern}\""),
+                    pattern: pattern.clone(),
+                });
+                (Vec::new(), None)
+            }
+        };
+        for model in &matches {
+            add(model, thinking_level, &mut result);
+        }
+    }
+    result
 }

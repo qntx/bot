@@ -13,6 +13,9 @@
 use proptest as _;
 
 pub mod convert;
+pub mod credentials;
+pub mod diagnostics;
+pub mod providers;
 pub mod model;
 pub mod runtime;
 pub mod system_prompt;

@@ -16,6 +16,8 @@ ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = fals
 ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = false, features = ["runtime"] }
 ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
 ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
+ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
+globset     = { workspace = true }
 futures     = { workspace = true }
 serde       = { workspace = true }
 serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
