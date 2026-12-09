@@ -751,13 +751,17 @@ pub(crate) async fn check_compaction(
 /// assistant response when the projection crosses the threshold.
 pub(crate) struct Hooks {
     shared: Arc<Shared>,
+    block_images: bool,
 }
 
 impl Hooks {
     /// Construct hooks over shared runtime state.
     #[must_use]
-    pub(crate) const fn new(shared: Arc<Shared>) -> Self {
-        Self { shared }
+    pub(crate) const fn new(shared: Arc<Shared>, block_images: bool) -> Self {
+        Self {
+            shared,
+            block_images,
+        }
     }
 }
 
@@ -808,7 +812,15 @@ impl AgentHooks for Hooks {
         &'a self,
         messages: &'a [AgentMessage],
     ) -> BoxFuture<'a, Vec<ovo_ai::types::message::Message>> {
-        Box::pin(async move { crate::convert::convert_to_llm(messages) })
+        let block_images = self.block_images;
+        Box::pin(async move {
+            let converted = crate::convert::convert_to_llm(messages);
+            if block_images {
+                crate::convert::filter_blocked_images(converted)
+            } else {
+                converted
+            }
+        })
     }
 
     fn prepare_next_turn<'a>(

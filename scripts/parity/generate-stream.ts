@@ -182,11 +182,15 @@ const run = async (name: string, ops: Op[]): Promise<RecordedCase> => {
   }
   for await (const event of stream) {
     // Upstream events carry `partial`; strip it, and mask wall-clock
-    // timestamps inside the terminal `message`/`error` payloads.
-    if (event.type === "done") {
-      event.message.timestamp = 0;
-    } else if (event.type === "error") {
-      event.error.timestamp = 0;
+    // timestamps and the monotonic `durationMs` (nonzero when the machine is
+    // loaded) inside the terminal `message`/`error` payloads.
+    const terminal =
+      event.type === "done" ? event.message : event.type === "error" ? event.error : undefined;
+    if (terminal !== undefined) {
+      terminal.timestamp = 0;
+      if (terminal.durationMs !== undefined) {
+        terminal.durationMs = 0;
+      }
     }
     events.push({ ...event, partial: undefined });
   }

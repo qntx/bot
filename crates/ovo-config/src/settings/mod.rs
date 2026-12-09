@@ -28,6 +28,35 @@ use crate::storage::{
 /// Tools enabled at startup when `defaultTools` does not change them.
 pub const DEFAULT_TOOL_NAMES: &[&str] = &["read", "bash", "edit", "write"];
 
+/// JSON number to `u64` for millisecond timeouts and counts.
+///
+/// Settings values are `f64` because JSON numbers are `f64` upstream.
+/// Rust's float-to-int cast truncates toward zero and saturates: negative
+/// and NaN become `0` — matching `setTimeout`'s negative clamping — and
+/// out-of-range magnitudes pin at `u64::MAX`. The cast lives here alone
+/// so call sites never re-derive the rule.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the documented conversion rule is exactly the saturating cast semantics"
+)]
+#[must_use]
+pub const fn json_number_as_u64(value: f64) -> u64 {
+    value as u64
+}
+
+/// JSON number to `u32` for retry counts; same rule as
+/// [`json_number_as_u64`], saturating at `u32::MAX`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the documented conversion rule is exactly the saturating cast semantics"
+)]
+#[must_use]
+pub const fn json_number_as_u32(value: f64) -> u32 {
+    value as u32
+}
+
 /// Whether a tool selection entry is a `+name` or `-name` modifier.
 #[must_use]
 pub fn is_tool_modifier(entry: &str) -> bool {
@@ -764,5 +793,25 @@ mod tests {
                 expected.keys().collect::<Vec<_>>()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod json_number_tests {
+    #[test]
+    fn json_number_as_u64_saturates_like_upstream_clamping() {
+        assert_eq!(super::json_number_as_u64(42_000.0), 42_000);
+        assert_eq!(super::json_number_as_u64(1.9), 1);
+        assert_eq!(super::json_number_as_u64(-5.0), 0);
+        assert_eq!(super::json_number_as_u64(f64::NAN), 0);
+        assert_eq!(super::json_number_as_u64(f64::INFINITY), u64::MAX);
+    }
+
+    #[test]
+    fn json_number_as_u32_saturates_like_upstream_clamping() {
+        assert_eq!(super::json_number_as_u32(3.0), 3);
+        assert_eq!(super::json_number_as_u32(-1.0), 0);
+        assert_eq!(super::json_number_as_u32(f64::NAN), 0);
+        assert_eq!(super::json_number_as_u32(1e20), u32::MAX);
     }
 }

@@ -52,12 +52,16 @@ positional messages, `@file`, `--`, `--model <pattern>` (`provider/id`,
 `:<thinking>` suffix), `--provider`, `--api-key`, `--thinking <level>`,
 `--tools/-t <list>` (names, `*` patterns, or only `+name`/`-name`),
 `--no-tools/-nt`, `--continue/-c`, `--session <path|id>`, `--no-session`,
-`--session-dir <dir>`, `--version`, `--help`. Any other pi flag or subcommand
-is rejected with a message naming it. Without `-p` (and with a terminal on
-stdin and stdout) `ovo` exits with "Interactive mode is not available in ovo
-yet". Exit codes: 0 success; 1 for an error or aborted response, a truncated
-response, or invalid arguments; 143 SIGTERM, 129 SIGHUP, 130 SIGINT (ovo kills
-the tool process trees and saves the session first).
+`--session-dir <dir>`, `--agent-dir <dir>` (extracted before argument
+parsing, last one wins), `--models <patterns>` (model scope overrides
+`enabledModels`), `--list-models [search]`, `--exclude-tools/-xt <list>`,
+`--approve/-a`, `--no-approve/-na` (project trust override), `--version`,
+`--help`. Any other pi flag or subcommand is rejected with a message naming
+it. Without `-p` (and with a terminal on stdin and stdout) `ovo` exits with
+"Interactive mode is not available in ovo yet". Exit codes: 0 success; 1 for
+an error or aborted response, a truncated response, or invalid arguments;
+143 SIGTERM, 129 SIGHUP, 130 SIGINT (ovo kills the tool process trees and
+saves the session first).
 
 Environment: `OVO_CODING_AGENT_DIR` (default `~/.ovo/agent`; pi's
 `PI_CODING_AGENT_DIR` renamed — pointing it at `~/.pi/agent` reads and writes
@@ -74,10 +78,25 @@ the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 transient provider errors, and context compaction: automatic compaction at
 the model's threshold, one compact-and-retry recovery for context overflow
 or recoverable truncation, and manual compaction through the embedding API.
-Not yet implemented (absent, not stubbed): interactive mode, JSON and RPC
-modes, settings files, `auth.json`/OAuth, `models.json`, project trust,
-AGENTS.md/skills/prompt templates, slash commands, extensions, MCP, HTML
-export.
+Startup reads the same configuration surface as pi: the agent dir
+(`settings.json` — default model/provider/thinking level, default tools,
+retry, shell, image, queue-mode, proxy and timeout settings; `auth.json`
+API-key credentials with `!command`/`$VAR` indirection; `models.json` custom
+providers and overlays), the project trust store (untrusted project settings
+are never read; `--approve`/`--no-approve` override), and the legacy-layout
+warning for pi's old `~/.pi` paths. Resource loading is pi-compatible:
+project context files (`AGENTS.override.md`/`AGENTS.md`/`CLAUDE.md`
+discovery up the tree with git-worktree shadowing),
+`SYSTEM.md`/`APPEND_SYSTEM.md` plus the
+`--system-prompt`/`--append-system-prompt` flags, skills expanding
+`/skill:name` and prompt templates expanding `/name args` — everything
+gated by project trust, stricter than pi in one place: an untrusted
+project yields only the agent-dir context file where pi still reads the
+tree. Every resource file is capped at 4 MiB. Not yet implemented
+(absent, not stubbed): interactive mode, JSON and RPC modes, extensions,
+packages, themes, MCP, OAuth login/refresh (a stored OAuth credential
+reads as unconfigured), slash commands other than template/skill
+expansion, HTML export.
 
 ## Repository layout
 

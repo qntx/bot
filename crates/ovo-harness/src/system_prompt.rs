@@ -2,15 +2,18 @@
 
 use std::path::PathBuf;
 
-use ovo_ai::text::get_system_message_text;
+use ovo_ai::text::{get_system_message_text, js_trim};
 use ovo_ai::types::content::TextOrBlocks;
 use ovo_ai::types::message::SystemMessage;
 use serde_json::{Map, Value};
 
+use crate::resources::context::ContextFile;
+use crate::resources::skills::{Skill, SkillReadTool, format_skills_for_prompt};
+
 /// Inputs to system-prompt construction for this slice.
 ///
-/// Custom prompts, append prompts, context files, skills, hidden tools, and
-/// custom sections are absent in this slice rather than stubbed.
+/// Hidden tools, forced prompts, and custom sections are absent in this
+/// slice rather than stubbed.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct SystemPromptOptions {
@@ -24,6 +27,15 @@ pub struct SystemPromptOptions {
     pub tool_guidelines: Vec<(String, Vec<String>)>,
     /// Package directory; documentation paths are direct children of it.
     pub package_dir: PathBuf,
+    /// Replaces the preamble and drops the tools, rules, and docs sections.
+    pub custom_prompt: Option<String>,
+    /// Appended as the `addendum` section when non-empty.
+    pub append_system_prompt: String,
+    /// Project context files, rendered as the `project_context` section.
+    pub context_files: Vec<ContextFile>,
+    /// Skills rendered as the `skills` section when a reader tool is
+    /// selected.
+    pub skills: Vec<Skill>,
 }
 
 impl SystemPromptOptions {
@@ -32,13 +44,17 @@ impl SystemPromptOptions {
     pub fn new(cwd: impl Into<String>, package_dir: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
-            selected_tools: crate::tools::DEFAULT_TOOL_NAMES
+            selected_tools: ovo_config::settings::DEFAULT_TOOL_NAMES
                 .iter()
                 .map(|name| (*name).to_owned())
                 .collect(),
             tool_snippets: Vec::new(),
             tool_guidelines: Vec::new(),
             package_dir: package_dir.into(),
+            custom_prompt: None,
+            append_system_prompt: String::new(),
+            context_files: Vec::new(),
+            skills: Vec::new(),
         }
     }
 }
@@ -93,69 +109,122 @@ fn build_rules(selected_tools: &[String], tool_guidelines: &[(String, Vec<String
         .join("\n")
 }
 
-/// Build the ordered, independently replaceable sections of the structured
-/// system prompt. `preamble` is untagged text; every later value includes
-/// its XML tag exactly as upstream.
+/// Build the ordered, independently replaceable sections of the system prompt.
+///
+/// `preamble` is untagged text; every later value includes its XML tag
+/// exactly as upstream. A custom prompt replaces the preamble and drops the
+/// tools, rules, and docs sections; the addendum, project context, skills,
+/// and cwd sections still append.
 #[must_use]
 pub fn build_system_prompt_sections(options: &SystemPromptOptions) -> Vec<(String, String)> {
-    let visible_tools: Vec<&str> = options
-        .selected_tools
-        .iter()
-        .filter_map(|name| {
-            options
-                .tool_snippets
-                .iter()
-                .find(|(tool, _)| tool == name)
-                .map(|_| name.as_str())
-        })
-        .collect();
-    let tools = if visible_tools.is_empty() {
-        "(none)".to_owned()
+    let mut sections: Vec<(String, String)> = Vec::new();
+    if let Some(custom_prompt) = &options.custom_prompt {
+        sections.push(("preamble".to_owned(), custom_prompt.clone()));
     } else {
-        visible_tools
+        sections.push((
+            "preamble".to_owned(),
+            "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.".to_owned(),
+        ));
+        let visible_tools: Vec<&str> = options
+            .selected_tools
             .iter()
-            .map(|name| {
-                let snippet = options
+            .filter_map(|name| {
+                options
                     .tool_snippets
                     .iter()
                     .find(|(tool, _)| tool == name)
-                    .map_or("", |(_, snippet)| snippet.as_str());
-                format!("- {name}: {snippet}")
+                    .map(|_| name.as_str())
             })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let readme = options.package_dir.join("README.md");
-    let docs = options.package_dir.join("docs");
-    let examples = options.package_dir.join("examples");
-    let docs_text = format!(
-        "Pi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: {}\n- Additional docs: {}\n- Examples: {} (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.",
-        readme.display(),
-        docs.display(),
-        examples.display()
-    );
-    let mut sections = vec![
-        (
-            "preamble".to_owned(),
-            "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.".to_owned(),
-        ),
-        (
+            .collect();
+        let tools = if visible_tools.is_empty() {
+            "(none)".to_owned()
+        } else {
+            visible_tools
+                .iter()
+                .map(|name| {
+                    let snippet = options
+                        .tool_snippets
+                        .iter()
+                        .find(|(tool, _)| tool == name)
+                        .map_or("", |(_, snippet)| snippet.as_str());
+                    format!("- {name}: {snippet}")
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        sections.push((
             "tools".to_owned(),
             format!("<tools>\n{tools}\n\nAdditional tools may be available.\n</tools>"),
-        ),
-        (
+        ));
+        sections.push((
             "rules".to_owned(),
             format!(
                 "<rules>\n{}\n</rules>",
                 build_rules(&options.selected_tools, &options.tool_guidelines)
             ),
-        ),
-        ("docs".to_owned(), format!("<docs>\n{docs_text}\n</docs>")),
-        (
-            "cwd".to_owned(),
-            format!("<cwd>\n{}\n</cwd>", options.cwd.replace('\\', "/")),
-        ),
-    ];
+        ));
+        let readme = options.package_dir.join("README.md");
+        let docs = options.package_dir.join("docs");
+        let examples = options.package_dir.join("examples");
+        let docs_text = format!(
+            "Pi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: {}\n- Additional docs: {}\n- Examples: {} (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.",
+            readme.display(),
+            docs.display(),
+            examples.display()
+        );
+        sections.push(("docs".to_owned(), format!("<docs>\n{docs_text}\n</docs>")));
+    }
+    if !options.append_system_prompt.is_empty() {
+        sections.push((
+            "addendum".to_owned(),
+            format!("<addendum>\n{}\n</addendum>", options.append_system_prompt),
+        ));
+    }
+    if !options.context_files.is_empty() {
+        let files = options
+            .context_files
+            .iter()
+            .map(|file| {
+                format!(
+                    "<project_instructions path=\"{}\">\n{}\n</project_instructions>",
+                    file.path.display(),
+                    file.content
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n");
+        sections.push((
+            "project_context".to_owned(),
+            format!(
+                "<project_context>\nProject-specific instructions and guidelines:\n\n{files}\n</project_context>"
+            ),
+        ));
+    }
+    // `hiddenTools` is absent in this slice, so the declared tools are the
+    // selected tools and `Indirect` is unreachable; the selection mirrors
+    // upstream's readers list for when hidden tools land.
+    let declared = &options.selected_tools;
+    let read_tool = if declared.iter().any(|name| name == "read") {
+        Some(SkillReadTool::Read)
+    } else if declared.iter().any(|name| name == "bash") {
+        Some(SkillReadTool::Bash)
+    } else {
+        None
+    };
+    if let Some(read_tool) = read_tool.filter(|_| !options.skills.is_empty()) {
+        let formatted = format_skills_for_prompt(&options.skills, read_tool);
+        let trimmed = js_trim(&formatted);
+        if !trimmed.is_empty() {
+            sections.push((
+                "skills".to_owned(),
+                format!("<skills>\n{trimmed}\n</skills>"),
+            ));
+        }
+    }
+    sections.push((
+        "cwd".to_owned(),
+        format!("<cwd>\n{}\n</cwd>", options.cwd.replace('\\', "/")),
+    ));
     sections.shrink_to_fit();
     sections
 }
@@ -209,11 +278,11 @@ mod tests {
 
     fn options(tool_count: usize) -> SystemPromptOptions {
         let mut options = SystemPromptOptions::new("/tmp/work", "/tmp/pkg");
-        options.selected_tools = crate::tools::DEFAULT_TOOL_NAMES[..tool_count]
+        options.selected_tools = ovo_config::settings::DEFAULT_TOOL_NAMES[..tool_count]
             .iter()
             .map(|name| (*name).to_owned())
             .collect();
-        options.tool_snippets = crate::tools::DEFAULT_TOOL_NAMES
+        options.tool_snippets = ovo_config::settings::DEFAULT_TOOL_NAMES
             .iter()
             .map(|name| ((*name).to_owned(), format!("{name} snippet")))
             .collect();

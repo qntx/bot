@@ -22,6 +22,7 @@ ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = f
 ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
 ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
 ovo-harness = { path = "../ovo-harness", version = "=0.10.0" }
+ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0", optional = true }
 futures     = { workspace = true }
 secrecy     = { workspace = true }

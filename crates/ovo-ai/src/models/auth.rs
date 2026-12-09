@@ -476,12 +476,41 @@ impl Models {
                 kind: AuthType::OAuth,
             }));
         }
+        let auth = provider.auth();
+        let Some(api_key) = auth.api_key.as_ref() else {
+            return Ok(None);
+        };
+        let api_credential = match credential {
+            Some(Credential::ApiKey(c)) => Some(c),
+            _ => None,
+        };
+        let signal = CancellationToken::new();
+        if let Some(check) = api_key.check.as_ref() {
+            // models.ts checkProviderAuth: a composed `check` probes —
+            // its errors propagate as "API key auth check failed".
+            let source = (check)(crate::auth::resolve::ApiKeyResolveInput {
+                credential: api_credential,
+                env: self.registry.env.as_ref(),
+                signal: &signal,
+            })
+            .await
+            .map_err(|e| {
+                ModelsError::new(
+                    ModelsErrorCode::Auth,
+                    format!(
+                        "API key auth check failed for provider {}: {e}",
+                        provider.id()
+                    ),
+                )
+            })?;
+            return Ok(source.map(|source| AuthCheck {
+                source: Some(source),
+                kind: AuthType::ApiKey,
+            }));
+        }
+        // Upstream's fallback resolves; resolution errors propagate.
         let resolution = self
-            .resolve_provider_auth(
-                provider,
-                &AuthResolutionOverrides::default(),
-                &CancellationToken::new(),
-            )
+            .resolve_provider_auth(provider, &AuthResolutionOverrides::default(), &signal)
             .await
             .map_err(Self::auth_wrap)?;
         Ok(resolution.map(|r| AuthCheck {

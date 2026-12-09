@@ -9,13 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use futures::StreamExt;
-use ovo_ai::models::CreateModelsOptions;
+use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_harness::tools::parse_tools_option;
 use ovo_harness::{RuntimeOptions, SessionRuntime};
 use ovo_session::{CreateOptions, OpenOptions, SessionManager, SessionStore, SystemSources};
 
-use crate::args::{Args, DiagnosticKind};
+use crate::args::{AgentDirArg, Args, DiagnosticKind};
 use crate::input::{build_initial_message, process_file_arguments, read_piped_stdin};
 
 /// Top-level failure; printed as `Error: <message>` (or the bare message,
@@ -27,18 +27,21 @@ pub(crate) enum RunError {
     Message(String),
 }
 
-fn expand_tilde(path: &str) -> PathBuf {
-    if (path == "~" || path.starts_with("~/"))
-        && let Some(home) = std::env::var_os("HOME")
-    {
-        let home = PathBuf::from(home);
-        return if path == "~" {
-            home
-        } else {
-            home.join(&path[2..])
-        };
+/// Agent directory resolution: upstream applies `--agent-dir` by setting the
+/// variable to `resolve(expandTildePath(value))` — an absolute path, so the
+/// resume command does not depend on the directory it runs in — and the
+/// variable itself is fed through the env-value rules of
+/// `OVO_CODING_AGENT_DIR`.
+fn resolve_agent_dir(flag: Option<&str>, cwd: &Path) -> ovo_config::AgentDir {
+    let home = home_dir();
+    if let Some(flag) = flag {
+        return ovo_config::AgentDir::new(ovo_config::paths::resolve(flag, cwd, &home));
     }
-    PathBuf::from(path)
+    ovo_config::AgentDir::resolve(std::env::var_os("OVO_CODING_AGENT_DIR").as_deref(), &home)
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map_or_default(PathBuf::from)
 }
 
 fn stderr_line(message: &str) {
@@ -78,6 +81,20 @@ const INTERACTIVE_MESSAGE: &str =
 /// Run the process; the return value is the process exit code.
 pub(crate) async fn run() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    let (argv, agent_dir_flag) = match crate::args::take_agent_dir_arg(&argv) {
+        AgentDirArg::Ok { args, agent_dir } => (args, agent_dir),
+        AgentDirArg::Error => {
+            stderr_line("Error: --agent-dir requires a directory");
+            return ExitCode::from(1);
+        }
+    };
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let agent = resolve_agent_dir(agent_dir_flag.as_deref(), &cwd);
+    // The legacy-layout warning precedes every other diagnostic; ovo never
+    // migrates (deviation `no-migrations`).
+    if let Err(legacy) = agent.check_layout(&cwd) {
+        stderr_line(&format!("Warning: {legacy}"));
+    }
     let args = crate::args::parse_args(&argv);
 
     for diagnostic in &args.diagnostics {
@@ -111,7 +128,7 @@ pub(crate) async fn run() -> ExitCode {
         return ExitCode::from(1);
     }
 
-    match run_print(&args, stdin_is_terminal).await {
+    match run_print(&args, stdin_is_terminal, &agent, &cwd).await {
         Ok(code) => code,
         Err(error) => {
             stderr_line(&format!("Error: {error}"));
@@ -143,23 +160,24 @@ struct SelectedSession {
     manager: SessionManager,
 }
 
-fn agent_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("OVO_CODING_AGENT_DIR")
-        && !dir.is_empty()
-    {
-        return expand_tilde(&dir);
-    }
-    expand_tilde("~/.ovo/agent")
-}
-
-fn session_dir(args: &Args, cwd: &Path, store: &SessionStore) -> Option<PathBuf> {
+/// `--session-dir` → env (`~`-expanded) → settings `sessionDir` → store
+/// default.
+fn session_dir(
+    args: &Args,
+    cwd: &Path,
+    store: &SessionStore,
+    settings: &ovo_config::SettingsManager,
+) -> Option<PathBuf> {
     if let Some(dir) = &args.session_dir {
-        return Some(expand_tilde(dir));
+        return Some(ovo_config::paths::normalize(dir, &home_dir()));
     }
     if let Ok(dir) = std::env::var("OVO_CODING_AGENT_SESSION_DIR")
         && !dir.is_empty()
     {
-        return Some(expand_tilde(&dir));
+        return Some(ovo_config::paths::normalize(&dir, &home_dir()));
+    }
+    if let Some(dir) = settings.session_dir(&home_dir()) {
+        return Some(PathBuf::from(dir));
     }
     store.default_session_dir(&cwd.to_string_lossy()).ok()
 }
@@ -196,14 +214,7 @@ fn open_session_arg(
     let mut options = OpenOptions::default();
     options.session_dir = session_dir.map(Path::to_path_buf);
     if looks_like_path(session_arg) {
-        let path = expand_tilde(session_arg);
-        let path = if path.is_absolute() {
-            path
-        } else {
-            std::env::current_dir()
-                .map_err(|e| fatal(e.to_string()))?
-                .join(path)
-        };
+        let path = ovo_config::paths::resolve(session_arg, Path::new(cwd), &home_dir());
         let manager = store
             .open(&path, options)
             .map_err(|e| fatal(e.to_string()))?;
@@ -285,8 +296,126 @@ fn select_session(
     Ok(SelectedSession { manager })
 }
 
-async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, RunError> {
-    let cwd = std::env::current_dir().map_err(|e| fatal(e.to_string()))?;
+/// `formatTokenCount` (list-models.ts): 200000 → `200K`, 16384 → `16.4K`.
+fn format_token_count(count: u64) -> String {
+    if count >= 1_000_000 {
+        if count.is_multiple_of(1_000_000) {
+            return format!("{}M", count / 1_000_000);
+        }
+        return format!("{:.1}M", count as f64 / 1_000_000.0);
+    }
+    if count >= 1_000 {
+        if count.is_multiple_of(1_000) {
+            return format!("{}K", count / 1_000);
+        }
+        return format!("{:.1}K", count as f64 / 1_000.0);
+    }
+    count.to_string()
+}
+
+/// `fuzzyFilter`'s match predicate (tui fuzzy.ts): every query character
+/// appears in order, case-insensitive. The rows are re-sorted by
+/// provider/id afterwards, so the scoring never influences the output.
+fn fuzzy_matches(text: &str, query: &str) -> bool {
+    let text = text.to_lowercase();
+    let query = query.to_lowercase();
+    let mut chars = text.chars();
+    query
+        .chars()
+        .all(|needle| chars.by_ref().any(|c| c == needle))
+}
+
+/// `listModels` (cli/list-models.ts): the available models as a padded
+/// table on stdout, the no-models guidance when empty, or
+/// `No models matching "<s>"` for a fruitless search.
+async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>) {
+    let available = models.get_available(None).await.unwrap_or_default();
+    if available.is_empty() {
+        let message = ovo_harness::model::format_no_models_available_message(&package_dir());
+        stdout_write(&format!("{message}\n"));
+        stderr_line(&format!("Warning: {message}"));
+        return;
+    }
+    let mut filtered: Vec<&Model> = available.iter().collect();
+    if let Some(search) = search {
+        filtered.retain(|model| fuzzy_matches(&format!("{} {}", model.provider, model.id), search));
+    }
+    if filtered.is_empty() {
+        // `available` is non-empty here, so an empty filtered list means a
+        // search was given.
+        if let Some(search) = search {
+            stdout_write(&format!("No models matching \"{search}\"\n"));
+        }
+        return;
+    }
+    filtered.sort_by(|a, b| {
+        a.provider
+            .as_str()
+            .cmp(b.provider.as_str())
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    let rows: Vec<[String; 6]> = filtered
+        .iter()
+        .map(|model| {
+            [
+                model.provider.to_string(),
+                model.id.clone(),
+                format_token_count(model.context_window),
+                format_token_count(model.max_tokens),
+                if model.reasoning {
+                    "yes".into()
+                } else {
+                    "no".into()
+                },
+                if model
+                    .input
+                    .contains(&ovo_ai::types::model::ModelInputModality::Image)
+                {
+                    "yes".into()
+                } else {
+                    "no".into()
+                },
+            ]
+        })
+        .collect();
+    let headers = [
+        "provider", "model", "context", "max-out", "thinking", "images",
+    ];
+    let mut widths = [0usize; 6];
+    for (width, header) in widths.iter_mut().zip(headers.iter()) {
+        *width = header.len();
+    }
+    for row in &rows {
+        for (width, cell) in widths.iter_mut().zip(row.iter()) {
+            *width = (*width).max(cell.len());
+        }
+    }
+    let mut out = String::new();
+    let line = |cells: &[String; 6], col_widths: &[usize; 6]| -> String {
+        cells
+            .iter()
+            .zip(col_widths.iter())
+            .map(|(cell, width)| format!("{cell:<width$}", width = *width))
+            .collect::<Vec<_>>()
+            .join("  ")
+    };
+    let header_cells: [String; 6] = headers.map(str::to_owned);
+    out.push_str(&line(&header_cells, &widths));
+    out.push('\n');
+    for row in &rows {
+        out.push_str(&line(row, &widths));
+        out.push('\n');
+    }
+    stdout_write(&out);
+}
+
+async fn run_print(
+    args: &Args,
+    stdin_is_terminal: bool,
+    agent: &ovo_config::AgentDir,
+    cwd: &Path,
+) -> Result<ExitCode, RunError> {
+    let cwd = cwd.to_path_buf();
 
     let stdin_content = read_piped_stdin(stdin_is_terminal);
     let processed = process_file_arguments(&args.file_args, &cwd)
@@ -310,10 +439,22 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
     #[cfg(not(feature = "test-faux"))]
     let frozen_ms: Option<i64> = None;
     let executor = Arc::new(ovo_tools::LocalExecutor::new());
-    let (runtime, sources) = assemble_runtime(args, &cwd, frozen_ms, &executor).await?;
+    let (runtime, sources, models) =
+        assemble_runtime(args, &cwd, frozen_ms, &executor, agent).await?;
     let Some(runtime) = runtime else {
         return Ok(ExitCode::from(1));
     };
+
+    // `--list-models` runs after runtime creation exactly like upstream
+    // (main.ts L955-L968) and exits 0 regardless of model availability.
+    if let Some(mode) = &args.list_models {
+        let search = match mode {
+            crate::args::ListModels::Bare => None,
+            crate::args::ListModels::Query(query) => Some(query.as_str()),
+        };
+        list_models(&models, search).await;
+        return Ok(ExitCode::SUCCESS);
+    }
 
     if runtime.model().is_none() {
         let message = ovo_harness::model::format_no_models_available_message(&package_dir());
@@ -351,7 +492,18 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
             .prompt(text, prompt_images.unwrap_or_default())
             .await
         {
-            Ok(mut run) => while run.next().await.is_some() {},
+            Ok(mut run) => {
+                // print-mode.ts onError: a skill expansion failure writes
+                // like an extension error before the run's output.
+                if let Some(error) = &run.expansion_error {
+                    stderr_line(&format!(
+                        "Extension error ({}): {}",
+                        error.skill_file.display(),
+                        error.message
+                    ));
+                }
+                while run.next().await.is_some() {}
+            }
             Err(error) => {
                 prompt_error = Some(match &error {
                     ovo_harness::PromptError::Persist(write) => write_error_detail(write),
@@ -379,6 +531,58 @@ async fn run_print(args: &Args, stdin_is_terminal: bool) -> Result<ExitCode, Run
     Ok(ExitCode::from(outcome.exit_code))
 }
 
+/// Project-trust resolution for one directory (design §1.3): the
+/// `--approve`/`--no-approve` override, then the stored decision, then the
+/// global `defaultProjectTrust` policy; `ask` is denial in print mode, and
+/// nothing is written or printed.
+fn project_trust(
+    cwd: &Path,
+    args: &Args,
+    trust_store: &ovo_config::TrustStore,
+    default_policy: ovo_config::settings::DefaultProjectTrust,
+) -> Result<bool, String> {
+    let mut input = ovo_config::trust::TrustInput::new(cwd.to_path_buf(), home_dir());
+    input.trust_override = args.project_trust_override;
+    input.default_project_trust = default_policy;
+    match ovo_config::trust::resolve_project_trust(&input, trust_store) {
+        Ok(ovo_config::trust::TrustOutcome::Decided(trusted)) => Ok(trusted),
+        // Print mode has no UI: an undecided project is untrusted.
+        Ok(_) => Ok(false),
+        // trust-manager.ts readTrustFile throws — an unreadable or invalid
+        // trust store is a fatal startup error, never a silent denial.
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The string entries of a settings array key (`skills`/`prompts`):
+/// non-strings drop out like upstream's typed settings validation.
+fn settings_entries(
+    document: &serde_json::Map<String, serde_json::Value>,
+    key: &str,
+) -> Vec<String> {
+    document
+        .get(key)
+        .and_then(serde_json::Value::as_array)
+        .map_or_else(Vec::new, |entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry.as_str().map(str::to_owned))
+                .collect()
+        })
+}
+
+/// `collectSettingsDiagnostics` (settings-diagnostics.ts): the store's own
+/// Display already carries upstream's text.
+fn settings_diagnostics(
+    manager: &mut ovo_config::SettingsManager,
+) -> Vec<ovo_harness::diagnostics::Diagnostic> {
+    manager
+        .drain_errors()
+        .iter()
+        .map(|error| ovo_harness::diagnostics::Diagnostic::warning(error.to_string()))
+        .collect()
+}
+
 /// Everything before the first prompt: clock sources, session selection,
 /// validation, provider registration, model resolution, runtime creation.
 async fn assemble_runtime(
@@ -386,39 +590,148 @@ async fn assemble_runtime(
     cwd: &Path,
     frozen_ms: Option<i64>,
     executor: &Arc<ovo_tools::LocalExecutor>,
-) -> Result<(Option<Arc<SessionRuntime>>, Arc<dyn ovo_session::Sources>), RunError> {
+    agent: &ovo_config::AgentDir,
+) -> Result<
+    (
+        Option<Arc<SessionRuntime>>,
+        Arc<dyn ovo_session::Sources>,
+        Arc<ovo_ai::models::Models>,
+    ),
+    RunError,
+> {
     let sources = build_sources(frozen_ms);
-    let agent = agent_dir();
-    let store = SessionStore::new(&agent, Arc::clone(&sources));
+    let store = SessionStore::new(agent.path(), Arc::clone(&sources));
     let cwd_string = cwd.to_string_lossy().into_owned();
-    let session_dir = session_dir(args, cwd, &store);
+    let trust_store = ovo_config::TrustStore::new(agent);
+
+    // Trust resolves before any project file is read; the policy comes from
+    // the global settings only (an untrusted bootstrap load).
+    let bootstrap = ovo_config::SettingsManager::load(agent, cwd, false);
+    let policy = bootstrap.default_project_trust();
+    let trusted = project_trust(cwd, args, &trust_store, policy).map_err(RunError::Message)?;
+
+    let mut startup_settings = ovo_config::SettingsManager::load(agent, cwd, trusted);
+    let mut diagnostics = settings_diagnostics(&mut startup_settings);
+
+    let session_dir = session_dir(args, cwd, &store, &startup_settings);
     let selected = select_session(args, &store, &cwd_string, session_dir.as_deref(), &sources)?;
     let session_cwd = selected.manager.session().cwd().to_owned();
 
+    // main.ts L752-L777: a persisted session whose stored working directory
+    // no longer exists fails right after session selection, before the
+    // trust store, models.json, or any runtime service loads. Print mode
+    // prints the error and exits 1. `models` is never read when the runtime
+    // is absent, so the tuple carries an empty registry.
     if let Some(message) = stored_cwd_missing_message(&selected.manager, &session_cwd, &cwd_string)
     {
         stderr_line(&message);
-        return Ok((None, sources));
+        let empty = create_models(CreateModelsOptions::default());
+        return Ok((None, sources, empty));
     }
+
+    // The same trust function applies again to the session cwd (a
+    // `--session` from another project).
+    let session_trusted = if session_cwd == cwd_string {
+        trusted
+    } else {
+        project_trust(Path::new(&session_cwd), args, &trust_store, policy)
+            .map_err(RunError::Message)?
+    };
+    let mut settings =
+        ovo_config::SettingsManager::load(agent, Path::new(&session_cwd), session_trusted);
+    diagnostics.extend(settings_diagnostics(&mut settings));
+
+    // Resource loading (DefaultResourceLoader.reload): context files,
+    // system prompts, skills, and prompt templates resolve against the
+    // session working directory under its own trust state. The warnings
+    // print during runtime creation below, exactly where upstream's
+    // reload console.errors fire inside createAgentSession.
+    let mut resource_options = ovo_harness::resources::ResourceOptions::new(
+        Path::new(&session_cwd),
+        agent.path(),
+        &home_dir(),
+        session_trusted,
+    );
+    resource_options.global_skills = settings_entries(settings.global_settings(), "skills");
+    resource_options.project_skills = settings_entries(settings.project_settings(), "skills");
+    resource_options.global_prompts = settings_entries(settings.global_settings(), "prompts");
+    resource_options.project_prompts = settings_entries(settings.project_settings(), "prompts");
+    resource_options.no_context_files = args.no_context_files;
+    resource_options
+        .system_prompt
+        .clone_from(&args.system_prompt);
+    resource_options
+        .append_system_prompt
+        .clone_from(&args.append_system_prompt);
+    resource_options.skill_paths.clone_from(&args.skill_paths);
+    resource_options.no_skills = args.no_skills;
+    resource_options
+        .prompt_template_paths
+        .clone_from(&args.prompt_template_paths);
+    resource_options.no_prompt_templates = args.no_prompt_templates;
+    let resources = ovo_harness::resources::load_resources(&resource_options);
 
     validate_flag_combinations(args)?;
 
-    let models = build_models(frozen_ms)?;
+    let (models, runtime_credentials) =
+        build_models(frozen_ms, agent, &mut diagnostics, &settings)?;
 
     let resolved = resolve_cli_model(args, &models).await?;
+
+    // Model scope: `--models` overrides `enabledModels`; resolution runs
+    // over the available models only (design §1.10).
+    let patterns = args
+        .models_patterns
+        .clone()
+        .or_else(|| settings.enabled_models());
+    let scoped_models = if let Some(patterns) = patterns
+        && !patterns.is_empty()
+    {
+        // main.ts never catches a modelRuntime.getAvailable failure: an
+        // auth store or probe error here is a fatal startup error.
+        let available = models
+            .get_available(None)
+            .await
+            .map_err(|error| RunError::Message(error.to_string()))?;
+        let scope = ovo_harness::model::resolve_model_scope(&patterns, &available);
+        for diagnostic in scope.diagnostics {
+            diagnostics.push(ovo_harness::diagnostics::Diagnostic::warning(
+                diagnostic.message,
+            ));
+        }
+        scope.scoped_models
+    } else {
+        Vec::new()
+    };
 
     let runtime = build_runtime(
         args,
         &session_cwd,
-        executor,
-        &sources,
-        models,
-        resolved,
-        selected.manager,
+        RuntimeParts {
+            executor,
+            sources: &sources,
+            models: Arc::clone(&models),
+            resolved,
+            manager: selected.manager,
+            settings,
+            scoped_models,
+            runtime_credentials: &runtime_credentials,
+            resources: &resources,
+        },
     )
     .await?;
 
-    Ok((runtime, sources))
+    // Diagnostics print after runtime creation in upstream order,
+    // deduplicated by type+message, first wins.
+    for diagnostic in ovo_harness::diagnostics::deduplicate_diagnostics(diagnostics) {
+        let prefix = match diagnostic.kind {
+            ovo_harness::diagnostics::DiagnosticKind::Error => "Error",
+            ovo_harness::diagnostics::DiagnosticKind::Warning => "Warning",
+        };
+        stderr_line(&format!("{prefix}: {}", diagnostic.message));
+    }
+
+    Ok((runtime, sources, models))
 }
 
 /// Frozen-clock test environment or the wall clock.
@@ -450,6 +763,25 @@ fn stored_cwd_missing_message(
     ))
 }
 
+/// `applyHttpProxySettings` (http-dispatcher.ts L45-L50) as a pure snapshot:
+/// the setting's proxy fills `HTTP_PROXY`/`HTTPS_PROXY` only where the
+/// process environment does not already set them.
+fn proxy_env_snapshot(
+    proxy: &str,
+    process_env: &[(String, String)],
+) -> serde_json::Map<String, serde_json::Value> {
+    let mut snapshot = serde_json::Map::new();
+    for (key, value) in process_env {
+        snapshot.insert(key.clone(), serde_json::Value::from(value.clone()));
+    }
+    for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
+        if !snapshot.contains_key(key) {
+            snapshot.insert(key.to_owned(), serde_json::Value::from(proxy));
+        }
+    }
+    snapshot
+}
+
 /// `buildSessionOptions` validation order: provider/model/api-key.
 fn validate_flag_combinations(args: &Args) -> Result<(), RunError> {
     if args.provider.is_some() && args.model.is_none() {
@@ -466,16 +798,70 @@ fn validate_flag_combinations(args: &Args) -> Result<(), RunError> {
     Ok(())
 }
 
-/// Build the model registry from the built-in providers, plus the test-faux
-/// script registration when the feature is on.
-fn build_models(frozen_ms: Option<i64>) -> Result<Arc<ovo_ai::models::Models>, RunError> {
-    let http =
-        ovo_ai::http::client::HttpClient::new(ovo_ai::http::client::HttpClientConfig::default());
+/// Build the model registry from the built-in providers over the auth.json
+/// credential chain (runtime overrides → auth.json → models.json → env),
+/// compose every models.json provider, plus the test-faux script
+/// registration when the feature is on. Returns the startup diagnostics:
+/// the `models.json error: …` warning and every composition error.
+fn build_models(
+    frozen_ms: Option<i64>,
+    agent: &ovo_config::AgentDir,
+    diagnostics: &mut Vec<ovo_harness::diagnostics::Diagnostic>,
+    startup_settings: &ovo_config::SettingsManager,
+) -> Result<
+    (
+        Arc<ovo_ai::models::Models>,
+        Arc<ovo_ai::auth::store::RuntimeCredentials>,
+    ),
+    RunError,
+> {
+    let mut http_config = ovo_ai::http::client::HttpClientConfig::default();
+    // `applyHttpProxySettings` (http-dispatcher.ts L45-L50): the setting
+    // supplies the proxy only when the process environment does not;
+    // ovo passes the pair into the client configuration instead of
+    // mutating the process environment.
+    if let Some(proxy) = startup_settings.http_proxy() {
+        let process_env: Vec<(String, String)> = std::env::vars().collect();
+        http_config.env = Some(proxy_env_snapshot(proxy.trim(), &process_env));
+    }
+    // `configureHttpDispatcher`: the idle timeout, `0` disabling it.
+    if let Ok(idle) = startup_settings.http_idle_timeout_ms() {
+        http_config.idle_timeout = if idle == 0.0 {
+            None
+        } else {
+            Some(std::time::Duration::from_millis(
+                ovo_config::settings::json_number_as_u64(idle),
+            ))
+        };
+    }
+    let http = ovo_ai::http::client::HttpClient::new(http_config);
+    let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ovo_ai::auth::env::ProcessEnv);
+    let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> =
+        Arc::new(ovo_ai::auth::resolve::ProcessCommandRunner::default());
+    let cache = Arc::new(ovo_ai::auth::config_value::CommandCache::default());
+    let auth_store = Arc::new(ovo_config::AuthStore::new(&agent.auth_path()));
+    // pi writes `auth.json` = `{}` at startup; the store creates it on first
+    // locked access, so startup performs one regardless of later use.
+    drop(auth_store.list());
+    let stored = ovo_harness::credentials::AuthStoreCredentials::new(
+        auth_store,
+        Arc::clone(&env),
+        Arc::clone(&runner),
+        Arc::clone(&cache),
+    );
+    let runtime_credentials = Arc::new(ovo_ai::auth::store::RuntimeCredentials::new(Box::new(
+        stored,
+    )));
+    let credentials: Arc<dyn ovo_ai::auth::store::CredentialStore> =
+        Arc::<ovo_ai::auth::store::RuntimeCredentials>::clone(&runtime_credentials);
     let mut create = CreateModelsOptions::default();
-    create.env = Some(Arc::new(ovo_ai::auth::env::ProcessEnv));
+    create.env = Some(env);
+    create.credentials = Some(credentials);
     let models = ovo_ai::providers::builtin_models(create, &Arc::new(http))
         .map_err(|e| fatal(e.to_string()))?;
 
+    // Extension-style providers register before the models.json overlay
+    // composes, exactly like upstream's extension loading order.
     #[cfg(feature = "test-faux")]
     if let Some((script_models, responses)) = crate::test_faux::script_from_env().map_err(fatal)? {
         crate::test_faux::register(&models, &script_models, &responses, frozen_ms)
@@ -483,7 +869,18 @@ fn build_models(frozen_ms: Option<i64>) -> Result<Arc<ovo_ai::models::Models>, R
     }
     let _ = frozen_ms;
 
-    Ok(models)
+    let load = ovo_config::ModelsConfig::load(&agent.models_path());
+    for diagnostic in ovo_harness::providers::compose_providers(
+        &models,
+        &load,
+        &runner,
+        &cache,
+        &std::collections::BTreeMap::new(),
+    ) {
+        diagnostics.push(diagnostic);
+    }
+
+    Ok((models, runtime_credentials))
 }
 
 /// Resolve `--model`/`--thinking` into `(explicit_model, cli_thinking)`.
@@ -529,31 +926,79 @@ struct ResolvedModel {
 /// Assemble `RuntimeOptions` from the resolved pieces and construct the
 /// runtime. main.ts L939-L942: with a CLI thinking level and a model, re-set
 /// the runtime's own (clamped) level so the session records it.
-async fn build_runtime(
-    args: &Args,
-    session_cwd: &str,
-    executor: &Arc<ovo_tools::LocalExecutor>,
-    sources: &Arc<dyn ovo_session::Sources>,
+/// The assembled pieces `build_runtime` consumes, grouped so the runtime
+/// constructor reads like upstream's single createAgentSession call.
+struct RuntimeParts<'a> {
+    executor: &'a Arc<ovo_tools::LocalExecutor>,
+    sources: &'a Arc<dyn ovo_session::Sources>,
     models: Arc<ovo_ai::models::Models>,
     resolved: ResolvedModel,
     manager: SessionManager,
+    settings: ovo_config::SettingsManager,
+    scoped_models: Vec<ovo_harness::model::ScopedModel>,
+    runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
+    resources: &'a ovo_harness::resources::Resources,
+}
+
+async fn build_runtime(
+    args: &Args,
+    session_cwd: &str,
+    parts: RuntimeParts<'_>,
 ) -> Result<Option<Arc<SessionRuntime>>, RunError> {
+    let RuntimeParts {
+        executor,
+        sources,
+        models,
+        resolved,
+        manager,
+        settings,
+        scoped_models,
+        runtime_credentials,
+        resources,
+    } = parts;
     let tools = parse_tools_option(args.tools.clone(), args.no_tools)
         .map_err(|e| fatal(format!("--tools: {e}")))?;
     let executor_clone: Arc<ovo_tools::LocalExecutor> = Arc::clone(executor);
     let trait_executor: Arc<dyn ovo_tools::Executor> = executor_clone;
     let mut options = RuntimeOptions::new(
         PathBuf::from(session_cwd),
-        models,
+        Arc::clone(&models),
+        settings,
         trait_executor,
         Arc::new(TokioSpawn),
         Arc::clone(sources),
         package_dir(),
     );
-    options.model = resolved.model;
+    options.model = resolved.model.clone();
     options.thinking_level = resolved.thinking;
     options.tools = tools;
-    options.api_key = args.api_key.clone();
+    options.exclude_tools = args.exclude_tools.clone().unwrap_or_default();
+    options.scoped_models = scoped_models;
+    options.home = home_dir();
+
+    // `--api-key` becomes a non-persistent runtime override on the resolved
+    // model's provider, exactly where main.ts L907-L915 sets it.
+    if let Some(key) = &args.api_key
+        && let Some(model) = &resolved.model
+    {
+        use secrecy::ExposeSecret as _;
+        runtime_credentials
+            .set_runtime_api_key(model.provider.as_str(), key.expose_secret())
+            .await;
+    }
+
+    options.context_files.clone_from(&resources.context_files);
+    options.custom_prompt.clone_from(&resources.custom_prompt);
+    options
+        .append_system_prompt
+        .clone_from(&resources.append_system_prompt);
+    options.skills.clone_from(&resources.skills);
+    options.prompt_templates.clone_from(&resources.templates);
+    // Upstream's resource warnings print inside createAgentSession's
+    // reload, before the diagnostics collected so far.
+    for warning in &resources.warnings {
+        stderr_line(&format!("Warning: {warning}"));
+    }
 
     let runtime = Arc::new(SessionRuntime::new(options, manager).await.map_err(|e| {
         fatal(match e {
@@ -709,6 +1154,43 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn agent_dir_flag_resolves_to_an_absolute_path() {
+        // Upstream agent-dir-arg.test.ts `applyAgentDirArg`: "sets an
+        // absolute path, so a resume command does not depend on the
+        // directory it runs in".
+        let cwd = std::env::current_dir().expect("cwd");
+        let relative = resolve_agent_dir(Some("relative/agent"), &cwd);
+        assert_eq!(relative.path(), cwd.join("relative/agent"));
+        let tilde = resolve_agent_dir(Some("~/custom-agent"), &cwd);
+        assert_eq!(tilde.path(), home_dir().join("custom-agent"));
+    }
+
+    #[test]
+    fn proxy_env_snapshot_fills_only_unset_proxy_variables() {
+        let snapshot = proxy_env_snapshot(
+            "http://proxy:8080",
+            &[("HTTP_PROXY".to_owned(), "http://process:1".to_owned())],
+        );
+        assert_eq!(
+            snapshot
+                .get("HTTP_PROXY")
+                .and_then(serde_json::Value::as_str),
+            Some("http://process:1")
+        );
+        assert_eq!(
+            snapshot
+                .get("HTTPS_PROXY")
+                .and_then(serde_json::Value::as_str),
+            Some("http://proxy:8080")
+        );
+        let empty = proxy_env_snapshot("http://proxy:8080", &[]);
+        assert_eq!(
+            empty.get("HTTP_PROXY").and_then(serde_json::Value::as_str),
+            Some("http://proxy:8080")
+        );
+    }
 
     fn assistant(stop_reason: &str, error_message: Option<&str>) -> ovo_agent::AgentMessage {
         let mut value = json!({

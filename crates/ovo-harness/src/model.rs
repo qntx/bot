@@ -134,6 +134,12 @@ fn valid_thinking_level(level: &str) -> Option<ThinkingLevel> {
     }
 }
 
+/// A scope pattern matches a model by `provider/id` or bare `id`.
+fn glob_scoped_match(pattern: &str, model: &Model) -> bool {
+    glob_match(pattern, &format!("{}/{}", model.provider, model.id))
+        || glob_match(pattern, &model.id)
+}
+
 fn split_thinking_suffix(text: &str) -> Option<(String, ThinkingLevel)> {
     let index = text.rfind(':')?;
     let level = valid_thinking_level(text.get(index + 1..)?)?;
@@ -220,6 +226,7 @@ enum ReferenceResult {
     Ambiguous {
         candidates: Vec<Model>,
         usable_count: usize,
+        thinking_level: Option<ThinkingLevel>,
         warning: Option<String>,
     },
     NotFound {
@@ -337,6 +344,7 @@ fn select_reference(
     Some(ReferenceResult::Ambiguous {
         candidates,
         usable_count: usable_others.len(),
+        thinking_level: None,
         warning: None,
     })
 }
@@ -391,13 +399,14 @@ fn select_fuzzy(matches: Vec<Model>, usable: &dyn Fn(&str) -> bool) -> Option<Re
         } else {
             usable_matches.len()
         },
+        thinking_level: None,
         warning: None,
     })
 }
 
 fn resolve_text(
     text: &str,
-    strict_suffix: bool,
+    suffix_mode: SuffixMode,
     fuzzy: bool,
     pool: &[Model],
     usable: &dyn Fn(&str) -> bool,
@@ -408,8 +417,10 @@ fn resolve_text(
     if fuzzy && let Some(fuzzy_result) = select_fuzzy(fuzzy_matches(text, pool), usable) {
         return fuzzy_result;
     }
-    if let Some((base, level)) = split_thinking_suffix(text) {
-        let inner = resolve_text(&base, strict_suffix, fuzzy, pool, usable);
+    if suffix_mode != SuffixMode::None
+        && let Some((base, level)) = split_thinking_suffix(text)
+    {
+        let inner = resolve_text(&base, suffix_mode, fuzzy, pool, usable);
         return match inner {
             ReferenceResult::Resolved {
                 model,
@@ -424,15 +435,17 @@ fn resolve_text(
                 candidates,
                 usable_count,
                 warning,
+                ..
             } => ReferenceResult::Ambiguous {
                 candidates,
                 usable_count,
+                thinking_level: if warning.is_none() { Some(level) } else { None },
                 warning,
             },
             not_found @ ReferenceResult::NotFound { .. } => not_found,
         };
     }
-    if strict_suffix {
+    if suffix_mode != SuffixMode::Lenient {
         return ReferenceResult::NotFound { target: None };
     }
     let Some(index) = text.rfind(':') else {
@@ -441,7 +454,7 @@ fn resolve_text(
     let suffix = text.get(index + 1..).unwrap_or_default();
     let inner = resolve_text(
         text.get(..index).unwrap_or_default(),
-        strict_suffix,
+        suffix_mode,
         fuzzy,
         pool,
         usable,
@@ -457,10 +470,12 @@ fn resolve_text(
         ReferenceResult::Ambiguous {
             candidates,
             usable_count,
+            thinking_level,
             ..
         } => ReferenceResult::Ambiguous {
             candidates,
             usable_count,
+            thinking_level,
             warning: Some(format!(
                 "Invalid thinking level \"{suffix}\" in pattern \"{text}\". Using default instead."
             )),
@@ -469,11 +484,33 @@ fn resolve_text(
     }
 }
 
+/// `thinkingSuffix` modes (`ModelReferenceRequest.thinkingSuffix`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SuffixMode {
+    /// The suffix stays part of the id.
+    None,
+    /// A valid thinking level parses; anything else stays part of the id.
+    Strict,
+    /// Like strict, but an invalid suffix drops with a warning.
+    Lenient,
+}
+
 fn resolve_reference(
     text: &str,
     provider: Option<&str>,
     models: &[Model],
     usable: &dyn Fn(&str) -> bool,
+) -> ReferenceResult {
+    resolve_reference_mode(text, provider, models, usable, SuffixMode::Strict, true)
+}
+
+fn resolve_reference_mode(
+    text: &str,
+    provider: Option<&str>,
+    models: &[Model],
+    usable: &dyn Fn(&str) -> bool,
+    suffix_mode: SuffixMode,
+    fuzzy: bool,
 ) -> ReferenceResult {
     let text = text.trim();
     if text.is_empty() {
@@ -490,7 +527,7 @@ fn resolve_reference(
                 .collect()
         },
     );
-    let result = resolve_text(text, true, true, &pool, usable);
+    let result = resolve_text(text, suffix_mode, fuzzy, &pool, usable);
     if !matches!(result, ReferenceResult::NotFound { .. }) {
         return result;
     }
@@ -636,7 +673,7 @@ pub async fn resolve_cli_model(
         ReferenceResult::Ambiguous {
             candidates,
             usable_count,
-            warning: _,
+            ..
         } => {
             let mut matches = candidates
                 .iter()
@@ -689,12 +726,29 @@ pub async fn resolve_cli_model(
     }
 }
 
-/// First available model matching `defaultModelPerProvider` in map order,
-/// else the first available model.
+/// `findInitialModel` steps 2-4 (model-resolver.ts L566-L599).
+///
+/// The settings default provider/model when that provider has configured
+/// auth, then the per-provider defaults over the available models, then
+/// the first available.
 ///
 /// # Errors
 /// Returns [`ModelError::Auth`] when availability resolution fails.
-pub async fn find_initial_model(models: &Models) -> Result<Option<Model>, ModelError> {
+pub async fn find_initial_model(
+    models: &Models,
+    default_provider: Option<&str>,
+    default_model: Option<&str>,
+) -> Result<Option<Model>, ModelError> {
+    if let (Some(provider), Some(model_id)) = (default_provider, default_model)
+        && let Some(found) = models.get_model(provider, model_id)
+        && models
+            .check_auth(found.provider.as_str())
+            .await
+            .map_err(ModelError::Auth)?
+            .is_some()
+    {
+        return Ok(Some(found));
+    }
     let available = models.get_available(None).await.map_err(ModelError::Auth)?;
     for (provider, id) in DEFAULT_MODEL_PER_PROVIDER {
         if let Some(model) = available
@@ -791,6 +845,8 @@ pub(crate) async fn initial_model_runtime(
     branch_entries: &[serde_json::Map<String, serde_json::Value>],
     has_existing: bool,
     package_dir: &std::path::Path,
+    default_provider: Option<&str>,
+    default_model: Option<&str>,
 ) -> Result<(Option<Model>, Option<String>), ModelError> {
     let registered = models.get_models(None);
     let fallback_message = if has_existing
@@ -813,7 +869,7 @@ pub(crate) async fn initial_model_runtime(
     } else {
         None
     };
-    if let Some(model) = find_initial_model(models).await? {
+    if let Some(model) = find_initial_model(models, default_provider, default_model).await? {
         if let Some(message) = fallback_message {
             let message = format!("{message}. Using {}/{}", model.provider, model.id);
             return Ok((Some(model), Some(message)));
@@ -823,12 +879,209 @@ pub(crate) async fn initial_model_runtime(
     Ok((None, Some(format_no_models_available_message(package_dir))))
 }
 
+/// A model selected by a scope pattern, with the pattern's explicit
+/// thinking level when present (`ScopedModel`).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct ScopedModel {
+    /// The selected model.
+    pub model: Model,
+    /// Thinking level explicitly set in the pattern (`provider/*:high`).
+    pub thinking_level: Option<ThinkingLevel>,
+}
+
+/// Why a scope pattern produced a warning (`ModelScopeDiagnostic.code`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ScopeDiagnosticCode {
+    /// `no-match`.
+    NoMatch,
+    /// `invalid-thinking-level`.
+    InvalidThinkingLevel,
+    /// `ambiguous`.
+    Ambiguous,
+}
+
+/// One model-scope warning.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ScopeDiagnostic {
+    /// Diagnostic code.
+    pub code: ScopeDiagnosticCode,
+    /// Message text.
+    pub message: String,
+    /// The pattern that produced it.
+    pub pattern: String,
+}
+
+/// `resolveModelScopeFromModels` outcome.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct ScopeResult {
+    /// Scoped models in pattern order, deduplicated.
+    pub scoped_models: Vec<ScopedModel>,
+    /// Warnings in pattern order.
+    pub diagnostics: Vec<ScopeDiagnostic>,
+}
+
+fn ambiguous_scope_diagnostic(pattern: &str, candidates: &[Model]) -> ScopeDiagnostic {
+    let mut providers: Vec<String> = candidates
+        .iter()
+        .map(|model| model.provider.to_string())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    providers.sort();
+    ScopeDiagnostic {
+        code: ScopeDiagnosticCode::Ambiguous,
+        message: format!(
+            "Pattern \"{pattern}\" matches several providers: {}. Use provider/id to choose one.",
+            providers.join(", ")
+        ),
+        pattern: pattern.to_owned(),
+    }
+}
+
+/// Glob matching in minimatch's `nocase` mode (`*`/`?` never cross `/`,
+/// backslash escapes). Extglob forms (`+(a|b)`, `!(x)`) are unsupported
+/// (class `minimatch-extglob`): they simply fail to match. A pattern
+/// globset cannot parse (an unterminated `[`, which minimatch treats as
+/// a literal) only exact-matches.
+fn glob_match(pattern: &str, candidate: &str) -> bool {
+    let Ok(glob) = globset::GlobBuilder::new(pattern)
+        .case_insensitive(true)
+        .literal_separator(true)
+        .backslash_escape(true)
+        .build()
+    else {
+        return false;
+    };
+    glob.compile_matcher().is_match(candidate)
+}
+
+/// `resolveModelScopeFromModels` (model-resolver.ts L332-L406).
+///
+/// Exact first, globs over `provider/id` and the bare id, `:level`
+/// suffixes, no-match/invalid-thinking-level/ambiguous diagnostics.
+/// Every model in `models` is usable, so credentials cannot choose
+/// between providers.
+#[must_use]
+pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult {
+    let usable = |_provider: &str| true;
+    let mut result = ScopeResult::default();
+    let add = |model: &Model, thinking_level: Option<ThinkingLevel>, out: &mut ScopeResult| {
+        if !out
+            .scoped_models
+            .iter()
+            .any(|scoped| same_model(&scoped.model, model))
+        {
+            out.scoped_models.push(ScopedModel {
+                model: model.clone(),
+                thinking_level,
+            });
+        }
+    };
+    for pattern in patterns {
+        if pattern.contains('*') || pattern.contains('?') || pattern.contains('[') {
+            let (glob_pattern, thinking_level) = split_thinking_suffix(pattern).map_or_else(
+                || (pattern.clone(), None),
+                |(base, level)| (base, Some(level)),
+            );
+            let exact = resolve_reference_mode(
+                &glob_pattern,
+                None,
+                models,
+                &usable,
+                SuffixMode::None,
+                false,
+            );
+            let mut matches: Vec<Model> = Vec::new();
+            match exact {
+                ReferenceResult::Resolved { model, .. } => matches.push(model),
+                ReferenceResult::Ambiguous { candidates, .. } => {
+                    result
+                        .diagnostics
+                        .push(ambiguous_scope_diagnostic(pattern, &candidates));
+                    matches = candidates;
+                }
+                ReferenceResult::NotFound { .. } => {
+                    matches = models
+                        .iter()
+                        .filter(|model| glob_scoped_match(&glob_pattern, model))
+                        .cloned()
+                        .collect();
+                }
+            }
+            if matches.is_empty() {
+                result.diagnostics.push(ScopeDiagnostic {
+                    code: ScopeDiagnosticCode::NoMatch,
+                    message: format!("No models match pattern \"{pattern}\""),
+                    pattern: pattern.clone(),
+                });
+            }
+            for model in &matches {
+                add(model, thinking_level, &mut result);
+            }
+            continue;
+        }
+
+        let resolved =
+            resolve_reference_mode(pattern, None, models, &usable, SuffixMode::Lenient, true);
+        let (matches, thinking_level) = match &resolved {
+            ReferenceResult::Resolved {
+                model,
+                thinking_level,
+                warning,
+            } => {
+                if let Some(warning) = warning {
+                    result.diagnostics.push(ScopeDiagnostic {
+                        code: ScopeDiagnosticCode::InvalidThinkingLevel,
+                        message: warning.clone(),
+                        pattern: pattern.clone(),
+                    });
+                }
+                (vec![model.clone()], *thinking_level)
+            }
+            ReferenceResult::Ambiguous {
+                candidates,
+                thinking_level,
+                warning,
+                ..
+            } => {
+                if let Some(warning) = warning {
+                    result.diagnostics.push(ScopeDiagnostic {
+                        code: ScopeDiagnosticCode::InvalidThinkingLevel,
+                        message: warning.clone(),
+                        pattern: pattern.clone(),
+                    });
+                }
+                result
+                    .diagnostics
+                    .push(ambiguous_scope_diagnostic(pattern, candidates));
+                (candidates.clone(), *thinking_level)
+            }
+            ReferenceResult::NotFound { .. } => {
+                result.diagnostics.push(ScopeDiagnostic {
+                    code: ScopeDiagnosticCode::NoMatch,
+                    message: format!("No models match pattern \"{pattern}\""),
+                    pattern: pattern.clone(),
+                });
+                (Vec::new(), None)
+            }
+        };
+        for model in &matches {
+            add(model, thinking_level, &mut result);
+        }
+    }
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
     use ovo_ai::models::{CreateModelsOptions, create_models};
-    use ovo_testkit::faux::{FauxOptions, faux_provider};
+    use ovo_testkit::faux::{FauxModelDefinition, FauxOptions, faux_provider};
 
     use super::*;
 
@@ -874,10 +1127,209 @@ mod tests {
         );
     }
 
+    fn scope_model(provider: &str, id: &str) -> Model {
+        Model {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            api: ovo_ai::types::api::Api::from("anthropic-messages"),
+            provider: ovo_ai::types::api::ProviderId::from(provider.to_owned()),
+            base_url: String::from("https://example.invalid"),
+            input: vec![ovo_ai::types::model::ModelInputModality::Text],
+            input_limits: None,
+            cost: ovo_ai::types::model::ModelCost {
+                input: 0.0,
+                output: 0.0,
+                cache_read: 0.0,
+                cache_write: 0.0,
+                tiers: None,
+            },
+            headers: None,
+            kind: None,
+            reasoning: true,
+            thinking_level_map: None,
+            prompt_cache: None,
+            context_window: 128_000,
+            max_tokens: 8192,
+            sampling_params: None,
+            sampling_params_by_thinking_level: None,
+            compat: None,
+            extra: serde_json::Map::new(),
+        }
+    }
+
+    /// The upstream resolver suite's `allModels`: the two `mockModels`
+    /// plus the colon-id `OpenRouter` entries.
+    fn scope_catalog() -> Vec<Model> {
+        vec![
+            scope_model("anthropic", "claude-sonnet-4-5"),
+            scope_model("openai", "gpt-4o"),
+            scope_model("openrouter", "qwen/qwen3-coder:exacto"),
+            scope_model("openrouter", "openai/gpt-4o:extended"),
+        ]
+    }
+
+    fn scoped_pairs(result: &ScopeResult) -> Vec<(String, Option<ThinkingLevel>)> {
+        result
+            .scoped_models
+            .iter()
+            .map(|scoped| {
+                (
+                    format!("{}/{}", scoped.model.provider, scoped.model.id),
+                    scoped.thinking_level,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn resolve_model_scope_returns_scoped_models_and_structured_diagnostics() {
+        // Upstream model-resolver.test.ts `resolveModelScopeWithDiagnostics`:
+        // "returns scoped models and structured diagnostics without writing
+        // console warnings".
+        let patterns: Vec<String> = ["sonnet:high", "gpt-4o:invalid", "missing"]
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let result = resolve_model_scope(&patterns, &scope_catalog());
+        let ids: Vec<&str> = result
+            .scoped_models
+            .iter()
+            .map(|scoped| scoped.model.id.as_str())
+            .collect();
+        assert_eq!(ids, ["claude-sonnet-4-5", "gpt-4o"]);
+        let thinking: Vec<Option<ThinkingLevel>> = result
+            .scoped_models
+            .iter()
+            .map(|scoped| scoped.thinking_level)
+            .collect();
+        assert_eq!(thinking, [Some(ThinkingLevel::High), None]);
+        assert_eq!(
+            result.diagnostics,
+            vec![
+                ScopeDiagnostic {
+                    code: ScopeDiagnosticCode::InvalidThinkingLevel,
+                    message: String::from(
+                        "Invalid thinking level \"invalid\" in pattern \"gpt-4o:invalid\". Using default instead."
+                    ),
+                    pattern: String::from("gpt-4o:invalid"),
+                },
+                ScopeDiagnostic {
+                    code: ScopeDiagnosticCode::NoMatch,
+                    message: String::from("No models match pattern \"missing\""),
+                    pattern: String::from("missing"),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_model_scope_adds_every_provider_for_a_shared_id_with_a_warning() {
+        // Upstream: "adds every provider for a pattern matching the same id
+        // on several providers, with a warning".
+        let mut catalog = scope_catalog();
+        catalog.push(scope_model("azure", "gpt-4o"));
+        catalog.push(scope_model("openai-codex", "gpt-4o-mini"));
+        for (pattern, thinking) in [("gpt-4o:high", Some(ThinkingLevel::High)), ("GPT-4o", None)] {
+            let patterns: Vec<String> = vec![pattern.to_owned()];
+            let result = resolve_model_scope(&patterns, &catalog);
+            let mut pairs = scoped_pairs(&result);
+            pairs.sort_by(|left, right| left.0.cmp(&right.0));
+            assert_eq!(
+                pairs,
+                vec![
+                    (String::from("azure/gpt-4o"), thinking),
+                    (String::from("openai/gpt-4o"), thinking),
+                ]
+            );
+            assert_eq!(
+                result.diagnostics,
+                vec![ScopeDiagnostic {
+                    code: ScopeDiagnosticCode::Ambiguous,
+                    message: format!(
+                        "Pattern \"{pattern}\" matches several providers: azure, openai. Use provider/id to choose one."
+                    ),
+                    pattern: pattern.to_owned(),
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_model_scope_resolves_bracketed_ids_as_exact_references() {
+        // Upstream: "resolves bracketed model ids as exact references
+        // before glob matching".
+        let mut catalog = scope_catalog();
+        catalog.push(scope_model("custom", "bracketed-model[1m]"));
+        let patterns: Vec<String> = vec![String::from("custom/bracketed-model[1m]")];
+        let result = resolve_model_scope(&patterns, &catalog);
+        let ids: Vec<&str> = result
+            .scoped_models
+            .iter()
+            .map(|scoped| scoped.model.id.as_str())
+            .collect();
+        assert_eq!(ids, ["bracketed-model[1m]"]);
+        assert_eq!(result.diagnostics, Vec::new());
+    }
+
+    #[test]
+    fn resolve_model_scope_resolves_bracketed_ids_with_thinking_levels() {
+        // Upstream: "resolves bracketed model ids with thinking levels as
+        // exact references before glob matching".
+        let mut catalog = scope_catalog();
+        catalog.push(scope_model("custom", "bracketed-model[1m]"));
+        let patterns: Vec<String> = vec![String::from("custom/bracketed-model[1m]:high")];
+        let result = resolve_model_scope(&patterns, &catalog);
+        let pairs = scoped_pairs(&result);
+        assert_eq!(
+            pairs,
+            vec![(
+                String::from("custom/bracketed-model[1m]"),
+                Some(ThinkingLevel::High)
+            )]
+        );
+        assert_eq!(result.diagnostics, Vec::new());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn find_initial_model_ignores_an_unauthenticated_saved_default() {
+        // Upstream model-resolver.test.ts: "findInitialModel ignores an
+        // unauthenticated saved default".
+        let definition = || FauxModelDefinition {
+            id: String::from("deepseek-v4-flash"),
+            name: None,
+            reasoning: true,
+            context_window: 128_000,
+            max_tokens: 8192,
+            input: None,
+        };
+        let deepseek = faux_provider(FauxOptions {
+            provider: Some(String::from("deepseek")),
+            models: vec![definition()],
+            auth: Some(false),
+            ..FauxOptions::default()
+        })
+        .expect("deepseek provider");
+        let spark = faux_provider(FauxOptions {
+            provider: Some(String::from("spark-two")),
+            models: vec![definition()],
+            ..FauxOptions::default()
+        })
+        .expect("spark-two provider");
+        let models = create_models(CreateModelsOptions::default());
+        models.set_provider(deepseek.provider);
+        models.set_provider(spark.provider);
+        let model = find_initial_model(&models, Some("deepseek"), Some("deepseek-v4-flash"))
+            .await
+            .expect("model")
+            .expect("some");
+        assert_eq!(model.provider.as_str(), "spark-two");
+        assert_eq!(model.id, "deepseek-v4-flash");
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn find_initial_model_uses_first_available_model() {
         let models = models();
-        let model = find_initial_model(&models)
+        let model = find_initial_model(&models, None, None)
             .await
             .expect("model")
             .expect("some");

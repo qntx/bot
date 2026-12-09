@@ -1,0 +1,1740 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-resources.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+  },
+  "cases": [
+    {
+      "name": "frontmatter/no-frontmatter",
+      "input": {
+        "content": "Just a body.\n"
+      },
+      "expected": {
+        "frontmatter": {},
+        "body": "Just a body.\n"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/no-frontmatter-keeps-whitespace",
+      "input": {
+        "content": "\n  body  \n"
+      },
+      "expected": {
+        "frontmatter": {},
+        "body": "\n  body  \n"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/basic",
+      "input": {
+        "content": "---\nname: alpha\ndescription: Does alpha.\n---\n\nBody text.\n\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "name": "alpha",
+          "description": "Does alpha."
+        },
+        "body": "Body text."
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/crlf",
+      "input": {
+        "content": "---\r\nname: alpha\r\n---\r\nBody\r\nline\r\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "name": "alpha"
+        },
+        "body": "Body\nline"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/lone-cr",
+      "input": {
+        "content": "---\rname: alpha\r---\rBody\r"
+      },
+      "expected": {
+        "frontmatter": {
+          "name": "alpha"
+        },
+        "body": "Body"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/bom",
+      "input": {
+        "content": "﻿---\nname: alpha\n---\nBody\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "name": "alpha"
+        },
+        "body": "Body"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/unterminated",
+      "input": {
+        "content": "---\nname: alpha\nBody without end\n"
+      },
+      "expected": {
+        "frontmatter": {},
+        "body": "---\nname: alpha\nBody without end\n"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/empty-yaml",
+      "input": {
+        "content": "---\n---\nBody\n"
+      },
+      "expected": {
+        "frontmatter": {},
+        "body": "Body"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/dashes-in-body",
+      "input": {
+        "content": "---\na: 1\n---\nx\n---\ny\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "a": 1
+        },
+        "body": "x\n---\ny"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/first-closing-wins",
+      "input": {
+        "content": "---\na: 1\n---b\nrest\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "a": 1
+        },
+        "body": "b\nrest"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/scalar-document",
+      "input": {
+        "content": "---\njust a string\n---\nBody\n"
+      },
+      "expected": {
+        "frontmatter": "just a string",
+        "body": "Body"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/sequence-document",
+      "input": {
+        "content": "---\n- a\n- b\n---\nBody\n"
+      },
+      "expected": {
+        "frontmatter": [
+          "a",
+          "b"
+        ],
+        "body": "Body"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/null-document",
+      "input": {
+        "content": "---\n~\n---\nBody\n"
+      },
+      "expected": {
+        "frontmatter": {},
+        "body": "Body"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/types",
+      "input": {
+        "content": "---\nflag: true\nyes: yes\nnum: 12\nlist: [a, b]\nmap: {k: v}\nquoted: 'q'\n---\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "flag": true,
+          "yes": "yes",
+          "num": 12,
+          "list": [
+            "a",
+            "b"
+          ],
+          "map": {
+            "k": "v"
+          },
+          "quoted": "q"
+        },
+        "body": ""
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/disable-model-invocation",
+      "input": {
+        "content": "---\ndisable-model-invocation: true\n---\nB\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "disable-model-invocation": true
+        },
+        "body": "B"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/multiline-description",
+      "input": {
+        "content": "---\ndescription: >\n  folded\n  text\n---\nB\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "description": "folded text\n"
+        },
+        "body": "B"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/block-literal",
+      "input": {
+        "content": "---\ndescription: |\n  line one\n  line two\n---\nB\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "description": "line one\nline two\n"
+        },
+        "body": "B"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/duplicate-key",
+      "input": {
+        "content": "---\na: 1\na: 2\n---\nB\n"
+      },
+      "expected": {
+        "error": "Map keys must be unique at line 2, column 1:\n\na: 1\na: 2\n^\n"
+      },
+      "classes": [
+        "engine-error-text"
+      ]
+    },
+    {
+      "name": "frontmatter/invalid-yaml",
+      "input": {
+        "content": "---\na: [unclosed\n---\nB\n"
+      },
+      "expected": {
+        "error": "Flow sequence in block collection must be sufficiently indented and end with a ] at line 1, column 13:\n\na: [unclosed\n            ^\n"
+      },
+      "classes": [
+        "engine-error-text"
+      ]
+    },
+    {
+      "name": "frontmatter/tab-indent-error",
+      "input": {
+        "content": "---\na:\n\tb: 1\n---\nB\n"
+      },
+      "expected": {
+        "error": "Tabs are not allowed as indentation at line 2, column 1:\n\na:\n\tb: 1\n^\n"
+      },
+      "classes": [
+        "engine-error-text"
+      ]
+    },
+    {
+      "name": "frontmatter/leading-space-no-frontmatter",
+      "input": {
+        "content": " ---\na: 1\n---\nB\n"
+      },
+      "expected": {
+        "frontmatter": {},
+        "body": " ---\na: 1\n---\nB\n"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/four-dashes",
+      "input": {
+        "content": "----\na: 1\n---\nB\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "a": 1
+        },
+        "body": "B"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/surrogate-after-dashes",
+      "input": {
+        "content": "---😀\n---\nB\n"
+      },
+      "expected": {
+        "frontmatter": "\ude00",
+        "body": "B"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/unicode-whitespace-trim",
+      "input": {
+        "content": "---\na: 1\n---\n  Body　\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "a": 1
+        },
+        "body": "Body"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/anchors-aliases",
+      "input": {
+        "content": "---\nbase: &b hello\ncopy: *b\n---\nB\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "base": "hello",
+          "copy": "hello"
+        },
+        "body": "B"
+      },
+      "classes": []
+    },
+    {
+      "name": "frontmatter/infinity",
+      "input": {
+        "content": "---\nx: .inf\n---\nB\n"
+      },
+      "expected": {
+        "frontmatter": {
+          "x": null
+        },
+        "body": "B"
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/0",
+      "input": {
+        "argsString": ""
+      },
+      "expected": {
+        "args": []
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/1",
+      "input": {
+        "argsString": "a b  c"
+      },
+      "expected": {
+        "args": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/2",
+      "input": {
+        "argsString": "\"quoted arg\" plain"
+      },
+      "expected": {
+        "args": [
+          "quoted arg",
+          "plain"
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/3",
+      "input": {
+        "argsString": "'single quoted' x"
+      },
+      "expected": {
+        "args": [
+          "single quoted",
+          "x"
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/4",
+      "input": {
+        "argsString": "mixed\"quote\"text"
+      },
+      "expected": {
+        "args": [
+          "mixed\"quote\"text"
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/5",
+      "input": {
+        "argsString": "unterminated \"quote here"
+      },
+      "expected": {
+        "args": [
+          "unterminated",
+          "\"quote",
+          "here"
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/6",
+      "input": {
+        "argsString": "tabs\tand\nnewlines"
+      },
+      "expected": {
+        "args": [
+          "tabs",
+          "and",
+          "newlines"
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/7",
+      "input": {
+        "argsString": "  leading and trailing  "
+      },
+      "expected": {
+        "args": [
+          "leading",
+          "and",
+          "trailing"
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/8",
+      "input": {
+        "argsString": "\"\" empty"
+      },
+      "expected": {
+        "args": [
+          "",
+          "empty"
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/9",
+      "input": {
+        "argsString": "it's fine"
+      },
+      "expected": {
+        "args": [
+          "it's",
+          "fine"
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "command-args/10",
+      "input": {
+        "argsString": " nbsp split"
+      },
+      "expected": {
+        "args": [
+          "nbsp",
+          "split"
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/0",
+      "input": {
+        "content": "$1 and $2",
+        "args": [
+          "a",
+          "b"
+        ]
+      },
+      "expected": {
+        "result": "a and b"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/1",
+      "input": {
+        "content": "$ARGUMENTS | $@",
+        "args": [
+          "a",
+          "b c"
+        ]
+      },
+      "expected": {
+        "result": "a b c | a b c"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/2",
+      "input": {
+        "content": "${@:2}",
+        "args": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "expected": {
+        "result": "b c"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/3",
+      "input": {
+        "content": "${@:2:1}",
+        "args": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "expected": {
+        "result": "b"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/4",
+      "input": {
+        "content": "${@:0}",
+        "args": [
+          "a",
+          "b"
+        ]
+      },
+      "expected": {
+        "result": "a b"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/5",
+      "input": {
+        "content": "${@:5}",
+        "args": [
+          "a"
+        ]
+      },
+      "expected": {
+        "result": ""
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/6",
+      "input": {
+        "content": "${1:-fallback} ${3:-none}",
+        "args": [
+          "x"
+        ]
+      },
+      "expected": {
+        "result": "x none"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/7",
+      "input": {
+        "content": "${ARGUMENTS:-empty} ${@:-none}",
+        "args": []
+      },
+      "expected": {
+        "result": "empty none"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/8",
+      "input": {
+        "content": "$0 ${0:-zero}",
+        "args": [
+          "a"
+        ]
+      },
+      "expected": {
+        "result": " zero"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/9",
+      "input": {
+        "content": "$10 $1",
+        "args": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e",
+          "f",
+          "g",
+          "h",
+          "i",
+          "j"
+        ]
+      },
+      "expected": {
+        "result": "j a"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/10",
+      "input": {
+        "content": "$99999999999999999999 end",
+        "args": [
+          "a"
+        ]
+      },
+      "expected": {
+        "result": " end"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/11",
+      "input": {
+        "content": "literal $ sign and $x",
+        "args": [
+          "a"
+        ]
+      },
+      "expected": {
+        "result": "literal $ sign and $x"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/12",
+      "input": {
+        "content": "$1 contains $2",
+        "args": [
+          "$2",
+          "two"
+        ]
+      },
+      "expected": {
+        "result": "$2 contains two"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/13",
+      "input": {
+        "content": "${1:-multi\nline}",
+        "args": []
+      },
+      "expected": {
+        "result": "multi\nline"
+      },
+      "classes": []
+    },
+    {
+      "name": "substitute/14",
+      "input": {
+        "content": "no placeholders",
+        "args": [
+          "a"
+        ]
+      },
+      "expected": {
+        "result": "no placeholders"
+      },
+      "classes": []
+    },
+    {
+      "name": "expand/0",
+      "input": {
+        "text": "/review a b c",
+        "templates": [
+          {
+            "name": "review",
+            "description": "",
+            "content": "Review $1: ${@:2}",
+            "filePath": "/t/review.md"
+          },
+          {
+            "name": "review",
+            "description": "",
+            "content": "Shadowed",
+            "filePath": "/t/other/review.md"
+          },
+          {
+            "name": "plain",
+            "description": "",
+            "content": "Plain body",
+            "filePath": "/t/plain.md"
+          }
+        ]
+      },
+      "expected": {
+        "result": "Review a: b c"
+      },
+      "classes": []
+    },
+    {
+      "name": "expand/1",
+      "input": {
+        "text": "/review",
+        "templates": [
+          {
+            "name": "review",
+            "description": "",
+            "content": "Review $1: ${@:2}",
+            "filePath": "/t/review.md"
+          },
+          {
+            "name": "review",
+            "description": "",
+            "content": "Shadowed",
+            "filePath": "/t/other/review.md"
+          },
+          {
+            "name": "plain",
+            "description": "",
+            "content": "Plain body",
+            "filePath": "/t/plain.md"
+          }
+        ]
+      },
+      "expected": {
+        "result": "Review : "
+      },
+      "classes": []
+    },
+    {
+      "name": "expand/2",
+      "input": {
+        "text": "/plain anything",
+        "templates": [
+          {
+            "name": "review",
+            "description": "",
+            "content": "Review $1: ${@:2}",
+            "filePath": "/t/review.md"
+          },
+          {
+            "name": "review",
+            "description": "",
+            "content": "Shadowed",
+            "filePath": "/t/other/review.md"
+          },
+          {
+            "name": "plain",
+            "description": "",
+            "content": "Plain body",
+            "filePath": "/t/plain.md"
+          }
+        ]
+      },
+      "expected": {
+        "result": "Plain body"
+      },
+      "classes": []
+    },
+    {
+      "name": "expand/3",
+      "input": {
+        "text": "/unknown x",
+        "templates": [
+          {
+            "name": "review",
+            "description": "",
+            "content": "Review $1: ${@:2}",
+            "filePath": "/t/review.md"
+          },
+          {
+            "name": "review",
+            "description": "",
+            "content": "Shadowed",
+            "filePath": "/t/other/review.md"
+          },
+          {
+            "name": "plain",
+            "description": "",
+            "content": "Plain body",
+            "filePath": "/t/plain.md"
+          }
+        ]
+      },
+      "expected": {
+        "result": "/unknown x"
+      },
+      "classes": []
+    },
+    {
+      "name": "expand/4",
+      "input": {
+        "text": "no slash",
+        "templates": [
+          {
+            "name": "review",
+            "description": "",
+            "content": "Review $1: ${@:2}",
+            "filePath": "/t/review.md"
+          },
+          {
+            "name": "review",
+            "description": "",
+            "content": "Shadowed",
+            "filePath": "/t/other/review.md"
+          },
+          {
+            "name": "plain",
+            "description": "",
+            "content": "Plain body",
+            "filePath": "/t/plain.md"
+          }
+        ]
+      },
+      "expected": {
+        "result": "no slash"
+      },
+      "classes": []
+    },
+    {
+      "name": "expand/5",
+      "input": {
+        "text": "/",
+        "templates": [
+          {
+            "name": "review",
+            "description": "",
+            "content": "Review $1: ${@:2}",
+            "filePath": "/t/review.md"
+          },
+          {
+            "name": "review",
+            "description": "",
+            "content": "Shadowed",
+            "filePath": "/t/other/review.md"
+          },
+          {
+            "name": "plain",
+            "description": "",
+            "content": "Plain body",
+            "filePath": "/t/plain.md"
+          }
+        ]
+      },
+      "expected": {
+        "result": "/"
+      },
+      "classes": []
+    },
+    {
+      "name": "expand/6",
+      "input": {
+        "text": "/ review",
+        "templates": [
+          {
+            "name": "review",
+            "description": "",
+            "content": "Review $1: ${@:2}",
+            "filePath": "/t/review.md"
+          },
+          {
+            "name": "review",
+            "description": "",
+            "content": "Shadowed",
+            "filePath": "/t/other/review.md"
+          },
+          {
+            "name": "plain",
+            "description": "",
+            "content": "Plain body",
+            "filePath": "/t/plain.md"
+          }
+        ]
+      },
+      "expected": {
+        "result": "/ review"
+      },
+      "classes": []
+    },
+    {
+      "name": "expand/7",
+      "input": {
+        "text": "/review\ta",
+        "templates": [
+          {
+            "name": "review",
+            "description": "",
+            "content": "Review $1: ${@:2}",
+            "filePath": "/t/review.md"
+          },
+          {
+            "name": "review",
+            "description": "",
+            "content": "Shadowed",
+            "filePath": "/t/other/review.md"
+          },
+          {
+            "name": "plain",
+            "description": "",
+            "content": "Plain body",
+            "filePath": "/t/plain.md"
+          }
+        ]
+      },
+      "expected": {
+        "result": "Review a: "
+      },
+      "classes": []
+    },
+    {
+      "name": "expand/8",
+      "input": {
+        "text": "/review\n\nmulti\nline",
+        "templates": [
+          {
+            "name": "review",
+            "description": "",
+            "content": "Review $1: ${@:2}",
+            "filePath": "/t/review.md"
+          },
+          {
+            "name": "review",
+            "description": "",
+            "content": "Shadowed",
+            "filePath": "/t/other/review.md"
+          },
+          {
+            "name": "plain",
+            "description": "",
+            "content": "Plain body",
+            "filePath": "/t/plain.md"
+          }
+        ]
+      },
+      "expected": {
+        "result": "Review multi: line"
+      },
+      "classes": []
+    },
+    {
+      "name": "expand/9",
+      "input": {
+        "text": "/review nbsp",
+        "templates": [
+          {
+            "name": "review",
+            "description": "",
+            "content": "Review $1: ${@:2}",
+            "filePath": "/t/review.md"
+          },
+          {
+            "name": "review",
+            "description": "",
+            "content": "Shadowed",
+            "filePath": "/t/other/review.md"
+          },
+          {
+            "name": "plain",
+            "description": "",
+            "content": "Plain body",
+            "filePath": "/t/plain.md"
+          }
+        ]
+      },
+      "expected": {
+        "result": "Review nbsp: "
+      },
+      "classes": []
+    },
+    {
+      "name": "skills/validation",
+      "input": {
+        "tree": {
+          "files": {
+            "agent/skills/ok/SKILL.md": "---\nname: ok\ndescription: Fine.\n---\nBody.\n",
+            "agent/skills/upper/SKILL.md": "---\nname: Upper_Case\ndescription: Bad chars.\n---\nBody.\n",
+            "agent/skills/hyphens/SKILL.md": "---\nname: -a--b-\ndescription: Hyphen rules.\n---\nBody.\n",
+            "agent/skills/long/SKILL.md": "---\nname: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\ndescription: Long.\n---\nBody.\n",
+            "agent/skills/longdesc/SKILL.md": "---\nname: longdesc\ndescription: ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n---\nBody.\n",
+            "agent/skills/nodesc/SKILL.md": "---\nname: nodesc\n---\nBody.\n",
+            "agent/skills/blankdesc/SKILL.md": "---\nname: blankdesc\ndescription: '  '\n---\nBody.\n",
+            "agent/skills/numdesc/SKILL.md": "---\nname: numdesc\ndescription: 42\n---\nBody.\n",
+            "agent/skills/dirname/SKILL.md": "---\ndescription: Name from the directory.\n---\nBody.\n",
+            "agent/skills/mismatch/SKILL.md": "---\nname: other\ndescription: Name differs from dir.\n---\nBody.\n",
+            "agent/skills/broken/SKILL.md": "---\nname: [broken\n---\nB\n",
+            "agent/skills/nofront/SKILL.md": "No frontmatter at all.\n",
+            "agent/skills/hidden/SKILL.md": "---\nname: hidden\ndescription: Not for the model.\ndisable-model-invocation: true\n---\nBody.\n",
+            "agent/skills/notbool/SKILL.md": "---\nname: notbool\ndescription: String flag.\ndisable-model-invocation: 'true'\n---\nBody.\n",
+            "agent/skills/root.md": "---\nname: root\ndescription: Root file.\n---\nBody.\n",
+            "agent/skills/rootbroken.md": "---\nname: [x\n---\n",
+            "agent/skills/rootnodesc.md": "---\nname: rootnodesc\n---\nBody.\n",
+            "agent/skills/notes.txt": "ignored\n"
+          }
+        },
+        "skillPaths": [],
+        "includeDefaults": true
+      },
+      "expected": {
+        "skills": [
+          {
+            "name": "dirname",
+            "description": "Name from the directory.",
+            "filePath": "$ROOT/agent/skills/dirname/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/dirname",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "hidden",
+            "description": "Not for the model.",
+            "filePath": "$ROOT/agent/skills/hidden/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/hidden",
+            "disableModelInvocation": true
+          },
+          {
+            "name": "-a--b-",
+            "description": "Hyphen rules.",
+            "filePath": "$ROOT/agent/skills/hyphens/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/hyphens",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "description": "Long.",
+            "filePath": "$ROOT/agent/skills/long/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/long",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "longdesc",
+            "description": "ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "filePath": "$ROOT/agent/skills/longdesc/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/longdesc",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "other",
+            "description": "Name differs from dir.",
+            "filePath": "$ROOT/agent/skills/mismatch/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/mismatch",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "notbool",
+            "description": "String flag.",
+            "filePath": "$ROOT/agent/skills/notbool/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/notbool",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "ok",
+            "description": "Fine.",
+            "filePath": "$ROOT/agent/skills/ok/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/ok",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "root",
+            "description": "Root file.",
+            "filePath": "$ROOT/agent/skills/root.md",
+            "baseDir": "$ROOT/agent/skills",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "Upper_Case",
+            "description": "Bad chars.",
+            "filePath": "$ROOT/agent/skills/upper/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/upper",
+            "disableModelInvocation": false
+          }
+        ],
+        "diagnostics": [
+          {
+            "type": "warning",
+            "message": "description is required",
+            "path": "$ROOT/agent/skills/blankdesc/SKILL.md"
+          },
+          {
+            "type": "warning",
+            "message": "Flow sequence in block collection must be sufficiently indented and end with a ] at line 1, column 14:\n\nname: [broken\n             ^\n",
+            "path": "$ROOT/agent/skills/broken/SKILL.md"
+          },
+          {
+            "type": "warning",
+            "message": "name must not start or end with a hyphen",
+            "path": "$ROOT/agent/skills/hyphens/SKILL.md"
+          },
+          {
+            "type": "warning",
+            "message": "name must not contain consecutive hyphens",
+            "path": "$ROOT/agent/skills/hyphens/SKILL.md"
+          },
+          {
+            "type": "warning",
+            "message": "name exceeds 64 characters (65)",
+            "path": "$ROOT/agent/skills/long/SKILL.md"
+          },
+          {
+            "type": "warning",
+            "message": "description exceeds 1024 characters (1025)",
+            "path": "$ROOT/agent/skills/longdesc/SKILL.md"
+          },
+          {
+            "type": "warning",
+            "message": "description is required",
+            "path": "$ROOT/agent/skills/nodesc/SKILL.md"
+          },
+          {
+            "type": "warning",
+            "message": "description is required",
+            "path": "$ROOT/agent/skills/nofront/SKILL.md"
+          },
+          {
+            "type": "warning",
+            "message": "description is required",
+            "path": "$ROOT/agent/skills/numdesc/SKILL.md"
+          },
+          {
+            "type": "warning",
+            "message": "name contains invalid characters (must be lowercase a-z, 0-9, hyphens only)",
+            "path": "$ROOT/agent/skills/upper/SKILL.md"
+          }
+        ],
+        "prompt": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>dirname</name>\n    <description>Name from the directory.</description>\n    <location>$ROOT/agent/skills/dirname/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>-a--b-</name>\n    <description>Hyphen rules.</description>\n    <location>$ROOT/agent/skills/hyphens/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</name>\n    <description>Long.</description>\n    <location>$ROOT/agent/skills/long/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>longdesc</name>\n    <description>ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd</description>\n    <location>$ROOT/agent/skills/longdesc/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>other</name>\n    <description>Name differs from dir.</description>\n    <location>$ROOT/agent/skills/mismatch/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>notbool</name>\n    <description>String flag.</description>\n    <location>$ROOT/agent/skills/notbool/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>ok</name>\n    <description>Fine.</description>\n    <location>$ROOT/agent/skills/ok/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>root</name>\n    <description>Root file.</description>\n    <location>$ROOT/agent/skills/root.md</location>\n  </skill>\n  <skill>\n    <name>Upper_Case</name>\n    <description>Bad chars.</description>\n    <location>$ROOT/agent/skills/upper/SKILL.md</location>\n  </skill>\n</available_skills>",
+        "promptBash": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse bash to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>dirname</name>\n    <description>Name from the directory.</description>\n    <location>$ROOT/agent/skills/dirname/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>-a--b-</name>\n    <description>Hyphen rules.</description>\n    <location>$ROOT/agent/skills/hyphens/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</name>\n    <description>Long.</description>\n    <location>$ROOT/agent/skills/long/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>longdesc</name>\n    <description>ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd</description>\n    <location>$ROOT/agent/skills/longdesc/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>other</name>\n    <description>Name differs from dir.</description>\n    <location>$ROOT/agent/skills/mismatch/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>notbool</name>\n    <description>String flag.</description>\n    <location>$ROOT/agent/skills/notbool/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>ok</name>\n    <description>Fine.</description>\n    <location>$ROOT/agent/skills/ok/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>root</name>\n    <description>Root file.</description>\n    <location>$ROOT/agent/skills/root.md</location>\n  </skill>\n  <skill>\n    <name>Upper_Case</name>\n    <description>Bad chars.</description>\n    <location>$ROOT/agent/skills/upper/SKILL.md</location>\n  </skill>\n</available_skills>"
+      },
+      "classes": []
+    },
+    {
+      "name": "skills/discovery-and-ignore",
+      "input": {
+        "tree": {
+          "files": {
+            "agent/skills/a/SKILL.md": "---\nname: a\ndescription: A.\n---\nBody.\n",
+            "agent/skills/a/nested/SKILL.md": "---\nname: nested\ndescription: Below a skill root.\n---\nBody.\n",
+            "agent/skills/a/extra.md": "---\nname: extra\ndescription: Beside SKILL.md.\n---\nBody.\n",
+            "agent/skills/group/b/SKILL.md": "---\nname: b\ndescription: B.\n---\nBody.\n",
+            "agent/skills/group/loose.md": "---\nname: loose\ndescription: Non-root md.\n---\nBody.\n",
+            "agent/skills/.hidden/SKILL.md": "---\nname: dot\ndescription: Dot dir.\n---\nBody.\n",
+            "agent/skills/node_modules/x/SKILL.md": "---\nname: nm\ndescription: node_modules.\n---\nBody.\n",
+            "agent/skills/.gitignore": "ignored/\n# comment\n\\#literal\n!keep/\n",
+            "agent/skills/ignored/SKILL.md": "---\nname: ignored\ndescription: Ignored.\n---\nBody.\n",
+            "agent/skills/keep/SKILL.md": "---\nname: keep\ndescription: Kept.\n---\nBody.\n",
+            "agent/skills/sub/.ignore": "/drop.md\n",
+            "agent/skills/sub/drop.md": "---\nname: drop\ndescription: Dropped.\n---\nBody.\n",
+            "agent/skills/sub/c/SKILL.md": "---\nname: c\ndescription: C.\n---\nBody.\n"
+          }
+        },
+        "skillPaths": [],
+        "includeDefaults": true
+      },
+      "expected": {
+        "skills": [
+          {
+            "name": "a",
+            "description": "A.",
+            "filePath": "$ROOT/agent/skills/a/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/a",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "b",
+            "description": "B.",
+            "filePath": "$ROOT/agent/skills/group/b/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/group/b",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "keep",
+            "description": "Kept.",
+            "filePath": "$ROOT/agent/skills/keep/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/keep",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "c",
+            "description": "C.",
+            "filePath": "$ROOT/agent/skills/sub/c/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/sub/c",
+            "disableModelInvocation": false
+          }
+        ],
+        "diagnostics": [],
+        "prompt": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>a</name>\n    <description>A.</description>\n    <location>$ROOT/agent/skills/a/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>b</name>\n    <description>B.</description>\n    <location>$ROOT/agent/skills/group/b/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>keep</name>\n    <description>Kept.</description>\n    <location>$ROOT/agent/skills/keep/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>c</name>\n    <description>C.</description>\n    <location>$ROOT/agent/skills/sub/c/SKILL.md</location>\n  </skill>\n</available_skills>",
+        "promptBash": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse bash to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>a</name>\n    <description>A.</description>\n    <location>$ROOT/agent/skills/a/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>b</name>\n    <description>B.</description>\n    <location>$ROOT/agent/skills/group/b/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>keep</name>\n    <description>Kept.</description>\n    <location>$ROOT/agent/skills/keep/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>c</name>\n    <description>C.</description>\n    <location>$ROOT/agent/skills/sub/c/SKILL.md</location>\n  </skill>\n</available_skills>"
+      },
+      "classes": []
+    },
+    {
+      "name": "skills/collisions-and-symlinks",
+      "input": {
+        "tree": {
+          "files": {
+            "agent/skills/dup/SKILL.md": "---\nname: dup\ndescription: First.\n---\nBody.\n",
+            "work/.pi/skills/dup/SKILL.md": "---\nname: dup\ndescription: Second.\n---\nBody.\n",
+            "shared/s/SKILL.md": "---\nname: shared\ndescription: Shared.\n---\nBody.\n"
+          },
+          "links": {
+            "agent/skills/link": "shared/s",
+            "work/.pi/skills/link2": "shared/s"
+          }
+        },
+        "skillPaths": [],
+        "includeDefaults": true
+      },
+      "expected": {
+        "skills": [
+          {
+            "name": "dup",
+            "description": "First.",
+            "filePath": "$ROOT/agent/skills/dup/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/dup",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "shared",
+            "description": "Shared.",
+            "filePath": "$ROOT/agent/skills/link/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/link",
+            "disableModelInvocation": false
+          }
+        ],
+        "diagnostics": [
+          {
+            "type": "collision",
+            "message": "name \"dup\" collision",
+            "path": "$ROOT/work/.pi/skills/dup/SKILL.md",
+            "collision": {
+              "resourceType": "skill",
+              "name": "dup",
+              "winnerPath": "$ROOT/agent/skills/dup/SKILL.md",
+              "loserPath": "$ROOT/work/.pi/skills/dup/SKILL.md"
+            }
+          }
+        ],
+        "prompt": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>dup</name>\n    <description>First.</description>\n    <location>$ROOT/agent/skills/dup/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>shared</name>\n    <description>Shared.</description>\n    <location>$ROOT/agent/skills/link/SKILL.md</location>\n  </skill>\n</available_skills>",
+        "promptBash": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse bash to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>dup</name>\n    <description>First.</description>\n    <location>$ROOT/agent/skills/dup/SKILL.md</location>\n  </skill>\n  <skill>\n    <name>shared</name>\n    <description>Shared.</description>\n    <location>$ROOT/agent/skills/link/SKILL.md</location>\n  </skill>\n</available_skills>"
+      },
+      "classes": []
+    },
+    {
+      "name": "skills/explicit-paths",
+      "input": {
+        "tree": {
+          "files": {
+            "work/one.md": "---\nname: one\ndescription: File path.\n---\nBody.\n",
+            "work/dir/two/SKILL.md": "---\nname: two\ndescription: Dir path.\n---\nBody.\n",
+            "work/note.txt": "not markdown\n"
+          }
+        },
+        "skillPaths": [
+          "one.md",
+          "  dir  ",
+          "missing",
+          "note.txt"
+        ],
+        "includeDefaults": false
+      },
+      "expected": {
+        "skills": [
+          {
+            "name": "one",
+            "description": "File path.",
+            "filePath": "$ROOT/work/one.md",
+            "baseDir": "$ROOT/work",
+            "disableModelInvocation": false
+          },
+          {
+            "name": "two",
+            "description": "Dir path.",
+            "filePath": "$ROOT/work/dir/two/SKILL.md",
+            "baseDir": "$ROOT/work/dir/two",
+            "disableModelInvocation": false
+          }
+        ],
+        "diagnostics": [
+          {
+            "type": "warning",
+            "message": "skill path does not exist",
+            "path": "$ROOT/work/missing"
+          },
+          {
+            "type": "warning",
+            "message": "skill path is not a markdown file",
+            "path": "$ROOT/work/note.txt"
+          }
+        ],
+        "prompt": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>one</name>\n    <description>File path.</description>\n    <location>$ROOT/work/one.md</location>\n  </skill>\n  <skill>\n    <name>two</name>\n    <description>Dir path.</description>\n    <location>$ROOT/work/dir/two/SKILL.md</location>\n  </skill>\n</available_skills>",
+        "promptBash": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse bash to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>one</name>\n    <description>File path.</description>\n    <location>$ROOT/work/one.md</location>\n  </skill>\n  <skill>\n    <name>two</name>\n    <description>Dir path.</description>\n    <location>$ROOT/work/dir/two/SKILL.md</location>\n  </skill>\n</available_skills>"
+      },
+      "classes": []
+    },
+    {
+      "name": "skills/symlink-cycle",
+      "input": {
+        "tree": {
+          "files": {
+            "agent/skills/loop/a/SKILL.md": "---\nname: a\ndescription: In a cycle.\n---\nBody.\n"
+          },
+          "links": {
+            "agent/skills/loop/a/back": "agent/skills/loop"
+          }
+        },
+        "skillPaths": [],
+        "includeDefaults": true
+      },
+      "expected": {
+        "skills": [
+          {
+            "name": "a",
+            "description": "In a cycle.",
+            "filePath": "$ROOT/agent/skills/loop/a/SKILL.md",
+            "baseDir": "$ROOT/agent/skills/loop/a",
+            "disableModelInvocation": false
+          }
+        ],
+        "diagnostics": [],
+        "prompt": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>a</name>\n    <description>In a cycle.</description>\n    <location>$ROOT/agent/skills/loop/a/SKILL.md</location>\n  </skill>\n</available_skills>",
+        "promptBash": "\n\nThe following skills provide specialized instructions for specific tasks.\nUse bash to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>a</name>\n    <description>In a cycle.</description>\n    <location>$ROOT/agent/skills/loop/a/SKILL.md</location>\n  </skill>\n</available_skills>"
+      },
+      "classes": []
+    },
+    {
+      "name": "templates/load",
+      "input": {
+        "files": {
+          "agent/prompts/fm.md": "---\ndescription: From frontmatter\nargument-hint: <a> [b]\n---\nBody $1\n",
+          "agent/prompts/firstline.md": "\n\n   First non-empty line wins\nsecond\n",
+          "agent/prompts/long.md": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+          "agent/prompts/exact.md": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n",
+          "agent/prompts/emptydesc.md": "---\ndescription: ''\n---\nFallback line\n",
+          "agent/prompts/numdesc.md": "---\ndescription: 7\nargument-hint: 3\n---\nNumeric fields\n",
+          "agent/prompts/broken.md": "---\ndescription: [x\n---\nB\n",
+          "agent/prompts/empty.md": "",
+          "agent/prompts/name.md.md": "Double extension\n",
+          "agent/prompts/sub/nested.md": "Not loaded (non-recursive)\n",
+          "agent/prompts/notes.txt": "ignored\n",
+          "work/.pi/prompts/fm.md": "Project duplicate name is kept too\n",
+          "work/extra.md": "Explicit file\n",
+          "work/dir/d.md": "Explicit dir file\n"
+        },
+        "links": {
+          "agent/prompts/link.md": "work/extra.md"
+        },
+        "promptPaths": [
+          "extra.md",
+          "dir",
+          "missing.md",
+          " extra.md "
+        ]
+      },
+      "expected": {
+        "templates": [
+          {
+            "name": "empty",
+            "description": "",
+            "argumentHint": null,
+            "content": "",
+            "filePath": "$ROOT/agent/prompts/empty.md"
+          },
+          {
+            "name": "emptydesc",
+            "description": "Fallback line",
+            "argumentHint": null,
+            "content": "Fallback line",
+            "filePath": "$ROOT/agent/prompts/emptydesc.md"
+          },
+          {
+            "name": "exact",
+            "description": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+            "argumentHint": null,
+            "content": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\n",
+            "filePath": "$ROOT/agent/prompts/exact.md"
+          },
+          {
+            "name": "firstline",
+            "description": "   First non-empty line wins",
+            "argumentHint": null,
+            "content": "\n\n   First non-empty line wins\nsecond\n",
+            "filePath": "$ROOT/agent/prompts/firstline.md"
+          },
+          {
+            "name": "fm",
+            "description": "From frontmatter",
+            "argumentHint": "<a> [b]",
+            "content": "Body $1",
+            "filePath": "$ROOT/agent/prompts/fm.md"
+          },
+          {
+            "name": "link",
+            "description": "Explicit file",
+            "argumentHint": null,
+            "content": "Explicit file\n",
+            "filePath": "$ROOT/agent/prompts/link.md"
+          },
+          {
+            "name": "long",
+            "description": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx...",
+            "argumentHint": null,
+            "content": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+            "filePath": "$ROOT/agent/prompts/long.md"
+          },
+          {
+            "name": "name.md",
+            "description": "Double extension",
+            "argumentHint": null,
+            "content": "Double extension\n",
+            "filePath": "$ROOT/agent/prompts/name.md.md"
+          },
+          {
+            "name": "numdesc",
+            "description": "Numeric fields",
+            "argumentHint": null,
+            "content": "Numeric fields",
+            "filePath": "$ROOT/agent/prompts/numdesc.md"
+          },
+          {
+            "name": "fm",
+            "description": "Project duplicate name is kept too",
+            "argumentHint": null,
+            "content": "Project duplicate name is kept too\n",
+            "filePath": "$ROOT/work/.pi/prompts/fm.md"
+          },
+          {
+            "name": "extra",
+            "description": "Explicit file",
+            "argumentHint": null,
+            "content": "Explicit file\n",
+            "filePath": "$ROOT/work/extra.md"
+          },
+          {
+            "name": "d",
+            "description": "Explicit dir file",
+            "argumentHint": null,
+            "content": "Explicit dir file\n",
+            "filePath": "$ROOT/work/dir/d.md"
+          },
+          {
+            "name": "extra",
+            "description": "Explicit file",
+            "argumentHint": null,
+            "content": "Explicit file\n",
+            "filePath": "$ROOT/work/extra.md"
+          }
+        ],
+        "diagnostics": [
+          {
+            "type": "warning",
+            "message": "Flow sequence in block collection must be sufficiently indented and end with a ] at line 1, column 16:\n\ndescription: [x\n               ^\n",
+            "path": "$ROOT/agent/prompts/broken.md"
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "system-prompt/custom-prompt",
+      "input": {
+        "customPrompt": "Custom.",
+        "cwd": "/w",
+        "packageDir": "/pi-package"
+      },
+      "expected": {
+        "preamble": "Custom.",
+        "cwd": "<cwd>\n/w\n</cwd>"
+      },
+      "classes": []
+    },
+    {
+      "name": "system-prompt/append-only",
+      "input": {
+        "appendSystemPrompt": "Extra rules.",
+        "cwd": "/w",
+        "toolSnippets": {
+          "read": "Read file contents",
+          "bash": "Execute bash commands",
+          "edit": "Edit",
+          "write": "Write"
+        },
+        "packageDir": "/pi-package"
+      },
+      "expected": {
+        "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+        "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands\n- edit: Edit\n- write: Write\n\nAdditional tools may be available.\n</tools>",
+        "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+        "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+        "addendum": "<addendum>\nExtra rules.\n</addendum>",
+        "cwd": "<cwd>\n/w\n</cwd>"
+      },
+      "classes": []
+    },
+    {
+      "name": "system-prompt/context-files",
+      "input": {
+        "contextFiles": [
+          {
+            "path": "/a/AGENTS.md",
+            "content": "Rules A.\n"
+          },
+          {
+            "path": "/a/b/CLAUDE.md",
+            "content": "Rules B."
+          }
+        ],
+        "cwd": "/w",
+        "toolSnippets": {
+          "read": "Read file contents",
+          "bash": "Execute bash commands",
+          "edit": "Edit",
+          "write": "Write"
+        },
+        "packageDir": "/pi-package"
+      },
+      "expected": {
+        "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+        "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands\n- edit: Edit\n- write: Write\n\nAdditional tools may be available.\n</tools>",
+        "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+        "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+        "project_context": "<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"/a/AGENTS.md\">\nRules A.\n\n</project_instructions>\n\n<project_instructions path=\"/a/b/CLAUDE.md\">\nRules B.\n</project_instructions>\n</project_context>",
+        "cwd": "<cwd>\n/w\n</cwd>"
+      },
+      "classes": []
+    },
+    {
+      "name": "system-prompt/skills-with-read",
+      "input": {
+        "skills": [
+          {
+            "name": "a",
+            "description": "Use <a> & co.",
+            "filePath": "/skills/a/SKILL.md",
+            "baseDir": "/skills/a",
+            "disableModelInvocation": false,
+            "sourceInfo": {
+              "path": "/skills/a/SKILL.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          },
+          {
+            "name": "b",
+            "description": "Use <b> & co.",
+            "filePath": "/skills/b/SKILL.md",
+            "baseDir": "/skills/b",
+            "disableModelInvocation": true,
+            "sourceInfo": {
+              "path": "/skills/b/SKILL.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          }
+        ],
+        "cwd": "/w",
+        "toolSnippets": {
+          "read": "Read file contents",
+          "bash": "Execute bash commands",
+          "edit": "Edit",
+          "write": "Write"
+        },
+        "packageDir": "/pi-package"
+      },
+      "expected": {
+        "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+        "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands\n- edit: Edit\n- write: Write\n\nAdditional tools may be available.\n</tools>",
+        "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+        "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+        "skills": "<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>a</name>\n    <description>Use &lt;a&gt; &amp; co.</description>\n    <location>/skills/a/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>",
+        "cwd": "<cwd>\n/w\n</cwd>"
+      },
+      "classes": []
+    },
+    {
+      "name": "system-prompt/skills-bash-only",
+      "input": {
+        "skills": [
+          {
+            "name": "a",
+            "description": "Use <a> & co.",
+            "filePath": "/skills/a/SKILL.md",
+            "baseDir": "/skills/a",
+            "disableModelInvocation": false,
+            "sourceInfo": {
+              "path": "/skills/a/SKILL.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          }
+        ],
+        "selectedTools": [
+          "bash"
+        ],
+        "cwd": "/w",
+        "toolSnippets": {
+          "read": "Read file contents",
+          "bash": "Execute bash commands",
+          "edit": "Edit",
+          "write": "Write"
+        },
+        "packageDir": "/pi-package"
+      },
+      "expected": {
+        "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+        "tools": "<tools>\n- bash: Execute bash commands\n\nAdditional tools may be available.\n</tools>",
+        "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+        "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+        "skills": "<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse bash to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>a</name>\n    <description>Use &lt;a&gt; &amp; co.</description>\n    <location>/skills/a/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>",
+        "cwd": "<cwd>\n/w\n</cwd>"
+      },
+      "classes": []
+    },
+    {
+      "name": "system-prompt/skills-without-reader",
+      "input": {
+        "skills": [
+          {
+            "name": "a",
+            "description": "Use <a> & co.",
+            "filePath": "/skills/a/SKILL.md",
+            "baseDir": "/skills/a",
+            "disableModelInvocation": false,
+            "sourceInfo": {
+              "path": "/skills/a/SKILL.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          }
+        ],
+        "selectedTools": [
+          "edit"
+        ],
+        "cwd": "/w",
+        "packageDir": "/pi-package"
+      },
+      "expected": {
+        "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+        "tools": "<tools>\n(none)\n\nAdditional tools may be available.\n</tools>",
+        "rules": "<rules>\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+        "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+        "cwd": "<cwd>\n/w\n</cwd>"
+      },
+      "classes": []
+    },
+    {
+      "name": "system-prompt/skills-all-hidden",
+      "input": {
+        "skills": [
+          {
+            "name": "a",
+            "description": "Use <a> & co.",
+            "filePath": "/skills/a/SKILL.md",
+            "baseDir": "/skills/a",
+            "disableModelInvocation": true,
+            "sourceInfo": {
+              "path": "/skills/a/SKILL.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          }
+        ],
+        "cwd": "/w",
+        "packageDir": "/pi-package"
+      },
+      "expected": {
+        "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+        "tools": "<tools>\n(none)\n\nAdditional tools may be available.\n</tools>",
+        "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+        "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+        "cwd": "<cwd>\n/w\n</cwd>"
+      },
+      "classes": []
+    },
+    {
+      "name": "system-prompt/everything-custom",
+      "input": {
+        "customPrompt": "C.",
+        "appendSystemPrompt": "A.",
+        "contextFiles": [
+          {
+            "path": "/a/AGENTS.md",
+            "content": "Rules A.\n"
+          },
+          {
+            "path": "/a/b/CLAUDE.md",
+            "content": "Rules B."
+          }
+        ],
+        "skills": [
+          {
+            "name": "a",
+            "description": "Use <a> & co.",
+            "filePath": "/skills/a/SKILL.md",
+            "baseDir": "/skills/a",
+            "disableModelInvocation": false,
+            "sourceInfo": {
+              "path": "/skills/a/SKILL.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          }
+        ],
+        "cwd": "C:\\w\\x",
+        "packageDir": "/pi-package"
+      },
+      "expected": {
+        "preamble": "C.",
+        "addendum": "<addendum>\nA.\n</addendum>",
+        "project_context": "<project_context>\nProject-specific instructions and guidelines:\n\n<project_instructions path=\"/a/AGENTS.md\">\nRules A.\n\n</project_instructions>\n\n<project_instructions path=\"/a/b/CLAUDE.md\">\nRules B.\n</project_instructions>\n</project_context>",
+        "skills": "<skills>\nThe following skills provide specialized instructions for specific tasks.\nUse the read tool to load a skill's file when the task matches its description.\nResolve relative paths against the skill's directory (parent of SKILL.md). Use absolute paths in tool calls.\n\n<available_skills>\n  <skill>\n    <name>a</name>\n    <description>Use &lt;a&gt; &amp; co.</description>\n    <location>/skills/a/SKILL.md</location>\n  </skill>\n</available_skills>\n</skills>",
+        "cwd": "<cwd>\nC:/w/x\n</cwd>"
+      },
+      "classes": []
+    }
+  ]
+}

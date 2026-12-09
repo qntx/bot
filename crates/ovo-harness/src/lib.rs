@@ -23,7 +23,11 @@ use proptest as _;
 
 pub mod compaction;
 pub mod convert;
+pub mod credentials;
+pub mod diagnostics;
 pub mod model;
+pub mod providers;
+pub mod resources;
 pub mod runtime;
 pub mod system_prompt;
 pub mod tools;

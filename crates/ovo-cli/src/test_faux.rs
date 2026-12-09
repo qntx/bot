@@ -141,6 +141,15 @@ fn append_request_log(
             serde_json::Value::String(session_id.clone()),
         );
     }
+    // `PI_FAUX_LOG_API_KEY`: the config scenarios record the resolved key.
+    if std::env::var("OVO_TEST_FAUX_LOG_API_KEY").is_ok()
+        && let Some(api_key) = options.base.api_key.as_ref()
+    {
+        opts.insert(
+            "apiKey".to_owned(),
+            serde_json::Value::String(secrecy::ExposeSecret::expose_secret(api_key).to_owned()),
+        );
+    }
     record.insert("options".to_owned(), serde_json::Value::Object(opts));
     let Ok(line) = ovo_ai::json::to_string(&serde_json::Value::Object(record)) else {
         return;
@@ -212,6 +221,19 @@ pub(crate) fn register(
                 .get("maxTokens")
                 .and_then(serde_json::Value::as_u64)
                 .unwrap_or(16_384),
+            input: model
+                .get("input")
+                .and_then(serde_json::Value::as_array)
+                .map(|input| {
+                    input
+                        .iter()
+                        .filter_map(|entry| match entry.as_str() {
+                            Some("text") => Some(ovo_ai::types::model::ModelInputModality::Text),
+                            Some("image") => Some(ovo_ai::types::model::ModelInputModality::Image),
+                            _ => None,
+                        })
+                        .collect()
+                }),
         })
         .collect();
     let log_path = std::env::var("OVO_TEST_FAUX_LOG").ok();
@@ -233,6 +255,39 @@ pub(crate) fn register(
     })
     .map_err(|e| e.to_string())?;
     provider.set_responses(steps);
-    models.set_provider(Arc::clone(&provider.provider));
+
+    // Upstream's faux extension registers through `registerProvider`, whose
+    // composition has no base provider: the auth is `composeApiKeyAuth` with
+    // no inherited auth and the extension's `apiKey` as the configured key
+    // (`PI_FAUX_API_KEY ?? "faux-key"`, empty meaning keyless). A stored
+    // credential therefore wins over the configured key, exactly like
+    // upstream.
+    let raw_key = match std::env::var("OVO_TEST_FAUX_API_KEY") {
+        Ok(key) if key.is_empty() => None,
+        Ok(key) => Some(key),
+        Err(_) => Some(String::from("faux-key")),
+    };
+    let composition_env = Arc::new(ovo_harness::providers::CompositionEnv {
+        runner: Arc::new(ovo_ai::auth::resolve::ProcessCommandRunner::default()),
+        cache: Arc::new(ovo_ai::auth::config_value::CommandCache::default()),
+    });
+    let composed_auth = ovo_harness::providers::compose_api_key_auth(
+        "faux",
+        None,
+        raw_key.as_deref(),
+        Vec::new(),
+        false,
+        &composition_env,
+    );
+    let wrapped: Arc<dyn ovo_ai::provider::Provider> =
+        Arc::new(ovo_harness::providers::AuthComposedProvider {
+            base: Arc::clone(&provider.provider),
+            auth: ovo_ai::provider::ProviderAuth {
+                api_key: Some(composed_auth),
+                oauth: None,
+            },
+        });
+    let _ = &provider;
+    models.set_provider(wrapped);
     Ok(())
 }

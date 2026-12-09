@@ -28,7 +28,7 @@ use ovo_ai::types::message::{AssistantMessage, SystemMessage, UserMessage};
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
 use crate::system_prompt::{
@@ -40,10 +40,6 @@ use crate::tools::{
     uses_default_tools,
 };
 use crate::writer::{SessionWriter, message_entry};
-
-const MAX_RETRIES: u32 = 3;
-const BASE_DELAY_MS: u64 = 2_000;
-const MAX_AGENT_DELAY_MS: u64 = 60_000;
 
 /// The active tool set produced by `apply_tool_loadout`.
 type ActiveTools = Vec<Arc<dyn ovo_agent::AgentTool>>;
@@ -61,8 +57,16 @@ pub struct RuntimeOptions {
     pub thinking_level: Option<ModelThinkingLevel>,
     /// Tool selection.
     pub tools: ToolsOption,
-    /// Inline provider API-key override; never logged or persisted.
-    pub api_key: Option<secrecy::SecretString>,
+    /// `--exclude-tools` denylist entries (sdk.ts L280-L294).
+    pub exclude_tools: Vec<String>,
+    /// Scoped models from `--models`/`enabledModels` (main.ts L527-L548).
+    pub scoped_models: Vec<crate::model::ScopedModel>,
+    /// The session-cwd settings manager — upstream passes it into
+    /// createAgentSession and reads the getters where it uses them.
+    pub settings: ovo_config::SettingsManager,
+    /// Home directory for `shellPath` tilde expansion (environment, not a
+    /// setting).
+    pub home: PathBuf,
     /// Tool process executor.
     pub executor: Arc<dyn Executor>,
     /// Async task spawner.
@@ -73,8 +77,18 @@ pub struct RuntimeOptions {
     pub package_dir: PathBuf,
     /// Client identity for provider requests.
     pub identity: Option<ClientIdentity>,
-    /// Automatic compaction settings.
-    pub compaction: crate::compaction::CompactionOptions,
+    /// Project context files for the system prompt.
+    pub context_files: Vec<crate::resources::context::ContextFile>,
+    /// Custom system prompt replacing the preamble (empty-none semantics
+    /// resolved by the resource loader already).
+    pub custom_prompt: Option<String>,
+    /// Append-system-prompt pieces joined with `\n\n`.
+    pub append_system_prompt: String,
+    /// Loaded skills: model-invocable ones render in the system prompt,
+    /// every one expands `/skill:<name>` commands.
+    pub skills: Vec<crate::resources::skills::Skill>,
+    /// Loaded prompt templates for `/template` expansion.
+    pub prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
 }
 
 impl std::fmt::Debug for RuntimeOptions {
@@ -85,7 +99,6 @@ impl std::fmt::Debug for RuntimeOptions {
             .field("model", &self.model)
             .field("thinking_level", &self.thinking_level)
             .field("tools", &self.tools)
-            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("package_dir", &self.package_dir)
             .field("identity", &self.identity)
             .finish_non_exhaustive()
@@ -99,6 +112,7 @@ impl RuntimeOptions {
     pub fn new(
         cwd: PathBuf,
         models: Arc<ovo_ai::models::Models>,
+        settings: ovo_config::SettingsManager,
         executor: Arc<dyn Executor>,
         spawner: Arc<dyn Spawn>,
         sources: Arc<dyn Sources>,
@@ -110,14 +124,32 @@ impl RuntimeOptions {
             model: None,
             thinking_level: None,
             tools: ToolsOption::Default,
-            api_key: None,
+            exclude_tools: Vec::new(),
+            scoped_models: Vec::new(),
+            settings,
+            home: PathBuf::new(),
             executor,
             spawner,
             sources,
             package_dir,
             identity: None,
-            compaction: crate::compaction::CompactionOptions::default(),
+            context_files: Vec::new(),
+            custom_prompt: None,
+            append_system_prompt: String::new(),
+            skills: Vec::new(),
+            prompt_templates: Vec::new(),
         }
+    }
+}
+
+/// `SettingsManager` is shared across the runtime's async tasks, so it
+/// must be thread-safe; this static assert fails to compile otherwise.
+#[cfg(test)]
+mod settings_thread_safety {
+    #[test]
+    fn settings_manager_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<ovo_config::SettingsManager>();
     }
 }
 
@@ -179,6 +211,11 @@ pub enum PromptError {
     /// The agent rejected prompt startup.
     #[error("agent prompt failed")]
     Agent,
+    /// The auth probe itself failed — upstream surfaces the check error
+    /// when the configured-providers snapshot is built rather than reading
+    /// it as "no key" (model-runtime.ts hasConfiguredAuth never swallows).
+    #[error("{0}")]
+    AuthProbe(String),
 }
 
 #[derive(Default)]
@@ -221,11 +258,22 @@ impl Settled {
     }
 }
 
+/// `retry` settings snapshot (agent-session.ts L1293/L3989): the automatic
+/// retry switch, attempt cap, backoff base, and ceiling.
+#[derive(Clone, Copy, Debug)]
+struct RetryConfig {
+    enabled: bool,
+    max_retries: u32,
+    base_delay_ms: u64,
+    max_agent_delay_ms: u64,
+}
+
 pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
     state: Mutex<MutableState>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
+    retry: RetryConfig,
     compaction: crate::compaction::CompactionOptions,
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
@@ -263,7 +311,7 @@ impl Shared {
     async fn append(
         &self,
         entry: NewEntry,
-    ) -> Result<Vec<serde_json::Map<String, Value>>, crate::writer::WriteError> {
+    ) -> Result<Vec<Map<String, Value>>, crate::writer::WriteError> {
         let result = self.writer.append(entry).await;
         if let Err(error) = &result {
             self.lock().persist_error = Some(error.clone());
@@ -290,8 +338,9 @@ impl Listener {
         context_window: u64,
         attempt: u32,
         aborted: bool,
+        retry: RetryConfig,
     ) -> bool {
-        if aborted || attempt >= MAX_RETRIES {
+        if aborted || !retry.enabled || attempt >= retry.max_retries {
             return false;
         }
         let Some(assistant) = messages.iter().rev().find_map(|message| match message {
@@ -334,8 +383,13 @@ impl Listener {
             // current agent message metadata is enough for ordinary
             // provider errors; when the model differs the post-run loop
             // remains authoritative.
-            let will_retry =
-                Self::retryable_assistant(messages, self.shared.context_window, attempt, aborted);
+            let will_retry = Self::retryable_assistant(
+                messages,
+                self.shared.context_window,
+                attempt,
+                aborted,
+                self.shared.retry,
+            );
             self.shared
                 .emit(SessionEvent::AgentEnd {
                     messages: messages.clone(),
@@ -379,6 +433,9 @@ impl AgentListener for Listener {
 /// Event stream of one prompt. It closes after [`SessionEvent::AgentSettled`].
 pub struct PromptRun {
     receiver: mpsc::Receiver<SessionEvent>,
+    /// Skill expansion failure of this prompt; print mode writes it as
+    /// `Extension error (<path>): <message>`.
+    pub expansion_error: Option<crate::resources::expand::ExpansionError>,
 }
 
 impl std::fmt::Debug for PromptRun {
@@ -407,9 +464,10 @@ pub struct SessionRuntime {
     spawner: Arc<dyn Spawn>,
     sources: Arc<dyn Sources>,
     package_dir: PathBuf,
-    api_key: Option<secrecy::SecretString>,
     active_tools: Mutex<Vec<String>>,
     system_base: Mutex<SystemPromptOptions>,
+    skills: Vec<crate::resources::skills::Skill>,
+    prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
     session_id: String,
     session_file: Option<PathBuf>,
     model_fallback_message: Option<String>,
@@ -514,7 +572,7 @@ struct SessionSnapshot {
     session_id: String,
     session_file: Option<PathBuf>,
     existing_context: ovo_session::SessionContext,
-    branch_entries: Vec<serde_json::Map<String, Value>>,
+    branch_entries: Vec<Map<String, Value>>,
     has_existing: bool,
     has_thinking_entry: bool,
 }
@@ -545,22 +603,78 @@ impl SessionSnapshot {
     }
 }
 
-/// Resolve the initial model: an explicit `--model` wins; otherwise the
-/// branch entries drive `initial_model_runtime`.
+/// `SteeringMode` settings value to the agent's queue mode.
+fn queue_mode(mode: ovo_config::settings::SteeringMode) -> QueueMode {
+    match mode.as_str() {
+        "all" => QueueMode::All,
+        _ => QueueMode::OneAtATime,
+    }
+}
+
+/// Convert ovo-config's raw `thinkingBudgets` map to the typed stream
+/// option; only numeric level budgets carry over.
+fn thinking_budgets_from_raw(
+    raw: &Map<String, Value>,
+) -> Option<ovo_ai::simple_options::ThinkingBudgets> {
+    let number = |key: &str| raw.get(key).and_then(Value::as_u64);
+    let budgets = ovo_ai::simple_options::ThinkingBudgets {
+        minimal: number("minimal"),
+        low: number("low"),
+        medium: number("medium"),
+        high: number("high"),
+    };
+    (budgets.minimal.is_some()
+        || budgets.low.is_some()
+        || budgets.medium.is_some()
+        || budgets.high.is_some())
+    .then_some(budgets)
+}
+
+/// Resolve the initial model (main.ts L536-L560 + sdk.ts `findInitialModel`):
+/// an explicit `--model` wins; a non-empty scope with no continued session
+/// picks the saved default when it is in scope, else the first scoped model;
+/// otherwise the branch entries drive `initial_model_runtime`. The third
+/// return value is the scoped pattern's explicit thinking level.
 async fn resolve_initial_model(
     options: &RuntimeOptions,
     snapshot: &SessionSnapshot,
-) -> Result<(Option<Model>, Option<String>), CreateError> {
+) -> Result<(Option<Model>, Option<String>, Option<ModelThinkingLevel>), CreateError> {
     if let Some(model) = options.model.clone() {
-        return Ok((Some(model), None));
+        return Ok((Some(model), None, None));
     }
-    Ok(crate::model::initial_model_runtime(
+    if !options.scoped_models.is_empty() && !snapshot.has_existing {
+        let saved = match (
+            &options.settings.default_provider(),
+            &options.settings.default_model(),
+        ) {
+            (Some(provider), Some(model_id)) => options.models.get_model(provider, model_id),
+            _ => None,
+        };
+        let saved_in_scope = saved.as_ref().and_then(|saved| {
+            options.scoped_models.iter().find(|scoped| {
+                scoped.model.provider == saved.provider && scoped.model.id == saved.id
+            })
+        });
+        let chosen = saved_in_scope.or_else(|| options.scoped_models.first());
+        if let Some(chosen) = chosen {
+            let thinking = if options.thinking_level.is_none() {
+                chosen.thinking_level.map(ModelThinkingLevel::from)
+            } else {
+                None
+            };
+            return Ok((Some(chosen.model.clone()), None, thinking));
+        }
+    }
+    let (model, fallback) = crate::model::initial_model_runtime(
         &options.models,
         &snapshot.branch_entries,
         snapshot.has_existing,
         &options.package_dir,
+        options.settings.default_provider().as_deref(),
+        options.settings.default_model().as_deref(),
     )
-    .await?)
+    .await?;
+    Ok((model, fallback, None))
 }
 
 /// Decide the effective thinking level, mirroring upstream's
@@ -571,14 +685,31 @@ fn resolve_thinking_level(
     options: &RuntimeOptions,
     snapshot: &SessionSnapshot,
     model: Option<&Model>,
+    scoped_thinking: Option<ModelThinkingLevel>,
 ) -> ModelThinkingLevel {
-    let mut thinking = options.thinking_level.unwrap_or_else(|| {
-        if snapshot.has_existing && snapshot.has_thinking_entry {
-            thinking_from_wire(&snapshot.existing_context.thinking_level)
+    let explicit = options.thinking_level.or(scoped_thinking);
+    let fallback = || {
+        if snapshot.has_existing {
+            if snapshot.has_thinking_entry {
+                thinking_from_wire(&snapshot.existing_context.thinking_level)
+            } else {
+                options
+                    .settings
+                    .default_thinking_level()
+                    .unwrap_or(ModelThinkingLevel::Medium)
+            }
         } else {
-            ModelThinkingLevel::Medium
+            let per_model = model.and_then(|model| {
+                options
+                    .settings
+                    .model_thinking_level(model.provider.as_str(), &model.id)
+            });
+            per_model
+                .or_else(|| options.settings.default_thinking_level())
+                .unwrap_or(ModelThinkingLevel::Medium)
         }
-    });
+    };
+    let mut thinking = explicit.unwrap_or_else(fallback);
     if let Some(model) = model {
         thinking = clamp_thinking_level(model, thinking);
     } else {
@@ -596,9 +727,17 @@ fn build_tool_loadout(
     options: &RuntimeOptions,
     snapshot: &SessionSnapshot,
 ) -> Result<(Arc<ToolRegistry>, ActiveTools, Vec<String>), CreateError> {
-    let tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
-    let registry = Arc::new(ToolRegistry::new(&tool_context));
-    let selected = selected_tool_names(&options.tools)?;
+    let mut tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
+    tool_context.images.auto_resize = options.settings.image_auto_resize();
+    let mut bash_options = ovo_tools::BashOptions::default();
+    bash_options.command_prefix = options.settings.shell_command_prefix();
+    bash_options.shell_path = options
+        .settings
+        .shell_path(&options.home)
+        .map(PathBuf::from);
+    let registry = Arc::new(ToolRegistry::new(&tool_context, bash_options));
+    let selected =
+        selected_tool_names(&options.tools, options.settings.default_tools().as_deref())?;
     let (current, requested) = if uses_default_tools(&options.tools) && snapshot.has_existing {
         match restored_tool_names(
             &snapshot.branch_entries,
@@ -610,7 +749,11 @@ fn build_tool_loadout(
     } else {
         (Vec::new(), selected)
     };
-    let active_tools_vec = registry.apply_tool_loadout(&current, &requested);
+    let mut active_tools_vec = registry.apply_tool_loadout(&current, &requested);
+    if !options.exclude_tools.is_empty() {
+        let excluded = crate::tools::create_tool_name_matcher(&options.exclude_tools);
+        active_tools_vec.retain(|tool| !excluded(&tool.tool().name));
+    }
     let active_names = active_tools_vec
         .iter()
         .map(|tool| tool.tool().name.clone())
@@ -672,9 +815,26 @@ fn build_agent(
         .collect::<Vec<_>>();
     let mut stream_options = SimpleStreamOptions::default();
     stream_options.base.identity.clone_from(&options.identity);
-    stream_options.base.api_key.clone_from(&options.api_key);
-    stream_options.base.max_retry_delay_ms = Some(60_000.0);
-    stream_options.base.timeout_ms = Some(300_000);
+    let provider_retry = options.settings.provider_retry_settings();
+    stream_options.base.max_retry_delay_ms = Some(provider_retry.max_retry_delay_ms);
+    stream_options.base.max_retries = provider_retry
+        .max_retries
+        .map(ovo_config::settings::json_number_as_u32);
+    // sdk.ts L342-L346: the provider-retry timeout wins; otherwise the HTTP
+    // idle timeout applies, `0` meaning upstream's ceiling.
+    let idle_ms = ovo_config::settings::json_number_as_u64(
+        options.settings.http_idle_timeout_ms().unwrap_or(300_000.0),
+    );
+    let idle_fallback = if idle_ms == 0 { 2_147_483_647 } else { idle_ms };
+    stream_options.base.timeout_ms = Some(
+        provider_retry
+            .timeout_ms
+            .map_or(idle_fallback, ovo_config::settings::json_number_as_u64),
+    );
+    stream_options.thinking_budgets = options
+        .settings
+        .thinking_budgets()
+        .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
     stream_options.base.session_id = Some(snapshot.session_id.clone());
     let models = Arc::clone(&options.models);
     let stream_fn = move |model: &Model,
@@ -705,14 +865,44 @@ fn build_agent(
     agent_options.initial_state.thinking_level = Some(thinking);
     agent_options.initial_state.tools = Vec::new();
     agent_options.initial_state.messages = messages;
-    agent_options.hooks = Arc::new(compaction::Hooks::new(Arc::clone(shared)));
+    agent_options.hooks = Arc::new(compaction::Hooks::new(
+        Arc::clone(shared),
+        options.settings.block_images(),
+    ));
     agent_options.stream_options = stream_options;
-    agent_options.steering_mode = QueueMode::OneAtATime;
-    agent_options.follow_up_mode = QueueMode::OneAtATime;
+    agent_options.steering_mode = queue_mode(options.settings.steering_mode());
+    agent_options.follow_up_mode = queue_mode(options.settings.follow_up_mode());
     agent_options.listener = Some(Arc::new(Listener {
         shared: Arc::clone(shared),
     }));
     Arc::new(Agent::new(agent_options, Arc::clone(&options.spawner)))
+}
+
+/// Compaction configuration resolved from the settings manager where
+/// upstream's agent-session reads it (`compaction.enabled`,
+/// `compaction.reserveTokens`, `compaction.keepRecentTokens`, and the
+/// `compaction.modelOverrides` entry of the session model — fixed for the
+/// runtime's lifetime, since nothing mutates the selected model).
+/// Ill-typed values validate as settings errors upstream; treated as
+/// absent here, matching the documented settings-ill-typed behaviour.
+fn compaction_options_from_settings(
+    options: &RuntimeOptions,
+    model: Option<&Model>,
+) -> crate::compaction::CompactionOptions {
+    let key = model.map(|model| (model.provider.as_str(), model.id.as_str()));
+    let reserve = options
+        .settings
+        .compaction_reserve_tokens(key)
+        .unwrap_or(16_384);
+    let keep = options
+        .settings
+        .compaction_keep_recent_tokens(key)
+        .unwrap_or(20_000);
+    let mut compaction = crate::compaction::CompactionOptions::default();
+    compaction.settings.enabled = options.settings.compaction_enabled();
+    compaction.settings.reserve_tokens = reserve;
+    compaction.settings.keep_recent_tokens = keep;
+    compaction
 }
 
 /// Build the base `SystemPromptOptions` from the working directory, package
@@ -730,6 +920,16 @@ fn build_system_prompt_base(
     prompt_options.tool_snippets = registry.snippets().to_vec();
     prompt_options.tool_guidelines = registry.guidelines().to_vec();
     prompt_options
+        .custom_prompt
+        .clone_from(&options.custom_prompt);
+    prompt_options
+        .append_system_prompt
+        .clone_from(&options.append_system_prompt);
+    prompt_options
+        .context_files
+        .clone_from(&options.context_files);
+    prompt_options.skills.clone_from(&options.skills);
+    prompt_options
 }
 
 impl SessionRuntime {
@@ -745,8 +945,8 @@ impl SessionRuntime {
         let snapshot = SessionSnapshot::from(&session);
         let writer = Arc::new(SessionWriter::spawn(session).map_err(CreateError::WriterSpawn)?);
 
-        let (model, fallback) = resolve_initial_model(&options, &snapshot).await?;
-        let thinking = resolve_thinking_level(&options, &snapshot, model.as_ref());
+        let (model, fallback, scoped_thinking) = resolve_initial_model(&options, &snapshot).await?;
+        let thinking = resolve_thinking_level(&options, &snapshot, model.as_ref(), scoped_thinking);
 
         let (registry, active_tools_vec, active_names) = build_tool_loadout(&options, &snapshot)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
@@ -756,7 +956,18 @@ impl SessionRuntime {
             state: Mutex::new(MutableState::default()),
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
-            compaction: options.compaction.clone(),
+            retry: {
+                let retry = options.settings.retry_settings();
+                RetryConfig {
+                    enabled: retry.enabled,
+                    max_retries: ovo_config::settings::json_number_as_u32(retry.max_retries),
+                    base_delay_ms: ovo_config::settings::json_number_as_u64(retry.base_delay_ms),
+                    max_agent_delay_ms: ovo_config::settings::json_number_as_u64(
+                        retry.max_agent_delay_ms,
+                    ),
+                }
+            },
+            compaction: compaction_options_from_settings(&options, model.as_ref()),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
@@ -774,11 +985,12 @@ impl SessionRuntime {
         Ok(Self {
             agent,
             shared,
+            skills: options.skills.clone(),
+            prompt_templates: options.prompt_templates.clone(),
             models: options.models,
             spawner: options.spawner,
             sources: options.sources,
             package_dir: options.package_dir,
-            api_key: options.api_key,
             active_tools: Mutex::new(prompt_options.selected_tools.clone()),
             system_base: Mutex::new(prompt_options),
             session_id: snapshot.session_id,
@@ -936,20 +1148,26 @@ impl SessionRuntime {
                 package_dir: self.package_dir.clone(),
             });
         };
-        if self.api_key.is_none() {
-            let auth = self
-                .models
-                .check_auth(model.provider.as_str())
-                .await
-                .ok()
-                .flatten();
-            if auth.is_none() {
-                return Err(PromptError::NoAuth {
-                    provider: model.provider.to_string(),
-                    package_dir: self.package_dir.clone(),
-                });
-            }
+        let auth = self
+            .models
+            .check_auth(model.provider.as_str())
+            .await
+            .map_err(|error| PromptError::AuthProbe(error.to_string()))?;
+        if auth.is_none() {
+            return Err(PromptError::NoAuth {
+                provider: model.provider.to_string(),
+                package_dir: self.package_dir.clone(),
+            });
         }
+
+        // agent-session.ts L2279-L2281: the skill command expands first,
+        // then the prompt templates; a skill read/parse failure keeps the
+        // original text and surfaces as an expansion error the caller
+        // prints (print mode writes it like an extension error).
+        let (text, expansion_error) =
+            crate::resources::expand::expand_skill_command(&text, &self.skills);
+        let text =
+            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
 
         // Upstream activates the run before `_prepareRun`, so overflow and
         // threshold compaction events emitted during pre-prompt preparation
@@ -1016,7 +1234,10 @@ impl SessionRuntime {
             )
             .await;
         }));
-        Ok(PromptRun { receiver })
+        Ok(PromptRun {
+            receiver,
+            expansion_error,
+        })
     }
 
     /// Compact the session manually. Any active run is aborted first; the
@@ -1121,11 +1342,12 @@ fn last_assistant(messages: &[AgentMessage]) -> Option<AssistantMessage> {
     })
 }
 
-fn retry_delay(attempt: u32) -> u64 {
+fn retry_delay(attempt: u32, retry: RetryConfig) -> u64 {
     let shift = attempt.saturating_sub(1).min(20);
-    BASE_DELAY_MS
+    retry
+        .base_delay_ms
         .saturating_mul(1_u64 << shift)
-        .min(MAX_AGENT_DELAY_MS)
+        .min(retry.max_agent_delay_ms)
 }
 
 async fn post_run_loop(
@@ -1189,10 +1411,11 @@ async fn post_run_step(
     }
 
     let assistant = shared.lock().run_last_assistant.take();
-    let retryable = assistant.as_ref().is_some_and(|assistant| {
-        !is_context_overflow(assistant, Some(context_window))
-            && is_retryable_assistant_error(assistant)
-    });
+    let retryable = shared.retry.enabled
+        && assistant.as_ref().is_some_and(|assistant| {
+            !is_context_overflow(assistant, Some(context_window))
+                && is_retryable_assistant_error(assistant)
+        });
     if !retryable {
         let (failed_attempt, final_error) = {
             let mut state = shared.lock();
@@ -1239,7 +1462,7 @@ async fn post_run_step(
         drop(state);
         result
     };
-    if retry_attempt > MAX_RETRIES {
+    if retry_attempt > shared.retry.max_retries {
         // `_prepareRetry` returns false here and the post-run path emits
         // the final failure with the completed attempt count
         // (agent-session.ts, `message.stopReason === "error" &&
@@ -1265,11 +1488,11 @@ async fn post_run_step(
             .await;
         return compaction_continue(agent, shared, assistant.as_ref()).await;
     }
-    let delay_ms = retry_delay(retry_attempt);
+    let delay_ms = retry_delay(retry_attempt, shared.retry);
     shared
         .emit(SessionEvent::AutoRetryStart {
             attempt: retry_attempt,
-            max_attempts: MAX_RETRIES,
+            max_attempts: shared.retry.max_retries,
             delay_ms,
             error_message,
         })
@@ -1296,7 +1519,7 @@ async fn retry_backoff(shared: &Arc<Shared>, attempt: u32) -> bool {
     // An abort that landed before the cancel was stored never reaches
     // the `Notify`; re-check the flag before sleeping.
     let pre_aborted = shared.lock().abort_requested;
-    let delay_ms = retry_delay(attempt);
+    let delay_ms = retry_delay(attempt, shared.retry);
     let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
     tokio::pin!(sleep);
     let mut cancelled = pre_aborted

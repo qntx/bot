@@ -203,7 +203,6 @@ fn rejected_upstream_flags_name_the_flag() {
         (vec!["--mode", "json", "-p", "q"], "--mode"),
         (vec!["-ne", "-p", "q"], "-ne"),
         (vec!["-r"], "-r"),
-        (vec!["--agent-dir", "x", "-p", "q"], "--agent-dir"),
         (vec!["--bogus"], "--bogus"),
         (vec!["install", "x"], "install"),
     ] {
@@ -218,6 +217,45 @@ fn rejected_upstream_flags_name_the_flag() {
     let root = Root::new();
     let (_o, stderr, _c) = root.run(&["-r"], None, "");
     assert!(stderr.contains("use --session <path|id>"), "{stderr}");
+}
+
+#[test]
+fn list_models_probes_command_keys_without_running_them() {
+    let root = Root::new();
+    let marker = root.path().join("command-ran");
+    let models_json = serde_json::json!({
+        "providers": {"faux": {"apiKey": format!("!touch {}", marker.display())}}
+    });
+    std::fs::write(
+        root.path().join("agent").join("models.json"),
+        models_json.to_string(),
+    )
+    .expect("models.json");
+    let (stdout, _stderr, code) = root.run(&["--list-models"], Some(&script("ok")), "");
+    assert_eq!(code, 0, "{stdout}");
+    assert!(stdout.contains("faux-1"), "{stdout}");
+    assert!(
+        !marker.exists(),
+        "the auth check must not execute the !command"
+    );
+}
+
+#[test]
+fn list_models_missing_env_key_is_unavailable() {
+    let root = Root::new();
+    let models_json = serde_json::json!({
+        "providers": {"faux": {"apiKey": "$OVO_DEFINITELY_MISSING_VAR"}}
+    });
+    std::fs::write(
+        root.path().join("agent").join("models.json"),
+        models_json.to_string(),
+    )
+    .expect("models.json");
+    let (stdout, _stderr, _code) = root.run(&["--list-models"], Some(&script("ok")), "");
+    assert!(
+        !stdout.contains("faux-1"),
+        "an unset $VAR reads as unconfigured: {stdout}"
+    );
 }
 
 #[test]
@@ -377,15 +415,24 @@ fn sigterm_and_sigint_kill_the_child_tree() {
         assert_eq!(output.status.code(), Some(code), "{signal}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert_eq!(stderr, "This operation was aborted\n", "{signal}");
-        // No pid from the child tree survives.
-        std::thread::sleep(std::time::Duration::from_millis(200));
+        // No pid from the child tree survives: polled until every pid is
+        // gone or a deadline far beyond any teardown latency, so machine
+        // load cannot turn "killed" into "survived".
         let pids = std::fs::read_to_string(&pid_file).unwrap_or_default();
         for pid in pids.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let alive = Command::new("kill")
-                .args(["-0", pid])
-                .status()
-                .is_ok_and(|s| s.success());
-            assert!(!alive, "{signal}: pid {pid} survived");
+            let alive = || {
+                Command::new("kill")
+                    .args(["-0", pid])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+                    .is_ok_and(|s| s.success())
+            };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while alive() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!alive(), "{signal}: pid {pid} survived");
         }
         // Last two session entries: aborted tool result, then aborted assistant.
         let files = root.session_files();

@@ -9,14 +9,24 @@
 use crate::types::content::{SystemContentBlock, TextContent, UserContentBlock};
 use crate::types::message::SystemMessage;
 
-/// The ECMAScript whitespace set: `String.prototype.trim`/`trimStart`/
-/// `trimEnd` and the `\s` regex class. Note U+FEFF is included and U+0085
-/// (NEL) is not.
+/// The ECMAScript whitespace set.
+///
+/// `String.prototype.trim`/`trimStart`/`trimEnd` and the `\s` regex class —
+/// the `WhiteSpace` production plus the `LineTerminator` code points LF and
+/// CR. Note U+FEFF is included and U+0085 (NEL) is not.
 #[must_use]
 pub const fn is_js_whitespace(c: char) -> bool {
     matches!(
         c,
-        '\u{9}' | '\u{b}' | '\u{c}' | '\u{20}' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+        '\u{9}'
+            | '\u{a}'
+            | '\u{b}'
+            | '\u{c}'
+            | '\u{d}'
+            | '\u{20}'
+            | '\u{a0}'
+            | '\u{1680}'
+            | '\u{2000}'
             ..='\u{200a}'
                 | '\u{2028}'
                 | '\u{2029}'
@@ -306,4 +316,16 @@ pub fn js_number_from_str(text: &str) -> f64 {
         return trimmed.parse::<f64>().unwrap_or(f64::NAN);
     }
     f64::NAN
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn js_trim_removes_line_terminators_like_javascript() {
+        assert_eq!(js_trim("\n\r\t x \r\n"), "x");
+        assert!(is_js_whitespace('\n'));
+        assert!(is_js_whitespace('\r'));
+    }
 }

@@ -124,7 +124,7 @@ const harnessPkg = cargoMetadata.packages.find((p) => p.name === "ovo-harness");
 if (harnessPkg) {
   const normal = harnessPkg.dependencies.filter((d) => d.kind === null);
   const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
-  const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-session", "ovo-tools"]);
+  const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-session", "ovo-tools", "ovo-config"]);
   const badWorkspace = workspace.filter((d) => !allowed.has(d.name)).map((d) => d.name);
   const badRuntime = ["ovo-ai", "ovo-agent"]
     .filter((name) => {
@@ -165,7 +165,14 @@ const cliPkg = cargoMetadata.packages.find((p) => p.name === "ovo-cli");
 if (cliPkg) {
   const normal = cliPkg.dependencies.filter((d) => d.kind === null && !d.optional);
   const workspace = normal.filter((d) => d.name.startsWith("ovo-")).map((d) => d.name);
-  const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-session", "ovo-tools", "ovo-harness"]);
+  const allowed = new Set([
+    "ovo-ai",
+    "ovo-agent",
+    "ovo-session",
+    "ovo-tools",
+    "ovo-harness",
+    "ovo-config",
+  ]);
   const badWorkspace = workspace.filter((n) => !allowed.has(n));
   if (badWorkspace.length > 0) {
     console.error(`ovo-cli workspace deps violate the layering: ${badWorkspace.join(", ")}`);

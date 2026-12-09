@@ -172,10 +172,7 @@ pub fn truncate_head(content: &str, options: TruncationOptions) -> TruncationRes
 }
 
 fn is_blank(line: &str) -> bool {
-    // LF and CR are ECMAScript whitespace even though the shared helper's
-    // table omits them; blank-line detection must match `line.trim()`.
-    line.chars()
-        .all(|ch| ovo_ai::text::is_js_whitespace(ch) || matches!(ch, '\n' | '\r'))
+    line.chars().all(ovo_ai::text::is_js_whitespace)
 }
 
 fn truncate_string_to_bytes_from_end(text: &str, max_bytes: usize) -> String {

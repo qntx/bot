@@ -27,6 +27,36 @@ use std::process::{Command, Stdio};
 const T0: i64 = 1_767_323_045_678;
 const MODELS: &str = r#"[{"id":"faux-1"},{"id":"faux-think","reasoning":true}]"#;
 
+/// The agent files of the `config` fixture: settings choose the model and
+/// thinking level, auth.json holds the key and models.json a command key
+/// (the faux provider is registered without its own key).
+const CONFIG_AGENT_FILES: [(&str, &str); 3] = [
+    (
+        "settings.json",
+        "{\n  \"defaultProvider\": \"faux\",\n  \"defaultModel\": \"faux-think\",\n  \"defaultThinkingLevel\": \"low\",\n  \"defaultTools\": [\n    \"read\",\n    \"bash\"\n  ]\n}\n",
+    ),
+    (
+        "auth.json",
+        "{\n  \"faux\": {\n    \"type\": \"api_key\",\n    \"key\": \"stored-key\"\n  }\n}\n",
+    ),
+    (
+        "models.json",
+        "{\n  \"providers\": {\n    \"faux\": {\n      \"apiKey\": \"!printf command-key\"\n    }\n  }\n}\n",
+    ),
+];
+
+/// Write `agentFiles` (name → text with `$ROOT`) into the root's agent dir.
+fn write_agent_files<'a>(root: &Path, files: impl IntoIterator<Item = (&'a str, &'a str)>) {
+    let root_text = root.to_string_lossy().into_owned();
+    for (name, text) in files {
+        std::fs::write(
+            root.join("agent").join(name),
+            text.replace("$ROOT", &root_text),
+        )
+        .expect("agent file");
+    }
+}
+
 fn assistant(content: serde_json::Value, stop: &str, error: Option<&str>) -> serde_json::Value {
     let mut message = serde_json::json!({
         "role": "assistant", "content": content,
@@ -136,6 +166,16 @@ fn scenario(
             None,
             "What did you think about?",
         ),
+        "config" => (
+            vec!["-p".into(), "Hi.".into()],
+            vec![assistant(
+                serde_json::json!([{"type": "text", "text": "Hello."}]),
+                "stop",
+                None,
+            )],
+            None,
+            "Again.",
+        ),
         _ => panic!("unknown scenario"),
     }
 }
@@ -180,6 +220,7 @@ fn run_scenario(name: &str) {
     for dir in ["work", "home", "tmp", "agent"] {
         std::fs::create_dir_all(root.join(dir)).expect("mkdir");
     }
+    let with_config = name == "config";
     let (argv, responses, models, prompt) = if name == "compaction" {
         let case = ovo_testkit::support::vector_cases("vectors/harness/compaction-print.json")
             .into_iter()
@@ -212,6 +253,9 @@ fn run_scenario(name: &str) {
         )
     } else {
         std::fs::write(root.join("work/greeting.txt"), "hello world\n").expect("seed");
+        if with_config {
+            write_agent_files(&root, CONFIG_AGENT_FILES);
+        }
         let (argv, responses, _unused, prompt) = scenario(name);
         (
             argv,
@@ -237,6 +281,7 @@ fn run_scenario(name: &str) {
         .env("OVO_PACKAGE_DIR", "/pi-package")
         .env("OVO_TEST_FAUX_SCRIPT", root.join("script.json"))
         .env("OVO_TEST_CLOCK_MS", T0.to_string())
+        .envs(with_config.then_some(("OVO_TEST_FAUX_API_KEY", "")))
         .stdin(Stdio::null())
         .output()
         .expect("run ovo");
@@ -307,11 +352,19 @@ fn run_scenario(name: &str) {
     } else {
         vec![responses.last().expect("one response").clone()]
     };
-    let continuation = serde_json::json!({
+    let mut continuation = serde_json::json!({
         "prompt": prompt,
         "models": models,
         "responses": continuation_responses,
     });
+    if with_config {
+        continuation["agentFiles"] = CONFIG_AGENT_FILES
+            .iter()
+            .map(|(file, text)| ((*file).to_owned(), serde_json::Value::from(*text)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        continuation["fauxApiKey"] = serde_json::Value::Null;
+    }
     let continuation_text = format!(
         "{}\n",
         ovo_ai::json::to_string_pretty(&continuation).expect("json")
@@ -339,7 +392,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 
 #[test]
 fn interop_fixtures() {
-    for name in ["tool-task", "retry", "thinking", "compaction"] {
+    for name in ["tool-task", "retry", "thinking", "config", "compaction"] {
         run_scenario(name);
     }
 }
@@ -504,6 +557,7 @@ fn run_ovo(
     argv: &[String],
     script: &serde_json::Value,
     t0: i64,
+    faux_key: Option<&str>,
 ) -> (String, String, Option<i32>, Vec<serde_json::Value>) {
     let script_path = root.join("script.json");
     let log = root.join("requests.jsonl");
@@ -522,6 +576,8 @@ fn run_ovo(
         .env("OVO_TEST_FAUX_SCRIPT", &script_path)
         .env("OVO_TEST_FAUX_LOG", &log)
         .env("OVO_TEST_CLOCK_MS", t0.to_string())
+        .envs(faux_key.map(|key| ("OVO_TEST_FAUX_API_KEY", key)))
+        .envs(faux_key.map(|_| ("OVO_TEST_FAUX_LOG_API_KEY", "1")))
         .stdin(Stdio::null())
         .output()
         .expect("run ovo");
@@ -677,6 +733,29 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
         &mut diffs,
     );
 
+    // Fixtures written with configuration files continue with the same
+    // files; `fauxApiKey` null registers the faux provider without a key.
+    let agent_files: Vec<(String, String)> =
+        next["agentFiles"]
+            .as_object()
+            .map_or_else(Vec::new, |files| {
+                files
+                    .iter()
+                    .map(|(file, text)| {
+                        (file.clone(), text.as_str().unwrap_or_default().to_owned())
+                    })
+                    .collect()
+            });
+    let faux_key = next
+        .get("agentFiles")
+        .map(|_| next["fauxApiKey"].as_str().unwrap_or_default().to_owned());
+    write_agent_files(
+        &root,
+        agent_files
+            .iter()
+            .map(|(file, text)| (file.as_str(), text.as_str())),
+    );
+
     // (b) ovo continues its own file exactly as pi does.
     let script = serde_json::json!({"models": next["models"], "responses": next["responses"]});
     let argv: Vec<String> = continuation["argv"]
@@ -685,7 +764,8 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
         .iter()
         .map(|arg| arg.as_str().expect("arg").to_owned())
         .collect();
-    let (stdout, stderr, exit_code, requests) = run_ovo(&root, &argv, &script, t0);
+    let (stdout, stderr, exit_code, requests) =
+        run_ovo(&root, &argv, &script, t0, faux_key.as_deref());
     compare_json(
         &format!("{name}.continuation.stdout"),
         &serde_json::Value::String(stdout.replace(&root_text, "$ROOT")),
@@ -758,7 +838,14 @@ fn interop_case(case: &serde_json::Value) -> Result<(), String> {
         "-p".to_owned(),
         "One more.".to_owned(),
     ];
-    let (_stdout2, stderr2, exit2, _req2) = run_ovo(&root2, &argv2, &script2, t0);
+    write_agent_files(
+        &root2,
+        agent_files
+            .iter()
+            .map(|(file, text)| (file.as_str(), text.as_str())),
+    );
+    let (_stdout2, stderr2, exit2, _req2) =
+        run_ovo(&root2, &argv2, &script2, t0, faux_key.as_deref());
     if exit2 != Some(0) {
         diffs.push(format!(
             "{name}.pi-session exit: actual {exit2:?} stderr {stderr2}"

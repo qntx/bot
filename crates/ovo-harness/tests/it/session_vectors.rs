@@ -8,6 +8,7 @@ use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_ai::types::content::ImageContent;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::{ModelThinkingLevel, ThinkingLevel};
+use ovo_config::SettingsManager;
 use ovo_harness::tools::{ToolsOption, parse_tools_option};
 use ovo_harness::{RuntimeOptions, SessionEvent, SessionRuntime};
 use ovo_session::{CreateOptions, OpenOptions, SessionStore};
@@ -123,6 +124,35 @@ fn normalize_root(value: &Value, root: &str) -> Value {
                 .collect(),
         ),
         other => other.clone(),
+    }
+}
+
+/// durationMs presence is itself wall-clock dependent (lazy.ts L71 stamps
+/// the message before event-stream.ts L98 creates the stream clock whose
+/// L127 gate decides whether durationMs is written): when the expected side
+/// carries a numeric durationMs and the actual side omits it, insert the
+/// value the mask will zero anyway.
+fn align_duration_presence(actual: &mut Value, expected: &Value) {
+    match (actual, expected) {
+        (Value::Object(actual_map), Value::Object(expected_map)) => {
+            if expected_map.get("durationMs").is_some_and(Value::is_number)
+                && !actual_map.contains_key("durationMs")
+            {
+                actual_map.insert(String::from("durationMs"), Value::from(0));
+            }
+            for (key, actual_child) in actual_map.iter_mut() {
+                if let Some(expected_child) = expected_map.get(key) {
+                    align_duration_presence(actual_child, expected_child);
+                }
+            }
+        }
+        (Value::Array(actual_items), Value::Array(expected_items)) => {
+            for (actual_child, expected_child) in actual_items.iter_mut().zip(expected_items.iter())
+            {
+                align_duration_presence(actual_child, expected_child);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -337,6 +367,16 @@ fn faux_for(input: &Value) -> FauxProvider {
                 .get("maxTokens")
                 .and_then(Value::as_u64)
                 .unwrap_or(16_384),
+            input: model.get("input").and_then(Value::as_array).map(|input| {
+                input
+                    .iter()
+                    .filter_map(|entry| match entry.as_str() {
+                        Some("text") => Some(ovo_ai::types::model::ModelInputModality::Text),
+                        Some("image") => Some(ovo_ai::types::model::ModelInputModality::Image),
+                        _ => None,
+                    })
+                    .collect()
+            }),
         })
         .collect();
     faux_provider(FauxOptions {
@@ -631,9 +671,17 @@ async fn run_case(case: &Value) -> usize {
                 })
                 .expect("create session")
         };
+        let mut settings_document = Map::new();
+        if let Some(compaction) = input
+            .get("settings")
+            .and_then(|settings| settings.get("compaction"))
+        {
+            settings_document.insert("compaction".to_owned(), compaction.clone());
+        }
         let mut options = RuntimeOptions::new(
             work.clone(),
             Arc::clone(&models),
+            SettingsManager::in_memory(settings_document),
             Arc::new(LocalExecutor::new()),
             Arc::new(TokioSpawn),
             sources.clone(),
@@ -662,32 +710,6 @@ async fn run_case(case: &Value) -> usize {
         } else {
             ToolsOption::Default
         };
-        if let Some(compaction) = input
-            .get("settings")
-            .and_then(|settings| settings.get("compaction"))
-        {
-            if let Some(enabled) = compaction.get("enabled").and_then(Value::as_bool) {
-                options.compaction.settings.enabled = enabled;
-            }
-            if let Some(reserve) = compaction.get("reserveTokens").and_then(Value::as_u64) {
-                options.compaction.settings.reserve_tokens = reserve;
-            }
-            if let Some(keep) = compaction.get("keepRecentTokens").and_then(Value::as_u64) {
-                options.compaction.settings.keep_recent_tokens = keep;
-            }
-            if let Some(overrides) = compaction.get("modelOverrides").and_then(Value::as_object) {
-                for (key, value) in overrides {
-                    let mut entry = ovo_harness::compaction::CompactionModelOverride::default();
-                    entry.reserve_tokens = value.get("reserveTokens").and_then(Value::as_u64);
-                    entry.keep_recent_tokens =
-                        value.get("keepRecentTokens").and_then(Value::as_u64);
-                    options
-                        .compaction
-                        .model_overrides
-                        .insert(key.clone(), entry);
-                }
-            }
-        }
         let runtime = Arc::new(
             SessionRuntime::new(options, session)
                 .await
@@ -903,11 +925,12 @@ async fn run_case(case: &Value) -> usize {
         }));
     }
 
-    let actual = normalize_root(
+    let mut actual = normalize_root(
         &json!({"phases": actual_phases, "workFiles": work_files(&work)}),
         &root_text,
     );
     let expected = normalize_root(&expected, &root_text);
+    align_duration_presence(&mut actual, &expected);
     let actual = mask_wall_clock(&actual);
     let expected = mask_wall_clock(&expected);
     assert_json_equal(name, &actual, &expected);

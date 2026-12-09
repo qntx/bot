@@ -68,6 +68,9 @@ jobs:
             config_models,
             config_trust,
             config_keybindings,
+            resources_frontmatter,
+            resources_template_args,
+            resources_skill,
             compaction_prepare,
             compaction_serialize,
           ]

@@ -10,7 +10,6 @@
 //! does.
 
 use ovo_ai::types::model::ModelThinkingLevel;
-use ovo_harness::tools::validate_tool_list;
 use secrecy::SecretString;
 
 /// Diagnostic severity, upstream `type: "warning" | "error"`.
@@ -29,6 +28,15 @@ pub(crate) struct Diagnostic {
     pub kind: DiagnosticKind,
     /// Message text without the `Error: ` / `Warning: ` prefix.
     pub message: String,
+}
+
+/// `--list-models` modes: bare lists everything, a query filters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ListModels {
+    /// `--list-models` without a search term.
+    Bare,
+    /// `--list-models <query>` — fuzzy search.
+    Query(String),
 }
 
 /// The parsed command line, print-mode slice.
@@ -68,6 +76,28 @@ pub(crate) struct Args {
     pub no_session: bool,
     /// `--session-dir`.
     pub session_dir: Option<String>,
+    /// `--models` — comma-separated scope patterns.
+    pub models_patterns: Option<Vec<String>>,
+    /// `--list-models` — `Some(None)` without a search, `Some(Some(_))` with.
+    pub list_models: Option<ListModels>,
+    /// `--exclude-tools` / `-xt`.
+    pub exclude_tools: Option<Vec<String>>,
+    /// `--system-prompt` — replaces the preamble; `Some("")` disables.
+    pub system_prompt: Option<String>,
+    /// `--append-system-prompt`, repeatable.
+    pub append_system_prompt: Vec<String>,
+    /// `--skill` paths, repeatable.
+    pub skill_paths: Vec<String>,
+    /// `--no-skills` / `-ns`.
+    pub no_skills: bool,
+    /// `--prompt-template` paths, repeatable.
+    pub prompt_template_paths: Vec<String>,
+    /// `--no-prompt-templates` / `-np`.
+    pub no_prompt_templates: bool,
+    /// `--no-context-files` / `-nc`.
+    pub no_context_files: bool,
+    /// `--approve` / `--no-approve` — the project-trust override.
+    pub project_trust_override: Option<bool>,
     /// `--version` / `-v`.
     pub version: bool,
     /// `--help` / `-h`.
@@ -147,9 +177,15 @@ fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
                 });
             }
         }
+        "--system-prompt" => result.system_prompt = Some(value.to_owned()),
+        "--append-system-prompt" => result.append_system_prompt.push(value.to_owned()),
+        "--skill" => result.skill_paths.push(value.to_owned()),
+        "--prompt-template" => result.prompt_template_paths.push(value.to_owned()),
+        "--models" => result.models_patterns = Some(split_list(value)),
+        "--exclude-tools" | "-xt" => result.exclude_tools = Some(split_list(value)),
         _ => {
             let tools = split_list(value);
-            if let Err(error) = validate_tool_list(&tools) {
+            if let Some(error) = ovo_config::settings::tool_list_error(&tools) {
                 result.diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::Error,
                     message: format!("{arg}: {error}"),
@@ -158,6 +194,54 @@ fn assign_value_flag(result: &mut Args, arg: &str, value: &str) {
                 result.tools = Some(tools);
             }
         }
+    }
+}
+
+/// The argv without `--agent-dir <dir>`, and the directory it named
+/// (cli/agent-dir-arg.ts: last wins, `--` stops the scan).
+pub(crate) enum AgentDirArg {
+    /// Extraction succeeded; the value is the raw text (expansion happens
+    /// through `AgentDir` resolution).
+    Ok {
+        /// Remaining arguments.
+        args: Vec<String>,
+        /// The last `--agent-dir` value, when present.
+        agent_dir: Option<String>,
+    },
+    /// Missing value: `--agent-dir requires a directory`.
+    Error,
+}
+
+/// Take `--agent-dir <dir>` out of argv before parsing (upstream applies it
+/// before anything reads the agent directory).
+#[must_use]
+pub(crate) fn take_agent_dir_arg(args: &[String]) -> AgentDirArg {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut agent_dir = None;
+    let mut index = 0;
+    while let Some(arg) = args.get(index) {
+        if arg == "--" {
+            rest.extend(args.get(index..).unwrap_or(&[]).iter().cloned());
+            return AgentDirArg::Ok {
+                args: rest,
+                agent_dir,
+            };
+        }
+        if arg != "--agent-dir" {
+            rest.push(arg.clone());
+            index += 1;
+            continue;
+        }
+        index += 1;
+        let Some(value) = args.get(index) else {
+            return AgentDirArg::Error;
+        };
+        agent_dir = Some(value.clone());
+        index += 1;
+    }
+    AgentDirArg::Ok {
+        args: rest,
+        agent_dir,
     }
 }
 
@@ -203,10 +287,27 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         "--continue" | "-c" => result.continue_ = true,
         "--no-session" => result.no_session = true,
         "--no-tools" | "-nt" => result.no_tools = true,
-        "--provider" | "--model" | "--api-key" | "--session" | "--session-dir" | "--thinking"
-        | "--tools" | "-t" => {
+        "--provider"
+        | "--model"
+        | "--api-key"
+        | "--session"
+        | "--session-dir"
+        | "--thinking"
+        | "--tools"
+        | "-t"
+        | "--models"
+        | "--exclude-tools"
+        | "-xt"
+        | "--system-prompt"
+        | "--append-system-prompt"
+        | "--skill"
+        | "--prompt-template" => {
             let Some(value) = next else {
-                let name = if arg == "-t" { "--tools" } else { arg.as_str() };
+                let name = match arg.as_str() {
+                    "-t" => "--tools",
+                    "-xt" => "--exclude-tools",
+                    _ => arg.as_str(),
+                };
                 result.diagnostics.push(Diagnostic {
                     kind: DiagnosticKind::Error,
                     message: format!("{name} requires a value"),
@@ -228,23 +329,8 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         }
         // Flags upstream's parser knows, rejected in this slice; consume
         // the value upstream would consume.
-        "--mode"
-        | "--session-id"
-        | "--fork"
-        | "--models"
-        | "--system-prompt"
-        | "--append-system-prompt"
-        | "--name"
-        | "-n"
-        | "--exclude-tools"
-        | "-xt"
-        | "--extension"
-        | "-e"
-        | "--skill"
-        | "--prompt-template"
-        | "--theme"
-        | "--export"
-        | "--agent-dir" => {
+        "--mode" | "--session-id" | "--fork" | "--name" | "-n" | "--extension" | "-e"
+        | "--theme" | "--export" => {
             if next.is_some() {
                 consumed += 1;
             }
@@ -257,33 +343,25 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
             unsupported(result, arg);
         }
         "--list-models" => {
-            if next.is_some_and(|value| !value.starts_with('-') && !value.starts_with('@')) {
+            if let Some(value) = next
+                && !value.starts_with('-')
+                && !value.starts_with('@')
+            {
+                result.list_models = Some(ListModels::Query(value.clone()));
                 consumed += 1;
+            } else {
+                result.list_models = Some(ListModels::Bare);
             }
+        }
+        "--no-skills" | "-ns" => result.no_skills = true,
+        "--no-prompt-templates" | "-np" => result.no_prompt_templates = true,
+        "--no-context-files" | "-nc" => result.no_context_files = true,
+        "--resume" | "-r" | "--no-builtin-tools" | "-nbt" | "--no-extensions" | "-ne"
+        | "--no-mcp" | "--no-themes" | "--verbose" | "--offline" => {
             unsupported(result, arg);
         }
-        "--resume"
-        | "-r"
-        | "--no-builtin-tools"
-        | "-nbt"
-        | "--no-extensions"
-        | "-ne"
-        | "--no-mcp"
-        | "--no-skills"
-        | "-ns"
-        | "--no-prompt-templates"
-        | "-np"
-        | "--no-themes"
-        | "--no-context-files"
-        | "-nc"
-        | "--verbose"
-        | "--approve"
-        | "-a"
-        | "--no-approve"
-        | "-na"
-        | "--offline" => {
-            unsupported(result, arg);
-        }
+        "--approve" | "-a" => result.project_trust_override = Some(true),
+        "--no-approve" | "-na" => result.project_trust_override = Some(false),
         _ => {
             parse_fallback(result, arg, next, seen_positional, &mut consumed);
         }
@@ -337,6 +415,7 @@ fn parse_fallback(
     clippy::shadow_unrelated,
     reason = "independent parser assertions reuse the binding name across cases"
 )]
+#[expect(clippy::panic, reason = "test assertions fail by panicking")]
 #[allow(
     clippy::indexing_slicing,
     reason = "vector replay helpers index fixed shapes; the lint fires only with the test-faux feature"
@@ -369,6 +448,68 @@ mod tests {
         assert_eq!(parsed.file_args, ["notes.md"]);
         assert_eq!(parsed.messages, ["-p"]);
         assert!(!parsed.print);
+    }
+
+    fn take(argv: &[&str]) -> AgentDirArg {
+        take_agent_dir_arg(&argv.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn agent_dir_arg_returns_arguments_unchanged_without_the_flag() {
+        // Upstream agent-dir-arg.test.ts `applyAgentDirArg`: "returns the
+        // arguments unchanged and leaves the variable alone without
+        // --agent-dir".
+        let AgentDirArg::Ok { args, agent_dir } = take(&["--session", "abc"]) else {
+            panic!("expected ok");
+        };
+        assert_eq!(args, ["--session", "abc"]);
+        assert_eq!(agent_dir, None);
+    }
+
+    #[test]
+    fn agent_dir_arg_takes_the_flag_out_in_any_position() {
+        // Upstream: "takes the flag out in any position, so subcommands
+        // still come first".
+        let AgentDirArg::Ok { args, agent_dir } =
+            take(&["--agent-dir", "/tmp/agent", "install", "npm:foo"])
+        else {
+            panic!("expected ok");
+        };
+        assert_eq!(args, ["install", "npm:foo"]);
+        assert_eq!(agent_dir.as_deref(), Some("/tmp/agent"));
+        let AgentDirArg::Ok { args, agent_dir } =
+            take(&["--session", "abc", "--agent-dir", "/tmp/agent"])
+        else {
+            panic!("expected ok");
+        };
+        assert_eq!(args, ["--session", "abc"]);
+        assert_eq!(agent_dir.as_deref(), Some("/tmp/agent"));
+    }
+
+    #[test]
+    fn agent_dir_arg_last_wins() {
+        // Upstream: "sets the variable to the last --agent-dir".
+        let AgentDirArg::Ok { agent_dir, .. } = take(&["--agent-dir", "/a", "--agent-dir", "/b"])
+        else {
+            panic!("expected ok");
+        };
+        assert_eq!(agent_dir.as_deref(), Some("/b"));
+    }
+
+    #[test]
+    fn agent_dir_arg_leaves_arguments_after_end_of_options() {
+        // Upstream: "leaves arguments after -- as messages".
+        let AgentDirArg::Ok { args, agent_dir } = take(&["-p", "--", "--agent-dir", "/a"]) else {
+            panic!("expected ok");
+        };
+        assert_eq!(args, ["-p", "--", "--agent-dir", "/a"]);
+        assert_eq!(agent_dir, None);
+    }
+
+    #[test]
+    fn agent_dir_arg_reports_a_missing_directory() {
+        // Upstream: "reports a missing directory".
+        assert!(matches!(take(&["--agent-dir"]), AgentDirArg::Error));
     }
 
     #[test]
@@ -460,12 +601,46 @@ mod tests {
                 && expected["name"].is_null()
                 && !expected["noExtensions"].as_bool().unwrap_or(false);
             assert_supported_fields(name, &parsed, expected);
+            // `missing-value-error`: upstream's parser falls through to its
+            // unknown-flag branch when `--models`/`-xt` end the argv; ovo
+            // deliberately errors `<flag> requires a value` instead.
+            if let Some(flag) = missing_value_flag(name) {
+                assert_missing_value_error(name, flag, &parsed);
+                continue;
+            }
             if strict {
                 assert_diagnostics(name, &parsed, expected);
             } else {
                 assert_rejection(name, &argv, &parsed);
             }
         }
+    }
+
+    /// `missing-value-error` cases name their flag; anything else is none.
+    #[cfg(feature = "test-faux")]
+    fn missing_value_flag(name: &str) -> Option<&'static str> {
+        match name {
+            "models-missing-value" => Some("--models"),
+            "exclude-tools-missing-value" => Some("--exclude-tools"),
+            "system-prompt-missing-value" => Some("--system-prompt"),
+            _ => None,
+        }
+    }
+
+    /// `missing-value-error`: upstream's parser falls through to its
+    /// unknown-flag branch when `--models`/`-xt` end the argv; ovo
+    /// deliberately errors `<flag> requires a value` instead.
+    #[cfg(feature = "test-faux")]
+    fn assert_missing_value_error(name: &str, flag: &str, parsed: &Args) {
+        assert!(
+            parsed
+                .diagnostics
+                .iter()
+                .any(|d| d.kind == DiagnosticKind::Error
+                    && d.message == format!("{flag} requires a value")),
+            "{name}: {:?}",
+            parsed.diagnostics
+        );
     }
 
     /// The supported fields (and the diagnostics, for rejection cases) match
@@ -477,16 +652,7 @@ mod tests {
             expected["print"].as_bool().unwrap_or(false),
             "{name}"
         );
-        let string_list = |key: &str| {
-            expected[key]
-                .as_array()
-                .expect("list")
-                .iter()
-                .map(|m| m.as_str().expect("item").to_owned())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(parsed.messages, string_list("messages"), "{name}");
-        assert_eq!(parsed.file_args, string_list("fileArgs"), "{name}");
+        assert_list_fields(name, parsed, expected);
         assert_eq!(
             parsed.provider.as_deref(),
             expected["provider"].as_str(),
@@ -512,14 +678,6 @@ mod tests {
                 .expect("s")
                 .to_owned()),
             expected["thinking"].as_str().map(str::to_owned),
-            "{name}"
-        );
-        assert_eq!(
-            parsed.tools,
-            expected["tools"].as_array().map(|tools| tools
-                .iter()
-                .map(|t| t.as_str().expect("t").to_owned())
-                .collect::<Vec<_>>()),
             "{name}"
         );
         assert_eq!(
@@ -557,6 +715,91 @@ mod tests {
             expected["help"].as_bool().unwrap_or(false),
             "{name}"
         );
+        assert_eq!(
+            parsed.system_prompt.as_deref(),
+            expected["systemPrompt"].as_str(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.no_skills,
+            expected["noSkills"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.no_prompt_templates,
+            expected["noPromptTemplates"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.no_context_files,
+            expected["noContextFiles"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.project_trust_override,
+            if expected["projectTrustOverride"].is_null() {
+                None
+            } else {
+                Some(expected["projectTrustOverride"].as_bool().unwrap_or(false))
+            },
+            "{name}"
+        );
+    }
+
+    /// The list-shaped supported fields: messages, file args, tools, the
+    /// scope patterns, exclude-tools, list-models.
+    #[cfg(feature = "test-faux")]
+    fn assert_list_fields(name: &str, parsed: &Args, expected: &serde_json::Value) {
+        let string_list = |key: &str| {
+            expected[key]
+                .as_array()
+                .expect("list")
+                .iter()
+                .map(|m| m.as_str().expect("item").to_owned())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(parsed.messages, string_list("messages"), "{name}");
+        assert_eq!(parsed.file_args, string_list("fileArgs"), "{name}");
+        assert_eq!(
+            parsed.tools,
+            expected["tools"].as_array().map(|tools| tools
+                .iter()
+                .map(|t| t.as_str().expect("t").to_owned())
+                .collect::<Vec<_>>()),
+            "{name}"
+        );
+        let list_or_none = |key: &str| {
+            if expected[key].is_null() {
+                None
+            } else {
+                Some(string_list(key))
+            }
+        };
+        assert_eq!(parsed.models_patterns, list_or_none("models"), "{name}");
+        assert_eq!(parsed.exclude_tools, list_or_none("excludeTools"), "{name}");
+        assert_eq!(
+            parsed.append_system_prompt,
+            list_or_none("appendSystemPrompt").unwrap_or_default(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.skill_paths,
+            list_or_none("skills").unwrap_or_default(),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.prompt_template_paths,
+            list_or_none("promptTemplates").unwrap_or_default(),
+            "{name}"
+        );
+        let expected_list_models = if expected["listModels"].is_null() {
+            None
+        } else if let Some(search) = expected["listModels"].as_str() {
+            Some(ListModels::Query(search.to_owned()))
+        } else {
+            Some(ListModels::Bare)
+        };
+        assert_eq!(parsed.list_models, expected_list_models, "{name}");
     }
 
     #[cfg(feature = "test-faux")]

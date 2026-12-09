@@ -558,7 +558,7 @@
       "upstream": ["packages/coding-agent/src/cli/args.ts"],
       "vectors": ["vectors/harness/args.json"],
       "rust": ["crates/ovo-cli/src/args.rs"],
-      "classes": [],
+      "classes": ["missing-value-error"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -612,8 +612,38 @@
         "packages/coding-agent/src/core/session-cwd.ts"
       ],
       "vectors": ["vectors/harness/print.json"],
-      "rust": ["crates/ovo-cli/tests/print_vectors.rs", "crates/ovo-cli/tests/cli.rs"],
+      "rust": [
+        "crates/ovo-cli/tests/print_vectors.rs",
+        "crates/ovo-cli/tests/cli.rs",
+        "crates/ovo-cli/tests/common/mod.rs"
+      ],
       "classes": ["wall-clock", "key-order", "sigint-handled", "product-identity"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "HARNESS-PRINT-CONFIG",
+      "upstream": [
+        "packages/coding-agent/src/main.ts",
+        "packages/coding-agent/src/core/sdk.ts",
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/provider-composer.ts",
+        "packages/coding-agent/src/core/model-resolver.ts",
+        "packages/coding-agent/src/core/project-trust.ts",
+        "packages/coding-agent/src/core/settings-diagnostics.ts",
+        "packages/coding-agent/src/cli/list-models.ts"
+      ],
+      "vectors": ["vectors/harness/print-config.json"],
+      "rust": ["crates/ovo-cli/tests/print_config_vectors.rs"],
+      "classes": [
+        "wall-clock",
+        "key-order",
+        "product-identity",
+        "models-store",
+        "untrusted-project-settings",
+        "no-migrations",
+        "engine-error-text",
+        "minimatch-extglob"
+      ],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -625,6 +655,26 @@
       "vectors": ["vectors/harness/interop.json"],
       "rust": ["crates/ovo-cli/tests/interop.rs"],
       "classes": ["wall-clock", "key-order"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "HARNESS-RESOURCES",
+      "upstream": [
+        "packages/coding-agent/src/utils/frontmatter.ts",
+        "packages/coding-agent/src/core/prompt-templates.ts"
+      ],
+      "vectors": ["vectors/harness/resources.json", "vectors/harness/print-resources.json"],
+      "rust": [
+        "crates/ovo-harness/tests/it/resources_vectors.rs",
+        "crates/ovo-cli/tests/print_resources_vectors.rs"
+      ],
+      "classes": [
+        "config-dir-name",
+        "engine-error-text",
+        "lone-surrogates",
+        "untrusted-context-files",
+        "wall-clock"
+      ],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     },
     {
@@ -673,11 +723,11 @@
     "input-limits": "Numbers outside the f64 range and nesting deeper than 128 levels are rejected; JSON.parse accepts them.",
     "key-order": "Session, RPC and config data are compared by value; object key order may differ where upstream order depends on assignment order.",
     "engine-error-text": "V8 JSON.parse error details are masked; the surrounding template is compared verbatim.",
-    "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared.",
+    "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared. durationMs presence itself is wall-clock dependent — lazy.ts L71 stamps the message before event-stream.ts L98 creates the stream clock whose L127 gate writes durationMs only when the timestamp is not earlier, so an actual message missing durationMs aligns to a numeric expected one.",
     "schema-formats": "Format checks use the jsonschema crate's implementations; the decision may differ from TypeBox on edge cases, messages match.",
     "sdk-headers": "Headers the upstream SDK injects (x-stainless-*) and the client identity User-Agent are not compared; only headers pi sets explicitly are.",
     "upstream-1.8.0": "Rust implements pi 1.8.0 semantics where the pinned generator package (1.5.2) differs; the replay removes the 1.8.0-only entries listed in the case input and asserts them separately.",
-    "no-migrations": "Session files of version 1 or 2 (or without version) are rejected with an unsupported-version error; upstream migrates them in memory and rewrites the file.",
+    "no-migrations": "Session files of version 1 or 2 (or without version) are rejected with an unsupported-version error; upstream migrates them in memory and rewrites the file. Likewise legacy oauth.json credentials are not migrated into auth.json; ovo only warns about the legacy layout.",
     "missing-cwd": "Opening a session without a usable cwd (header without a string cwd, empty or missing file) needs an explicit cwd; upstream falls back to process.cwd().",
     "js-date-legacy": "Date strings outside the ECMAScript date-time format that V8's legacy parser accepts (e.g. \"Jan 1 2025\", \"2025/01/01\") are NaN in ovo.",
     "image-processing": "Images that need decoding or re-encoding (BMP conversion, images over the inline size limits, corrupt image bodies) are not re-encoded: ovo returns upstream's result for an image Photon cannot process; dimensions are read from headers only.",
@@ -685,7 +735,13 @@
     "product-identity": "Strings that name the product rather than behaviour (the version printed by --version) are ovo's own.",
     "settings-ill-typed": "JSON values of the wrong type are treated as absent by typed settings accessors; upstream often returns the raw value.",
     "auth-invalid-file": "ovo reports an unparseable auth.json as an error; upstream AuthStorage serves its last snapshot.",
-    "schema-error-enumeration": "TypeBox's error enumeration under anyOf unions is not reproduced; ovo reports the error header, file line and its own per-path list."
+    "schema-error-enumeration": "TypeBox's error enumeration under anyOf unions is not reproduced; ovo reports the error header, file line and its own per-path list.",
+    "models-store": "pi writes agent/models-store.json as its model catalog cache at startup; ovo has no catalog cache, so exactly that file is ignored in config file comparisons.",
+    "untrusted-project-settings": "upstream reads project settings before resolving project trust and warns about invalid files; ovo resolves trust first and never reads untrusted project settings, so the warning line is absent.",
+    "missing-value-error": "upstream reports a missing option value as an unknown-flag parse artifact; ovo rejects it with a deliberate `--x requires a value` error naming the flag.",
+    "minimatch-extglob": "minimatch extglob patterns (`*(a)`, `+(a)`, `?(a)`, `@(a)`, `!(a)`) are unsupported in ovo's globset-based model scope matching.",
+    "untrusted-context-files": "An untrusted project yields only the agent-dir context file; upstream reads project context files regardless of trust.",
+    "config-dir-name": "ovo's project directory is `.ovo`, pi's `.pi`; paths are mapped, and faux usage counts of prompts that embed such a path or the untrusted reduction differ, so usage is zeroed on both sides for exactly those lines."
   },
   "upstreamTests": {
     "packages/ai/test/abort.test.ts": {
@@ -1293,10 +1349,7 @@
     "packages/coding-agent/test/suite/regressions/copilot-request-size-overflow.test.ts": [
       "HARNESS-COMPACTION-SESSION"
     ],
-    "packages/coding-agent/test/settings-manager-compaction.test.ts": {
-      "milestone": "M3",
-      "note": "settings parsing; the ovo-config lane maps compaction settings onto CompactionOptions"
-    },
+    "packages/coding-agent/test/settings-manager-compaction.test.ts": ["CONFIG-SETTINGS"],
     "packages/coding-agent/test/sdk-session-manager.test.ts": {
       "milestone": "M3",
       "capability": "SESSION-MANAGER"
@@ -1324,7 +1377,7 @@
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
     "packages/agent/test/proxy.test.ts": {
-      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE \u00a71, contract agent-loop \u00a78)"
+      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE §1, contract agent-loop §8)"
     },
     "packages/coding-agent/test/tools.test.ts": [
       "TOOLS-READ",
@@ -1386,6 +1439,19 @@
     },
     "packages/coding-agent/test/print-mode.test.ts": ["HARNESS-PRINT"],
     "packages/coding-agent/test/initial-message.test.ts": ["HARNESS-PRINT"],
+    "packages/coding-agent/test/agent-dir-arg.test.ts": ["HARNESS-ARGS", "HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/args.test.ts": ["HARNESS-ARGS"],
+    "packages/coding-agent/test/model-resolver.test.ts": ["HARNESS-PRINT", "HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/default-tools-setting.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/block-images.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/sdk-stream-options.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/http-dispatcher.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/frontmatter.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/skills.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/prompt-templates.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/resource-loader.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/system-prompt.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/sdk-skills.test.ts": ["HARNESS-RESOURCES"],
     "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts": [
       "HARNESS-ARGS"
     ],
@@ -1400,7 +1466,6 @@
     "packages/coding-agent/test/models-json-error-diagnostic.test.ts": ["CONFIG-MODELS"],
     "packages/coding-agent/test/settings-manager.test.ts": ["CONFIG-SETTINGS"],
     "packages/coding-agent/test/settings-manager-bug.test.ts": ["CONFIG-SETTINGS"],
-    "packages/coding-agent/test/settings-manager-compaction.test.ts": ["CONFIG-SETTINGS"],
     "packages/coding-agent/test/settings-diagnostics.test.ts": ["CONFIG-SETTINGS"]
   }
 }

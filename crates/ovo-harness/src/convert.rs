@@ -117,6 +117,67 @@ pub fn convert_to_llm(messages: &[AgentMessage]) -> Vec<Message> {
     out
 }
 
+/// The `images.blockImages` wrapper (sdk.ts L296-L320): image blocks in
+/// user and tool-result messages become the `Image reading is disabled.`
+/// placeholder, consecutive placeholders deduplicated.
+#[must_use]
+pub fn filter_blocked_images(messages: Vec<Message>) -> Vec<Message> {
+    const PLACEHOLDER: &str = "Image reading is disabled.";
+    messages
+        .into_iter()
+        .map(|message| {
+            let blocks = match &message {
+                Message::User(user) => match &user.content {
+                    TextOrBlocksWithImages::Blocks(blocks) => Some(blocks.clone()),
+                    _ => None,
+                },
+                Message::ToolResult(result) => Some(result.content.clone()),
+                _ => None,
+            };
+            let Some(blocks) = blocks else {
+                return message;
+            };
+            if !blocks
+                .iter()
+                .any(|block| matches!(block, UserContentBlock::Image(_)))
+            {
+                return message;
+            }
+            let mut filtered: Vec<UserContentBlock> = blocks
+                .into_iter()
+                .map(|block| match block {
+                    UserContentBlock::Image(_) => UserContentBlock::Text(TextContent {
+                        text: PLACEHOLDER.to_owned(),
+                        text_signature: None,
+                    }),
+                    other => other,
+                })
+                .collect();
+            let mut previous_was_placeholder = false;
+            filtered.retain(|block| {
+                let is_placeholder = matches!(
+                    block,
+                    UserContentBlock::Text(text) if text.text == PLACEHOLDER
+                );
+                let keep = !(is_placeholder && previous_was_placeholder);
+                previous_was_placeholder = is_placeholder;
+                keep
+            });
+            match message {
+                Message::User(mut user) => {
+                    user.content = TextOrBlocksWithImages::Blocks(filtered);
+                    Message::User(user)
+                }
+                Message::ToolResult(mut result) => {
+                    result.content = filtered;
+                    Message::ToolResult(result)
+                }
+                other => other,
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #![expect(

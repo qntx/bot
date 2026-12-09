@@ -147,6 +147,12 @@
         }
       },
       "result": "prompt\n\nUpdated system prompt section \"a\":\n\nA\n\nRemoved system prompt section \"b\".\n\nUpdated system prompt section \"c\":\n\nC"
+    },
+    {
+      "name": "trim-line-terminators",
+      "kind": "jsTrim",
+      "args": "\n\r\t x \r\n",
+      "result": "x"
     }
   ]
 }
