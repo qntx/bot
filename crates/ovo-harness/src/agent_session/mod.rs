@@ -2,6 +2,7 @@
 
 pub mod compaction;
 pub mod events;
+pub mod recovery;
 
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -18,8 +19,6 @@ use ovo_agent::{Agent, AgentEvent, AgentListener, AgentMessage, AgentOptions, Qu
 use ovo_ai::cost::clamp_thinking_level;
 use ovo_ai::identity::ClientIdentity;
 use ovo_ai::options::SimpleStreamOptions;
-use ovo_ai::overflow::is_context_overflow;
-use ovo_ai::retry::is_retryable_assistant_error;
 use ovo_ai::transcript::get_current_system_message;
 use ovo_ai::types::content::{
     StopReason, TextContent, TextOrBlocks, TextOrBlocksWithImages, UserContentBlock,
@@ -258,22 +257,12 @@ impl Settled {
     }
 }
 
-/// `retry` settings snapshot (agent-session.ts L1293/L3989): the automatic
-/// retry switch, attempt cap, backoff base, and ceiling.
-#[derive(Clone, Copy, Debug)]
-struct RetryConfig {
-    enabled: bool,
-    max_retries: u32,
-    base_delay_ms: u64,
-    max_agent_delay_ms: u64,
-}
-
 pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
     state: Mutex<MutableState>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
-    retry: RetryConfig,
+    retry: recovery::RetryConfig,
     compaction: crate::compaction::CompactionOptions,
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
@@ -333,28 +322,6 @@ struct Listener {
 }
 
 impl Listener {
-    fn retryable_assistant(
-        messages: &[AgentMessage],
-        context_window: u64,
-        attempt: u32,
-        aborted: bool,
-        retry: RetryConfig,
-    ) -> bool {
-        if aborted || !retry.enabled || attempt >= retry.max_retries {
-            return false;
-        }
-        let Some(assistant) = messages.iter().rev().find_map(|message| match message {
-            AgentMessage::Assistant(assistant) => Some(assistant.as_ref()),
-            _ => None,
-        }) else {
-            return false;
-        };
-        !is_context_overflow(assistant, Some(context_window))
-            && is_retryable_assistant_error(assistant)
-    }
-}
-
-impl Listener {
     fn complete_retry(&self, assistant: &AssistantMessage) -> Option<u32> {
         let mut state = self.shared.lock();
         let retry_success = if assistant.stop_reason != StopReason::Error && state.retry_attempt > 0
@@ -383,7 +350,7 @@ impl Listener {
             // current agent message metadata is enough for ordinary
             // provider errors; when the model differs the post-run loop
             // remains authoritative.
-            let will_retry = Self::retryable_assistant(
+            let will_retry = recovery::retryable_assistant(
                 messages,
                 self.shared.context_window,
                 attempt,
@@ -958,7 +925,7 @@ impl AgentSession {
             context_window: model.as_ref().map_or(0, |model| model.context_window),
             retry: {
                 let retry = options.settings.retry_settings();
-                RetryConfig {
+                recovery::RetryConfig {
                     enabled: retry.enabled,
                     max_retries: ovo_config::settings::json_number_as_u32(retry.max_retries),
                     base_delay_ms: ovo_config::settings::json_number_as_u64(retry.base_delay_ms),
@@ -1186,7 +1153,7 @@ impl AgentSession {
         }
 
         if let Some(assistant) = compaction::run_last_assistant(&self.shared) {
-            let _ = compaction::check_compaction(&self.shared, &assistant, false).await;
+            let _ = recovery::check_compaction(&self.shared, &assistant, false).await;
         }
 
         let now = self.sources.now_ms();
@@ -1224,7 +1191,7 @@ impl AgentSession {
         let agent = Arc::clone(&self.agent);
         let model_context_window = model.context_window;
         self.spawner.spawn(Box::pin(async move {
-            post_run_loop(
+            recovery::post_run_loop(
                 agent,
                 shared,
                 sender,
@@ -1340,211 +1307,6 @@ fn last_assistant(messages: &[AgentMessage]) -> Option<AssistantMessage> {
         AgentMessage::Assistant(assistant) => Some(assistant.as_ref().clone()),
         _ => None,
     })
-}
-
-fn retry_delay(attempt: u32, retry: RetryConfig) -> u64 {
-    let shift = attempt.saturating_sub(1).min(20);
-    retry
-        .base_delay_ms
-        .saturating_mul(1_u64 << shift)
-        .min(retry.max_agent_delay_ms)
-}
-
-async fn post_run_loop(
-    agent: Arc<Agent>,
-    shared: Arc<Shared>,
-    sender: mpsc::Sender<SessionEvent>,
-    mut handle: ovo_agent::RunHandle,
-    context_window: u64,
-    settled: oneshot::Sender<()>,
-) {
-    while let Some(next) = post_run_step(&agent, &shared, &mut handle, context_window).await {
-        handle = next;
-    }
-    finish_post_run(&shared, sender, settled).await;
-}
-
-/// Continue the run when compaction succeeded, otherwise stop it.
-async fn compaction_continue(
-    agent: &Arc<Agent>,
-    shared: &Arc<Shared>,
-    assistant: Option<&AssistantMessage>,
-) -> Option<ovo_agent::RunHandle> {
-    if let Some(assistant) = assistant
-        && compaction::check_compaction(shared, assistant, true).await
-    {
-        return agent.continue_run().ok();
-    }
-    None
-}
-
-/// One iteration of the post-run loop. Returns `Some(next_handle)` when the
-/// run should continue with `continue_run`, or `None` when the loop should
-/// stop (abort, non-retryable error, retry limit reached, cancellation, or
-/// `continue_run` rejection).
-async fn post_run_step(
-    agent: &Arc<Agent>,
-    shared: &Arc<Shared>,
-    handle: &mut ovo_agent::RunHandle,
-    context_window: u64,
-) -> Option<ovo_agent::RunHandle> {
-    handle.await;
-    let aborted = shared.lock().abort_requested;
-    if aborted {
-        let cancelled_attempt = {
-            let mut state = shared.lock();
-            let cancelled_attempt = state.retry_attempt;
-            state.retry_attempt = 0;
-            drop(state);
-            cancelled_attempt
-        };
-        if cancelled_attempt > 0 {
-            shared
-                .emit(SessionEvent::AutoRetryEnd {
-                    success: false,
-                    attempt: cancelled_attempt,
-                    final_error: Some("Retry cancelled".to_owned()),
-                })
-                .await;
-        }
-        return None;
-    }
-
-    let assistant = shared.lock().run_last_assistant.take();
-    let retryable = shared.retry.enabled
-        && assistant.as_ref().is_some_and(|assistant| {
-            !is_context_overflow(assistant, Some(context_window))
-                && is_retryable_assistant_error(assistant)
-        });
-    if !retryable {
-        let (failed_attempt, final_error) = {
-            let mut state = shared.lock();
-            let failed_attempt = state.retry_attempt;
-            if assistant
-                .as_ref()
-                .is_some_and(|assistant| assistant.stop_reason == StopReason::Error)
-                && failed_attempt > 0
-            {
-                state.retry_attempt = 0;
-                let result = (
-                    failed_attempt,
-                    assistant
-                        .as_ref()
-                        .and_then(|assistant| assistant.error_message.clone()),
-                );
-                drop(state);
-                result
-            } else {
-                (0, None)
-            }
-        };
-        if failed_attempt > 0 {
-            shared
-                .emit(SessionEvent::AutoRetryEnd {
-                    success: false,
-                    attempt: failed_attempt,
-                    final_error,
-                })
-                .await;
-        }
-        return compaction_continue(agent, shared, assistant.as_ref()).await;
-    }
-
-    let (retry_attempt, error_message) = {
-        let mut state = shared.lock();
-        state.retry_attempt += 1;
-        let retry_attempt = state.retry_attempt;
-        let error = assistant
-            .as_ref()
-            .and_then(|assistant| assistant.error_message.clone())
-            .unwrap_or_else(|| "Unknown error".to_owned());
-        let result = (retry_attempt, error);
-        drop(state);
-        result
-    };
-    if retry_attempt > shared.retry.max_retries {
-        // `_prepareRetry` returns false here and the post-run path emits
-        // the final failure with the completed attempt count
-        // (agent-session.ts, `message.stopReason === "error" &&
-        // this._retryAttempt > 0`).
-        let (completed_attempt, final_error) = {
-            let mut state = shared.lock();
-            state.retry_attempt = state.retry_attempt.saturating_sub(1);
-            let result = (
-                state.retry_attempt,
-                assistant
-                    .as_ref()
-                    .and_then(|assistant| assistant.error_message.clone()),
-            );
-            drop(state);
-            result
-        };
-        shared
-            .emit(SessionEvent::AutoRetryEnd {
-                success: false,
-                attempt: completed_attempt,
-                final_error,
-            })
-            .await;
-        return compaction_continue(agent, shared, assistant.as_ref()).await;
-    }
-    let delay_ms = retry_delay(retry_attempt, shared.retry);
-    shared
-        .emit(SessionEvent::AutoRetryStart {
-            attempt: retry_attempt,
-            max_attempts: shared.retry.max_retries,
-            delay_ms,
-            error_message,
-        })
-        .await;
-    if let Some(assistant) = assistant.as_ref() {
-        compaction::omit_recovery_attempt(shared, assistant).await;
-    }
-    if let Some(projected) = shared.writer.projection_messages().await {
-        agent.replace_messages(projected);
-    }
-    if retry_backoff(shared, retry_attempt).await {
-        return None;
-    }
-    agent.continue_run().ok()
-}
-
-/// Sleep for the retry backoff, returning `true` if the retry was cancelled
-/// (by an abort before, during, or after the sleep). Mirrors upstream's
-/// `_prepareRetry` cancellation: an abort landing in any window of the
-/// backoff cancels the retry rather than continuing the run.
-async fn retry_backoff(shared: &Arc<Shared>, attempt: u32) -> bool {
-    let cancel = Arc::new(tokio::sync::Notify::new());
-    shared.lock().retry_cancel = Some(Arc::clone(&cancel));
-    // An abort that landed before the cancel was stored never reaches
-    // the `Notify`; re-check the flag before sleeping.
-    let pre_aborted = shared.lock().abort_requested;
-    let delay_ms = retry_delay(attempt, shared.retry);
-    let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
-    tokio::pin!(sleep);
-    let mut cancelled = pre_aborted
-        || tokio::select! {
-            () = &mut sleep => false,
-            () = cancel.notified() => true,
-        };
-    shared.lock().retry_cancel = None;
-    // An abort that lands after the backoff completes must still cancel
-    // the retry rather than continue the run.
-    cancelled = cancelled || shared.lock().abort_requested;
-    if cancelled {
-        {
-            let mut state = shared.lock();
-            state.retry_attempt = 0;
-        }
-        shared
-            .emit(SessionEvent::AutoRetryEnd {
-                success: false,
-                attempt,
-                final_error: Some("Retry cancelled".to_owned()),
-            })
-            .await;
-    }
-    cancelled
 }
 
 /// Emit `AgentSettled`, reset the active-run state, and resolve the

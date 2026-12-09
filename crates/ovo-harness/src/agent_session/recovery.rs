@@ -1,0 +1,914 @@
+//! Post-run recovery (`agent-session.ts` recovery paths).
+//!
+//! Recovery triggers (fc505649 `agent-session.ts`):
+//! 1. Retryable provider error → `_prepareRetry` (L2095 → L3988-L4030):
+//!    `auto_retry_start`, omit the attempt (`_omitRecoveryAttempt` L1335-L1364:
+//!    `context_edit` null for the assistant and its tool results +
+//!    `entry_appended`), abortable backoff, `continue()`. `_isRetryableError`
+//!    L3935-L3939 (overflow is not retryable). Exhaustion: `auto_retry_end
+//!    {success:false}` L2107-L2114. Cancel: `_finishCancelledRetry`
+//!    L3972-L3982 (`Retry cancelled`), `abortRetry` L4033. Implemented by
+//!    `post_run_step`, `omit_recovery_attempt`, `retry_backoff`, and
+//!    `retryable_assistant`.
+//! 2. Explicit context-overflow error (`stopReason:error` +
+//!    `isContextOverflow`) whose assistant is still retained (no later
+//!    compaction, last edit not an omission) → omit + compact(overflow,
+//!    willRetry) + continue (L3216-L3262). Implemented by `recovery_decision`,
+//!    `omit_recovery_attempt`, and `check_compaction`.
+//! 3. Silent overflow (usage > contextWindow, projected, no later context
+//!    edit) on a completed response → compact(overflow, willRetry=false), no
+//!    retry (L3228-L3235). Implemented by `recovery_decision` and
+//!    `check_compaction`.
+//! 4. Recoverable length stop (`isRecoverableLength(message,
+//!    model.maxTokens)`, projected) → as 2. Implemented by
+//!    `recovery_decision` and `check_compaction`.
+//! 5. Second overflow/length in the same recovery → `compaction_end` with the
+//!    exact exhaustion text, no compaction (L3237-L3255).
+//!    `_overflowRecoveryAttempted` resets on a user `message_start`
+//!    (L1209-L1210) and on a non-error/non-length assistant `message_end`
+//!    (L1263-L1266). Implemented by `recovery_decision` and
+//!    `check_compaction`.
+//! 6. Different model, stale (pre-compaction) assistant → no recovery
+//!    (L3180-L3193). Implemented by `decide` and `recovery_decision`.
+//! 7. Pre-prompt check: `_prepareRun` (L2033-L2039) runs
+//!    `_checkCompaction(last assistant, skipAbortedCheck=false)` before the
+//!    new user message, without continuing. Implemented by `check_compaction`.
+
+use std::sync::Arc;
+
+use futures::channel::oneshot;
+use ovo_agent::{Agent, AgentMessage};
+use ovo_ai::overflow::{is_context_overflow, is_recoverable_length};
+use ovo_ai::retry::is_retryable_assistant_error;
+use ovo_ai::types::content::StopReason;
+use ovo_ai::types::message::AssistantMessage;
+use ovo_ai::types::model::Model;
+use ovo_session::{
+    Entry, LeafSelector, NewEntry, build_session_projection, entry_context_messages,
+    latest_compaction,
+};
+use serde_json::Value;
+use tokio::sync::mpsc;
+
+use super::events::CompactionReason;
+use super::{SessionEvent, Shared, compaction, finish_post_run};
+use crate::compaction::CompactionSettings;
+
+/// `retry` settings snapshot (agent-session.ts L1293/L3989): the automatic
+/// retry switch, attempt cap, backoff base, and ceiling.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct RetryConfig {
+    pub(super) enabled: bool,
+    pub(super) max_retries: u32,
+    pub(super) base_delay_ms: u64,
+    pub(super) max_agent_delay_ms: u64,
+}
+
+pub(super) fn retryable_assistant(
+    messages: &[AgentMessage],
+    context_window: u64,
+    attempt: u32,
+    aborted: bool,
+    retry: RetryConfig,
+) -> bool {
+    if aborted || !retry.enabled || attempt >= retry.max_retries {
+        return false;
+    }
+    let Some(assistant) = messages.iter().rev().find_map(|message| match message {
+        AgentMessage::Assistant(assistant) => Some(assistant.as_ref()),
+        _ => None,
+    }) else {
+        return false;
+    };
+    !is_context_overflow(assistant, Some(context_window)) && is_retryable_assistant_error(assistant)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CompactionDecision {
+    None,
+    Threshold,
+    OverflowNoRetry,
+    Recover,
+    RecoveryExhausted(String),
+}
+
+fn exact_assistant_entry_id(entries: &[&Entry], assistant: &AssistantMessage) -> Option<String> {
+    let raw = compaction::raw_agent_message(&AgentMessage::Assistant(Box::new(assistant.clone())))?;
+    entries.iter().rev().find_map(|entry| {
+        if entry.entry_type() == Some("message") && entry.as_map().get("message") == Some(&raw) {
+            entry.id().map(str::to_owned)
+        } else {
+            None
+        }
+    })
+}
+
+fn projected_assistant_entry_id(
+    entries: &[&Entry],
+    assistant: &AssistantMessage,
+) -> Option<String> {
+    exact_assistant_entry_id(entries, assistant).or_else(|| {
+        let projection = build_session_projection(entries, LeafSelector::Last);
+        projection.entries.iter().rev().find_map(|entry| {
+            entry
+                .messages
+                .iter()
+                .any(|message| message.role() == Some("assistant"))
+                .then(|| entry.source.id().map(str::to_owned))
+                .flatten()
+        })
+    })
+}
+
+fn compaction_timestamp(entry: &Entry) -> Option<i64> {
+    entry_context_messages(entry)
+        .iter()
+        .find(|message| message.role() == Some("compactionSummary"))
+        .and_then(|message| message.as_map().get("timestamp"))
+        .and_then(Value::as_i64)
+}
+
+fn latest_compaction_timestamp(entries: &[&Entry]) -> Option<i64> {
+    latest_compaction(entries).and_then(compaction_timestamp)
+}
+
+fn assistant_entry_facts(
+    entries: &[&Entry],
+    assistant: &AssistantMessage,
+) -> (Option<String>, bool, bool, bool) {
+    let projection = build_session_projection(entries, LeafSelector::Last);
+    let assistant_entry_id = exact_assistant_entry_id(entries, assistant);
+    let assistant_is_projected = assistant_entry_id.as_ref().is_none_or(|id| {
+        projection.entries.iter().any(|entry| {
+            entry.source.id() == Some(id.as_str())
+                && entry
+                    .messages
+                    .iter()
+                    .any(|message| message.role() == Some("assistant"))
+        })
+    });
+    let assistant_index = assistant_entry_id.as_ref().and_then(|id| {
+        entries
+            .iter()
+            .position(|entry| entry.id() == Some(id.as_str()))
+    });
+    let after: &[&Entry] = assistant_index
+        .and_then(|index| entries.get(index.saturating_add(1)..))
+        .unwrap_or(&[]);
+    let has_post_assistant_context_edit = after
+        .iter()
+        .any(|entry| entry.entry_type() == Some("context_edit"));
+    let has_post_assistant_compaction = after
+        .iter()
+        .any(|entry| entry.entry_type() == Some("compaction"));
+    let latest_replacement_null = assistant_entry_id.as_ref().and_then(|id| {
+        after
+            .iter()
+            .rfind(|entry| {
+                entry.entry_type() == Some("context_edit")
+                    && entry.as_map().get("targetId").and_then(Value::as_str) == Some(id.as_str())
+            })
+            .map(|entry| matches!(entry.as_map().get("replacement"), Some(Value::Null)))
+    });
+    let retained = assistant_entry_id.is_none()
+        || (!has_post_assistant_compaction && latest_replacement_null != Some(true));
+    (
+        assistant_entry_id,
+        assistant_is_projected,
+        has_post_assistant_context_edit,
+        retained,
+    )
+}
+
+struct ProjectionFacts {
+    projected: bool,
+    has_edits_after: bool,
+    retained: bool,
+}
+
+struct RecoveryFacts {
+    same_model: bool,
+    overflow_window: Option<u64>,
+    projection: ProjectionFacts,
+    overflow_recovery_attempted: bool,
+    max_tokens: Option<u64>,
+}
+
+fn recovery_decision(
+    assistant: &AssistantMessage,
+    facts: &RecoveryFacts,
+) -> Option<CompactionDecision> {
+    let explicit_overflow =
+        assistant.stop_reason == StopReason::Error && is_context_overflow(assistant, None);
+    let context_overflow = facts.same_model
+        && ((explicit_overflow && facts.projection.retained)
+            || (facts.projection.projected
+                && !facts.projection.has_edits_after
+                && is_context_overflow(assistant, facts.overflow_window)));
+    let recoverable_length = facts.same_model
+        && facts.projection.projected
+        && facts
+            .max_tokens
+            .is_some_and(|max_tokens| is_recoverable_length(assistant, max_tokens));
+    if !context_overflow && !recoverable_length {
+        return None;
+    }
+    if assistant.stop_reason == StopReason::Stop {
+        return Some(CompactionDecision::OverflowNoRetry);
+    }
+    if !facts.overflow_recovery_attempted {
+        return Some(CompactionDecision::Recover);
+    }
+    let message = if context_overflow {
+        "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model."
+    } else {
+        "Truncated response recovery failed after one compact-and-retry attempt."
+    };
+    Some(CompactionDecision::RecoveryExhausted(message.to_owned()))
+}
+
+/// Pure `_checkCompaction` decision. Runtime I/O is only preparation of the
+/// branch/projection inputs and execution of the returned action.
+pub(crate) fn decide(
+    settings: &CompactionSettings,
+    assistant: &AssistantMessage,
+    skip_aborted: bool,
+    current_model: Option<&Model>,
+    branch_entries: &[Entry],
+    agent_messages: &[AgentMessage],
+    overflow_recovery_attempted: bool,
+) -> CompactionDecision {
+    if !settings.enabled || (skip_aborted && assistant.stop_reason == StopReason::Aborted) {
+        return CompactionDecision::None;
+    }
+    let entries = branch_entries.iter().collect::<Vec<_>>();
+    let same_model = current_model
+        .is_some_and(|model| model.provider == assistant.provider && model.id.eq(&assistant.model));
+    let context_window = current_model.map_or(0, |model| model.context_window);
+    let compaction_time = latest_compaction_timestamp(&entries);
+    if compaction_time.is_some_and(|time| assistant.timestamp <= time) {
+        return CompactionDecision::None;
+    }
+
+    let (_entry_id, projected, has_edits_after, retained) =
+        assistant_entry_facts(&entries, assistant);
+    let facts = RecoveryFacts {
+        same_model,
+        overflow_window: (context_window != 0).then_some(context_window),
+        projection: ProjectionFacts {
+            projected,
+            has_edits_after,
+            retained,
+        },
+        overflow_recovery_attempted,
+        max_tokens: current_model.map(|model| model.max_tokens),
+    };
+    if let Some(decision) = recovery_decision(assistant, &facts) {
+        return decision;
+    }
+
+    if compaction::threshold_decision(
+        settings,
+        assistant,
+        context_window,
+        &entries,
+        agent_messages,
+        compaction_time,
+    ) {
+        CompactionDecision::Threshold
+    } else {
+        CompactionDecision::None
+    }
+}
+
+fn retry_delay(attempt: u32, retry: RetryConfig) -> u64 {
+    let shift = attempt.saturating_sub(1).min(20);
+    retry
+        .base_delay_ms
+        .saturating_mul(1_u64 << shift)
+        .min(retry.max_agent_delay_ms)
+}
+
+pub(super) async fn post_run_loop(
+    agent: Arc<Agent>,
+    shared: Arc<Shared>,
+    sender: mpsc::Sender<SessionEvent>,
+    mut handle: ovo_agent::RunHandle,
+    context_window: u64,
+    settled: oneshot::Sender<()>,
+) {
+    while let Some(next) = post_run_step(&agent, &shared, &mut handle, context_window).await {
+        handle = next;
+    }
+    finish_post_run(&shared, sender, settled).await;
+}
+
+/// Continue the run when compaction succeeded, otherwise stop it.
+async fn compaction_continue(
+    agent: &Arc<Agent>,
+    shared: &Arc<Shared>,
+    assistant: Option<&AssistantMessage>,
+) -> Option<ovo_agent::RunHandle> {
+    if let Some(assistant) = assistant
+        && check_compaction(shared, assistant, true).await
+    {
+        return agent.continue_run().ok();
+    }
+    None
+}
+
+/// One iteration of the post-run loop. Returns `Some(next_handle)` when the
+/// run should continue with `continue_run`, or `None` when the loop should
+/// stop (abort, non-retryable error, retry limit reached, cancellation, or
+/// `continue_run` rejection).
+async fn post_run_step(
+    agent: &Arc<Agent>,
+    shared: &Arc<Shared>,
+    handle: &mut ovo_agent::RunHandle,
+    context_window: u64,
+) -> Option<ovo_agent::RunHandle> {
+    handle.await;
+    let aborted = shared.lock().abort_requested;
+    if aborted {
+        let cancelled_attempt = {
+            let mut state = shared.lock();
+            let cancelled_attempt = state.retry_attempt;
+            state.retry_attempt = 0;
+            drop(state);
+            cancelled_attempt
+        };
+        if cancelled_attempt > 0 {
+            shared
+                .emit(SessionEvent::AutoRetryEnd {
+                    success: false,
+                    attempt: cancelled_attempt,
+                    final_error: Some("Retry cancelled".to_owned()),
+                })
+                .await;
+        }
+        return None;
+    }
+
+    let assistant = shared.lock().run_last_assistant.take();
+    let retryable = shared.retry.enabled
+        && assistant.as_ref().is_some_and(|assistant| {
+            !is_context_overflow(assistant, Some(context_window))
+                && is_retryable_assistant_error(assistant)
+        });
+    if !retryable {
+        let (failed_attempt, final_error) = {
+            let mut state = shared.lock();
+            let failed_attempt = state.retry_attempt;
+            if assistant
+                .as_ref()
+                .is_some_and(|assistant| assistant.stop_reason == StopReason::Error)
+                && failed_attempt > 0
+            {
+                state.retry_attempt = 0;
+                let result = (
+                    failed_attempt,
+                    assistant
+                        .as_ref()
+                        .and_then(|assistant| assistant.error_message.clone()),
+                );
+                drop(state);
+                result
+            } else {
+                (0, None)
+            }
+        };
+        if failed_attempt > 0 {
+            shared
+                .emit(SessionEvent::AutoRetryEnd {
+                    success: false,
+                    attempt: failed_attempt,
+                    final_error,
+                })
+                .await;
+        }
+        return compaction_continue(agent, shared, assistant.as_ref()).await;
+    }
+
+    let (retry_attempt, error_message) = {
+        let mut state = shared.lock();
+        state.retry_attempt += 1;
+        let retry_attempt = state.retry_attempt;
+        let error = assistant
+            .as_ref()
+            .and_then(|assistant| assistant.error_message.clone())
+            .unwrap_or_else(|| "Unknown error".to_owned());
+        let result = (retry_attempt, error);
+        drop(state);
+        result
+    };
+    if retry_attempt > shared.retry.max_retries {
+        // `_prepareRetry` returns false here and the post-run path emits
+        // the final failure with the completed attempt count
+        // (agent-session.ts, `message.stopReason === "error" &&
+        // this._retryAttempt > 0`).
+        let (completed_attempt, final_error) = {
+            let mut state = shared.lock();
+            state.retry_attempt = state.retry_attempt.saturating_sub(1);
+            let result = (
+                state.retry_attempt,
+                assistant
+                    .as_ref()
+                    .and_then(|assistant| assistant.error_message.clone()),
+            );
+            drop(state);
+            result
+        };
+        shared
+            .emit(SessionEvent::AutoRetryEnd {
+                success: false,
+                attempt: completed_attempt,
+                final_error,
+            })
+            .await;
+        return compaction_continue(agent, shared, assistant.as_ref()).await;
+    }
+    let delay_ms = retry_delay(retry_attempt, shared.retry);
+    shared
+        .emit(SessionEvent::AutoRetryStart {
+            attempt: retry_attempt,
+            max_attempts: shared.retry.max_retries,
+            delay_ms,
+            error_message,
+        })
+        .await;
+    if let Some(assistant) = assistant.as_ref() {
+        omit_recovery_attempt(shared, assistant).await;
+    }
+    if let Some(projected) = shared.writer.projection_messages().await {
+        agent.replace_messages(projected);
+    }
+    if retry_backoff(shared, retry_attempt).await {
+        return None;
+    }
+    agent.continue_run().ok()
+}
+
+/// Sleep for the retry backoff, returning `true` if the retry was cancelled
+/// (by an abort before, during, or after the sleep). Mirrors upstream's
+/// `_prepareRetry` cancellation: an abort landing in any window of the
+/// backoff cancels the retry rather than continuing the run.
+async fn retry_backoff(shared: &Arc<Shared>, attempt: u32) -> bool {
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    shared.lock().retry_cancel = Some(Arc::clone(&cancel));
+    // An abort that landed before the cancel was stored never reaches
+    // the `Notify`; re-check the flag before sleeping.
+    let pre_aborted = shared.lock().abort_requested;
+    let delay_ms = retry_delay(attempt, shared.retry);
+    let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
+    tokio::pin!(sleep);
+    let mut cancelled = pre_aborted
+        || tokio::select! {
+            () = &mut sleep => false,
+            () = cancel.notified() => true,
+        };
+    shared.lock().retry_cancel = None;
+    // An abort that lands after the backoff completes must still cancel
+    // the retry rather than continue the run.
+    cancelled = cancelled || shared.lock().abort_requested;
+    if cancelled {
+        {
+            let mut state = shared.lock();
+            state.retry_attempt = 0;
+        }
+        shared
+            .emit(SessionEvent::AutoRetryEnd {
+                success: false,
+                attempt,
+                final_error: Some("Retry cancelled".to_owned()),
+            })
+            .await;
+    }
+    cancelled
+}
+
+fn recovery_targets(entries: &[&Entry], assistant: &AssistantMessage) -> Vec<String> {
+    let Some(assistant_id) = projected_assistant_entry_id(entries, assistant) else {
+        return Vec::new();
+    };
+    let projection = build_session_projection(entries, LeafSelector::Last);
+    let Some(assistant_index) = projection
+        .entries
+        .iter()
+        .position(|entry| entry.source.id() == Some(assistant_id.as_str()))
+    else {
+        return vec![assistant_id];
+    };
+    let tool_call_ids: std::collections::HashSet<&str> = assistant
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ovo_ai::types::content::AssistantContentBlock::ToolCall(call) => Some(call.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let mut targets = vec![assistant_id];
+    for entry in projection
+        .entries
+        .iter()
+        .skip(assistant_index.saturating_add(1))
+    {
+        if entry
+            .messages
+            .iter()
+            .any(|message| message.role() == Some("assistant"))
+        {
+            break;
+        }
+        let matches_result = entry.messages.iter().any(|message| {
+            message.role() == Some("toolResult")
+                && message
+                    .as_map()
+                    .get("toolCallId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| tool_call_ids.contains(id))
+        });
+        if matches_result && let Some(id) = entry.source.id() {
+            targets.push(id.to_owned());
+        }
+    }
+    targets
+}
+
+/// Persistently omit one failed assistant attempt and its matching tool
+/// results, then refresh agent messages from the canonical projection.
+pub(crate) async fn omit_recovery_attempt(shared: &Arc<Shared>, assistant: &AssistantMessage) {
+    let assistant = assistant.clone();
+    let Some(targets) = shared
+        .writer
+        .read(move |session| {
+            let entries = session
+                .session()
+                .branch_path(None)
+                .iter()
+                .map(|entry| (*entry).clone())
+                .collect::<Vec<_>>();
+            let refs = entries.iter().collect::<Vec<_>>();
+            recovery_targets(&refs, &assistant)
+        })
+        .await
+    else {
+        return;
+    };
+    for target_id in targets {
+        if let Ok(appended) = shared
+            .append(NewEntry::ContextEdit {
+                target_id,
+                replacement: None,
+            })
+            .await
+        {
+            for entry in appended {
+                shared.emit(SessionEvent::EntryAppended { entry }).await;
+            }
+        }
+    }
+    if let Some(projected) = shared.writer.projection_messages().await
+        && let Some(agent) = compaction::agent(shared)
+    {
+        agent.replace_messages(projected);
+    }
+}
+
+/// Execute one pure compaction decision.
+pub(crate) async fn check_compaction(
+    shared: &Arc<Shared>,
+    assistant: &AssistantMessage,
+    skip_aborted: bool,
+) -> bool {
+    let Some(model) = compaction::current_model(shared) else {
+        return false;
+    };
+    let Some(agent) = compaction::agent(shared) else {
+        return false;
+    };
+    let agent_messages = agent.state().messages;
+    let overflow_attempted = shared.lock().overflow_recovery_attempted;
+    let branch_entries = shared
+        .writer
+        .read(|session| {
+            session
+                .session()
+                .branch_path(None)
+                .iter()
+                .map(|entry| (*entry).clone())
+                .collect::<Vec<_>>()
+        })
+        .await;
+    let Some(branch_entries) = branch_entries else {
+        return false;
+    };
+    let decision = decide(
+        &shared.compaction.settings_for(Some(&model)),
+        assistant,
+        skip_aborted,
+        Some(&model),
+        &branch_entries,
+        &agent_messages,
+        overflow_attempted,
+    );
+    match decision {
+        CompactionDecision::None => false,
+        CompactionDecision::Threshold => {
+            compaction::run_auto_compaction(shared, CompactionReason::Threshold, false).await
+        }
+        CompactionDecision::OverflowNoRetry => {
+            compaction::run_auto_compaction(shared, CompactionReason::Overflow, false).await
+        }
+        CompactionDecision::Recover => {
+            shared.lock().overflow_recovery_attempted = true;
+            omit_recovery_attempt(shared, assistant).await;
+            compaction::run_auto_compaction(shared, CompactionReason::Overflow, true).await
+        }
+        CompactionDecision::RecoveryExhausted(message) => {
+            shared
+                .emit(SessionEvent::CompactionEnd {
+                    reason: CompactionReason::Overflow,
+                    result: None,
+                    aborted: false,
+                    will_retry: false,
+                    error_message: Some(message),
+                })
+                .await;
+            false
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::shadow_unrelated,
+        clippy::redundant_clone,
+        reason = "unit tests build independent fixed-shape cases in sequence"
+    )]
+    use ovo_ai::types::content::StopReason;
+    use ovo_session::Entry;
+    use ovo_testkit::faux::{
+        FauxMessageOptions, FauxOptions, faux_assistant_message_with, faux_provider, faux_text,
+    };
+    use serde_json::json;
+
+    use super::*;
+    use crate::compaction::testutil::{entry, user};
+
+    fn test_model(context_window: u64, max_tokens: u64) -> Model {
+        let faux = faux_provider(FauxOptions::default()).expect("faux");
+        let mut model = faux.get_model().clone();
+        model.context_window = context_window;
+        model.max_tokens = max_tokens;
+        model
+    }
+
+    fn assistant(text: &str, stop: StopReason, timestamp: i64) -> AssistantMessage {
+        faux_assistant_message_with(
+            vec![faux_text(text)],
+            &FauxMessageOptions {
+                stop_reason: Some(stop),
+                timestamp: Some(timestamp),
+                ..FauxMessageOptions::default()
+            },
+        )
+    }
+
+    fn assistant_entry(id: &str, parent: Option<&str>, assistant: &AssistantMessage) -> Entry {
+        let raw = ovo_ai::json::to_string(&AgentMessage::Assistant(Box::new(assistant.clone())))
+            .expect("assistant json");
+        let message: Value = ovo_ai::json::from_str(&raw).expect("assistant value");
+        entry(json!({
+            "type":"message","id":id,"parentId":parent,"timestamp":"2025-01-01T00:00:00.000Z","message":message
+        }))
+    }
+
+    fn compaction_at(id: &str, parent: Option<&str>, timestamp_ms: i64, first_kept: &str) -> Entry {
+        entry(json!({
+            "type":"compaction","id":id,"parentId":parent,"timestamp":timestamp_ms,
+            "summary":"summary","firstKeptEntryId":first_kept,"tokensBefore":100
+        }))
+    }
+
+    fn settings() -> CompactionSettings {
+        CompactionSettings {
+            enabled: true,
+            reserve_tokens: 10,
+            keep_recent_tokens: 1,
+        }
+    }
+
+    #[test]
+    fn decision_overflow_recovers_once_then_reports_exact_exhaustion() {
+        // Ports agent-session-compaction.test.ts L750-L779 and agent-session-auto-compaction-queue.test.ts L118-L174.
+        let model = test_model(200_000, 100);
+        let mut overflow = assistant("", StopReason::Error, 1_000);
+        overflow.error_message = Some("prompt is too long".to_owned());
+        let entries = vec![assistant_entry("a", None, &overflow)];
+        assert_eq!(
+            decide(
+                &settings(),
+                &overflow,
+                true,
+                Some(&model),
+                &entries,
+                &[],
+                false
+            ),
+            CompactionDecision::Recover
+        );
+        assert_eq!(
+            decide(&settings(), &overflow, true, Some(&model), &entries, &[], true),
+            CompactionDecision::RecoveryExhausted(
+                "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn decision_length_recovery_depends_on_output_budget_and_overflow_wording_wins() {
+        // Ports agent-session-compaction.test.ts L663-L748.
+        let model = test_model(1_000_000, 100);
+        let mut truncated = assistant(&"x".repeat(64), StopReason::Length, 1_000);
+        truncated.usage.output = 64;
+        truncated.usage.total_tokens = 64;
+        let entries = vec![assistant_entry("a", None, &truncated)];
+        assert_eq!(
+            decide(
+                &settings(),
+                &truncated,
+                true,
+                Some(&model),
+                &entries,
+                &[],
+                false
+            ),
+            CompactionDecision::Recover
+        );
+        assert_eq!(
+            decide(
+                &settings(),
+                &truncated,
+                true,
+                Some(&model),
+                &entries,
+                &[],
+                true
+            ),
+            CompactionDecision::RecoveryExhausted(
+                "Truncated response recovery failed after one compact-and-retry attempt."
+                    .to_owned()
+            )
+        );
+
+        let mut full_output = truncated.clone();
+        full_output.usage.output = 100;
+        let entries = vec![assistant_entry("a", None, &full_output)];
+        assert_eq!(
+            decide(
+                &settings(),
+                &full_output,
+                true,
+                Some(&model),
+                &entries,
+                &[],
+                false
+            ),
+            CompactionDecision::None
+        );
+
+        let filled_window_model = test_model(100, 100);
+        let mut filled = assistant("", StopReason::Length, 1_000);
+        filled.usage.input = 100;
+        filled.usage.cache_read = 0;
+        filled.usage.output = 0;
+        filled.usage.total_tokens = 100;
+        let entries = vec![assistant_entry("a", None, &filled)];
+        assert_eq!(
+            decide(&settings(), &filled, true, Some(&filled_window_model), &entries, &[], true),
+            CompactionDecision::RecoveryExhausted(
+                "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model.".to_owned()
+            )
+        );
+    }
+
+    #[test]
+    fn decision_successful_overflow_compacts_without_retry() {
+        // Ports agent-session-compaction.test.ts L806-L842.
+        let model = test_model(1, 100);
+        let mut success = assistant("completed answer", StopReason::Stop, 1_000);
+        success.usage.input = 2;
+        success.usage.output = 1;
+        success.usage.total_tokens = 3;
+        let entries = vec![assistant_entry("a", None, &success)];
+        assert_eq!(
+            decide(
+                &settings(),
+                &success,
+                true,
+                Some(&model),
+                &entries,
+                &[],
+                false
+            ),
+            CompactionDecision::OverflowNoRetry
+        );
+    }
+
+    #[test]
+    fn decision_ignores_stale_pre_compaction_assistant_usage() {
+        // Ports agent-session-compaction.test.ts L844-L887 and agent-session-auto-compaction-queue.test.ts L176-L220.
+        let model = test_model(200_000, 100);
+        let mut stale = assistant("large response before compaction", StopReason::Stop, 1_000);
+        stale.usage.input = 600_000;
+        stale.usage.output = 10_000;
+        stale.usage.total_tokens = 610_000;
+        let entries = vec![
+            user("u", None, "before compaction"),
+            assistant_entry("a", Some("u"), &stale),
+            compaction_at("c", Some("a"), 2_000, "u"),
+            user("after", Some("c"), "after compaction"),
+        ];
+        assert_eq!(
+            decide(
+                &settings(),
+                &stale,
+                false,
+                Some(&model),
+                &entries,
+                &[],
+                false
+            ),
+            CompactionDecision::None
+        );
+    }
+
+    #[test]
+    fn decision_threshold_disabled_and_below_threshold_do_not_compact() {
+        // Ports agent-session-compaction.test.ts L1002-L1018.
+        let model = test_model(200_000, 100);
+        let mut response = assistant("answer", StopReason::Stop, 1_000);
+        response.usage.input = 1_000;
+        response.usage.total_tokens = 1_000;
+        let entries = vec![assistant_entry("a", None, &response)];
+        let low_settings = CompactionSettings {
+            enabled: true,
+            reserve_tokens: 1_000,
+            keep_recent_tokens: 20_000,
+        };
+        assert_eq!(
+            decide(
+                &low_settings,
+                &response,
+                true,
+                Some(&model),
+                &entries,
+                &[],
+                false
+            ),
+            CompactionDecision::None
+        );
+        let disabled = CompactionSettings {
+            enabled: false,
+            ..low_settings
+        };
+        assert_eq!(
+            decide(
+                &disabled,
+                &response,
+                true,
+                Some(&model),
+                &entries,
+                &[],
+                false
+            ),
+            CompactionDecision::None
+        );
+    }
+
+    #[test]
+    fn decision_explicit_overflow_omitted_by_context_edit_is_not_recovered() {
+        // Ports agent-session.ts _checkCompaction's retained-message guard (agent-session.ts L1178-L1198).
+        use crate::compaction::testutil::context_edit;
+        let model = test_model(200_000, 100);
+        let mut overflow = assistant("", StopReason::Error, 1_000);
+        overflow.error_message = Some("prompt is too long".to_owned());
+        let entries = vec![
+            assistant_entry("a", None, &overflow),
+            context_edit("edit", Some("a"), "a", Value::Null),
+        ];
+        assert_eq!(
+            decide(
+                &settings(),
+                &overflow,
+                true,
+                Some(&model),
+                &entries,
+                &[],
+                false
+            ),
+            CompactionDecision::None
+        );
+    }
+}
