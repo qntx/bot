@@ -15,6 +15,6 @@ time — and context compaction.
 The runtime compacts automatically when projected context crosses the
 model's threshold, and once compacts and retries after context-overflow
 or recoverable truncated responses. Embedders can also drive manual
-compaction through `SessionRuntime::compact`. The branch-summary
+compaction through `AgentSession::compact`. The branch-summary
 preparation and generation functions in `compaction` are library building
 blocks; this print-mode runtime has no branch-navigation caller for them.

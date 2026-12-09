@@ -10,7 +10,7 @@ use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::{ModelThinkingLevel, ThinkingLevel};
 use ovo_config::SettingsManager;
 use ovo_harness::tools::{ToolsOption, parse_tools_option};
-use ovo_harness::{RuntimeOptions, SessionEvent, SessionRuntime};
+use ovo_harness::{AgentSession, AgentSessionOptions, SessionEvent};
 use ovo_session::{CreateOptions, OpenOptions, SessionStore};
 use ovo_testkit::faux::{
     FauxModelDefinition, FauxOptions, FauxProvider, FauxResponseStep, FauxTokenSize, faux_provider,
@@ -299,7 +299,7 @@ fn record_event(event: &SessionEvent) -> Option<Value> {
     Some(value)
 }
 
-fn print_outcome(runtime: &SessionRuntime) -> Value {
+fn print_outcome(runtime: &AgentSession) -> Value {
     let messages = runtime
         .messages()
         .iter()
@@ -474,7 +474,7 @@ fn work_files(dir: &Path) -> Value {
 
 async fn collect_compaction_run(
     mut run: ovo_harness::CompactionRun,
-    runtime: Arc<SessionRuntime>,
+    runtime: Arc<AgentSession>,
     abort_delay: Option<u64>,
 ) -> (Vec<Value>, Value) {
     let mut events = Vec::new();
@@ -678,7 +678,7 @@ async fn run_case(case: &Value) -> usize {
         {
             settings_document.insert("compaction".to_owned(), compaction.clone());
         }
-        let mut options = RuntimeOptions::new(
+        let mut options = AgentSessionOptions::new(
             work.clone(),
             Arc::clone(&models),
             SettingsManager::in_memory(settings_document),
@@ -710,11 +710,7 @@ async fn run_case(case: &Value) -> usize {
         } else {
             ToolsOption::Default
         };
-        let runtime = Arc::new(
-            SessionRuntime::new(options, session)
-                .await
-                .expect("runtime"),
-        );
+        let runtime = Arc::new(AgentSession::new(options, session).await.expect("runtime"));
         let created = json!({
             "model": runtime.model().map(|model| format!("{}/{}", model.provider, model.id)),
             "thinkingLevel": thinking_wire(runtime.thinking_level()),

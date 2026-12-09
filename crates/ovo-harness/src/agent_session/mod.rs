@@ -46,7 +46,7 @@ type ActiveTools = Vec<Arc<dyn ovo_agent::AgentTool>>;
 
 /// Runtime construction inputs.
 #[non_exhaustive]
-pub struct RuntimeOptions {
+pub struct AgentSessionOptions {
     /// Absolute working directory.
     pub cwd: PathBuf,
     /// Model registry.
@@ -91,10 +91,10 @@ pub struct RuntimeOptions {
     pub prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
 }
 
-impl std::fmt::Debug for RuntimeOptions {
+impl std::fmt::Debug for AgentSessionOptions {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("RuntimeOptions")
+            .debug_struct("AgentSessionOptions")
             .field("cwd", &self.cwd)
             .field("model", &self.model)
             .field("thinking_level", &self.thinking_level)
@@ -105,7 +105,7 @@ impl std::fmt::Debug for RuntimeOptions {
     }
 }
 
-impl RuntimeOptions {
+impl AgentSessionOptions {
     /// Construct options with defaults: default tools, no explicit model,
     /// thinking override, inline key, or identity.
     #[must_use]
@@ -457,7 +457,7 @@ impl Stream for PromptRun {
 
 /// Print-mode runtime; share it in an `Arc` when prompting and aborting
 /// concurrently.
-pub struct SessionRuntime {
+pub struct AgentSession {
     agent: Arc<Agent>,
     shared: Arc<Shared>,
     models: Arc<ovo_ai::models::Models>,
@@ -474,10 +474,10 @@ pub struct SessionRuntime {
     model: Mutex<Option<Model>>,
 }
 
-impl std::fmt::Debug for SessionRuntime {
+impl std::fmt::Debug for AgentSession {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("SessionRuntime")
+            .debug_struct("AgentSession")
             .field("session_id", &self.session_id)
             .field("session_file", &self.session_file)
             .field("model", &self.model)
@@ -566,7 +566,7 @@ fn normalize_prompt_images(
 }
 
 /// Snapshot of a session read before the manager moves into the writer
-/// thread. The fields mirror what `SessionRuntime::new` consults once, in
+/// thread. The fields mirror what `AgentSession::new` consults once, in
 /// upstream's `AgentSession` construction order.
 struct SessionSnapshot {
     session_id: String,
@@ -636,7 +636,7 @@ fn thinking_budgets_from_raw(
 /// otherwise the branch entries drive `initial_model_runtime`. The third
 /// return value is the scoped pattern's explicit thinking level.
 async fn resolve_initial_model(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
 ) -> Result<(Option<Model>, Option<String>, Option<ModelThinkingLevel>), CreateError> {
     if let Some(model) = options.model.clone() {
@@ -682,7 +682,7 @@ async fn resolve_initial_model(
 /// restores its recorded level, a fresh session defaults to `Medium`; a
 /// model clamps it, and no model forces `Off`.
 fn resolve_thinking_level(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
     model: Option<&Model>,
     scoped_thinking: Option<ModelThinkingLevel>,
@@ -724,7 +724,7 @@ fn resolve_thinking_level(
 /// keeps retain the initial selection's positions through
 /// `_applyToolLoadout`'s `kept`.
 fn build_tool_loadout(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
 ) -> Result<(Arc<ToolRegistry>, ActiveTools, Vec<String>), CreateError> {
     let mut tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
@@ -801,7 +801,7 @@ async fn persist_initial_state(
 /// Construct the agent with the stream function, initial state, hooks, and
 /// listener wired to the shared runtime state.
 fn build_agent(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
     thinking: ModelThinkingLevel,
     selected_model: Option<Model>,
@@ -886,7 +886,7 @@ fn build_agent(
 /// Ill-typed values validate as settings errors upstream; treated as
 /// absent here, matching the documented settings-ill-typed behaviour.
 fn compaction_options_from_settings(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     model: Option<&Model>,
 ) -> crate::compaction::CompactionOptions {
     let key = model.map(|model| (model.provider.as_str(), model.id.as_str()));
@@ -908,7 +908,7 @@ fn compaction_options_from_settings(
 /// Build the base `SystemPromptOptions` from the working directory, package
 /// directory, and the active tool registry's snippets and guidelines.
 fn build_system_prompt_base(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     registry: &Arc<ToolRegistry>,
     active_names: Vec<String>,
 ) -> SystemPromptOptions {
@@ -932,14 +932,14 @@ fn build_system_prompt_base(
     prompt_options
 }
 
-impl SessionRuntime {
+impl AgentSession {
     /// Construct a runtime over a session manager.
     ///
     /// # Errors
     /// Returns [`CreateError`] for invalid tool context/selection, writer
     /// creation, initial persistence, or model availability failures.
     pub async fn new(
-        options: RuntimeOptions,
+        options: AgentSessionOptions,
         session: SessionManager,
     ) -> Result<Self, CreateError> {
         let snapshot = SessionSnapshot::from(&session);

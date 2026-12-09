@@ -38,7 +38,7 @@ use std::sync::{Arc, Mutex};
 use futures::StreamExt;
 use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_config::SettingsManager;
-use ovo_harness::{RuntimeOptions, SessionEvent, SessionRuntime};
+use ovo_harness::{AgentSession, AgentSessionOptions, SessionEvent};
 use ovo_session::{CreateOptions, OpenOptions, SessionManager, SessionStore, SystemSources};
 use ovo_testkit::faux::{
     FauxMessageOptions, FauxOptions, FauxProvider, FauxResponseStep, faux_assistant_message_with,
@@ -80,8 +80,8 @@ async fn runtime_for(
     faux: &FauxProvider,
     session: SessionManager,
     sources: Arc<dyn ovo_session::Sources>,
-) -> SessionRuntime {
-    let options = RuntimeOptions::new(
+) -> AgentSession {
+    let options = AgentSessionOptions::new(
         cwd.to_path_buf(),
         models_with(faux),
         SettingsManager::in_memory(serde_json::Map::new()),
@@ -90,12 +90,10 @@ async fn runtime_for(
         sources,
         cwd.to_path_buf(),
     );
-    SessionRuntime::new(options, session)
-        .await
-        .expect("runtime")
+    AgentSession::new(options, session).await.expect("runtime")
 }
 
-async fn runtime(cwd: &std::path::Path, faux: &FauxProvider) -> SessionRuntime {
+async fn runtime(cwd: &std::path::Path, faux: &FauxProvider) -> AgentSession {
     let sources = sources();
     let store = SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
     let session = store
@@ -487,7 +485,7 @@ async fn prompt_without_any_model_is_no_model() {
         .expect("session");
     // An empty registry: no provider registered, no model anywhere.
     let empty_models = create_models(CreateModelsOptions::default());
-    let options = RuntimeOptions::new(
+    let options = AgentSessionOptions::new(
         temp.path().to_path_buf(),
         empty_models,
         SettingsManager::in_memory(serde_json::Map::new()),
@@ -496,9 +494,7 @@ async fn prompt_without_any_model_is_no_model() {
         sources,
         temp.path().to_path_buf(),
     );
-    let runtime = SessionRuntime::new(options, session)
-        .await
-        .expect("runtime");
+    let runtime = AgentSession::new(options, session).await.expect("runtime");
     assert!(runtime.model().is_none());
     let fallback = runtime.model_fallback_message().expect("fallback message");
     assert!(
@@ -526,7 +522,7 @@ async fn compact_without_any_model_is_no_model() {
         .expect("session");
     let empty_models = create_models(CreateModelsOptions::default());
     let package_dir = temp.path().to_path_buf();
-    let options = RuntimeOptions::new(
+    let options = AgentSessionOptions::new(
         temp.path().to_path_buf(),
         empty_models,
         SettingsManager::in_memory(serde_json::Map::new()),
@@ -535,9 +531,7 @@ async fn compact_without_any_model_is_no_model() {
         sources,
         package_dir.clone(),
     );
-    let runtime = SessionRuntime::new(options, session)
-        .await
-        .expect("runtime");
+    let runtime = AgentSession::new(options, session).await.expect("runtime");
 
     // Ports agent-session-compaction.test.ts L274-L280.
     let mut compaction = runtime.compact(None).await;
@@ -548,13 +542,13 @@ async fn compact_without_any_model_is_no_model() {
     assert!(matches!(
         events.first(),
         Some(SessionEvent::CompactionStart {
-            reason: ovo_harness::runtime::events::CompactionReason::Manual,
+            reason: ovo_harness::agent_session::events::CompactionReason::Manual,
         })
     ));
     assert!(matches!(
         events.get(1),
         Some(SessionEvent::CompactionEnd {
-            reason: ovo_harness::runtime::events::CompactionReason::Manual,
+            reason: ovo_harness::agent_session::events::CompactionReason::Manual,
             result: None,
             aborted: false,
             will_retry: false,
@@ -666,7 +660,7 @@ async fn tools_allow_selects_exact_tools_and_prompt_rules() {
     let session = store
         .create(&temp.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
-    let mut options = RuntimeOptions::new(
+    let mut options = AgentSessionOptions::new(
         temp.path().to_path_buf(),
         models_with(&faux),
         SettingsManager::in_memory(serde_json::Map::new()),
@@ -680,9 +674,7 @@ async fn tools_allow_selects_exact_tools_and_prompt_rules() {
         "grep".to_owned(),
         "ls".to_owned(),
     ]);
-    let runtime = SessionRuntime::new(options, session)
-        .await
-        .expect("runtime");
+    let runtime = AgentSession::new(options, session).await.expect("runtime");
     assert_eq!(runtime.active_tool_names(), vec!["read", "grep", "ls"]);
 
     let mut run = runtime
@@ -753,7 +745,7 @@ async fn stream_options_carry_thinking_budgets_and_idle_timeout() {
     let session = store
         .create(&temp.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
-    let options = RuntimeOptions::new(
+    let options = AgentSessionOptions::new(
         temp.path().to_path_buf(),
         models_with(&faux),
         SettingsManager::in_memory(
@@ -770,9 +762,7 @@ async fn stream_options_carry_thinking_budgets_and_idle_timeout() {
         sources,
         temp.path().to_path_buf(),
     );
-    let runtime = SessionRuntime::new(options, session)
-        .await
-        .expect("runtime");
+    let runtime = AgentSession::new(options, session).await.expect("runtime");
     let mut run = runtime
         .prompt("hi".to_owned(), Vec::new())
         .await
@@ -834,7 +824,7 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
     let session = store
         .create(&temp.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
-    let options = RuntimeOptions::new(
+    let options = AgentSessionOptions::new(
         temp.path().to_path_buf(),
         models_with(&faux),
         SettingsManager::in_memory(
@@ -851,9 +841,7 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
         sources,
         temp.path().to_path_buf(),
     );
-    let runtime = SessionRuntime::new(options, session)
-        .await
-        .expect("runtime");
+    let runtime = AgentSession::new(options, session).await.expect("runtime");
     let mut run = runtime
         .prompt("hi".to_owned(), Vec::new())
         .await
@@ -891,7 +879,7 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
     let session2 = store2
         .create(&temp2.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
-    let options2 = RuntimeOptions::new(
+    let options2 = AgentSessionOptions::new(
         temp2.path().to_path_buf(),
         models_with(&faux2),
         SettingsManager::in_memory(
@@ -905,7 +893,7 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
         sources2,
         temp2.path().to_path_buf(),
     );
-    let runtime2 = SessionRuntime::new(options2, session2)
+    let runtime2 = AgentSession::new(options2, session2)
         .await
         .expect("runtime");
     let mut run2 = runtime2
@@ -936,7 +924,7 @@ async fn queue_modes_and_auto_resize_construct_end_to_end() {
     let session = store
         .create(&temp.path().to_string_lossy(), CreateOptions::default())
         .expect("session");
-    let options = RuntimeOptions::new(
+    let options = AgentSessionOptions::new(
         temp.path().to_path_buf(),
         models_with(&faux),
         SettingsManager::in_memory(
@@ -954,9 +942,7 @@ async fn queue_modes_and_auto_resize_construct_end_to_end() {
         sources,
         temp.path().to_path_buf(),
     );
-    let runtime = SessionRuntime::new(options, session)
-        .await
-        .expect("runtime");
+    let runtime = AgentSession::new(options, session).await.expect("runtime");
     let mut run = runtime
         .prompt("hi".to_owned(), Vec::new())
         .await
@@ -1082,14 +1068,14 @@ fn seed_history(session: &mut SessionManager) {
     }
 }
 
-async fn compacting_runtime(cwd: &std::path::Path, faux: &FauxProvider) -> SessionRuntime {
+async fn compacting_runtime(cwd: &std::path::Path, faux: &FauxProvider) -> AgentSession {
     let sources = sources();
     let store = SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
     let mut session = store
         .create(&cwd.to_string_lossy(), CreateOptions::default())
         .expect("session");
     seed_history(&mut session);
-    let options = RuntimeOptions::new(
+    let options = AgentSessionOptions::new(
         cwd.to_path_buf(),
         models_with(faux),
         SettingsManager::in_memory(
@@ -1103,9 +1089,7 @@ async fn compacting_runtime(cwd: &std::path::Path, faux: &FauxProvider) -> Sessi
         sources,
         cwd.to_path_buf(),
     );
-    SessionRuntime::new(options, session)
-        .await
-        .expect("runtime")
+    AgentSession::new(options, session).await.expect("runtime")
 }
 
 #[tokio::test(flavor = "current_thread", start_paused = true)]
@@ -1147,7 +1131,7 @@ async fn threshold_compaction_then_next_request_carries_summary() {
         events.iter().any(|event| matches!(
             event,
             SessionEvent::CompactionEnd {
-                reason: ovo_harness::runtime::events::CompactionReason::Threshold,
+                reason: ovo_harness::agent_session::events::CompactionReason::Threshold,
                 result: Some(_),
                 aborted: false,
                 ..
@@ -1210,7 +1194,7 @@ async fn overflow_recovery_compacts_and_retries_once() {
         events.iter().any(|event| matches!(
             event,
             SessionEvent::CompactionEnd {
-                reason: ovo_harness::runtime::events::CompactionReason::Overflow,
+                reason: ovo_harness::agent_session::events::CompactionReason::Overflow,
                 result: Some(_),
                 will_retry: true,
                 ..
@@ -1417,14 +1401,14 @@ async fn request_size_overflow_compacts_images_and_retries() {
     assert!(events.iter().any(|event| matches!(
         event,
         SessionEvent::CompactionStart {
-            reason: ovo_harness::runtime::events::CompactionReason::Overflow
+            reason: ovo_harness::agent_session::events::CompactionReason::Overflow
         }
     )));
     assert!(
         events.iter().any(|event| matches!(
             event,
             SessionEvent::CompactionEnd {
-                reason: ovo_harness::runtime::events::CompactionReason::Overflow,
+                reason: ovo_harness::agent_session::events::CompactionReason::Overflow,
                 aborted: false,
                 will_retry: true,
                 ..
@@ -1498,7 +1482,7 @@ async fn length_recovery_and_exhaustion_messages_are_exact() {
                 events.iter().any(|event| matches!(
                     event,
                     SessionEvent::CompactionEnd {
-                        reason: ovo_harness::runtime::events::CompactionReason::Overflow,
+                        reason: ovo_harness::agent_session::events::CompactionReason::Overflow,
                         result: Some(_),
                         will_retry: true,
                         ..
@@ -1557,7 +1541,7 @@ async fn manual_compact_success_nothing_already_and_prompt_gate() {
         events.iter().any(|event| matches!(
             event,
             SessionEvent::CompactionEnd {
-                reason: ovo_harness::runtime::events::CompactionReason::Manual,
+                reason: ovo_harness::agent_session::events::CompactionReason::Manual,
                 result: Some(_),
                 aborted: false,
                 ..
@@ -1614,7 +1598,7 @@ async fn prompt_during_manual_compaction_is_rejected_and_abort_cancels() {
         events.iter().any(|event| matches!(
             event,
             SessionEvent::CompactionEnd {
-                reason: ovo_harness::runtime::events::CompactionReason::Manual,
+                reason: ovo_harness::agent_session::events::CompactionReason::Manual,
                 aborted: true,
                 error_message: None,
                 ..
@@ -1657,7 +1641,7 @@ async fn compact_during_manual_compaction_cancels_it_before_recompacting() {
         first_events.iter().any(|event| matches!(
             event,
             SessionEvent::CompactionEnd {
-                reason: ovo_harness::runtime::events::CompactionReason::Manual,
+                reason: ovo_harness::agent_session::events::CompactionReason::Manual,
                 aborted: true,
                 error_message: None,
                 ..
@@ -1670,7 +1654,7 @@ async fn compact_during_manual_compaction_cancels_it_before_recompacting() {
         second_events.iter().any(|event| matches!(
             event,
             SessionEvent::CompactionEnd {
-                reason: ovo_harness::runtime::events::CompactionReason::Manual,
+                reason: ovo_harness::agent_session::events::CompactionReason::Manual,
                 result: Some(_),
                 aborted: false,
                 ..

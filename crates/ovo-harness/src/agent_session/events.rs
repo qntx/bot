@@ -21,7 +21,7 @@ pub enum CompactionReason {
     Overflow,
 }
 
-/// One event emitted by [`crate::SessionRuntime`].
+/// One event emitted by [`crate::AgentSession`].
 ///
 /// Agent lifecycle payloads use upstream `AgentEvent` JSON field names;
 /// harness-only events use upstream `AgentSessionEvent` names.
