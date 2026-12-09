@@ -2,7 +2,7 @@
 
 pub mod compaction;
 pub mod events;
-pub mod recovery;
+mod recovery;
 
 use std::path::PathBuf;
 use std::pin::Pin;
