@@ -1,4 +1,4 @@
-//! Model-driven compaction and branch-summary generation.
+//! Model-driven compaction generation.
 
 use std::sync::Arc;
 
@@ -12,17 +12,15 @@ use ovo_ai::types::context::Context;
 use ovo_ai::types::message::{AssistantMessage, Message, UserMessage};
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_ai::types::usage::Usage;
-use ovo_session::{ContextMessage, Entry, Sources};
+use ovo_session::{ContextMessage, Sources};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::branch::{BranchSummaryResult, prepare_branch_entries};
 use super::prepare::CompactionPreparation;
 use super::summary::{
-    BRANCH_SUMMARY_PREAMBLE, SUMMARIZATION_SYSTEM_PROMPT, branch_prompt, combine_usage,
-    compute_file_lists, format_file_operations, history_prompt, serialize_conversation,
-    summarization_failure, turn_prefix_prompt,
+    SUMMARIZATION_SYSTEM_PROMPT, combine_usage, compute_file_lists, format_file_operations,
+    history_prompt, serialize_conversation, summarization_failure, turn_prefix_prompt,
 };
 
 /// Inputs shared by every summarization model call.
@@ -125,7 +123,7 @@ pub async fn complete_summarization(
     retry_assistant_call(produce, request.retry.as_ref(), &request.signal, callbacks).await
 }
 
-fn summarization_context(prompt_text: String, timestamp: i64) -> TranscriptContext {
+pub(crate) fn summarization_context(prompt_text: String, timestamp: i64) -> TranscriptContext {
     normalize_context(&Context {
         system_prompt: Some(SUMMARIZATION_SYSTEM_PROMPT.to_owned()),
         messages: vec![Message::User(UserMessage {
@@ -139,11 +137,11 @@ fn summarization_context(prompt_text: String, timestamp: i64) -> TranscriptConte
     })
 }
 
-fn response_text(response: &AssistantMessage) -> String {
+pub(crate) fn response_text(response: &AssistantMessage) -> String {
     content_text_blocks(&response.content, "\n")
 }
 
-fn has_tool_call(response: &AssistantMessage) -> bool {
+pub(crate) fn has_tool_call(response: &AssistantMessage) -> bool {
     response.content.iter().any(|block| {
         matches!(
             block,
@@ -202,7 +200,7 @@ fn check_response(response: &AssistantMessage, label: &str) -> Result<(), Summar
     Ok(())
 }
 
-fn context_to_llm(messages: &[ContextMessage]) -> Vec<Message> {
+pub(crate) fn context_to_llm(messages: &[ContextMessage]) -> Vec<Message> {
     let agent_messages = messages
         .iter()
         .filter_map(|message| message.to_agent_message().ok())
@@ -348,116 +346,6 @@ pub async fn compact(
     })
 }
 
-/// Options of `generateBranchSummary`.
-#[derive(Clone, Debug)]
-#[non_exhaustive]
-pub struct BranchSummaryOptions {
-    /// Shared summarization request.
-    pub request: SummarizationRequest,
-    /// Additional focus appended to the default instructions.
-    pub custom_instructions: Option<String>,
-    /// Use custom instructions instead of the default prompt.
-    pub replace_instructions: bool,
-    /// Tokens reserved from the model context window (default 16384).
-    pub reserve_tokens: Option<u64>,
-}
-
-impl BranchSummaryOptions {
-    /// Construct branch-summary options with upstream defaults.
-    #[must_use]
-    pub const fn new(request: SummarizationRequest) -> Self {
-        Self {
-            request,
-            custom_instructions: None,
-            replace_instructions: false,
-            reserve_tokens: None,
-        }
-    }
-}
-
-/// `generateBranchSummary`: select branch context within budget and summarize
-/// it. Failures are part of the result, as upstream.
-#[must_use]
-pub async fn generate_branch_summary(
-    entries: &[&Entry],
-    options: &BranchSummaryOptions,
-) -> BranchSummaryResult {
-    let reserve_tokens = options.reserve_tokens.unwrap_or(16_384);
-    let context_window = if options.request.model.context_window == 0 {
-        128_000
-    } else {
-        options.request.model.context_window
-    };
-    let token_budget = context_window.saturating_sub(reserve_tokens);
-    let preparation = prepare_branch_entries(entries, token_budget);
-    if preparation.messages.is_empty() {
-        return BranchSummaryResult {
-            summary: Some("No content to summarize".to_owned()),
-            usage: None,
-            read_files: None,
-            modified_files: None,
-            aborted: false,
-            error: None,
-        };
-    }
-
-    let llm_messages = context_to_llm(&preparation.messages);
-    let conversation_text = serialize_conversation(&llm_messages);
-    let prompt = branch_prompt(
-        &conversation_text,
-        options.custom_instructions.as_deref(),
-        options.replace_instructions,
-    );
-    let context = summarization_context(prompt, options.request.sources.now_ms());
-    let mut callbacks = RetryCallbacks::default();
-    let response = complete_summarization(&options.request, &context, &mut callbacks).await;
-    if response.stop_reason == ovo_ai::types::content::StopReason::Aborted {
-        return BranchSummaryResult {
-            summary: None,
-            usage: None,
-            read_files: None,
-            modified_files: None,
-            aborted: true,
-            error: None,
-        };
-    }
-    if let Some(failure) = summarization_failure(&response, "Branch summarization") {
-        return BranchSummaryResult {
-            summary: None,
-            usage: None,
-            read_files: None,
-            modified_files: None,
-            aborted: false,
-            error: Some(failure),
-        };
-    }
-    if has_tool_call(&response) {
-        return BranchSummaryResult {
-            summary: None,
-            usage: None,
-            read_files: None,
-            modified_files: None,
-            aborted: false,
-            error: Some("Branch summarization attempted to call a tool".to_owned()),
-        };
-    }
-
-    let mut summary = format!("{BRANCH_SUMMARY_PREAMBLE}{}", response_text(&response));
-    let (read_files, modified_files) = compute_file_lists(&preparation.file_ops);
-    summary.push_str(&format_file_operations(&read_files, &modified_files));
-    if summary.is_empty() {
-        "No summary generated".clone_into(&mut summary);
-    }
-    BranchSummaryResult {
-        summary: Some(summary),
-        usage: Some(response.usage),
-        read_files: Some(read_files),
-        modified_files: Some(modified_files),
-        aborted: false,
-        error: None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![expect(
@@ -480,6 +368,7 @@ mod tests {
     };
 
     use super::*;
+    use crate::compaction::branch_summary::{BranchSummaryOptions, generate_branch_summary};
     use crate::compaction::prepare::CompactionPreparation;
     use crate::compaction::summary::FileOperations;
     use crate::compaction::testutil::user_message;
@@ -860,7 +749,7 @@ mod tests {
     #[test]
     fn prepare_branch_entries_applies_context_edits() {
         // Ports branch-summarization.test.ts L135-L183.
-        use crate::compaction::branch::prepare_branch_entries;
+        use crate::compaction::branch_summary::prepare_branch_entries;
         use crate::compaction::testutil::{assistant, context_edit, refs, user};
         let entries = [
             user("u1", None, "Investigate login"),

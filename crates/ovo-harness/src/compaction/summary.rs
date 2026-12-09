@@ -247,12 +247,6 @@ pub(crate) const UPDATE_SUMMARIZATION_PROMPT: &str =
 pub(crate) const TURN_PREFIX_SUMMARIZATION_PROMPT: &str =
     include_str!("../../assets/prompts/turn-prefix-summarization.txt");
 
-pub(crate) const BRANCH_SUMMARY_PREAMBLE: &str =
-    include_str!("../../assets/prompts/branch-summary-preamble.txt");
-
-pub(crate) const BRANCH_SUMMARY_PROMPT: &str =
-    include_str!("../../assets/prompts/branch-summary.txt");
-
 pub(crate) fn history_prompt(
     conversation_text: &str,
     previous_summary: Option<&str>,
@@ -289,21 +283,6 @@ pub(crate) fn turn_prefix_prompt(
         prompt = format!("{prompt}\n\nAdditional focus: {custom}");
     }
     prompt
-}
-
-pub(crate) fn branch_prompt(
-    conversation_text: &str,
-    custom_instructions: Option<&str>,
-    replace_instructions: bool,
-) -> String {
-    let instructions = if replace_instructions && custom_instructions.is_some() {
-        custom_instructions.unwrap_or_default().to_owned()
-    } else if let Some(custom) = custom_instructions {
-        format!("{BRANCH_SUMMARY_PROMPT}\n\nAdditional focus: {custom}")
-    } else {
-        BRANCH_SUMMARY_PROMPT.to_owned()
-    };
-    format!("<conversation>\n{conversation_text}\n</conversation>\n\n{instructions}")
 }
 
 /// `getSummarizationFailure`: unsafe summarization responses as upstream's

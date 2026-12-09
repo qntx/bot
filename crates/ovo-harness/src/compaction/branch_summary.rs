@@ -1,10 +1,18 @@
-//! Branch-history collection and preparation (`branch-summarization.ts`).
+//! Branch-history collection, preparation, and generation (`branch-summarization.ts` port).
 
+use ovo_ai::retry::RetryCallbacks;
 use ovo_session::{ContextMessage, Entry, Session, entry_context_messages, project_context_entry};
 use serde_json::Value;
 
 use super::estimate::estimate_tokens;
-use super::summary::{FileOperations, extract_file_ops_from_message};
+use super::generate::{
+    SummarizationRequest, complete_summarization, context_to_llm, has_tool_call, response_text,
+    summarization_context,
+};
+use super::summary::{
+    FileOperations, compute_file_lists, extract_file_ops_from_message, format_file_operations,
+    serialize_conversation, summarization_failure,
+};
 
 /// Entries selected for branch summarization.
 #[derive(Clone, Debug)]
@@ -179,6 +187,137 @@ pub struct BranchSummaryResult {
     pub aborted: bool,
     /// Upstream error text.
     pub error: Option<String>,
+}
+
+pub(crate) const BRANCH_SUMMARY_PREAMBLE: &str =
+    include_str!("../../assets/prompts/branch-summary-preamble.txt");
+
+pub(crate) const BRANCH_SUMMARY_PROMPT: &str =
+    include_str!("../../assets/prompts/branch-summary.txt");
+
+pub(crate) fn branch_prompt(
+    conversation_text: &str,
+    custom_instructions: Option<&str>,
+    replace_instructions: bool,
+) -> String {
+    let instructions = if replace_instructions && custom_instructions.is_some() {
+        custom_instructions.unwrap_or_default().to_owned()
+    } else if let Some(custom) = custom_instructions {
+        format!("{BRANCH_SUMMARY_PROMPT}\n\nAdditional focus: {custom}")
+    } else {
+        BRANCH_SUMMARY_PROMPT.to_owned()
+    };
+    format!("<conversation>\n{conversation_text}\n</conversation>\n\n{instructions}")
+}
+
+/// Options of `generateBranchSummary`.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct BranchSummaryOptions {
+    /// Shared summarization request.
+    pub request: SummarizationRequest,
+    /// Additional focus appended to the default instructions.
+    pub custom_instructions: Option<String>,
+    /// Use custom instructions instead of the default prompt.
+    pub replace_instructions: bool,
+    /// Tokens reserved from the model context window (default 16384).
+    pub reserve_tokens: Option<u64>,
+}
+
+impl BranchSummaryOptions {
+    /// Construct branch-summary options with upstream defaults.
+    #[must_use]
+    pub const fn new(request: SummarizationRequest) -> Self {
+        Self {
+            request,
+            custom_instructions: None,
+            replace_instructions: false,
+            reserve_tokens: None,
+        }
+    }
+}
+
+/// `generateBranchSummary`: select branch context within budget and summarize
+/// it. Failures are part of the result, as upstream.
+#[must_use]
+pub async fn generate_branch_summary(
+    entries: &[&Entry],
+    options: &BranchSummaryOptions,
+) -> BranchSummaryResult {
+    let reserve_tokens = options.reserve_tokens.unwrap_or(16_384);
+    let context_window = if options.request.model.context_window == 0 {
+        128_000
+    } else {
+        options.request.model.context_window
+    };
+    let token_budget = context_window.saturating_sub(reserve_tokens);
+    let preparation = prepare_branch_entries(entries, token_budget);
+    if preparation.messages.is_empty() {
+        return BranchSummaryResult {
+            summary: Some("No content to summarize".to_owned()),
+            usage: None,
+            read_files: None,
+            modified_files: None,
+            aborted: false,
+            error: None,
+        };
+    }
+
+    let llm_messages = context_to_llm(&preparation.messages);
+    let conversation_text = serialize_conversation(&llm_messages);
+    let prompt = branch_prompt(
+        &conversation_text,
+        options.custom_instructions.as_deref(),
+        options.replace_instructions,
+    );
+    let context = summarization_context(prompt, options.request.sources.now_ms());
+    let mut callbacks = RetryCallbacks::default();
+    let response = complete_summarization(&options.request, &context, &mut callbacks).await;
+    if response.stop_reason == ovo_ai::types::content::StopReason::Aborted {
+        return BranchSummaryResult {
+            summary: None,
+            usage: None,
+            read_files: None,
+            modified_files: None,
+            aborted: true,
+            error: None,
+        };
+    }
+    if let Some(failure) = summarization_failure(&response, "Branch summarization") {
+        return BranchSummaryResult {
+            summary: None,
+            usage: None,
+            read_files: None,
+            modified_files: None,
+            aborted: false,
+            error: Some(failure),
+        };
+    }
+    if has_tool_call(&response) {
+        return BranchSummaryResult {
+            summary: None,
+            usage: None,
+            read_files: None,
+            modified_files: None,
+            aborted: false,
+            error: Some("Branch summarization attempted to call a tool".to_owned()),
+        };
+    }
+
+    let mut summary = format!("{BRANCH_SUMMARY_PREAMBLE}{}", response_text(&response));
+    let (read_files, modified_files) = compute_file_lists(&preparation.file_ops);
+    summary.push_str(&format_file_operations(&read_files, &modified_files));
+    if summary.is_empty() {
+        "No summary generated".clone_into(&mut summary);
+    }
+    BranchSummaryResult {
+        summary: Some(summary),
+        usage: Some(response.usage),
+        read_files: Some(read_files),
+        modified_files: Some(modified_files),
+        aborted: false,
+        error: None,
+    }
 }
 
 #[cfg(test)]
