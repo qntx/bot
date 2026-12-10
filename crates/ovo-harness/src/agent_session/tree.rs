@@ -1,0 +1,804 @@
+//! Tree navigation, session names, fork messages, and retry cancellation.
+
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context as TaskContext, Poll};
+
+use futures::FutureExt;
+use futures::channel::oneshot;
+use futures::future::Shared as SharedFuture;
+use futures::stream::Stream;
+use ovo_ai::retry::RetryCallbacks;
+use ovo_session::{Entry, NewEntry, SessionManager};
+use serde_json::{Map, Value};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use super::{AgentSession, SessionEvent, Settled, Shared};
+use crate::compaction::{BranchSummaryOptions, collect_entries_for_branch_summary};
+use crate::tools::{create_tool_name_matcher, restored_tool_names};
+use crate::writer::WriteError;
+
+/// `navigateTree` options.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct NavigateTreeOptions {
+    /// Whether to summarize the abandoned branch.
+    pub summarize: bool,
+    /// Additional summarization instructions.
+    pub custom_instructions: Option<String>,
+    /// Replace the default summarization instructions.
+    pub replace_instructions: bool,
+    /// Label for the summary entry, or for the target when not summarizing.
+    pub label: Option<String>,
+}
+
+/// `navigateTree` result; serializes as upstream's `{editorText?, cancelled, aborted?, summaryEntry?}`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct TreeNavigation {
+    /// Text of a selected user or custom message, put back in the editor.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub editor_text: Option<String>,
+    /// Whether navigation was cancelled before mutating the session.
+    pub cancelled: bool,
+    /// Whether cancellation aborted the branch-summary call.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub aborted: bool,
+    /// The appended branch-summary entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_entry: Option<Map<String, Value>>,
+}
+
+/// Why navigation failed (Display = upstream message, exact).
+#[derive(Clone, Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum NavigateTreeError {
+    /// A run is active or a prompt is in preflight.
+    #[error("Wait for the current response to finish before navigating the session tree.")]
+    Streaming,
+    /// Compaction or another navigation is active.
+    #[error(
+        "Wait for the current compaction or tree navigation to finish before navigating the session tree."
+    )]
+    Busy,
+    /// The target entry does not exist.
+    #[error("Entry {0} not found")]
+    EntryNotFound(String),
+    /// Summarization was requested without a selected model.
+    #[error("No model available for summarization")]
+    NoModel,
+    /// `generateBranchSummary`'s `error` text, verbatim.
+    #[error("{0}")]
+    Summary(String),
+    /// Persisting or reading the session failed.
+    #[error("{0}")]
+    Persist(#[from] WriteError),
+}
+
+/// The event stream and outcome of one `navigate_tree` call.
+pub struct NavigationRun {
+    receiver: mpsc::Receiver<SessionEvent>,
+    outcome: SharedFuture<oneshot::Receiver<Result<TreeNavigation, NavigateTreeError>>>,
+}
+
+impl std::fmt::Debug for NavigationRun {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NavigationRun")
+            .finish_non_exhaustive()
+    }
+}
+
+impl Stream for NavigationRun {
+    type Item = SessionEvent;
+
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        context: &mut TaskContext<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        self.receiver.poll_recv(context)
+    }
+}
+
+impl NavigationRun {
+    /// Wait for completion and return the navigation result.
+    ///
+    /// # Errors
+    /// Returns the preflight, summarization, or persistence failure.
+    pub async fn outcome(self) -> Result<TreeNavigation, NavigateTreeError> {
+        self.outcome
+            .await
+            .unwrap_or(Err(NavigateTreeError::Persist(WriteError::Closed)))
+    }
+
+    fn channel() -> (
+        Self,
+        mpsc::Sender<SessionEvent>,
+        oneshot::Sender<Result<TreeNavigation, NavigateTreeError>>,
+    ) {
+        let (sender, receiver) = mpsc::channel(256);
+        let (outcome_sender, outcome_receiver) = oneshot::channel();
+        (
+            Self {
+                receiver,
+                outcome: outcome_receiver.shared(),
+            },
+            sender,
+            outcome_sender,
+        )
+    }
+
+    fn finished(result: Result<TreeNavigation, NavigateTreeError>) -> Self {
+        let (run, sender, outcome) = Self::channel();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the outcome receiver is owned by the run being returned, so the send cannot fail unless the caller drops it immediately"
+        )]
+        let _ = outcome.send(result);
+        drop(sender);
+        run
+    }
+}
+
+/// `getUserMessagesForForking` item; serializes as `{entryId, text}`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ForkMessage {
+    /// Entry id of the user message.
+    pub entry_id: String,
+    /// Text content joined with an empty separator.
+    pub text: String,
+}
+
+fn content_text(content: Option<&Value>, separator: &str) -> String {
+    match content {
+        Some(Value::String(text)) => text.clone(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter(|block| block.get("type").and_then(Value::as_str) == Some("text"))
+            .filter_map(|block| block.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join(separator),
+        _ => String::new(),
+    }
+}
+
+pub(crate) fn resolve_tree_navigation_target(entry: &Entry) -> (Option<String>, Option<String>) {
+    if entry.entry_type() == Some("message")
+        && entry
+            .as_map()
+            .get("message")
+            .and_then(|message| message.get("role"))
+            .and_then(Value::as_str)
+            == Some("user")
+    {
+        return (
+            entry.parent_id().map(str::to_owned),
+            Some(content_text(
+                entry
+                    .as_map()
+                    .get("message")
+                    .and_then(|message| message.get("content")),
+                "",
+            )),
+        );
+    }
+    if entry.entry_type() == Some("custom_message") {
+        return (
+            entry.parent_id().map(str::to_owned),
+            Some(content_text(entry.as_map().get("content"), "")),
+        );
+    }
+    (entry.id().map(str::to_owned), None)
+}
+
+fn fork_message(entry: &Entry) -> Option<ForkMessage> {
+    if entry.entry_type() != Some("message") {
+        return None;
+    }
+    let message = entry.as_map().get("message")?;
+    if message.get("role").and_then(Value::as_str) != Some("user") {
+        return None;
+    }
+    let text = content_text(message.get("content"), "");
+    if text.is_empty() {
+        return None;
+    }
+    Some(ForkMessage {
+        entry_id: entry.id()?.to_owned(),
+        text,
+    })
+}
+
+fn navigation_retry_callbacks(sender: mpsc::UnboundedSender<SessionEvent>) -> RetryCallbacks {
+    let scheduled_sender = sender.clone();
+    let attempt_sender = sender.clone();
+    let finished_sender = sender;
+    RetryCallbacks {
+        on_retry_scheduled: Some(Box::new(move |attempt, max_attempts, delay_ms, error| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the navigation stream may already have been dropped by the caller"
+            )]
+            let _ = scheduled_sender.send(SessionEvent::SummarizationRetryScheduled {
+                attempt,
+                max_attempts,
+                delay_ms,
+                error_message: error.to_owned(),
+            });
+        })),
+        on_retry_attempt_start: Some(Box::new(move || {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the navigation stream may already have been dropped by the caller"
+            )]
+            let _ = attempt_sender.send(SessionEvent::SummarizationRetryAttemptStart {
+                source: "branchSummary".to_owned(),
+                reason: None,
+            });
+        })),
+        on_retry_finished: Some(Box::new(move |_success, _attempt, _error| {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the navigation stream may already have been dropped by the caller"
+            )]
+            let _ = finished_sender.send(SessionEvent::SummarizationRetryFinished);
+        })),
+    }
+}
+
+async fn generate_with_retry_events(
+    entries: &[Entry],
+    mut options: BranchSummaryOptions,
+    shared: &Arc<Shared>,
+) -> crate::compaction::BranchSummaryResult {
+    let (sender, mut receiver) = mpsc::unbounded_channel();
+    options.callbacks = Some(navigation_retry_callbacks(sender));
+    let refs = entries.iter().collect::<Vec<_>>();
+    let mut generation = Box::pin(crate::compaction::generate_branch_summary(&refs, options));
+    let result = loop {
+        tokio::select! {
+            biased;
+            result = &mut generation => break result,
+            event = receiver.recv() => {
+                if let Some(event) = event {
+                    shared.emit(event).await;
+                }
+            }
+        }
+    };
+    drop(generation);
+    while let Ok(event) = receiver.try_recv() {
+        shared.emit(event).await;
+    }
+    result
+}
+
+fn details_value(read_files: Option<Vec<String>>, modified_files: Option<Vec<String>>) -> Value {
+    let mut details = Map::new();
+    details.insert(
+        "readFiles".to_owned(),
+        Value::Array(
+            read_files
+                .unwrap_or_default()
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    details.insert(
+        "modifiedFiles".to_owned(),
+        Value::Array(
+            modified_files
+                .unwrap_or_default()
+                .into_iter()
+                .map(Value::String)
+                .collect(),
+        ),
+    );
+    Value::Object(details)
+}
+
+struct NavigationContext {
+    shared: Arc<Shared>,
+    agent: Arc<ovo_agent::Agent>,
+    registry: Arc<crate::tools::ToolRegistry>,
+    exclude_tools: Vec<String>,
+    active_tools: Arc<Mutex<Vec<String>>>,
+    target_id: String,
+    new_leaf: Option<String>,
+    editor_text: Option<String>,
+    entries: Vec<Entry>,
+    options: NavigateTreeOptions,
+    token: CancellationToken,
+}
+
+enum NavigationSummary {
+    None,
+    Aborted,
+    Summary(Box<(String, Option<ovo_ai::types::usage::Usage>, Value)>),
+}
+
+async fn summarize_navigation(
+    context: &NavigationContext,
+) -> Result<NavigationSummary, NavigateTreeError> {
+    if !context.options.summarize || context.entries.is_empty() {
+        return Ok(NavigationSummary::None);
+    }
+    let Some(model) = super::compaction::current_model(&context.shared) else {
+        return Err(NavigateTreeError::NoModel);
+    };
+    let Some(request) = super::compaction::summarization_request(
+        &context.shared,
+        model,
+        context.agent.state().thinking_level,
+        context.token.clone(),
+    ) else {
+        return Err(NavigateTreeError::Persist(WriteError::Closed));
+    };
+    let mut options = BranchSummaryOptions::new(request);
+    options
+        .custom_instructions
+        .clone_from(&context.options.custom_instructions);
+    options.replace_instructions = context.options.replace_instructions;
+    options.reserve_tokens = Some(context.shared.branch_summary_reserve_tokens);
+    let result = generate_with_retry_events(&context.entries, options, &context.shared).await;
+    if result.aborted {
+        return Ok(NavigationSummary::Aborted);
+    }
+    if let Some(error) = result.error {
+        return Err(NavigateTreeError::Summary(error));
+    }
+    let Some(summary) = result.summary.filter(|summary| !summary.is_empty()) else {
+        return Ok(NavigationSummary::None);
+    };
+    Ok(NavigationSummary::Summary(Box::new((
+        summary,
+        result.usage,
+        details_value(result.read_files, result.modified_files),
+    ))))
+}
+
+async fn mutate_navigation(
+    context: &NavigationContext,
+    summary: Option<(String, Option<ovo_ai::types::usage::Usage>, Value)>,
+) -> Result<Option<Map<String, Value>>, NavigateTreeError> {
+    let label = context
+        .options
+        .label
+        .as_ref()
+        .filter(|label| !label.is_empty())
+        .cloned();
+    if let Some((summary_text, usage, details)) = summary {
+        let appended = context
+            .shared
+            .append(NewEntry::BranchSummary {
+                branch_from_id: context.new_leaf.clone(),
+                summary: summary_text,
+                details: Some(details),
+                from_hook: Some(false),
+                usage,
+            })
+            .await?;
+        let summary_entry = appended.into_iter().next().unwrap_or_default();
+        if let Some(label) = label {
+            let target = summary_entry
+                .get("id")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            context
+                .shared
+                .append(NewEntry::Label {
+                    target_id: target,
+                    label: Some(label),
+                })
+                .await?;
+        }
+        return Ok(Some(summary_entry));
+    }
+
+    if let Some(new_leaf) = context.new_leaf.clone() {
+        let branch_result = context
+            .shared
+            .writer
+            .mutate(move |session| session.branch(&new_leaf))
+            .await;
+        match branch_result {
+            Some(Ok(())) => {}
+            Some(Err(error)) => match error {
+                ovo_session::BranchError::EntryNotFound(id) => {
+                    return Err(NavigateTreeError::EntryNotFound(id));
+                }
+                other => return Err(NavigateTreeError::Summary(other.to_string())),
+            },
+            None => return Err(NavigateTreeError::Persist(WriteError::Closed)),
+        }
+    } else {
+        let reset = context
+            .shared
+            .writer
+            .mutate(SessionManager::reset_leaf)
+            .await;
+        if reset.is_none() {
+            return Err(NavigateTreeError::Persist(WriteError::Closed));
+        }
+    }
+    if let Some(label) = label {
+        context
+            .shared
+            .append(NewEntry::Label {
+                target_id: context.target_id.clone(),
+                label: Some(label),
+            })
+            .await?;
+    }
+    Ok(None)
+}
+
+async fn refresh_after_navigation(context: &NavigationContext) -> Result<(), NavigateTreeError> {
+    let Some(messages) = context.shared.writer.projection_messages().await else {
+        return Err(NavigateTreeError::Persist(WriteError::Closed));
+    };
+    context.agent.replace_messages(messages);
+    let Some(branch_entries) = context.shared.writer.branch_entries().await else {
+        return Err(NavigateTreeError::Persist(WriteError::Closed));
+    };
+    let Some(names) = restored_tool_names(&branch_entries, &[]) else {
+        return Ok(());
+    };
+    let current = context
+        .active_tools
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let mut tools = context.registry.apply_tool_loadout(&current, &names);
+    if !context.exclude_tools.is_empty() {
+        let excluded = create_tool_name_matcher(&context.exclude_tools);
+        tools.retain(|tool| !excluded(&tool.tool().name));
+    }
+    let active_names = tools
+        .iter()
+        .map(|tool| tool.tool().name.clone())
+        .collect::<Vec<_>>();
+    context.agent.set_tools(tools);
+    *context
+        .active_tools
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = active_names;
+    Ok(())
+}
+
+async fn execute_navigation(
+    context: NavigationContext,
+) -> Result<TreeNavigation, NavigateTreeError> {
+    let summary = summarize_navigation(&context).await?;
+    if matches!(summary, NavigationSummary::Aborted) {
+        return Ok(TreeNavigation {
+            editor_text: None,
+            cancelled: true,
+            aborted: true,
+            summary_entry: None,
+        });
+    }
+    let summary = match summary {
+        NavigationSummary::Summary(summary) => Some(*summary),
+        NavigationSummary::None | NavigationSummary::Aborted => None,
+    };
+    let summary_entry = mutate_navigation(&context, summary).await?;
+    refresh_after_navigation(&context).await?;
+    Ok(TreeNavigation {
+        editor_text: context.editor_text.clone(),
+        cancelled: false,
+        aborted: false,
+        summary_entry,
+    })
+}
+
+impl AgentSession {
+    /// Navigate to a different node in the session tree.
+    #[must_use]
+    pub async fn navigate_tree(
+        &self,
+        target_id: &str,
+        options: NavigateTreeOptions,
+    ) -> NavigationRun {
+        let busy = {
+            let state = self.shared.lock();
+            if state.active || state.prompt_preflight > 0 {
+                Some(NavigateTreeError::Streaming)
+            } else if state.manual_compaction_active
+                || state.compaction_token.is_some()
+                || state.branch_summary_token.is_some()
+            {
+                Some(NavigateTreeError::Busy)
+            } else {
+                None
+            }
+        };
+        if let Some(error) = busy {
+            return NavigationRun::finished(Err(error));
+        }
+
+        let target = target_id.to_owned();
+        let read = self
+            .shared
+            .writer
+            .read(move |session| {
+                let old_leaf = session.session().leaf_id().map(str::to_owned);
+                let entry = session.session().entry(&target).cloned();
+                (old_leaf, entry)
+            })
+            .await;
+        let Some((old_leaf, target_entry)) = read else {
+            return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
+        };
+        let Some(target_entry) = target_entry else {
+            return NavigationRun::finished(Err(NavigateTreeError::EntryNotFound(
+                target_id.to_owned(),
+            )));
+        };
+        let (new_leaf, editor_text) = resolve_tree_navigation_target(&target_entry);
+        if target_id == old_leaf.as_deref().unwrap_or("") && new_leaf.as_deref() == Some(target_id)
+        {
+            return NavigationRun::finished(Ok(TreeNavigation {
+                editor_text: None,
+                cancelled: false,
+                aborted: false,
+                summary_entry: None,
+            }));
+        }
+        if options.summarize && self.model().is_none() {
+            return NavigationRun::finished(Err(NavigateTreeError::NoModel));
+        }
+
+        let leaf_for_entries = new_leaf.clone();
+        let old_for_entries = old_leaf.clone();
+        let entries = self
+            .shared
+            .writer
+            .read(move |session| {
+                collect_entries_for_branch_summary(
+                    session.session(),
+                    old_for_entries.as_deref(),
+                    leaf_for_entries.as_deref(),
+                )
+                .0
+            })
+            .await;
+        let Some(entries) = entries else {
+            return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
+        };
+
+        let (run, events, outcome) = NavigationRun::channel();
+        let (settled_sender, settled) = Settled::new();
+        let token = CancellationToken::new();
+        {
+            let mut state = self.shared.lock();
+            if state.active || state.prompt_preflight > 0 {
+                return NavigationRun::finished(Err(NavigateTreeError::Streaming));
+            }
+            if state.manual_compaction_active
+                || state.compaction_token.is_some()
+                || state.branch_summary_token.is_some()
+            {
+                return NavigationRun::finished(Err(NavigateTreeError::Busy));
+            }
+            state.branch_summary_token = Some(token.clone());
+            state.navigation_sender = Some(events.clone());
+            state.navigation_settled = Some(settled);
+        }
+        let context = NavigationContext {
+            shared: Arc::clone(&self.shared),
+            agent: Arc::clone(&self.agent),
+            registry: Arc::clone(&self.registry),
+            exclude_tools: self.exclude_tools.clone(),
+            active_tools: Arc::clone(&self.active_tools),
+            target_id: target_id.to_owned(),
+            new_leaf,
+            editor_text,
+            entries,
+            options,
+            token,
+        };
+        let shared_finish = Arc::clone(&context.shared);
+        self.spawner.spawn(Box::pin(async move {
+            let result = execute_navigation(context).await;
+            {
+                let mut state = shared_finish.lock();
+                state.branch_summary_token = None;
+                state.navigation_sender = None;
+            }
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the caller may drop the navigation run without awaiting its outcome"
+            )]
+            let _ = outcome.send(result);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "abort() may not be waiting; resolving the waiter is best-effort wakeup"
+            )]
+            let _ = settled_sender.send(());
+            shared_finish.lock().navigation_settled = None;
+            drop(events);
+        }));
+        run
+    }
+
+    /// Cancel an in-flight navigation summary.
+    pub fn abort_branch_summary(&self) {
+        if let Some(token) = &self.shared.lock().branch_summary_token {
+            token.cancel();
+        }
+    }
+
+    /// Whether manual compaction, automatic compaction, or tree navigation is in flight.
+    #[must_use]
+    pub fn is_compacting(&self) -> bool {
+        let state = self.shared.lock();
+        state.manual_compaction_active
+            || state.compaction_token.is_some()
+            || state.branch_summary_token.is_some()
+    }
+
+    /// Append and publish a display name for the current session.
+    ///
+    /// # Errors
+    /// Returns the session persistence failure.
+    pub async fn set_session_name(&self, name: &str) -> Result<(), WriteError> {
+        self.shared
+            .append(NewEntry::SessionInfo {
+                name: name.to_owned(),
+            })
+            .await?;
+        let session_name = self.session_name().await;
+        self.shared
+            .emit(SessionEvent::SessionInfoChanged { name: session_name })
+            .await;
+        Ok(())
+    }
+
+    /// Current sanitized session name.
+    #[must_use]
+    pub async fn session_name(&self) -> Option<String> {
+        self.shared
+            .writer
+            .read(|session| session.session().session_name())
+            .await
+            .flatten()
+    }
+
+    /// Every user message in file order whose text is non-empty.
+    #[must_use]
+    pub async fn user_messages_for_forking(&self) -> Vec<ForkMessage> {
+        self.shared
+            .writer
+            .read(|session| {
+                session
+                    .session()
+                    .entries()
+                    .filter_map(fork_message)
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .unwrap_or_default()
+    }
+
+    /// Cancel only the retry backoff sleep.
+    pub fn abort_retry(&self) {
+        let cancel = self.shared.lock().retry_cancel.take();
+        if let Some(cancel) = cancel {
+            cancel.notify_one();
+        }
+    }
+
+    /// Read the live session manager on the writer thread.
+    ///
+    /// # Errors
+    /// Returns [`WriteError::Closed`] when the writer is gone.
+    pub async fn read_session<R: Send + 'static>(
+        &self,
+        read: impl FnOnce(&SessionManager) -> R + Send + 'static,
+    ) -> Result<R, WriteError> {
+        self.shared
+            .writer
+            .read(read)
+            .await
+            .ok_or(WriteError::Closed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::compaction::testutil::entry;
+
+    #[test]
+    fn resolve_user_message_moves_to_parent_and_returns_text() {
+        let user = entry(json!({
+            "type":"message","id":"u","parentId":"p","timestamp":"2025-01-01T00:00:00.000Z",
+            "message":{"role":"user","content":[{"type":"text","text":"a"},{"type":"image","data":"x","mimeType":"image/png"},{"type":"text","text":"b"}],"timestamp":1}
+        }));
+        assert_eq!(
+            resolve_tree_navigation_target(&user),
+            (Some("p".to_owned()), Some("ab".to_owned()))
+        );
+    }
+
+    #[test]
+    fn resolve_custom_message_moves_to_parent_and_returns_text() {
+        let custom = entry(json!({
+            "type":"custom_message","id":"c","parentId":"p","timestamp":"2025-01-01T00:00:00.000Z",
+            "customType":"note","content":"custom text","display":true
+        }));
+        assert_eq!(
+            resolve_tree_navigation_target(&custom),
+            (Some("p".to_owned()), Some("custom text".to_owned()))
+        );
+    }
+
+    struct TokioSpawn;
+
+    impl ovo_agent::Spawn for TokioSpawn {
+        fn spawn(&self, task: futures::future::BoxFuture<'static, ()>) {
+            tokio::spawn(task);
+        }
+    }
+
+    /// #9154: no public seam can hold `prompt()` in preflight, so this unit
+    /// test sets the upstream-equivalent counter directly in runtime state.
+    #[tokio::test(flavor = "current_thread")]
+    async fn navigation_is_rejected_while_prompt_is_in_preflight() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
+            .expect("faux");
+        let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
+        models.set_provider(Arc::clone(&faux.provider));
+        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
+        let store = ovo_session::SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+        let session = store
+            .create(
+                &temp.path().to_string_lossy(),
+                ovo_session::CreateOptions::default(),
+            )
+            .expect("session");
+        let options = crate::AgentSessionOptions::new(
+            temp.path().to_path_buf(),
+            models,
+            ovo_config::SettingsManager::in_memory(Map::new()),
+            Arc::new(ovo_tools::LocalExecutor::new()),
+            Arc::new(TokioSpawn),
+            sources,
+            temp.path().to_path_buf(),
+        );
+        let runtime = AgentSession::new(options, session).await.expect("runtime");
+        runtime.shared.lock().prompt_preflight = 1;
+
+        let mut run = runtime
+            .navigate_tree("target", NavigateTreeOptions::default())
+            .await;
+        while futures::StreamExt::next(&mut run).await.is_some() {}
+        let error = run.outcome().await.expect_err("preflight rejection");
+
+        assert!(matches!(error, NavigateTreeError::Streaming));
+        runtime.shared.lock().prompt_preflight = 0;
+        runtime.close().await;
+    }
+
+    #[test]
+    fn resolve_other_entry_selects_the_entry_itself() {
+        let assistant = entry(json!({
+            "type":"message","id":"a","parentId":"p","timestamp":"2025-01-01T00:00:00.000Z",
+            "message":{"role":"assistant","content":[],"api":"faux","provider":"faux","model":"m","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"stopReason":"stop","timestamp":1}
+        }));
+        assert_eq!(
+            resolve_tree_navigation_target(&assistant),
+            (Some("a".to_owned()), None)
+        );
+    }
+}

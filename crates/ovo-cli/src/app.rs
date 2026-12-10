@@ -12,7 +12,7 @@ use futures::StreamExt;
 use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_harness::tools::parse_tools_option;
-use ovo_harness::{RuntimeOptions, SessionRuntime};
+use ovo_harness::{AgentSession, AgentSessionOptions};
 use ovo_session::{CreateOptions, OpenOptions, SessionManager, SessionStore, SystemSources};
 
 use crate::args::{AgentDirArg, Args, DiagnosticKind};
@@ -593,7 +593,7 @@ async fn assemble_runtime(
     agent: &ovo_config::AgentDir,
 ) -> Result<
     (
-        Option<Arc<SessionRuntime>>,
+        Option<Arc<AgentSession>>,
         Arc<dyn ovo_session::Sources>,
         Arc<ovo_ai::models::Models>,
     ),
@@ -923,7 +923,7 @@ struct ResolvedModel {
     thinking: Option<ModelThinkingLevel>,
 }
 
-/// Assemble `RuntimeOptions` from the resolved pieces and construct the
+/// Assemble `AgentSessionOptions` from the resolved pieces and construct the
 /// runtime. main.ts L939-L942: with a CLI thinking level and a model, re-set
 /// the runtime's own (clamped) level so the session records it.
 /// The assembled pieces `build_runtime` consumes, grouped so the runtime
@@ -944,7 +944,7 @@ async fn build_runtime(
     args: &Args,
     session_cwd: &str,
     parts: RuntimeParts<'_>,
-) -> Result<Option<Arc<SessionRuntime>>, RunError> {
+) -> Result<Option<Arc<AgentSession>>, RunError> {
     let RuntimeParts {
         executor,
         sources,
@@ -960,7 +960,7 @@ async fn build_runtime(
         .map_err(|e| fatal(format!("--tools: {e}")))?;
     let executor_clone: Arc<ovo_tools::LocalExecutor> = Arc::clone(executor);
     let trait_executor: Arc<dyn ovo_tools::Executor> = executor_clone;
-    let mut options = RuntimeOptions::new(
+    let mut options = AgentSessionOptions::new(
         PathBuf::from(session_cwd),
         Arc::clone(&models),
         settings,
@@ -1000,7 +1000,7 @@ async fn build_runtime(
         stderr_line(&format!("Warning: {warning}"));
     }
 
-    let runtime = Arc::new(SessionRuntime::new(options, manager).await.map_err(|e| {
+    let runtime = Arc::new(AgentSession::new(options, manager).await.map_err(|e| {
         fatal(match e {
             ovo_harness::CreateError::Persist(write) => write_error_detail(&write),
             other => other.to_string(),
@@ -1097,7 +1097,7 @@ fn force_exit(code: u8) -> ! {
 
 #[cfg(unix)]
 fn spawn_signal_handlers(
-    runtime: &Arc<SessionRuntime>,
+    runtime: &Arc<AgentSession>,
     code: &Arc<AtomicU8>,
     executor: &Arc<ovo_tools::LocalExecutor>,
 ) {
@@ -1128,7 +1128,7 @@ fn spawn_signal_handlers(
 /// Non-unix fallback: only Ctrl-C, exiting 130 like SIGINT.
 #[cfg(not(unix))]
 fn spawn_signal_handlers(
-    runtime: &Arc<SessionRuntime>,
+    runtime: &Arc<AgentSession>,
     code: &Arc<AtomicU8>,
     executor: &Arc<ovo_tools::LocalExecutor>,
 ) {

@@ -2,6 +2,8 @@
 
 pub mod compaction;
 pub mod events;
+mod recovery;
+pub mod tree;
 
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -18,8 +20,6 @@ use ovo_agent::{Agent, AgentEvent, AgentListener, AgentMessage, AgentOptions, Qu
 use ovo_ai::cost::clamp_thinking_level;
 use ovo_ai::identity::ClientIdentity;
 use ovo_ai::options::SimpleStreamOptions;
-use ovo_ai::overflow::is_context_overflow;
-use ovo_ai::retry::is_retryable_assistant_error;
 use ovo_ai::transcript::get_current_system_message;
 use ovo_ai::types::content::{
     StopReason, TextContent, TextOrBlocks, TextOrBlocksWithImages, UserContentBlock,
@@ -30,6 +30,9 @@ use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
+pub use tree::{
+    ForkMessage, NavigateTreeError, NavigateTreeOptions, NavigationRun, TreeNavigation,
+};
 
 use crate::system_prompt::{
     SystemPromptOptions, build_system_prompt, build_system_prompt_sections,
@@ -46,7 +49,7 @@ type ActiveTools = Vec<Arc<dyn ovo_agent::AgentTool>>;
 
 /// Runtime construction inputs.
 #[non_exhaustive]
-pub struct RuntimeOptions {
+pub struct AgentSessionOptions {
     /// Absolute working directory.
     pub cwd: PathBuf,
     /// Model registry.
@@ -91,10 +94,10 @@ pub struct RuntimeOptions {
     pub prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
 }
 
-impl std::fmt::Debug for RuntimeOptions {
+impl std::fmt::Debug for AgentSessionOptions {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("RuntimeOptions")
+            .debug_struct("AgentSessionOptions")
             .field("cwd", &self.cwd)
             .field("model", &self.model)
             .field("thinking_level", &self.thinking_level)
@@ -105,7 +108,7 @@ impl std::fmt::Debug for RuntimeOptions {
     }
 }
 
-impl RuntimeOptions {
+impl AgentSessionOptions {
     /// Construct options with defaults: default tools, no explicit model,
     /// thinking override, inline key, or identity.
     #[must_use]
@@ -234,9 +237,14 @@ pub(crate) struct MutableState {
     overflow_recovery_attempted: bool,
     run_last_assistant: Option<AssistantMessage>,
     compaction_token: Option<tokio_util::sync::CancellationToken>,
+    branch_summary_token: Option<tokio_util::sync::CancellationToken>,
+    prompt_preflight: u32,
     manual_compaction_active: bool,
     manual_compaction_sender: Option<mpsc::Sender<SessionEvent>>,
     manual_compaction_settled: Option<Settled>,
+    navigation_sender: Option<mpsc::Sender<SessionEvent>>,
+    navigation_settled: Option<Settled>,
+    subscribers: Vec<mpsc::Sender<SessionEvent>>,
 }
 
 /// Completion of one post-run loop; every waiter is woken.
@@ -258,14 +266,33 @@ impl Settled {
     }
 }
 
-/// `retry` settings snapshot (agent-session.ts L1293/L3989): the automatic
-/// retry switch, attempt cap, backoff base, and ceiling.
-#[derive(Clone, Copy, Debug)]
-struct RetryConfig {
-    enabled: bool,
-    max_retries: u32,
-    base_delay_ms: u64,
-    max_agent_delay_ms: u64,
+struct PromptPreflight<'a> {
+    shared: &'a Shared,
+    counting: bool,
+}
+
+impl<'a> PromptPreflight<'a> {
+    fn start(shared: &'a Shared) -> Self {
+        shared.lock().prompt_preflight += 1;
+        Self {
+            shared,
+            counting: true,
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.counting {
+            self.counting = false;
+            let mut state = self.shared.lock();
+            state.prompt_preflight = state.prompt_preflight.saturating_sub(1);
+        }
+    }
+}
+
+impl Drop for PromptPreflight<'_> {
+    fn drop(&mut self) {
+        self.finish();
+    }
 }
 
 pub(crate) struct Shared {
@@ -273,7 +300,9 @@ pub(crate) struct Shared {
     state: Mutex<MutableState>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
-    retry: RetryConfig,
+    retry: recovery::RetryConfig,
+    summarization_retry: ovo_ai::retry::RetryPolicy,
+    branch_summary_reserve_tokens: u64,
     compaction: crate::compaction::CompactionOptions,
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
@@ -289,16 +318,19 @@ impl Shared {
     }
 
     async fn emit(&self, event: SessionEvent) {
-        let (active_sender, manual_sender) = {
+        let (active_sender, manual_sender, navigation_sender, subscribers) = {
             let state = self.lock();
             (
                 state.active_sender.clone(),
                 state.manual_compaction_sender.clone(),
+                state.navigation_sender.clone(),
+                state.subscribers.clone(),
             )
         };
-        for sender in <[_; 2]>::from((active_sender, manual_sender))
+        for sender in <[_; 3]>::from((active_sender, manual_sender, navigation_sender))
             .into_iter()
             .flatten()
+            .chain(subscribers)
         {
             #[expect(
                 clippy::let_underscore_must_use,
@@ -306,6 +338,7 @@ impl Shared {
             )]
             let _ = sender.send(event.clone()).await;
         }
+        self.lock().subscribers.retain(|sender| !sender.is_closed());
     }
 
     async fn append(
@@ -330,28 +363,6 @@ impl Shared {
 
 struct Listener {
     shared: Arc<Shared>,
-}
-
-impl Listener {
-    fn retryable_assistant(
-        messages: &[AgentMessage],
-        context_window: u64,
-        attempt: u32,
-        aborted: bool,
-        retry: RetryConfig,
-    ) -> bool {
-        if aborted || !retry.enabled || attempt >= retry.max_retries {
-            return false;
-        }
-        let Some(assistant) = messages.iter().rev().find_map(|message| match message {
-            AgentMessage::Assistant(assistant) => Some(assistant.as_ref()),
-            _ => None,
-        }) else {
-            return false;
-        };
-        !is_context_overflow(assistant, Some(context_window))
-            && is_retryable_assistant_error(assistant)
-    }
 }
 
 impl Listener {
@@ -383,7 +394,7 @@ impl Listener {
             // current agent message metadata is enough for ordinary
             // provider errors; when the model differs the post-run loop
             // remains authoritative.
-            let will_retry = Self::retryable_assistant(
+            let will_retry = recovery::retryable_assistant(
                 messages,
                 self.shared.context_window,
                 attempt,
@@ -457,14 +468,16 @@ impl Stream for PromptRun {
 
 /// Print-mode runtime; share it in an `Arc` when prompting and aborting
 /// concurrently.
-pub struct SessionRuntime {
+pub struct AgentSession {
     agent: Arc<Agent>,
     shared: Arc<Shared>,
     models: Arc<ovo_ai::models::Models>,
     spawner: Arc<dyn Spawn>,
     sources: Arc<dyn Sources>,
     package_dir: PathBuf,
-    active_tools: Mutex<Vec<String>>,
+    registry: Arc<ToolRegistry>,
+    exclude_tools: Vec<String>,
+    active_tools: Arc<Mutex<Vec<String>>>,
     system_base: Mutex<SystemPromptOptions>,
     skills: Vec<crate::resources::skills::Skill>,
     prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
@@ -474,10 +487,10 @@ pub struct SessionRuntime {
     model: Mutex<Option<Model>>,
 }
 
-impl std::fmt::Debug for SessionRuntime {
+impl std::fmt::Debug for AgentSession {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("SessionRuntime")
+            .debug_struct("AgentSession")
             .field("session_id", &self.session_id)
             .field("session_file", &self.session_file)
             .field("model", &self.model)
@@ -566,7 +579,7 @@ fn normalize_prompt_images(
 }
 
 /// Snapshot of a session read before the manager moves into the writer
-/// thread. The fields mirror what `SessionRuntime::new` consults once, in
+/// thread. The fields mirror what `AgentSession::new` consults once, in
 /// upstream's `AgentSession` construction order.
 struct SessionSnapshot {
     session_id: String,
@@ -636,7 +649,7 @@ fn thinking_budgets_from_raw(
 /// otherwise the branch entries drive `initial_model_runtime`. The third
 /// return value is the scoped pattern's explicit thinking level.
 async fn resolve_initial_model(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
 ) -> Result<(Option<Model>, Option<String>, Option<ModelThinkingLevel>), CreateError> {
     if let Some(model) = options.model.clone() {
@@ -682,7 +695,7 @@ async fn resolve_initial_model(
 /// restores its recorded level, a fresh session defaults to `Medium`; a
 /// model clamps it, and no model forces `Off`.
 fn resolve_thinking_level(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
     model: Option<&Model>,
     scoped_thinking: Option<ModelThinkingLevel>,
@@ -724,7 +737,7 @@ fn resolve_thinking_level(
 /// keeps retain the initial selection's positions through
 /// `_applyToolLoadout`'s `kept`.
 fn build_tool_loadout(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
 ) -> Result<(Arc<ToolRegistry>, ActiveTools, Vec<String>), CreateError> {
     let mut tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
@@ -801,7 +814,7 @@ async fn persist_initial_state(
 /// Construct the agent with the stream function, initial state, hooks, and
 /// listener wired to the shared runtime state.
 fn build_agent(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
     thinking: ModelThinkingLevel,
     selected_model: Option<Model>,
@@ -886,7 +899,7 @@ fn build_agent(
 /// Ill-typed values validate as settings errors upstream; treated as
 /// absent here, matching the documented settings-ill-typed behaviour.
 fn compaction_options_from_settings(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     model: Option<&Model>,
 ) -> crate::compaction::CompactionOptions {
     let key = model.map(|model| (model.provider.as_str(), model.id.as_str()));
@@ -908,7 +921,7 @@ fn compaction_options_from_settings(
 /// Build the base `SystemPromptOptions` from the working directory, package
 /// directory, and the active tool registry's snippets and guidelines.
 fn build_system_prompt_base(
-    options: &RuntimeOptions,
+    options: &AgentSessionOptions,
     registry: &Arc<ToolRegistry>,
     active_names: Vec<String>,
 ) -> SystemPromptOptions {
@@ -932,14 +945,14 @@ fn build_system_prompt_base(
     prompt_options
 }
 
-impl SessionRuntime {
+impl AgentSession {
     /// Construct a runtime over a session manager.
     ///
     /// # Errors
     /// Returns [`CreateError`] for invalid tool context/selection, writer
     /// creation, initial persistence, or model availability failures.
     pub async fn new(
-        options: RuntimeOptions,
+        options: AgentSessionOptions,
         session: SessionManager,
     ) -> Result<Self, CreateError> {
         let snapshot = SessionSnapshot::from(&session);
@@ -958,7 +971,7 @@ impl SessionRuntime {
             context_window: model.as_ref().map_or(0, |model| model.context_window),
             retry: {
                 let retry = options.settings.retry_settings();
-                RetryConfig {
+                recovery::RetryConfig {
                     enabled: retry.enabled,
                     max_retries: ovo_config::settings::json_number_as_u32(retry.max_retries),
                     base_delay_ms: ovo_config::settings::json_number_as_u64(retry.base_delay_ms),
@@ -967,6 +980,18 @@ impl SessionRuntime {
                     ),
                 }
             },
+            summarization_retry: {
+                let retry = options.settings.retry_settings();
+                let mut policy = ovo_ai::retry::RetryPolicy::default();
+                policy.enabled = retry.enabled;
+                policy.max_retries = ovo_config::settings::json_number_as_u32(retry.max_retries);
+                policy.base_delay_ms = retry.base_delay_ms;
+                policy.max_agent_delay_ms = Some(retry.max_agent_delay_ms);
+                policy
+            },
+            branch_summary_reserve_tokens: ovo_config::settings::json_number_as_u64(
+                options.settings.branch_summary_settings().reserve_tokens,
+            ),
             compaction: compaction_options_from_settings(&options, model.as_ref()),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
@@ -985,13 +1010,15 @@ impl SessionRuntime {
         Ok(Self {
             agent,
             shared,
+            registry,
+            exclude_tools: options.exclude_tools.clone(),
             skills: options.skills.clone(),
             prompt_templates: options.prompt_templates.clone(),
             models: options.models,
             spawner: options.spawner,
             sources: options.sources,
             package_dir: options.package_dir,
-            active_tools: Mutex::new(prompt_options.selected_tools.clone()),
+            active_tools: Arc::new(Mutex::new(prompt_options.selected_tools.clone())),
             system_base: Mutex::new(prompt_options),
             session_id: snapshot.session_id,
             session_file: snapshot.session_file,
@@ -1111,7 +1138,6 @@ impl SessionRuntime {
         if clamped == self.thinking_level() {
             return;
         }
-        self.agent.set_thinking_level(clamped);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "Shared::append already records the persist error and aborts the run, so the failure surfaces at the next prompt()"
@@ -1119,7 +1145,7 @@ impl SessionRuntime {
         let _ = self
             .shared
             .append(NewEntry::ThinkingLevelChange {
-                thinking_level: thinking_wire(clamped).to_owned(),
+                thinking_level: thinking_wire(self.thinking_level()).to_owned(),
             })
             .await;
     }
@@ -1137,9 +1163,13 @@ impl SessionRuntime {
         if let Some(error) = &self.shared.lock().persist_error {
             return Err(PromptError::Persist(error.clone()));
         }
-        if self.shared.lock().manual_compaction_active {
-            return Err(PromptError::Compacting);
+        {
+            let state = self.shared.lock();
+            if state.manual_compaction_active || state.branch_summary_token.is_some() {
+                return Err(PromptError::Compacting);
+            }
         }
+        let mut preflight = PromptPreflight::start(&self.shared);
         if self.shared.lock().active {
             return Err(PromptError::AlreadyRunning);
         }
@@ -1184,9 +1214,10 @@ impl SessionRuntime {
             state.settled = Some(settled);
             state.active_sender = Some(sender.clone());
         }
+        preflight.finish();
 
         if let Some(assistant) = compaction::run_last_assistant(&self.shared) {
-            let _ = compaction::check_compaction(&self.shared, &assistant, false).await;
+            let _ = recovery::check_compaction(&self.shared, &assistant, false).await;
         }
 
         let now = self.sources.now_ms();
@@ -1224,7 +1255,7 @@ impl SessionRuntime {
         let agent = Arc::clone(&self.agent);
         let model_context_window = model.context_window;
         self.spawner.spawn(Box::pin(async move {
-            post_run_loop(
+            recovery::post_run_loop(
                 agent,
                 shared,
                 sender,
@@ -1269,9 +1300,23 @@ impl SessionRuntime {
         run
     }
 
-    /// Abort the active run, cancel retry sleep, and cancel compaction.
+    /// Whether a prompt run is active.
+    #[must_use]
+    pub fn is_streaming(&self) -> bool {
+        self.shared.lock().active
+    }
+
+    /// Subscribe to every session event until the returned receiver is dropped.
+    #[must_use]
+    pub fn subscribe(&self) -> mpsc::Receiver<SessionEvent> {
+        let (sender, receiver) = mpsc::channel(256);
+        self.shared.lock().subscribers.push(sender);
+        receiver
+    }
+
+    /// Abort the active run and cancel retry sleep, compaction, and branch summarization.
     pub async fn abort(&self) {
-        let (active, settled, compaction_settled) = {
+        let (active, settled, compaction_settled, navigation_settled) = {
             let mut state = self.shared.lock();
             if state.active {
                 state.abort_requested = true;
@@ -1284,10 +1329,14 @@ impl SessionRuntime {
             if let Some(token) = &state.compaction_token {
                 token.cancel();
             }
+            if let Some(token) = &state.branch_summary_token {
+                token.cancel();
+            }
             (
                 state.active,
                 state.settled.clone(),
                 state.manual_compaction_settled.clone(),
+                state.navigation_settled.clone(),
             )
         };
         if active {
@@ -1298,6 +1347,9 @@ impl SessionRuntime {
         }
         if let Some(compaction) = compaction_settled {
             compaction.wait().await;
+        }
+        if let Some(navigation) = navigation_settled {
+            navigation.wait().await;
         }
     }
 
@@ -1340,211 +1392,6 @@ fn last_assistant(messages: &[AgentMessage]) -> Option<AssistantMessage> {
         AgentMessage::Assistant(assistant) => Some(assistant.as_ref().clone()),
         _ => None,
     })
-}
-
-fn retry_delay(attempt: u32, retry: RetryConfig) -> u64 {
-    let shift = attempt.saturating_sub(1).min(20);
-    retry
-        .base_delay_ms
-        .saturating_mul(1_u64 << shift)
-        .min(retry.max_agent_delay_ms)
-}
-
-async fn post_run_loop(
-    agent: Arc<Agent>,
-    shared: Arc<Shared>,
-    sender: mpsc::Sender<SessionEvent>,
-    mut handle: ovo_agent::RunHandle,
-    context_window: u64,
-    settled: oneshot::Sender<()>,
-) {
-    while let Some(next) = post_run_step(&agent, &shared, &mut handle, context_window).await {
-        handle = next;
-    }
-    finish_post_run(&shared, sender, settled).await;
-}
-
-/// Continue the run when compaction succeeded, otherwise stop it.
-async fn compaction_continue(
-    agent: &Arc<Agent>,
-    shared: &Arc<Shared>,
-    assistant: Option<&AssistantMessage>,
-) -> Option<ovo_agent::RunHandle> {
-    if let Some(assistant) = assistant
-        && compaction::check_compaction(shared, assistant, true).await
-    {
-        return agent.continue_run().ok();
-    }
-    None
-}
-
-/// One iteration of the post-run loop. Returns `Some(next_handle)` when the
-/// run should continue with `continue_run`, or `None` when the loop should
-/// stop (abort, non-retryable error, retry limit reached, cancellation, or
-/// `continue_run` rejection).
-async fn post_run_step(
-    agent: &Arc<Agent>,
-    shared: &Arc<Shared>,
-    handle: &mut ovo_agent::RunHandle,
-    context_window: u64,
-) -> Option<ovo_agent::RunHandle> {
-    handle.await;
-    let aborted = shared.lock().abort_requested;
-    if aborted {
-        let cancelled_attempt = {
-            let mut state = shared.lock();
-            let cancelled_attempt = state.retry_attempt;
-            state.retry_attempt = 0;
-            drop(state);
-            cancelled_attempt
-        };
-        if cancelled_attempt > 0 {
-            shared
-                .emit(SessionEvent::AutoRetryEnd {
-                    success: false,
-                    attempt: cancelled_attempt,
-                    final_error: Some("Retry cancelled".to_owned()),
-                })
-                .await;
-        }
-        return None;
-    }
-
-    let assistant = shared.lock().run_last_assistant.take();
-    let retryable = shared.retry.enabled
-        && assistant.as_ref().is_some_and(|assistant| {
-            !is_context_overflow(assistant, Some(context_window))
-                && is_retryable_assistant_error(assistant)
-        });
-    if !retryable {
-        let (failed_attempt, final_error) = {
-            let mut state = shared.lock();
-            let failed_attempt = state.retry_attempt;
-            if assistant
-                .as_ref()
-                .is_some_and(|assistant| assistant.stop_reason == StopReason::Error)
-                && failed_attempt > 0
-            {
-                state.retry_attempt = 0;
-                let result = (
-                    failed_attempt,
-                    assistant
-                        .as_ref()
-                        .and_then(|assistant| assistant.error_message.clone()),
-                );
-                drop(state);
-                result
-            } else {
-                (0, None)
-            }
-        };
-        if failed_attempt > 0 {
-            shared
-                .emit(SessionEvent::AutoRetryEnd {
-                    success: false,
-                    attempt: failed_attempt,
-                    final_error,
-                })
-                .await;
-        }
-        return compaction_continue(agent, shared, assistant.as_ref()).await;
-    }
-
-    let (retry_attempt, error_message) = {
-        let mut state = shared.lock();
-        state.retry_attempt += 1;
-        let retry_attempt = state.retry_attempt;
-        let error = assistant
-            .as_ref()
-            .and_then(|assistant| assistant.error_message.clone())
-            .unwrap_or_else(|| "Unknown error".to_owned());
-        let result = (retry_attempt, error);
-        drop(state);
-        result
-    };
-    if retry_attempt > shared.retry.max_retries {
-        // `_prepareRetry` returns false here and the post-run path emits
-        // the final failure with the completed attempt count
-        // (agent-session.ts, `message.stopReason === "error" &&
-        // this._retryAttempt > 0`).
-        let (completed_attempt, final_error) = {
-            let mut state = shared.lock();
-            state.retry_attempt = state.retry_attempt.saturating_sub(1);
-            let result = (
-                state.retry_attempt,
-                assistant
-                    .as_ref()
-                    .and_then(|assistant| assistant.error_message.clone()),
-            );
-            drop(state);
-            result
-        };
-        shared
-            .emit(SessionEvent::AutoRetryEnd {
-                success: false,
-                attempt: completed_attempt,
-                final_error,
-            })
-            .await;
-        return compaction_continue(agent, shared, assistant.as_ref()).await;
-    }
-    let delay_ms = retry_delay(retry_attempt, shared.retry);
-    shared
-        .emit(SessionEvent::AutoRetryStart {
-            attempt: retry_attempt,
-            max_attempts: shared.retry.max_retries,
-            delay_ms,
-            error_message,
-        })
-        .await;
-    if let Some(assistant) = assistant.as_ref() {
-        compaction::omit_recovery_attempt(shared, assistant).await;
-    }
-    if let Some(projected) = shared.writer.projection_messages().await {
-        agent.replace_messages(projected);
-    }
-    if retry_backoff(shared, retry_attempt).await {
-        return None;
-    }
-    agent.continue_run().ok()
-}
-
-/// Sleep for the retry backoff, returning `true` if the retry was cancelled
-/// (by an abort before, during, or after the sleep). Mirrors upstream's
-/// `_prepareRetry` cancellation: an abort landing in any window of the
-/// backoff cancels the retry rather than continuing the run.
-async fn retry_backoff(shared: &Arc<Shared>, attempt: u32) -> bool {
-    let cancel = Arc::new(tokio::sync::Notify::new());
-    shared.lock().retry_cancel = Some(Arc::clone(&cancel));
-    // An abort that landed before the cancel was stored never reaches
-    // the `Notify`; re-check the flag before sleeping.
-    let pre_aborted = shared.lock().abort_requested;
-    let delay_ms = retry_delay(attempt, shared.retry);
-    let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
-    tokio::pin!(sleep);
-    let mut cancelled = pre_aborted
-        || tokio::select! {
-            () = &mut sleep => false,
-            () = cancel.notified() => true,
-        };
-    shared.lock().retry_cancel = None;
-    // An abort that lands after the backoff completes must still cancel
-    // the retry rather than continue the run.
-    cancelled = cancelled || shared.lock().abort_requested;
-    if cancelled {
-        {
-            let mut state = shared.lock();
-            state.retry_attempt = 0;
-        }
-        shared
-            .emit(SessionEvent::AutoRetryEnd {
-                success: false,
-                attempt,
-                final_error: Some("Retry cancelled".to_owned()),
-            })
-            .await;
-    }
-    cancelled
 }
 
 /// Emit `AgentSettled`, reset the active-run state, and resolve the

@@ -1,22 +1,21 @@
 //! Context compaction: pure preparation plus model-driven summary generation.
 
-pub mod branch;
+pub mod branch_summary;
 pub mod estimate;
 pub mod generate;
 pub mod prepare;
 pub mod summary;
 
-pub use branch::{
-    BranchPreparation, BranchSummaryResult, collect_entries_for_branch_summary,
-    prepare_branch_entries,
+pub use branch_summary::{
+    BranchPreparation, BranchSummaryOptions, BranchSummaryResult,
+    collect_entries_for_branch_summary, generate_branch_summary, prepare_branch_entries,
 };
 pub use estimate::{
     CompactionModelOverride, CompactionOptions, CompactionSettings, estimate_context_tokens,
     estimate_projected_context_tokens, estimate_tokens, last_assistant_usage, should_compact,
 };
 pub use generate::{
-    BranchSummaryOptions, CompactionResult, SummarizationError, SummarizationRequest, compact,
-    complete_summarization, generate_branch_summary,
+    CompactionResult, SummarizationError, SummarizationRequest, compact, complete_summarization,
 };
 pub use prepare::{
     CompactionPreparation, CutPointResult, find_cut_point, find_turn_start_index,
