@@ -32,6 +32,7 @@ impl From<AppendError> for WriteError {
 }
 
 type ReadCommand = Box<dyn FnOnce(&SessionManager) -> Box<dyn Any + Send> + Send>;
+type MutateCommand = Box<dyn FnOnce(&mut SessionManager) -> Box<dyn Any + Send> + Send>;
 
 /// Commands owned by the writer thread. Entry order is channel order.
 enum WriterCommand {
@@ -41,6 +42,10 @@ enum WriterCommand {
     },
     Read {
         read: ReadCommand,
+        reply: oneshot::Sender<Box<dyn Any + Send>>,
+    },
+    Mutate {
+        mutate: MutateCommand,
         reply: oneshot::Sender<Box<dyn Any + Send>>,
     },
     Shutdown {
@@ -113,6 +118,29 @@ impl SessionWriter {
         self.sender
             .send(WriterCommand::Read {
                 read: Box::new(move |session| Box::new(read(session))),
+                reply,
+            })
+            .ok()?;
+        response
+            .await
+            .ok()?
+            .downcast::<R>()
+            .ok()
+            .map(|boxed| *boxed)
+    }
+
+    /// Mutate the session manager on the writer thread.
+    pub(crate) async fn mutate<R>(
+        &self,
+        mutate: impl FnOnce(&mut SessionManager) -> R + Send + 'static,
+    ) -> Option<R>
+    where
+        R: Send + 'static,
+    {
+        let (reply, response) = oneshot::channel();
+        self.sender
+            .send(WriterCommand::Mutate {
+                mutate: Box::new(move |session| Box::new(mutate(session))),
                 reply,
             })
             .ok()?;
@@ -214,6 +242,9 @@ fn writer_thread(mut session: SessionManager, receiver: &std_mpsc::Receiver<Writ
             }
             WriterCommand::Read { read, reply } => {
                 respond(reply, read(&session));
+            }
+            WriterCommand::Mutate { mutate, reply } => {
+                respond(reply, mutate(&mut session));
             }
             WriterCommand::Shutdown { reply } => {
                 respond(reply, ());

@@ -11,10 +11,11 @@
 //! The runtime compacts automatically when projected context crosses the
 //! model's threshold, and once compacts and retries after context-overflow
 //! or recoverable truncated responses. Embedders can also drive manual
-//! compaction through [`AgentSession::compact`]. The branch-summary
-//! preparation and generation functions in [`compaction`] are library
-//! building blocks; this print-mode runtime has no branch-navigation caller
-//! for them.
+//! compaction through [`AgentSession::compact`]. [`AgentSession::navigate_tree`]
+//! ports tree navigation with optional branch summaries, and session names
+//! plus the fork-message list mirror the upstream session runtime. The
+//! branch-summary preparation and generation functions in [`compaction`] are
+//! library building blocks used by that navigation.
 
 #![forbid(unsafe_code)]
 
@@ -35,7 +36,7 @@ pub mod writer;
 
 pub use agent_session::events::SessionEvent;
 pub use agent_session::{
-    AgentSession, AgentSessionOptions, CompactError, CompactionRun, CreateError, PromptError,
-    PromptRun,
+    AgentSession, AgentSessionOptions, CompactError, CompactionRun, CreateError, ForkMessage,
+    NavigateTreeError, NavigateTreeOptions, NavigationRun, PromptError, PromptRun, TreeNavigation,
 };
 pub use writer::WriteError;

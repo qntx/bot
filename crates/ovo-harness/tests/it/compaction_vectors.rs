@@ -29,7 +29,7 @@ use ovo_testkit::support::vector_cases;
 use secrecy::ExposeSecret as _;
 use serde_json::{Map, Value, json};
 
-use super::session_vectors::assert_json_equal;
+use super::support::assert_json_equal;
 
 struct VectorSources {
     now: i64,
@@ -639,7 +639,7 @@ async fn run_async_case(case: &Value) -> Option<Value> {
             }
             let entries = entries(input);
             let refs = entry_refs(&entries);
-            let result = generate_branch_summary(&refs, &options).await;
+            let result = generate_branch_summary(&refs, options).await;
             Some(json!({
                 "requests": recorder.requests.lock().expect("requests").clone(),
                 "result": branch_result_json(result),
@@ -650,6 +650,8 @@ async fn run_async_case(case: &Value) -> Option<Value> {
 }
 
 /// parity: HARNESS-COMPACTION
+/// parity: COMPACT-BRANCH-SUMMARY
+/// parity: SESSION-CONTEXT-EDIT
 #[test]
 fn compaction_pure_vectors() {
     let mut counts = Map::new();
@@ -685,6 +687,8 @@ fn compaction_pure_vectors() {
 }
 
 /// parity: HARNESS-COMPACTION
+/// parity: COMPACT-BRANCH-SUMMARY
+/// parity: SESSION-CONTEXT-EDIT
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn compaction_model_vectors() {
     for case in vector_cases("vectors/harness/compaction.json") {

@@ -716,6 +716,71 @@
       ],
       "classes": ["wall-clock"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "SESSION-CONTEXT-EDIT",
+      "upstream": [
+        "packages/coding-agent/src/core/session-manager.ts",
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/compaction/compaction.ts",
+        "packages/coding-agent/src/core/compaction/branch-summarization.ts"
+      ],
+      "vectors": [
+        "vectors/session/manager.json",
+        "vectors/harness/compaction.json",
+        "vectors/harness/tree.json"
+      ],
+      "rust": [
+        "crates/ovo-session/tests/it/manager_vectors.rs",
+        "crates/ovo-harness/tests/it/compaction_vectors.rs",
+        "crates/ovo-harness/tests/it/tree_vectors.rs"
+      ],
+      "classes": ["no-migrations", "missing-cwd", "wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "RUNTIME-RECOVERY",
+      "upstream": ["packages/coding-agent/src/core/agent-session.ts"],
+      "vectors": [
+        "vectors/harness/session.json",
+        "vectors/harness/compaction-session.json",
+        "vectors/harness/tree.json"
+      ],
+      "rust": [
+        "crates/ovo-harness/tests/it/session_vectors.rs",
+        "crates/ovo-harness/tests/it/tree_vectors.rs"
+      ],
+      "classes": ["wall-clock", "key-order"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "COMPACT-BRANCH-SUMMARY",
+      "upstream": [
+        "packages/coding-agent/src/core/compaction/branch-summarization.ts",
+        "packages/coding-agent/src/core/compaction/utils.ts",
+        "packages/coding-agent/src/core/agent-session.ts"
+      ],
+      "vectors": ["vectors/harness/compaction.json", "vectors/harness/tree.json"],
+      "rust": [
+        "crates/ovo-harness/tests/it/compaction_vectors.rs",
+        "crates/ovo-harness/tests/it/tree_vectors.rs"
+      ],
+      "classes": ["wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "RUNTIME-TREE-NAV",
+      "upstream": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/session-manager.ts"
+      ],
+      "vectors": ["vectors/harness/tree.json"],
+      "rust": [
+        "crates/ovo-harness/tests/it/tree_vectors.rs",
+        "crates/ovo-harness/tests/it/tree.rs"
+      ],
+      "classes": ["wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     }
   ],
   "classes": {
@@ -1297,7 +1362,7 @@
     "packages/coding-agent/test/session-manager/migration.test.ts": ["SESSION-MANAGER"],
     "packages/coding-agent/test/session-manager/save-entry.test.ts": ["SESSION-MANAGER"],
     "packages/coding-agent/test/session-manager/tree-traversal.test.ts": ["SESSION-MANAGER"],
-    "packages/coding-agent/test/session-context-edit.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-context-edit.test.ts": ["SESSION-CONTEXT-EDIT"],
     "packages/coding-agent/test/session-info-modified-timestamp.test.ts": ["SESSION-MANAGER"],
     "packages/coding-agent/test/suite/regressions/7497-session-discovery-symlink.test.ts": [
       "SESSION-MANAGER"
@@ -1309,7 +1374,10 @@
     "packages/coding-agent/test/compaction-serialization.test.ts": ["HARNESS-COMPACTION"],
     "packages/coding-agent/test/compaction-nested-calls.test.ts": ["HARNESS-COMPACTION"],
     "packages/coding-agent/test/compaction-summary-reasoning.test.ts": ["HARNESS-COMPACTION"],
-    "packages/coding-agent/test/branch-summarization.test.ts": ["HARNESS-COMPACTION"],
+    "packages/coding-agent/test/branch-summarization.test.ts": [
+      "HARNESS-COMPACTION",
+      "COMPACT-BRANCH-SUMMARY"
+    ],
     "packages/coding-agent/test/agent-session-compaction.test.ts": ["HARNESS-COMPACTION-SESSION"],
     "packages/coding-agent/test/agent-session-auto-compaction-queue.test.ts": [
       "HARNESS-COMPACTION-SESSION"
@@ -1321,7 +1389,8 @@
       "HARNESS-COMPACTION-SESSION"
     ],
     "packages/coding-agent/test/suite/regressions/11227-recovery-omits-tool-results.test.ts": [
-      "HARNESS-COMPACTION-SESSION"
+      "HARNESS-COMPACTION-SESSION",
+      "RUNTIME-RECOVERY"
     ],
     "packages/coding-agent/test/suite/regressions/5217-compaction-reason.test.ts": [
       "HARNESS-COMPACTION-SESSION"
@@ -1344,10 +1413,12 @@
       "HARNESS-COMPACTION-SESSION"
     ],
     "packages/coding-agent/test/suite/regressions/pre-prompt-compaction-no-continue.test.ts": [
-      "HARNESS-COMPACTION-SESSION"
+      "HARNESS-COMPACTION-SESSION",
+      "RUNTIME-RECOVERY"
     ],
     "packages/coding-agent/test/suite/regressions/copilot-request-size-overflow.test.ts": [
-      "HARNESS-COMPACTION-SESSION"
+      "HARNESS-COMPACTION-SESSION",
+      "RUNTIME-RECOVERY"
     ],
     "packages/coding-agent/test/settings-manager-compaction.test.ts": ["CONFIG-SETTINGS"],
     "packages/coding-agent/test/sdk-session-manager.test.ts": {
@@ -1455,8 +1526,14 @@
     "packages/coding-agent/test/suite/regressions/7269-cli-end-of-options.test.ts": [
       "HARNESS-ARGS"
     ],
-    "packages/coding-agent/test/suite/agent-session-retry-events.test.ts": ["HARNESS-SESSION"],
-    "packages/coding-agent/test/agent-session-retry.test.ts": ["HARNESS-SESSION"],
+    "packages/coding-agent/test/suite/agent-session-retry-events.test.ts": [
+      "HARNESS-SESSION",
+      "RUNTIME-RECOVERY"
+    ],
+    "packages/coding-agent/test/agent-session-retry.test.ts": [
+      "HARNESS-SESSION",
+      "RUNTIME-RECOVERY"
+    ],
     "packages/coding-agent/test/auth-storage.test.ts": ["CONFIG-AUTH"],
     "packages/coding-agent/test/trust-manager.test.ts": ["CONFIG-TRUST"],
     "packages/coding-agent/test/project-trust-saved-decision.test.ts": ["CONFIG-TRUST"],
@@ -1466,6 +1543,34 @@
     "packages/coding-agent/test/models-json-error-diagnostic.test.ts": ["CONFIG-MODELS"],
     "packages/coding-agent/test/settings-manager.test.ts": ["CONFIG-SETTINGS"],
     "packages/coding-agent/test/settings-manager-bug.test.ts": ["CONFIG-SETTINGS"],
-    "packages/coding-agent/test/settings-diagnostics.test.ts": ["CONFIG-SETTINGS"]
+    "packages/coding-agent/test/settings-diagnostics.test.ts": ["CONFIG-SETTINGS"],
+    "packages/coding-agent/test/agent-session-tree-navigation.test.ts": ["RUNTIME-TREE-NAV"],
+    "packages/coding-agent/test/agent-session-branching.test.ts": ["RUNTIME-TREE-NAV"],
+    "packages/coding-agent/test/suite/regressions/11451-thinking-level-after-tree-navigation.test.ts": [
+      "RUNTIME-TREE-NAV"
+    ],
+    "packages/coding-agent/test/suite/regressions/3686-session-name-event.test.ts": [
+      "RUNTIME-TREE-NAV"
+    ],
+    "packages/coding-agent/test/suite/regressions/5996-session-name-newlines.test.ts": [
+      "RUNTIME-TREE-NAV"
+    ],
+    "packages/coding-agent/test/suite/regressions/9154-prompt-during-tree-navigation.test.ts": [
+      "RUNTIME-TREE-NAV"
+    ],
+    "packages/coding-agent/test/suite/regressions/9178-tree-during-compaction.test.ts": [
+      "RUNTIME-TREE-NAV"
+    ],
+    "packages/coding-agent/test/suite/regressions/3688-tree-cancel-compacting.test.ts": [
+      "RUNTIME-TREE-NAV"
+    ],
+    "packages/coding-agent/test/suite/regressions/tree-during-streaming.test.ts": [
+      "RUNTIME-TREE-NAV"
+    ],
+    "packages/coding-agent/test/suite/regressions/12576-tree-summary-selected-user-message.test.ts": [
+      "RUNTIME-TREE-NAV",
+      "COMPACT-BRANCH-SUMMARY"
+    ],
+    "packages/coding-agent/test/interactive-mode-tree-navigation.test.ts": { "milestone": "M7" }
   }
 }

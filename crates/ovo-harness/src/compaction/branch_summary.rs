@@ -211,7 +211,7 @@ pub(crate) fn branch_prompt(
 }
 
 /// Options of `generateBranchSummary`.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub struct BranchSummaryOptions {
     /// Shared summarization request.
@@ -222,6 +222,8 @@ pub struct BranchSummaryOptions {
     pub replace_instructions: bool,
     /// Tokens reserved from the model context window (default 16384).
     pub reserve_tokens: Option<u64>,
+    /// Retry lifecycle callbacks; empty callbacks are used when absent.
+    pub callbacks: Option<RetryCallbacks>,
 }
 
 impl BranchSummaryOptions {
@@ -233,6 +235,7 @@ impl BranchSummaryOptions {
             custom_instructions: None,
             replace_instructions: false,
             reserve_tokens: None,
+            callbacks: None,
         }
     }
 }
@@ -242,7 +245,7 @@ impl BranchSummaryOptions {
 #[must_use]
 pub async fn generate_branch_summary(
     entries: &[&Entry],
-    options: &BranchSummaryOptions,
+    options: BranchSummaryOptions,
 ) -> BranchSummaryResult {
     let reserve_tokens = options.reserve_tokens.unwrap_or(16_384);
     let context_window = if options.request.model.context_window == 0 {
@@ -271,7 +274,7 @@ pub async fn generate_branch_summary(
         options.replace_instructions,
     );
     let context = summarization_context(prompt, options.request.sources.now_ms());
-    let mut callbacks = RetryCallbacks::default();
+    let mut callbacks = options.callbacks.unwrap_or_default();
     let response = complete_summarization(&options.request, &context, &mut callbacks).await;
     if response.stop_reason == ovo_ai::types::content::StopReason::Aborted {
         return BranchSummaryResult {

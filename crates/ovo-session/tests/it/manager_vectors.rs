@@ -5,6 +5,7 @@
 
 #![cfg(unix)]
 // parity: SESSION-MANAGER
+// parity: SESSION-CONTEXT-EDIT
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;

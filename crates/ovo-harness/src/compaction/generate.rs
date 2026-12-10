@@ -680,13 +680,8 @@ mod tests {
         let (mut request, records) = fixture(vec![response.clone(), response.clone(), response]);
         request.model.reasoning = true;
         request.thinking_level = ModelThinkingLevel::Xhigh;
-        let options = BranchSummaryOptions {
-            request: request.clone(),
-            custom_instructions: None,
-            replace_instructions: false,
-            reserve_tokens: None,
-        };
-        let result = generate_branch_summary(&refs(&entries), &options).await;
+        let options = BranchSummaryOptions::new(request.clone());
+        let result = generate_branch_summary(&refs(&entries), options).await;
         assert!(result.error.is_none(), "{result:?}");
         assert_eq!(
             records.lock().expect("records")[0].1.reasoning,
@@ -694,15 +689,15 @@ mod tests {
         );
         assert_eq!(records.lock().expect("records")[0].1.tool_choice, None);
 
-        let mut off_options = options.clone();
+        let mut off_options = BranchSummaryOptions::new(request.clone());
         off_options.request.thinking_level = ModelThinkingLevel::Off;
-        let _ = generate_branch_summary(&refs(&entries), &off_options).await;
+        let _ = generate_branch_summary(&refs(&entries), off_options).await;
         assert_eq!(records.lock().expect("records")[1].1.reasoning, None);
 
-        let mut plain_options = options.clone();
+        let mut plain_options = BranchSummaryOptions::new(request.clone());
         plain_options.request.model.reasoning = false;
         plain_options.request.thinking_level = ModelThinkingLevel::High;
-        let _ = generate_branch_summary(&refs(&entries), &plain_options).await;
+        let _ = generate_branch_summary(&refs(&entries), plain_options).await;
         assert_eq!(records.lock().expect("records")[2].1.reasoning, None);
 
         let mut tool_response = summary_message("");
@@ -716,13 +711,8 @@ mod tests {
         )];
         tool_response.stop_reason = StopReason::ToolUse;
         let (request, _) = fixture(vec![tool_response]);
-        let options = BranchSummaryOptions {
-            request,
-            custom_instructions: None,
-            replace_instructions: false,
-            reserve_tokens: None,
-        };
-        let result = generate_branch_summary(&refs(&entries), &options).await;
+        let options = BranchSummaryOptions::new(request);
+        let result = generate_branch_summary(&refs(&entries), options).await;
         assert_eq!(
             result.error.as_deref(),
             Some("Branch summarization attempted to call a tool")
@@ -731,13 +721,8 @@ mod tests {
         let mut length_response = summary_message("partial");
         length_response.stop_reason = StopReason::Length;
         let (request, _) = fixture(vec![length_response]);
-        let options = BranchSummaryOptions {
-            request,
-            custom_instructions: None,
-            replace_instructions: false,
-            reserve_tokens: None,
-        };
-        let result = generate_branch_summary(&refs(&entries), &options).await;
+        let options = BranchSummaryOptions::new(request);
+        let result = generate_branch_summary(&refs(&entries), options).await;
         assert_eq!(
             result.error.as_deref(),
             Some(

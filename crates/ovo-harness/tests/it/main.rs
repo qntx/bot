@@ -32,6 +32,9 @@ mod compaction_vectors;
 mod resources_trust;
 mod resources_vectors;
 mod session_vectors;
+mod support;
+mod tree;
+mod tree_vectors;
 
 use std::sync::{Arc, Mutex};
 

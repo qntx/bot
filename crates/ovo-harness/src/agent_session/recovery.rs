@@ -428,6 +428,8 @@ async fn post_run_step(
         return compaction_continue(agent, shared, assistant.as_ref()).await;
     }
     let delay_ms = retry_delay(retry_attempt, shared.retry);
+    let cancel = Arc::new(tokio::sync::Notify::new());
+    shared.lock().retry_cancel = Some(Arc::clone(&cancel));
     shared
         .emit(SessionEvent::AutoRetryStart {
             attempt: retry_attempt,
@@ -442,7 +444,7 @@ async fn post_run_step(
     if let Some(projected) = shared.writer.projection_messages().await {
         agent.replace_messages(projected);
     }
-    if retry_backoff(shared, retry_attempt).await {
+    if retry_backoff(shared, retry_attempt, cancel).await {
         return None;
     }
     agent.continue_run().ok()
@@ -452,9 +454,11 @@ async fn post_run_step(
 /// (by an abort before, during, or after the sleep). Mirrors upstream's
 /// `_prepareRetry` cancellation: an abort landing in any window of the
 /// backoff cancels the retry rather than continuing the run.
-async fn retry_backoff(shared: &Arc<Shared>, attempt: u32) -> bool {
-    let cancel = Arc::new(tokio::sync::Notify::new());
-    shared.lock().retry_cancel = Some(Arc::clone(&cancel));
+async fn retry_backoff(
+    shared: &Arc<Shared>,
+    attempt: u32,
+    cancel: Arc<tokio::sync::Notify>,
+) -> bool {
     // An abort that landed before the cancel was stored never reaches
     // the `Notify`; re-check the flag before sleeping.
     let pre_aborted = shared.lock().abort_requested;

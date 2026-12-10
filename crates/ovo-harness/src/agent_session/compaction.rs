@@ -11,7 +11,7 @@ use futures::future::{BoxFuture, Shared as SharedFuture};
 use futures::stream::Stream;
 use ovo_agent::{AgentContext, AgentHooks, AgentLoopTurnUpdate, AgentMessage, AgentTurnContext};
 use ovo_ai::options::SimpleStreamOptions;
-use ovo_ai::retry::{RetryCallbacks, RetryPolicy};
+use ovo_ai::retry::RetryCallbacks;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::Model;
@@ -27,15 +27,6 @@ use crate::compaction::{
     estimate_context_tokens, estimate_projected_context_tokens, estimate_tokens,
     prepare_compaction, should_compact,
 };
-
-fn summarization_retry() -> RetryPolicy {
-    let mut policy = RetryPolicy::default();
-    policy.enabled = true;
-    policy.max_retries = 3;
-    policy.base_delay_ms = 2_000.0;
-    policy.max_agent_delay_ms = Some(60_000.0);
-    policy
-}
 
 pub(super) fn raw_agent_message(message: &AgentMessage) -> Option<Value> {
     let text = ovo_ai::json::to_string(message).ok()?;
@@ -117,7 +108,9 @@ pub(crate) fn threshold_decision(
     should_compact(context_tokens, context_window, settings)
 }
 
-fn stream_parts(shared: &Shared) -> Option<(Arc<dyn ovo_agent::StreamFn>, SimpleStreamOptions)> {
+pub(super) fn stream_parts(
+    shared: &Shared,
+) -> Option<(Arc<dyn ovo_agent::StreamFn>, SimpleStreamOptions)> {
     let stream_fn = shared
         .stream_fn
         .lock()
@@ -139,7 +132,7 @@ pub(super) fn current_model(shared: &Shared) -> Option<Model> {
         .clone()
 }
 
-fn summarization_request(
+pub(super) fn summarization_request(
     shared: &Shared,
     model: Model,
     thinking_level: ovo_ai::types::model::ModelThinkingLevel,
@@ -152,7 +145,7 @@ fn summarization_request(
         options,
         thinking_level,
         session_id: None,
-        retry: Some(summarization_retry()),
+        retry: Some(shared.summarization_retry),
         sources: Arc::clone(&shared.sources),
         signal: token,
     })
@@ -185,7 +178,7 @@ fn retry_callbacks(
             )]
             let _ = attempt_sender.send(SessionEvent::SummarizationRetryAttemptStart {
                 source: "compaction".to_owned(),
-                reason,
+                reason: Some(reason),
             });
         })),
         on_retry_finished: Some(Box::new(move |_success, _attempt, _error| {
@@ -703,15 +696,9 @@ pub(crate) async fn run_manual_compaction(
     {
         let mut state = shared.lock();
         state.manual_compaction_active = false;
-        state.manual_compaction_sender = None;
-        state.manual_compaction_settled = None;
     }
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the compaction stream may be dropped before compaction_end is received"
-    )]
-    let _ = events
-        .send(SessionEvent::CompactionEnd {
+    shared
+        .emit(SessionEvent::CompactionEnd {
             reason: CompactionReason::Manual,
             result: end_result,
             aborted,
@@ -719,6 +706,12 @@ pub(crate) async fn run_manual_compaction(
             error_message,
         })
         .await;
+    {
+        let mut state = shared.lock();
+        state.manual_compaction_sender = None;
+        state.manual_compaction_settled = None;
+    }
+    drop(events);
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the compaction stream may be dropped before outcome() is awaited"

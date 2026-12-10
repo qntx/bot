@@ -198,14 +198,22 @@ pub enum SessionEvent {
     /// A summarization retry attempt started.
     #[serde(rename = "summarization_retry_attempt_start")]
     SummarizationRetryAttemptStart {
-        /// Retry source; always `compaction` here.
+        /// Retry source (`compaction` or `branchSummary`).
         source: String,
-        /// Why compaction ran.
-        reason: CompactionReason,
+        /// Why compaction ran; absent for branch summaries.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<CompactionReason>,
     },
     /// Summarization retrying finished.
     #[serde(rename = "summarization_retry_finished")]
     SummarizationRetryFinished,
+    /// The display name stored in the session changed.
+    #[serde(rename = "session_info_changed")]
+    SessionInfoChanged {
+        /// Sanitized session name; absent when cleared.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+    },
     /// The prompt lifecycle settled and the stream closes after this event.
     #[serde(rename = "agent_settled")]
     AgentSettled {

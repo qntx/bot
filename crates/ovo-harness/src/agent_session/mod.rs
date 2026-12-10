@@ -3,6 +3,7 @@
 pub mod compaction;
 pub mod events;
 mod recovery;
+pub mod tree;
 
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -29,6 +30,9 @@ use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
+pub use tree::{
+    ForkMessage, NavigateTreeError, NavigateTreeOptions, NavigationRun, TreeNavigation,
+};
 
 use crate::system_prompt::{
     SystemPromptOptions, build_system_prompt, build_system_prompt_sections,
@@ -233,9 +237,14 @@ pub(crate) struct MutableState {
     overflow_recovery_attempted: bool,
     run_last_assistant: Option<AssistantMessage>,
     compaction_token: Option<tokio_util::sync::CancellationToken>,
+    branch_summary_token: Option<tokio_util::sync::CancellationToken>,
+    prompt_preflight: u32,
     manual_compaction_active: bool,
     manual_compaction_sender: Option<mpsc::Sender<SessionEvent>>,
     manual_compaction_settled: Option<Settled>,
+    navigation_sender: Option<mpsc::Sender<SessionEvent>>,
+    navigation_settled: Option<Settled>,
+    subscribers: Vec<mpsc::Sender<SessionEvent>>,
 }
 
 /// Completion of one post-run loop; every waiter is woken.
@@ -257,12 +266,43 @@ impl Settled {
     }
 }
 
+struct PromptPreflight<'a> {
+    shared: &'a Shared,
+    counting: bool,
+}
+
+impl<'a> PromptPreflight<'a> {
+    fn start(shared: &'a Shared) -> Self {
+        shared.lock().prompt_preflight += 1;
+        Self {
+            shared,
+            counting: true,
+        }
+    }
+
+    fn finish(&mut self) {
+        if self.counting {
+            self.counting = false;
+            let mut state = self.shared.lock();
+            state.prompt_preflight = state.prompt_preflight.saturating_sub(1);
+        }
+    }
+}
+
+impl Drop for PromptPreflight<'_> {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
 pub(crate) struct Shared {
     writer: Arc<SessionWriter>,
     state: Mutex<MutableState>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
     retry: recovery::RetryConfig,
+    summarization_retry: ovo_ai::retry::RetryPolicy,
+    branch_summary_reserve_tokens: u64,
     compaction: crate::compaction::CompactionOptions,
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
@@ -278,16 +318,19 @@ impl Shared {
     }
 
     async fn emit(&self, event: SessionEvent) {
-        let (active_sender, manual_sender) = {
+        let (active_sender, manual_sender, navigation_sender, subscribers) = {
             let state = self.lock();
             (
                 state.active_sender.clone(),
                 state.manual_compaction_sender.clone(),
+                state.navigation_sender.clone(),
+                state.subscribers.clone(),
             )
         };
-        for sender in <[_; 2]>::from((active_sender, manual_sender))
+        for sender in <[_; 3]>::from((active_sender, manual_sender, navigation_sender))
             .into_iter()
             .flatten()
+            .chain(subscribers)
         {
             #[expect(
                 clippy::let_underscore_must_use,
@@ -295,6 +338,7 @@ impl Shared {
             )]
             let _ = sender.send(event.clone()).await;
         }
+        self.lock().subscribers.retain(|sender| !sender.is_closed());
     }
 
     async fn append(
@@ -431,7 +475,9 @@ pub struct AgentSession {
     spawner: Arc<dyn Spawn>,
     sources: Arc<dyn Sources>,
     package_dir: PathBuf,
-    active_tools: Mutex<Vec<String>>,
+    registry: Arc<ToolRegistry>,
+    exclude_tools: Vec<String>,
+    active_tools: Arc<Mutex<Vec<String>>>,
     system_base: Mutex<SystemPromptOptions>,
     skills: Vec<crate::resources::skills::Skill>,
     prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
@@ -934,6 +980,18 @@ impl AgentSession {
                     ),
                 }
             },
+            summarization_retry: {
+                let retry = options.settings.retry_settings();
+                let mut policy = ovo_ai::retry::RetryPolicy::default();
+                policy.enabled = retry.enabled;
+                policy.max_retries = ovo_config::settings::json_number_as_u32(retry.max_retries);
+                policy.base_delay_ms = retry.base_delay_ms;
+                policy.max_agent_delay_ms = Some(retry.max_agent_delay_ms);
+                policy
+            },
+            branch_summary_reserve_tokens: ovo_config::settings::json_number_as_u64(
+                options.settings.branch_summary_settings().reserve_tokens,
+            ),
             compaction: compaction_options_from_settings(&options, model.as_ref()),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
@@ -952,13 +1010,15 @@ impl AgentSession {
         Ok(Self {
             agent,
             shared,
+            registry,
+            exclude_tools: options.exclude_tools.clone(),
             skills: options.skills.clone(),
             prompt_templates: options.prompt_templates.clone(),
             models: options.models,
             spawner: options.spawner,
             sources: options.sources,
             package_dir: options.package_dir,
-            active_tools: Mutex::new(prompt_options.selected_tools.clone()),
+            active_tools: Arc::new(Mutex::new(prompt_options.selected_tools.clone())),
             system_base: Mutex::new(prompt_options),
             session_id: snapshot.session_id,
             session_file: snapshot.session_file,
@@ -1078,7 +1138,6 @@ impl AgentSession {
         if clamped == self.thinking_level() {
             return;
         }
-        self.agent.set_thinking_level(clamped);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "Shared::append already records the persist error and aborts the run, so the failure surfaces at the next prompt()"
@@ -1086,7 +1145,7 @@ impl AgentSession {
         let _ = self
             .shared
             .append(NewEntry::ThinkingLevelChange {
-                thinking_level: thinking_wire(clamped).to_owned(),
+                thinking_level: thinking_wire(self.thinking_level()).to_owned(),
             })
             .await;
     }
@@ -1104,9 +1163,13 @@ impl AgentSession {
         if let Some(error) = &self.shared.lock().persist_error {
             return Err(PromptError::Persist(error.clone()));
         }
-        if self.shared.lock().manual_compaction_active {
-            return Err(PromptError::Compacting);
+        {
+            let state = self.shared.lock();
+            if state.manual_compaction_active || state.branch_summary_token.is_some() {
+                return Err(PromptError::Compacting);
+            }
         }
+        let mut preflight = PromptPreflight::start(&self.shared);
         if self.shared.lock().active {
             return Err(PromptError::AlreadyRunning);
         }
@@ -1151,6 +1214,7 @@ impl AgentSession {
             state.settled = Some(settled);
             state.active_sender = Some(sender.clone());
         }
+        preflight.finish();
 
         if let Some(assistant) = compaction::run_last_assistant(&self.shared) {
             let _ = recovery::check_compaction(&self.shared, &assistant, false).await;
@@ -1236,9 +1300,23 @@ impl AgentSession {
         run
     }
 
-    /// Abort the active run, cancel retry sleep, and cancel compaction.
+    /// Whether a prompt run is active.
+    #[must_use]
+    pub fn is_streaming(&self) -> bool {
+        self.shared.lock().active
+    }
+
+    /// Subscribe to every session event until the returned receiver is dropped.
+    #[must_use]
+    pub fn subscribe(&self) -> mpsc::Receiver<SessionEvent> {
+        let (sender, receiver) = mpsc::channel(256);
+        self.shared.lock().subscribers.push(sender);
+        receiver
+    }
+
+    /// Abort the active run and cancel retry sleep, compaction, and branch summarization.
     pub async fn abort(&self) {
-        let (active, settled, compaction_settled) = {
+        let (active, settled, compaction_settled, navigation_settled) = {
             let mut state = self.shared.lock();
             if state.active {
                 state.abort_requested = true;
@@ -1251,10 +1329,14 @@ impl AgentSession {
             if let Some(token) = &state.compaction_token {
                 token.cancel();
             }
+            if let Some(token) = &state.branch_summary_token {
+                token.cancel();
+            }
             (
                 state.active,
                 state.settled.clone(),
                 state.manual_compaction_settled.clone(),
+                state.navigation_settled.clone(),
             )
         };
         if active {
@@ -1265,6 +1347,9 @@ impl AgentSession {
         }
         if let Some(compaction) = compaction_settled {
             compaction.wait().await;
+        }
+        if let Some(navigation) = navigation_settled {
+            navigation.wait().await;
         }
     }
 
