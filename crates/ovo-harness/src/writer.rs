@@ -49,7 +49,7 @@ enum WriterCommand {
         reply: oneshot::Sender<Box<dyn Any + Send>>,
     },
     Shutdown {
-        reply: oneshot::Sender<()>,
+        reply: oneshot::Sender<SessionManager>,
     },
 }
 
@@ -180,18 +180,14 @@ impl SessionWriter {
         .await
     }
 
-    /// Drain the writer and join its thread.
-    pub(crate) async fn close(&self) {
+    /// Drain the writer and join its thread, handing back the session
+    /// manager the thread owned (`None` when the thread was already gone).
+    pub(crate) async fn close(&self) -> Option<SessionManager> {
         let (reply, response) = oneshot::channel();
         let sent = self.sender.send(WriterCommand::Shutdown { reply }).is_ok();
-        if sent {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the writer thread resolves the reply on shutdown; a cancellation surfaces as a recv error which has no recovery path here"
-            )]
-            let _ = response.await;
-        }
+        let manager = if sent { response.await.ok() } else { None };
         self.join_thread();
+        manager
     }
 
     /// Join a thread that has already exited after `close`.
@@ -247,7 +243,7 @@ fn writer_thread(mut session: SessionManager, receiver: &std_mpsc::Receiver<Writ
                 respond(reply, mutate(&mut session));
             }
             WriterCommand::Shutdown { reply } => {
-                respond(reply, ());
+                respond(reply, session);
                 return;
             }
         }

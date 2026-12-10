@@ -1,0 +1,751 @@
+//! `AgentSessionRuntime` behaviour tests ported from upstream
+//! `agent-session-runtime.test.ts`, `agent-session-runtime-diagnostics.test.ts`
+//! and the #8724/#9124 regression tests, for what the vectors cannot carry
+//! (active-tool settlement, custom session directory inheritance, cwd
+//! overrides, diagnostics reporting).
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use futures::StreamExt as _;
+use futures::future::BoxFuture;
+use ovo_ai::models::{CreateModelsOptions, create_models};
+use ovo_ai::types::content::StopReason;
+use ovo_config::SettingsManager;
+use ovo_harness::diagnostics::Diagnostic;
+use ovo_harness::{
+    AgentSession, AgentSessionOptions, AgentSessionRuntime, CreatedSession, FactoryError,
+    ForkPosition, SessionFactory, SessionRequest,
+};
+use ovo_session::{
+    CreateOptions, NewSessionOptions, OpenOptions, SessionManager, SessionStore, SystemSources,
+};
+use ovo_testkit::faux::{
+    FauxMessageOptions, FauxOptions, FauxProvider, FauxResponseStep, faux_assistant_message_with,
+    faux_provider, faux_text, faux_tool_call,
+};
+use ovo_tools::LocalExecutor;
+use serde_json::{Map, Value, json};
+
+use super::support::TokioSpawn;
+
+fn sources() -> Arc<dyn ovo_session::Sources> {
+    Arc::new(SystemSources)
+}
+
+fn provider() -> FauxProvider {
+    faux_provider(FauxOptions::default()).expect("faux provider")
+}
+
+fn text_message(text: &str) -> FauxResponseStep {
+    FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+        vec![faux_text(text)],
+        &FauxMessageOptions::default(),
+    )))
+}
+
+fn sleep_tool_call(seconds: u64) -> FauxResponseStep {
+    let mut args = Map::<String, Value>::new();
+    args.insert("command".to_owned(), json!(format!("sleep {seconds}")));
+    FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+        vec![faux_tool_call("bash", args, Some("bash-1"))],
+        &FauxMessageOptions {
+            stop_reason: Some(StopReason::ToolUse),
+            ..FauxMessageOptions::default()
+        },
+    )))
+}
+
+struct TestFactory {
+    models: Arc<ovo_ai::models::Models>,
+    package_dir: PathBuf,
+    diagnostics: Arc<Mutex<Vec<Diagnostic>>>,
+}
+
+impl TestFactory {
+    fn plain(faux: &FauxProvider, package_dir: &Path) -> Arc<Self> {
+        let models = create_models(CreateModelsOptions::default());
+        models.set_provider(Arc::clone(&faux.provider));
+        Arc::new(Self {
+            models,
+            package_dir: package_dir.to_path_buf(),
+            diagnostics: Arc::new(Mutex::new(Vec::new())),
+        })
+    }
+}
+
+impl SessionFactory for TestFactory {
+    fn create(
+        &self,
+        request: SessionRequest,
+    ) -> BoxFuture<'_, Result<CreatedSession, FactoryError>> {
+        Box::pin(async move {
+            let options = AgentSessionOptions::new(
+                request.cwd.clone(),
+                Arc::clone(&self.models),
+                SettingsManager::in_memory(Map::new()),
+                Arc::new(LocalExecutor::new()),
+                Arc::new(TokioSpawn),
+                Arc::new(SystemSources),
+                self.package_dir.clone(),
+            );
+            let diagnostics = self.diagnostics.lock().expect("diagnostics").clone();
+            match AgentSession::new(options, request.manager).await {
+                Ok(session) => Ok(CreatedSession::new(session, diagnostics)),
+                Err(error) => {
+                    let boxed: FactoryError = Box::new(error);
+                    Err(boxed)
+                }
+            }
+        })
+    }
+}
+
+async fn start_runtime(
+    store: SessionStore,
+    factory: Arc<TestFactory>,
+    manager: SessionManager,
+    cwd: &Path,
+) -> AgentSessionRuntime {
+    AgentSessionRuntime::start(
+        store,
+        factory,
+        SessionRequest::new(cwd.to_path_buf(), manager),
+    )
+    .await
+    .expect("runtime start")
+}
+
+fn message_roles(manager: &SessionManager) -> Vec<String> {
+    manager
+        .session()
+        .entries()
+        .filter(|entry| entry.entry_type() == Some("message"))
+        .filter_map(|entry| {
+            entry
+                .as_map()
+                .get("message")
+                .and_then(|message| message.get("role"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
+fn open_file_entries(path: &Path) -> Vec<String> {
+    let store = SessionStore::new(path.parent().expect("parent"), sources());
+    let manager = store.open(path, OpenOptions::default()).expect("open file");
+    message_roles(&manager)
+}
+
+async fn prompt_to_end(session: &Arc<AgentSession>, text: &str) {
+    let mut run = session
+        .prompt(text.to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    while run.next().await.is_some() {}
+}
+
+/// parity: RUNTIME-LIFECYCLE
+/// parity: SESSION-FORK-CLONE
+/// Upstream `agent-session-runtime.test.ts` "keeps a custom session
+/// directory across resume, new session and fork", extended with a switch
+/// to a file outside the custom directory: fc505649 L231 carries the
+/// outgoing manager's custom session directory into every replacement.
+#[tokio::test(flavor = "current_thread")]
+async fn custom_session_directory_survives_replacements() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    let custom = cwd.join("custom-sessions");
+    std::fs::create_dir_all(&custom).expect("custom dir");
+    let faux = provider();
+    faux.set_responses(vec![text_message("one")]);
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let create = {
+        let mut options = CreateOptions::default();
+        options.session_dir = Some(custom.clone());
+        options
+    };
+    let manager = store
+        .create(&cwd.to_string_lossy(), create)
+        .expect("session");
+    let factory = TestFactory::plain(&faux, &cwd);
+    let mut runtime = start_runtime(store, factory, manager, &cwd).await;
+
+    prompt_to_end(runtime.session(), "hello").await;
+    let first_file = runtime.session().session_file().expect("first file");
+    assert_eq!(
+        first_file.parent().expect("parent"),
+        custom.as_path(),
+        "first file in the custom dir"
+    );
+
+    runtime.new_session(None).await.expect("new session");
+    let second_file = runtime.session().session_file().expect("second file");
+    runtime
+        .switch_session(&first_file, None)
+        .await
+        .expect("switch back");
+    let custom_expected = custom.clone();
+    runtime
+        .session()
+        .read_session(move |manager| {
+            assert_eq!(
+                manager.custom_session_dir().map(Path::to_path_buf),
+                Some(custom_expected),
+                "custom dir kept across resume"
+            );
+        })
+        .await
+        .expect("read manager");
+
+    runtime.new_session(None).await.expect("new session again");
+    assert_eq!(
+        runtime
+            .session()
+            .session_file()
+            .and_then(|file| file.parent().map(Path::to_path_buf)),
+        Some(custom.clone()),
+        "new session file lands in the custom dir"
+    );
+
+    runtime
+        .switch_session(&first_file, None)
+        .await
+        .expect("switch for fork");
+    let leaf = runtime
+        .session()
+        .read_session(|manager| manager.session().leaf_id().map(str::to_owned))
+        .await
+        .expect("leaf")
+        .expect("leaf id");
+    runtime.fork(&leaf, ForkPosition::At).await.expect("fork");
+    assert_eq!(
+        runtime
+            .session()
+            .session_file()
+            .and_then(|file| file.parent().map(Path::to_path_buf)),
+        Some(custom.clone()),
+        "fork file lands in the custom dir"
+    );
+
+    // A switch to a file outside the custom dir still keeps it: the next
+    // new session is created inside the custom directory.
+    let outside_dir = temp.path().join("outside");
+    std::fs::create_dir_all(&outside_dir).expect("outside dir");
+    let outside_store = SessionStore::new(cwd.join("agent"), sources());
+    let outside = outside_store
+        .create(&cwd.to_string_lossy(), {
+            let mut options = CreateOptions::default();
+            options.session_dir = Some(outside_dir.clone());
+            options
+        })
+        .expect("outside session");
+    let outside_file = {
+        let mut outside = outside;
+        outside
+            .append(ovo_session::NewEntry::Message(
+                ovo_agent::AgentMessage::User(ovo_ai::types::message::UserMessage {
+                    content: ovo_ai::types::content::TextOrBlocksWithImages::Text(
+                        "outside".to_owned(),
+                    ),
+                    timestamp: 0,
+                }),
+            ))
+            .expect("append outside");
+        outside.session_file().expect("outside file").to_path_buf()
+    };
+    assert_eq!(
+        outside_file.parent().expect("parent"),
+        outside_dir.as_path()
+    );
+    drop(second_file);
+    runtime
+        .switch_session(&outside_file, None)
+        .await
+        .expect("switch outside");
+    runtime.new_session(None).await.expect("new after outside");
+    assert_eq!(
+        runtime
+            .session()
+            .session_file()
+            .and_then(|file| file.parent().map(Path::to_path_buf)),
+        Some(custom.clone()),
+        "new session after an outside switch still lands in the custom dir"
+    );
+    runtime.dispose().await;
+}
+
+/// Upstream `agent-session-runtime.test.ts` "clones a session continued in
+/// another cwd into that cwd" (fc505649 L339: the fork re-opens the current
+/// file with the runtime's cwd).
+#[tokio::test(flavor = "current_thread")]
+async fn clone_follows_session_into_other_cwd() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    let custom = cwd.join("custom-sessions");
+    std::fs::create_dir_all(&custom).expect("custom dir");
+    let removed = cwd.join("removed");
+    std::fs::create_dir_all(&removed).expect("removed dir");
+    let faux = provider();
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let original = store
+        .create(&removed.to_string_lossy(), {
+            let mut options = CreateOptions::default();
+            options.session_dir = Some(custom.clone());
+            options
+        })
+        .expect("original session");
+    let original_file = {
+        let mut original = original;
+        original
+            .append(ovo_session::NewEntry::Message(
+                ovo_agent::AgentMessage::User(ovo_ai::types::message::UserMessage {
+                    content: ovo_ai::types::content::TextOrBlocksWithImages::Text(
+                        "hello".to_owned(),
+                    ),
+                    timestamp: 0,
+                }),
+            ))
+            .expect("append original");
+        original
+            .session_file()
+            .expect("original file")
+            .to_path_buf()
+    };
+    std::fs::remove_dir_all(&removed).expect("remove cwd");
+
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let factory = TestFactory::plain(&faux, &cwd);
+    let mut runtime = start_runtime(store, factory, manager, &cwd).await;
+    runtime
+        .switch_session(&original_file, Some(&cwd))
+        .await
+        .expect("switch with override");
+    let leaf = runtime
+        .session()
+        .read_session(|manager| manager.session().leaf_id().map(str::to_owned))
+        .await
+        .expect("leaf")
+        .expect("leaf id");
+    runtime.fork(&leaf, ForkPosition::At).await.expect("clone");
+    let canonical = std::fs::canonicalize(&cwd).expect("canonical cwd");
+    assert_eq!(
+        std::fs::canonicalize(runtime.cwd()).expect("runtime cwd"),
+        canonical
+    );
+    runtime
+        .session()
+        .read_session(move |manager| {
+            assert_eq!(
+                std::fs::canonicalize(manager.session().cwd()).expect("header cwd"),
+                canonical,
+                "the clone's header cwd follows the runtime cwd"
+            );
+        })
+        .await
+        .expect("read header");
+    runtime.dispose().await;
+}
+
+/// Upstream `agent-session-runtime.test.ts` "settles the active response
+/// before session replacement": the outgoing file ends with the aborted
+/// toolResult and assistant, never a dangling tool call.
+#[tokio::test(flavor = "current_thread")]
+async fn replacement_settles_active_response() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let faux = provider();
+    faux.set_responses(vec![text_message("one")]);
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let factory = TestFactory::plain(&faux, &cwd);
+    let mut runtime = start_runtime(store, factory, manager, &cwd).await;
+
+    prompt_to_end(runtime.session(), "hello").await;
+    let first_file = runtime.session().session_file().expect("first file");
+    runtime.new_session(None).await.expect("new session");
+
+    faux.set_responses(vec![sleep_tool_call(30)]);
+    let outgoing = Arc::clone(runtime.session());
+    let mut run = outgoing
+        .prompt("start blocking tool".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let mut switched = false;
+    while let Some(event) = run.next().await {
+        if matches!(event, ovo_harness::SessionEvent::ToolExecutionStart { .. }) && !switched {
+            switched = true;
+            runtime
+                .switch_session(&first_file, None)
+                .await
+                .expect("switch during tool");
+        }
+        if matches!(event, ovo_harness::SessionEvent::AgentSettled { .. }) {
+            break;
+        }
+    }
+    assert!(switched, "the tool started before the switch");
+    assert_eq!(
+        runtime.session().session_file().expect("current file"),
+        first_file
+    );
+    let outgoing_file = outgoing.session_file().expect("outgoing file");
+    assert_eq!(
+        open_file_entries(&outgoing_file),
+        vec!["system", "user", "assistant", "toolResult", "assistant"],
+        "the outgoing session settled before replacement"
+    );
+    runtime.dispose().await;
+}
+
+/// Upstream #9124 (`9124-runtime-dispose-tool-settlement.test.ts`
+/// "persists the aborted tool turn before disconnecting the session"):
+/// disposal itself settles persistence; awaiting the prompt is unnecessary.
+#[tokio::test(flavor = "current_thread")]
+async fn dispose_during_running_tool_persists_aborted_turn() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let faux = provider();
+    faux.set_responses(vec![sleep_tool_call(30)]);
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let factory = TestFactory::plain(&faux, &cwd);
+    let runtime = start_runtime(store, factory, manager, &cwd).await;
+
+    let session = Arc::clone(runtime.session());
+    let file = session.session_file().expect("file");
+    let prompt = {
+        let session = Arc::clone(&session);
+        tokio::spawn(async move {
+            let mut run = session
+                .prompt("run tool".to_owned(), Vec::new())
+                .await
+                .expect("prompt");
+            while let Some(event) = run.next().await {
+                if matches!(event, ovo_harness::SessionEvent::ToolExecutionStart { .. }) {
+                    return true;
+                }
+            }
+            false
+        })
+    };
+    assert!(prompt.await.expect("prompt task"), "tool started");
+    runtime.dispose().await;
+    assert_eq!(
+        open_file_entries(&file),
+        vec!["system", "user", "assistant", "toolResult", "assistant"],
+        "disposal settles the aborted tool turn"
+    );
+}
+
+/// Upstream #8724 (`8724-in-memory-fork-active-tool.test.ts` "does not
+/// append the aborted turn to the replacement session"): the aborted turn
+/// persists to the outgoing in-memory session, then the branch drops it.
+#[tokio::test(flavor = "current_thread")]
+async fn in_memory_fork_during_tool_excludes_aborted_turn() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let faux = provider();
+    faux.set_responses(vec![text_message("first response")]);
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let session = ovo_session::Session::new(
+        &cwd.to_string_lossy(),
+        NewSessionOptions::default(),
+        sources(),
+    )
+    .expect("in-memory session");
+    let manager = SessionManager::in_memory(session);
+    let factory = TestFactory::plain(&faux, &cwd);
+    let mut runtime = start_runtime(store, factory, manager, &cwd).await;
+
+    prompt_to_end(runtime.session(), "first prompt").await;
+    let first_user = runtime
+        .session()
+        .user_messages_for_forking()
+        .await
+        .first()
+        .expect("first user message")
+        .entry_id
+        .clone();
+
+    faux.set_responses(vec![
+        sleep_tool_call(30),
+        text_message("unused after abort"),
+    ]);
+    let outgoing = Arc::clone(runtime.session());
+    let mut run = outgoing
+        .prompt("start blocking tool".to_owned(), Vec::new())
+        .await
+        .expect("prompt");
+    let mut forked = None;
+    while let Some(event) = run.next().await {
+        if matches!(event, ovo_harness::SessionEvent::ToolExecutionStart { .. }) && forked.is_none()
+        {
+            forked = Some(
+                runtime
+                    .fork(&first_user, ForkPosition::Before)
+                    .await
+                    .expect("fork during tool"),
+            );
+        }
+        if matches!(event, ovo_harness::SessionEvent::AgentSettled { .. }) {
+            break;
+        }
+    }
+    assert_eq!(
+        forked.expect("forked").as_deref(),
+        Some("first prompt"),
+        "fork selected text"
+    );
+    // Upstream expects exactly ["system"] in messages and entries: the
+    // aborted turn is not in the replacement.
+    let roles: Vec<String> = runtime
+        .session()
+        .messages()
+        .iter()
+        .filter_map(|message| {
+            serde_json::to_value(message)
+                .ok()
+                .and_then(|json| json.get("role").and_then(Value::as_str).map(str::to_owned))
+        })
+        .collect();
+    assert_eq!(roles, vec!["system"], "replacement messages");
+    runtime
+        .session()
+        .read_session(|manager| {
+            assert_eq!(
+                message_roles(manager),
+                vec!["system".to_owned()],
+                "the aborted turn is not in the replacement"
+            );
+        })
+        .await
+        .expect("read replacement");
+    runtime.dispose().await;
+}
+
+/// Upstream `importFromJsonl` on an in-memory session: `getSessionDir()`
+/// is `""`, `mkdirSync('')` throws `ENOENT: no such file or directory,
+/// mkdir ''` (Node v26.13.0, verified).
+#[tokio::test(flavor = "current_thread")]
+async fn import_into_in_memory_session_fails_like_upstream() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let source = temp.path().join("source.jsonl");
+    std::fs::write(&source, "{}\n").expect("source file");
+    let faux = provider();
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let session = ovo_session::Session::new(
+        &cwd.to_string_lossy(),
+        NewSessionOptions::default(),
+        sources(),
+    )
+    .expect("in-memory session");
+    let manager = SessionManager::in_memory(session);
+    let factory = TestFactory::plain(&faux, &cwd);
+    let mut runtime = start_runtime(store, factory, manager, &cwd).await;
+
+    let error = runtime
+        .import_from_jsonl(&source, None)
+        .await
+        .expect_err("in-memory import");
+    assert_eq!(
+        error.to_string(),
+        "ENOENT: no such file or directory, mkdir ''",
+        "upstream mkdir error text"
+    );
+    assert!(
+        runtime.session().session_file().is_none(),
+        "session unchanged"
+    );
+    runtime.dispose().await;
+}
+
+/// Upstream `SessionManager.open` fallback (agent-session-runtime
+/// switchSession): a path that does not exist opens a new session at that
+/// path; without a cwd override its cwd is the runtime's.
+#[tokio::test(flavor = "current_thread")]
+async fn switch_to_missing_path_opens_new_session_there() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let faux = provider();
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let factory = TestFactory::plain(&faux, &cwd);
+    let mut runtime = start_runtime(store, factory, manager, &cwd).await;
+
+    let missing = cwd.join("fresh.jsonl");
+    runtime
+        .switch_session(&missing, None)
+        .await
+        .expect("switch to missing path");
+    assert_eq!(runtime.session().session_file().expect("new file"), missing);
+    let expected_cwd = cwd.to_string_lossy().into_owned();
+    runtime
+        .session()
+        .read_session(move |manager| {
+            assert_eq!(
+                manager.session().cwd(),
+                expected_cwd.as_str(),
+                "the new session inherits the runtime cwd"
+            );
+        })
+        .await
+        .expect("read header");
+    runtime.dispose().await;
+}
+
+/// Upstream `start` with a persisted session whose stored cwd is gone
+/// raises `MissingSessionCwdError` before the factory runs.
+#[tokio::test(flavor = "current_thread")]
+async fn start_with_missing_session_cwd_errors() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let gone = temp.path().join("gone");
+    std::fs::create_dir_all(&gone).expect("gone dir");
+    let faux = provider();
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let manager = store
+        .create(&gone.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let file = {
+        let mut manager = manager;
+        manager
+            .append(ovo_session::NewEntry::Message(
+                ovo_agent::AgentMessage::User(ovo_ai::types::message::UserMessage {
+                    content: ovo_ai::types::content::TextOrBlocksWithImages::Text("hi".to_owned()),
+                    timestamp: 0,
+                }),
+            ))
+            .expect("append");
+        manager.session_file().expect("file").to_path_buf()
+    };
+    std::fs::remove_dir_all(&gone).expect("remove gone");
+    let manager = store.open(&file, OpenOptions::default()).expect("open");
+    let factory = TestFactory::plain(&faux, &cwd);
+    let error =
+        AgentSessionRuntime::start(store, factory, SessionRequest::new(cwd.clone(), manager))
+            .await
+            .expect_err("missing cwd");
+    let message = error.to_string();
+    assert!(
+        message.starts_with("Stored session working directory does not exist: "),
+        "{message}"
+    );
+    assert!(message.contains("gone"), "{message}");
+}
+
+/// Port of `agent-session-runtime-diagnostics.test.ts` "returns each
+/// diagnostic once, at startup and after replacements".
+#[tokio::test(flavor = "current_thread")]
+async fn unreported_diagnostics_are_returned_once() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let faux = provider();
+    let settings_warning = Diagnostic::warning("settings warning");
+    let extension_error = Diagnostic::error("extension failed");
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let session = ovo_session::Session::new(
+        &cwd.to_string_lossy(),
+        NewSessionOptions::default(),
+        sources(),
+    )
+    .expect("in-memory session");
+    let manager = SessionManager::in_memory(session);
+    let factory = TestFactory::plain(&faux, &cwd);
+    factory
+        .diagnostics
+        .lock()
+        .expect("diagnostics")
+        .clone_from(&vec![settings_warning.clone()]);
+    let mut runtime = start_runtime(store, Arc::clone(&factory), manager, &cwd).await;
+
+    assert_eq!(
+        runtime.take_unreported_diagnostics(),
+        vec![settings_warning.clone()]
+    );
+    assert_eq!(
+        runtime.take_unreported_diagnostics(),
+        Vec::new(),
+        "diagnostics drained"
+    );
+
+    factory
+        .diagnostics
+        .lock()
+        .expect("diagnostics")
+        .clone_from(&vec![settings_warning.clone(), extension_error.clone()]);
+    runtime.new_session(None).await.expect("new session");
+    assert_eq!(
+        runtime.take_unreported_diagnostics(),
+        vec![extension_error.clone()],
+        "only the unreported diagnostic comes back"
+    );
+    assert_eq!(
+        runtime.take_unreported_diagnostics(),
+        Vec::new(),
+        "diagnostics drained"
+    );
+
+    runtime.new_session(None).await.expect("new session again");
+    assert_eq!(
+        runtime.take_unreported_diagnostics(),
+        Vec::new(),
+        "diagnostics drained"
+    );
+    runtime.dispose().await;
+}
+
+/// parity: RUNTIME-STATS
+/// `getSessionStats` without a model has no `contextUsage` (upstream
+/// `agent-session-stats.test.ts`).
+#[tokio::test(flavor = "current_thread")]
+async fn stats_without_model_has_no_context_usage() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let faux = provider();
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let session = ovo_session::Session::new(
+        &cwd.to_string_lossy(),
+        NewSessionOptions::default(),
+        sources(),
+    )
+    .expect("in-memory session");
+    let manager = SessionManager::in_memory(session);
+    let factory = TestFactory::plain(&faux, &cwd);
+    // No provider registered on a fresh registry: the session has no model.
+    factory.models.clear_providers();
+    let runtime = start_runtime(store, factory, manager, &cwd).await;
+    assert!(runtime.session().model().is_none());
+    let stats = runtime.session().session_stats().await;
+    assert!(
+        stats.context_usage.is_none(),
+        "no context usage without a model"
+    );
+    let json = serde_json::to_value(&stats).expect("stats json");
+    assert!(
+        !json
+            .as_object()
+            .expect("object")
+            .contains_key("contextUsage"),
+        "contextUsage key is absent without a model"
+    );
+    runtime.dispose().await;
+}

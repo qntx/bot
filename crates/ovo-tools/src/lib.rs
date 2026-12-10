@@ -38,6 +38,7 @@ pub use image::{
     ProcessedImage, detect_supported_image_mime_type, detect_supported_image_mime_type_from_file,
     process_image,
 };
+pub use node_error::fs_error_with_path;
 pub use path::{PathError, resolve_read_path, resolve_to_cwd};
 pub use queue::{FileMutationQueue, QueueError};
 pub use tools::{

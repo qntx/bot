@@ -78,7 +78,7 @@ pub(crate) fn file_name(iso_timestamp: &str, id: &str) -> String {
 /// `pathsEqual`: compare normalised paths; on Windows both sides are
 /// lowercased (`getPathComparisonKey`).
 #[must_use]
-pub(crate) fn paths_equal(a: &Path, b: &Path) -> bool {
+pub fn paths_equal(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
         a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase()
     } else {

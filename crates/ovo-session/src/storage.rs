@@ -296,6 +296,12 @@ impl SessionStore {
         &self.agent_dir
     }
 
+    /// The clock/id source sessions of this store are built with.
+    #[must_use]
+    pub fn sources(&self) -> &Arc<dyn Sources> {
+        &self.sources
+    }
+
     /// `agent_dir/sessions` — does not create the directory.
     #[must_use]
     pub fn sessions_dir(&self) -> PathBuf {

@@ -59,6 +59,7 @@ jobs:
             sse_parser,
             sse_chunking,
             agent_json,
+            session_import,
             session_load,
             tools_edit,
             tools_truncate,

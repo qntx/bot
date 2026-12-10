@@ -88,7 +88,8 @@ fn uv_description(code: &str) -> &'static str {
 }
 
 /// `<CODE>: <uv description>, <syscall> '<path>'`.
-pub(crate) fn fs_error_with_path(error: &io::Error, syscall: &str, path: &str) -> String {
+#[must_use]
+pub fn fs_error_with_path(error: &io::Error, syscall: &str, path: &str) -> String {
     let code = errno_name(error);
     format!("{code}: {}, {syscall} '{path}'", uv_description(code))
 }

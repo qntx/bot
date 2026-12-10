@@ -3,7 +3,17 @@
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */
 /* oxlint-disable no-unsafe-type-assertion -- generator-authored entries and messages are narrowed to the upstream parameter types */
 import crypto from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { findPackageJSON, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -30,15 +40,21 @@ import type {
 // directory, set up as `generate-harness.ts` sets up a print-mode session (in-memory settings, no
 // extensions, skills, prompt templates, themes or context files, a file-backed session in a custom
 // session directory). Every step runs on `runtime.session` (tree navigation, session names, fork
-// messages, prompts, manual compaction, retry cancellation).
+// messages, prompts, manual compaction, retry cancellation); the lifecycle scenarios
+// (`vectors/harness/lifecycle.json`) also run `runtime.newSession`, `switchSession`, `fork`
+// (before a user message, and at an entry: upstream's clone) and `importFromJsonl`, record the
+// session identity and `getSessionStats()` after every step, and, at the end, every session file
+// under the scenario root together with what upstream's `SessionManager.open(...)` projects from it.
 //
 // 1.8.0 is younger than the 7-day dependency cooldown. Between v1.7.0 and fc505649 the code these
 // vectors exercise is identical except (a) `navigateTree` to a user or custom message: fc505649
 // summarizes from the old leaf to the target's parent and treats only "target is the leaf and stays
 // the leaf" as a no-op (#12576); (b) `collectEntriesForBranchSummary(…, null)`; (c) the runtime's
-// custom session directory (#12702). No case navigates to a user or custom message on the old
-// branch with a summary, or to a user message at the leaf; those paths are covered by Rust tests
-// written from fc505649 (see the lane report).
+// custom session directory (#12702) and the fork's cwd override (fc505649 re-opens the current file
+// with the runtime's cwd). No case navigates to a user or custom message on the old branch with a
+// summary, or to a user message at the leaf; every switch and import targets the custom session
+// directory, and no case forks a session continued in another cwd. Those paths are covered by
+// Rust tests written from fc505649 (see the lane report).
 //
 // Determinism (as generate-harness.ts): `Date` frozen at `T0` (+`at` per step), TZ=UTC; counter
 // `crypto.randomUUID` (entry ids); zero-filled `getRandomValues` (pi-ai `uuidv7`: session ids are
@@ -172,7 +188,11 @@ type NavigateOptions = {
   replaceInstructions?: boolean;
   label?: string;
 };
-/** One operation on `runtime.session`. `target` names a seeded or recorded entry reference. */
+/**
+ * One operation on `runtime.session`, or for the lifecycle ops on `runtime`. `target` names a
+ * seeded or recorded entry reference (`$leaf`: the current leaf); `parentSession`, `session`,
+ * `source` and `cwdOverride` name a file reference or a `$ROOT`-based path.
+ */
 type Step =
   | { op: "prompt"; text: string; refUser?: string; refAssistant?: string }
   | { op: "navigateTree"; target: string; options?: NavigateOptions }
@@ -180,7 +200,12 @@ type Step =
   | { op: "setThinkingLevel"; level: "off" | "minimal" | "low" | "medium" | "high" }
   | { op: "getUserMessagesForForking" }
   | { op: "compact" }
-  | { op: "abortBranchSummary" };
+  | { op: "abortBranchSummary" }
+  | { op: "newSession"; parentSession?: string }
+  | { op: "switchSession"; session: string; cwdOverride?: string }
+  | { op: "fork"; target: string; position?: "before" | "at" }
+  | { op: "importFromJsonl"; source: string; cwdOverride?: string }
+  | { op: "getSessionStats" };
 /** A step plus its scripted responses, clock offset and in-flight action. */
 type Scripted = Step & {
   responses?: JsonObject[];
@@ -189,6 +214,8 @@ type Scripted = Step & {
   during?: Step;
   /** Call `abortRetry()` this many ms after `auto_retry_start` (inside the backoff sleep). */
   abortRetryAfterMs?: number;
+  /** Record the runtime's session file after the step under this file reference. */
+  refFile?: string;
 };
 type Scenario = {
   name: string;
@@ -197,6 +224,12 @@ type Scenario = {
   settings?: JsonObject;
   /** Entries written with upstream's SessionManager into the session the runtime opens. */
   seed?: (manager: SessionManager, refs: Map<string, string>) => void;
+  /** Further session files written before the runtime starts (`sessionFile`). */
+  files?: (root: string, refs: Map<string, string>) => void;
+  /** Start from `SessionManager.inMemory` instead of a file-backed session. */
+  inMemory?: boolean;
+  /** Record the session identity and statistics per step and every session file at the end. */
+  lifecycle?: boolean;
   steps: Scripted[];
 };
 
@@ -215,7 +248,13 @@ function seedUser(manager: SessionManager, content: string | Json[], ms: number)
   });
 }
 
-function seedAssistant(manager: SessionManager, content: string, ms: number): string {
+function seedAssistant(
+  manager: SessionManager,
+  content: string,
+  ms: number,
+  input = 90,
+  output = 10,
+): string {
   now = T0 + ms;
   return manager.appendMessage({
     role: "assistant",
@@ -224,11 +263,11 @@ function seedAssistant(manager: SessionManager, content: string, ms: number): st
     provider: "faux",
     model: "faux-1",
     usage: {
-      input: 90,
-      output: 10,
+      input,
+      output,
       cacheRead: 0,
       cacheWrite: 0,
-      totalTokens: 100,
+      totalTokens: input + output,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     },
     stopReason: "stop",
@@ -632,6 +671,326 @@ function treeScenarios(): Scenario[] {
   ];
 }
 
+const RUNTIME_SUITE = "packages/coding-agent/test/suite/agent-session-runtime.test.ts";
+const RUNTIME_EVENTS = "packages/coding-agent/test/agent-session-runtime-events.test.ts";
+const RESUME_MISSING_CWD = "packages/coding-agent/test/interactive-mode-resume-missing-cwd.test.ts";
+const IMPORT_COMMAND = "packages/coding-agent/test/interactive-mode-import-command.test.ts";
+const R8724 =
+  "packages/coding-agent/test/suite/regressions/8724-in-memory-fork-active-tool.test.ts";
+const STATS = "packages/coding-agent/test/agent-session-stats.test.ts";
+
+/** `files` helper: a session for `cwd` written with upstream's SessionManager, saved as `dir/name`. */
+function sessionFileAt(
+  refs: Map<string, string>,
+  ref: string,
+  path: string,
+  cwd: string,
+  chain: Array<[string, "user" | "assistant", string]>,
+  startMs: number,
+): void {
+  const manager = SessionManager.create(cwd, dirname(path));
+  seedChain(manager, refs, chain, startMs);
+  const written = manager.getSessionFile();
+  if (written === undefined) {
+    throw new Error(`generator: ${ref} wrote no session file`);
+  }
+  renameSync(written, path);
+  refs.set(ref, path);
+}
+
+const usage = (input: number, output: number, total: number): JsonObject => ({
+  input,
+  output,
+  cacheRead: 30,
+  cacheWrite: 40,
+  totalTokens: input + output + 70,
+  cost: { input: 0.1, output: 0.2, cacheRead: 0.3, cacheWrite: 0.4, total },
+});
+
+function lifecycleScenarios(): Scenario[] {
+  return [
+    {
+      name: "new-session/plain-and-with-parent",
+      upstreamTests: [RUNTIME_SUITE, RUNTIME_EVENTS],
+      steps: [
+        { op: "prompt", text: "hello", refFile: "first", responses: [answer("one")] },
+        { op: "newSession", at: 1000 },
+        { op: "prompt", text: "second session", at: 2000, responses: [answer("two")] },
+        { op: "newSession", parentSession: "first", at: 3000 },
+        { op: "prompt", text: "child session", at: 4000, responses: [answer("three")] },
+      ],
+    },
+    {
+      name: "switch-session/back-and-forth",
+      upstreamTests: [RUNTIME_SUITE, RUNTIME_EVENTS],
+      files: (root, refs) =>
+        sessionFileAt(
+          refs,
+          "other",
+          join(root, "sessions", "other.jsonl"),
+          join(root, "work"),
+          mainChain,
+          500,
+        ),
+      steps: [
+        { op: "prompt", text: "hello", refFile: "first", at: 6000, responses: [answer("one")] },
+        { op: "switchSession", session: "other", at: 7000 },
+        { op: "prompt", text: "continue other", at: 8000, responses: [answer("continued")] },
+        { op: "switchSession", session: "first", at: 9000 },
+        { op: "newSession", at: 10_000 },
+      ],
+    },
+    {
+      name: "switch-session/missing-cwd",
+      upstreamTests: [RUNTIME_SUITE, RESUME_MISSING_CWD],
+      files: (root, refs) =>
+        sessionFileAt(
+          refs,
+          "orphan",
+          join(root, "sessions", "orphan.jsonl"),
+          join(root, "removed"),
+          mainChain,
+          500,
+        ),
+      steps: [
+        { op: "switchSession", session: "orphan", at: 6000 },
+        { op: "switchSession", session: "orphan", cwdOverride: "$ROOT/work", at: 7000 },
+        { op: "prompt", text: "continued here", at: 8000, responses: [answer("here")] },
+      ],
+    },
+    {
+      name: "switch-session/cross-cwd",
+      upstreamTests: [RUNTIME_SUITE],
+      files: (root, refs) => {
+        mkdirSync(join(root, "elsewhere"));
+        sessionFileAt(
+          refs,
+          "elsewhere",
+          join(root, "sessions", "elsewhere.jsonl"),
+          join(root, "elsewhere"),
+          mainChain,
+          500,
+        );
+      },
+      steps: [
+        { op: "switchSession", session: "elsewhere", at: 6000 },
+        { op: "prompt", text: "in the other cwd", at: 7000, responses: [answer("there")] },
+        { op: "newSession", at: 8000 },
+      ],
+    },
+    {
+      name: "fork/before-user-message",
+      upstreamTests: [BRANCHING, RUNTIME_SUITE],
+      seed: (manager, refs) => seedChain(manager, refs, mainChain),
+      steps: [
+        { op: "fork", target: "u2", at: 6000 },
+        { op: "prompt", text: "Alternative second", at: 7000, responses: [answer("Alt.")] },
+      ],
+    },
+    {
+      name: "fork/before-first-user-message",
+      upstreamTests: [BRANCHING],
+      seed: (manager, refs) => seedChain(manager, refs, mainChain),
+      steps: [
+        { op: "fork", target: "u1", at: 6000 },
+        { op: "prompt", text: "Fresh start", at: 7000, responses: [answer("Fresh.")] },
+      ],
+    },
+    {
+      name: "fork/at-entry-clones",
+      upstreamTests: [RUNTIME_SUITE, BRANCHING],
+      steps: [
+        { op: "prompt", text: "hello", refAssistant: "a1", responses: [answer("one")] },
+        { op: "prompt", text: "again", at: 1000, responses: [answer("two")] },
+        { op: "fork", target: "$leaf", position: "at", at: 2000 },
+        { op: "fork", target: "a1", position: "at", at: 3000 },
+        { op: "prompt", text: "after the clone", at: 4000, responses: [answer("three")] },
+      ],
+    },
+    {
+      name: "fork/errors",
+      upstreamTests: [RUNTIME_SUITE],
+      steps: [
+        { op: "fork", target: "$leaf", position: "at" },
+        { op: "fork", target: "missing-entry" },
+        { op: "prompt", text: "hello", refAssistant: "a1", at: 1000, responses: [answer("one")] },
+        { op: "fork", target: "a1", at: 2000 },
+      ],
+    },
+    {
+      name: "fork/in-memory",
+      upstreamTests: [BRANCHING, RUNTIME_SUITE, R8724],
+      inMemory: true,
+      steps: [
+        { op: "prompt", text: "hello", refUser: "u1", responses: [answer("one")] },
+        { op: "prompt", text: "again", refUser: "u2", at: 1000, responses: [answer("two")] },
+        { op: "fork", target: "u2", at: 2000 },
+        { op: "fork", target: "$leaf", position: "at", at: 3000 },
+        { op: "fork", target: "u1", at: 4000 },
+        { op: "newSession", at: 5000 },
+      ],
+    },
+    {
+      name: "import/copies-without-overwriting",
+      upstreamTests: [RUNTIME_SUITE, IMPORT_COMMAND],
+      files: (root, refs) => {
+        mkdirSync(join(root, "import"));
+        sessionFileAt(
+          refs,
+          "source",
+          join(root, "import", "collision.jsonl"),
+          join(root, "work"),
+          mainChain,
+          500,
+        );
+        sessionFileAt(
+          refs,
+          "stored",
+          join(root, "sessions", "collision.jsonl"),
+          join(root, "work"),
+          [
+            ["s1", "user", "Stored question"],
+            ["s2", "assistant", "Stored answer"],
+          ],
+          5000,
+        );
+      },
+      steps: [
+        { op: "importFromJsonl", source: "source", at: 8000 },
+        { op: "prompt", text: "after import", at: 9000, responses: [answer("imported")] },
+        { op: "importFromJsonl", source: "source", at: 10_000 },
+        { op: "importFromJsonl", source: "stored", at: 11_000 },
+        { op: "importFromJsonl", source: "$ROOT/import/missing.jsonl", at: 12_000 },
+      ],
+    },
+    {
+      name: "import/missing-cwd-leaves-no-copy",
+      upstreamTests: [RUNTIME_SUITE],
+      files: (root, refs) => {
+        mkdirSync(join(root, "import"));
+        sessionFileAt(
+          refs,
+          "orphan",
+          join(root, "import", "orphan.jsonl"),
+          join(root, "renamed-away"),
+          mainChain,
+          500,
+        );
+      },
+      steps: [
+        { op: "importFromJsonl", source: "orphan", at: 6000 },
+        { op: "importFromJsonl", source: "orphan", cwdOverride: "$ROOT/work", at: 7000 },
+        { op: "prompt", text: "continued", at: 8000, responses: [answer("ok")] },
+      ],
+    },
+    {
+      name: "stats/usage-sources",
+      upstreamTests: [STATS],
+      seed: (manager, refs) => {
+        seedChain(manager, refs, mainChain.slice(0, 2));
+        now = T0 + 3000;
+        manager.appendMessage({
+          role: "assistant",
+          content: [
+            { type: "text", text: "Calling tools" },
+            { type: "toolCall", id: "call-1", name: "read", arguments: { path: "a" } },
+            { type: "toolCall", id: "call-2", name: "read", arguments: { path: "b" } },
+          ],
+          api: "faux-harness",
+          provider: "faux",
+          model: "faux-1",
+          usage: usage(10, 20, 1),
+          stopReason: "toolUse",
+          timestamp: now,
+        } as never);
+        now = T0 + 4000;
+        manager.appendMessage({
+          role: "toolResult",
+          toolCallId: "call-1",
+          toolName: "read",
+          content: [{ type: "text", text: "a" }],
+          usage: usage(1, 2, 0.5),
+          isError: false,
+          timestamp: now,
+        } as never);
+        now = T0 + 5000;
+        manager.appendMessage({
+          role: "toolResult",
+          toolCallId: "call-2",
+          toolName: "read",
+          content: [{ type: "text", text: "b" }],
+          isError: false,
+          timestamp: now,
+        } as never);
+        now = T0 + 6000;
+        manager.appendUsage("cache_warm", "faux", "faux-1", usage(2, 1, 0.25) as never, "note");
+        now = T0 + 7000;
+        refs.set("u2", seedUser(manager, "Second message", 7000));
+        now = T0 + 8000;
+        manager.appendCompaction(
+          "## Goal\nEarlier work.",
+          refs.get("u2") ?? "",
+          400,
+          undefined,
+          false,
+          usage(5, 6, 2) as never,
+        );
+      },
+      steps: [
+        { op: "getSessionStats" },
+        { op: "prompt", text: "After compaction", at: 9000, responses: [answer("Fresh usage.")] },
+      ],
+    },
+    {
+      name: "stats/branch-summary-usage",
+      upstreamTests: [STATS],
+      seed: (manager, refs) => {
+        seedChain(manager, refs, mainChain);
+        now = T0 + 5000;
+        manager.branchWithSummary(
+          refs.get("a1") ?? null,
+          "## Goal\nBranch.",
+          undefined,
+          false,
+          usage(10, 20, 1) as never,
+        );
+      },
+      steps: [{ op: "getSessionStats" }],
+    },
+    {
+      name: "stats/unknown-context-after-compaction",
+      upstreamTests: [STATS],
+      seed: (manager, refs) => {
+        seedChain(manager, refs, [["u1", "user", "first"]]);
+        seedAssistant(manager, "response1", 2000, 180_000, 0);
+        refs.set("kept", seedUser(manager, "second", 3000));
+        seedAssistant(manager, "response2", 4000, 195_000, 0);
+        now = T0 + 5000;
+        manager.appendCompaction("summary", refs.get("kept") ?? "", 195_000);
+        seedUser(manager, "third", 6000);
+      },
+      steps: [{ op: "getSessionStats" }],
+    },
+    {
+      name: "stats/post-compaction-usage-ignores-zero",
+      upstreamTests: [STATS],
+      seed: (manager, refs) => {
+        seedChain(manager, refs, [["u1", "user", "first"]]);
+        seedAssistant(manager, "response1", 2000, 180_000, 0);
+        refs.set("kept", seedUser(manager, "second", 3000));
+        seedAssistant(manager, "response2", 4000, 195_000, 0);
+        now = T0 + 5000;
+        manager.appendCompaction("summary", refs.get("kept") ?? "", 195_000);
+        seedUser(manager, "third", 6000);
+        seedAssistant(manager, "response3", 7000, 25_000, 0);
+        seedUser(manager, "continue", 8000);
+        seedAssistant(manager, "partial", 9000, 0, 0);
+      },
+      steps: [{ op: "getSessionStats" }],
+    },
+  ];
+}
+
 // ---------------------------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------------------------
@@ -693,26 +1052,33 @@ function parseJsonLines(textValue: string): Json[] {
 const errorText = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-/** Run one step on the session; the recorded `result` or `error`. */
+/** Run one step on the runtime; the recorded `result` or `error`. */
 async function runStep(
-  session: AgentSession,
+  runtime: AgentSessionRuntime,
   step: Step,
   refs: Map<string, string>,
+  root: string,
 ): Promise<JsonObject> {
   try {
-    return await perform(session, step, refs);
+    return await perform(runtime, step, refs, root);
   } catch (error: unknown) {
     return { error: errorText(error) };
   }
 }
 
+/** A file reference, or a `$ROOT`-based path. */
+const filePath = (value: string, refs: Map<string, string>, root: string): string =>
+  refs.get(value) ?? value.replaceAll("$ROOT", root);
+
 /** One step's upstream call and its recorded result. */
 // oxlint-disable-next-line typescript/consistent-return -- the switch is exhaustive over Step["op"] (switch-exhaustiveness-check)
 async function perform(
-  session: AgentSession,
+  runtime: AgentSessionRuntime,
   step: Step,
   refs: Map<string, string>,
+  root: string,
 ): Promise<JsonObject> {
+  const { session } = runtime;
   switch (step.op) {
     case "prompt":
       await session.prompt(step.text);
@@ -734,17 +1100,79 @@ async function perform(
     case "abortBranchSummary":
       session.abortBranchSummary();
       return { result: null };
+    case "newSession":
+      return {
+        result: toJson(
+          await runtime.newSession(
+            step.parentSession === undefined
+              ? undefined
+              : { parentSession: filePath(step.parentSession, refs, root) },
+          ),
+        ),
+      };
+    case "switchSession":
+      return {
+        result: toJson(
+          await runtime.switchSession(
+            filePath(step.session, refs, root),
+            step.cwdOverride === undefined
+              ? undefined
+              : { cwdOverride: filePath(step.cwdOverride, refs, root) },
+          ),
+        ),
+      };
+    case "fork": {
+      const targetId =
+        step.target === "$leaf"
+          ? (session.sessionManager.getLeafId() ?? "")
+          : (refs.get(step.target) ?? step.target);
+      return {
+        targetId,
+        result: toJson(
+          await runtime.fork(
+            targetId,
+            step.position === undefined ? undefined : { position: step.position },
+          ),
+        ),
+      };
+    }
+    case "importFromJsonl":
+      return {
+        result: toJson(
+          await runtime.importFromJsonl(
+            filePath(step.source, refs, root),
+            step.cwdOverride === undefined ? undefined : filePath(step.cwdOverride, refs, root),
+          ),
+        ),
+      };
+    case "getSessionStats":
+      return { result: toJson(session.getSessionStats()) };
   }
 }
 
 /** Run a `during` step inside a scripted response and record the operation state it saw. */
 async function recordDuring(
-  session: AgentSession,
+  runtime: AgentSessionRuntime,
   step: Step,
   refs: Map<string, string>,
+  root: string,
 ): Promise<JsonObject> {
-  const recorded = await runStep(session, step, refs);
+  const { session } = runtime;
+  const recorded = await runStep(runtime, step, refs, root);
   return { ...recorded, isCompacting: session.isCompacting, isStreaming: session.isStreaming };
+}
+
+/** Every `.jsonl` file under `root`, sorted. */
+const sessionFilesUnder = (root: string): string[] =>
+  readdirSync(root, { recursive: true, encoding: "utf8" })
+    .filter((name) => name.endsWith(".jsonl"))
+    .map((name) => join(root, name))
+    .toSorted();
+
+/** The `id` of a session file's header line. */
+function headerId(file: string): string {
+  const header = JSON.parse(readFileSync(file, "utf8").split("\n")[0] ?? "null") as Json;
+  return isObject(header) && typeof header["id"] === "string" ? header["id"] : "";
 }
 
 /** The last user/assistant message entry ids appended since `from`. */
@@ -853,7 +1281,9 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   const refs = new Map<string, string>();
   let seed: JsonObject | undefined;
   let initialManager: SessionManager;
-  if (scenario.seed === undefined) {
+  if (scenario.inMemory === true) {
+    initialManager = SessionManager.inMemory(cwd);
+  } else if (scenario.seed === undefined) {
     initialManager = SessionManager.create(cwd, sessionDir);
   } else {
     const writer = SessionManager.create(cwd, sessionDir);
@@ -873,6 +1303,20 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   if (scenario.seed === undefined) {
     sessionIds.push(initialManager.getSessionId());
   }
+  // Lifecycle scenarios record the session ids the runtime itself creates, in order: the initial
+  // session's unless it was seeded, then each new id a step leaves the runtime on.
+  if (scenario.lifecycle === true && scenario.seed !== undefined) {
+    sessionIds.length = 0;
+  }
+  scenario.files?.(root, refs);
+  now = T0;
+  const files = sessionFilesUnder(root)
+    .filter((file) => file !== initialManager.getSessionFile())
+    .map((file) => ({ path: file, lines: parseJsonLines(readFileSync(file, "utf8")) }));
+  const knownIds = new Set<string>([
+    initialManager.getSessionId(),
+    ...files.map((file) => headerId(file.path)),
+  ]);
   const runtime: AgentSessionRuntime = await createAgentSessionRuntime(createRuntime, {
     cwd,
     agentDir,
@@ -898,7 +1342,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
           });
           if (index === 0 && step.during !== undefined) {
             const inFlight = step.during;
-            during = recordDuring(session, inFlight, refs);
+            during = recordDuring(runtime, inFlight, refs, root);
             await during;
           }
           return structuredClone(message);
@@ -913,11 +1357,21 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       }
     });
     const entriesBefore = session.sessionManager.getEntries().length;
-    const recorded = await runStep(session, step, refs);
+    const recorded = await runStep(runtime, step, refs, root);
     await session.waitForIdle();
     unsubscribe();
+    const current = runtime.session;
+    // A replaced session's entries are all new to the step.
+    const from = current === session ? entriesBefore : 0;
+    if (scenario.lifecycle === true && !knownIds.has(current.sessionId)) {
+      knownIds.add(current.sessionId);
+      sessionIds.push(current.sessionId);
+    }
+    if (step.refFile !== undefined && current.sessionFile !== undefined) {
+      refs.set(step.refFile, current.sessionFile);
+    }
     if (step.op === "prompt") {
-      const ids = lastMessageIds(session, entriesBefore);
+      const ids = lastMessageIds(current, from);
       if (step.refUser !== undefined && ids.user !== undefined) {
         refs.set(step.refUser, ids.user);
       }
@@ -935,20 +1389,47 @@ async function runScenario(scenario: Scenario): Promise<Case> {
         const json = recordEvent(event);
         return json === undefined ? [] : [json];
       }),
-      newEntries: toJson(session.sessionManager.getEntries().slice(entriesBefore)),
-      leafId: session.sessionManager.getLeafId(),
-      sessionName: session.sessionName ?? null,
-      thinkingLevel: session.thinkingLevel,
-      isCompacting: session.isCompacting,
-      messages: toJson(session.messages),
+      newEntries: toJson(current.sessionManager.getEntries().slice(from)),
+      leafId: current.sessionManager.getLeafId(),
+      sessionName: current.sessionName ?? null,
+      thinkingLevel: current.thinkingLevel,
+      isCompacting: current.isCompacting,
+      messages: toJson(current.messages),
       pendingResponses: registration.getPendingResponseCount(),
+      ...(scenario.lifecycle === true
+        ? {
+            sessionFile: current.sessionFile ?? null,
+            sessionId: current.sessionId,
+            cwd: runtime.cwd,
+            stats: toJson(current.getSessionStats()),
+          }
+        : {}),
     });
   }
   now = T0;
   const file = runtime.session.sessionFile;
   await runtime.dispose();
   registration.unregister();
-  const lines = file === undefined ? null : parseJsonLines(readFileSync(file, "utf8"));
+  // A lifecycle step may leave the runtime on a session that has not been written yet.
+  const lines =
+    file === undefined || !existsSync(file) ? null : parseJsonLines(readFileSync(file, "utf8"));
+  const sessionFiles =
+    scenario.lifecycle === true
+      ? sessionFilesUnder(root).map((path) => {
+          const opened = SessionManager.open(path);
+          const context = opened.buildSessionContext();
+          return {
+            path,
+            lines: parseJsonLines(readFileSync(path, "utf8")),
+            context: toJson({
+              messages: context.messages,
+              thinkingLevel: context.thinkingLevel,
+              model: context.model ?? null,
+            }),
+            leafId: opened.getLeafId(),
+          };
+        })
+      : undefined;
   rmSync(dirname(root), { recursive: true, force: true });
   const input: JsonObject = {
     upstreamTests: scenario.upstreamTests,
@@ -957,7 +1438,9 @@ async function runScenario(scenario: Scenario): Promise<Case> {
     models: toJson(models),
     ...(scenario.settings === undefined ? {} : { settings: scenario.settings }),
     ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
-    refs: toJson(Object.fromEntries(refs)),
+    ...(scenario.inMemory === true ? { inMemory: true } : {}),
+    ...(scenario.lifecycle === true ? { files: normalize(toJson(files), root) } : {}),
+    refs: normalize(toJson(Object.fromEntries(refs)), root),
     steps: inputSteps,
   };
   return {
@@ -969,6 +1452,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
         steps,
         sessionFile: file === undefined ? null : file.slice(sessionDir.length + 1),
         sessionLines: lines,
+        ...(sessionFiles === undefined ? {} : { sessionFiles: toJson(sessionFiles) }),
       },
       root,
     ) as JsonObject,
@@ -990,3 +1474,8 @@ for (const scenario of treeScenarios()) {
   treeCases.push(await runScenario(scenario));
 }
 writeVectors("vectors/harness/tree.json", treeCases);
+const lifecycleCases: Case[] = [];
+for (const scenario of lifecycleScenarios()) {
+  lifecycleCases.push(await runScenario({ ...scenario, lifecycle: true }));
+}
+writeVectors("vectors/harness/lifecycle.json", lifecycleCases);

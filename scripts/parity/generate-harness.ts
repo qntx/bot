@@ -3166,23 +3166,32 @@ function argsCases(): Case[] {
 // ---------------------------------------------------------------------------------------------
 
 // `crates/ovo-cli/tests/fixtures/interop/ovo-written/<name>.jsonl` are session files the `ovo`
-// binary wrote (test-faux build, frozen clock; its root written as `$ROOT` / `$ENCODED_ROOT`), and
+// binary wrote (test-faux build, frozen clock; its root written as `$ROOT` / `$ENCODED_ROOT`),
+// `crates/ovo-harness/tests/fixtures/interop/ovo-runtime/<name>.jsonl` session files ovo's
+// `AgentSessionRuntime` wrote by forking, cloning or starting a child session, and
 // `<name>.next.json` the continuation (`prompt`, `models`, `responses`). Each case materialises the
 // file in pi's default session directory for `$ROOT/work`, records what upstream's
 // `SessionManager.open(...).buildSessionContext()` reports, then runs the real `pi --continue -p
 // <prompt>` against it (same child-process setup as the print cases) and records the result.
 // Regenerating after an ovo change is two steps: `OVO_UPDATE_FIXTURES=1 cargo test -p ovo-cli
-// --all-features --test interop`, then this generator.
+// --all-features --test interop` (and `-p ovo-harness --test it runtime_interop`), then this
+// generator.
 
-const INTEROP_DIR = "crates/ovo-cli/tests/fixtures/interop/ovo-written";
+const INTEROP_DIRS = [
+  "crates/ovo-cli/tests/fixtures/interop/ovo-written",
+  "crates/ovo-harness/tests/fixtures/interop/ovo-runtime",
+];
 
 async function interopCases(): Promise<Case[]> {
-  const names = readdirSync(INTEROP_DIR)
-    .filter((name) => name.endsWith(".jsonl"))
-    .map((name) => name.slice(0, -".jsonl".length))
-    .toSorted();
+  const fixtures = INTEROP_DIRS.flatMap((dir) =>
+    readdirSync(dir)
+      .filter((name) => name.endsWith(".jsonl"))
+      .map((name) => name.slice(0, -".jsonl".length))
+      .toSorted()
+      .map((name) => ({ dir, name })),
+  );
   const cases: Case[] = [];
-  for (const name of names) {
+  for (const { dir, name } of fixtures) {
     const root = scenarioRoot("ovo-interop-");
     for (const dir of ["work", "agent", "home", "tmp"]) {
       mkdirSync(join(root, dir), { recursive: true });
@@ -3190,11 +3199,11 @@ async function interopCases(): Promise<Case[]> {
     const cwd = join(root, "work");
     const sessionDir = join(root, "agent", "sessions", `--${encodedRoot(cwd)}--`);
     mkdirSync(sessionDir, { recursive: true });
-    const fixture = readFileSync(join(INTEROP_DIR, `${name}.jsonl`), "utf8");
+    const fixture = readFileSync(join(dir, `${name}.jsonl`), "utf8");
     // `agentFiles` (with `$ROOT`) and `fauxApiKey` are present for fixtures written by ovo with
     // configuration files in its agent directory; pi continues with the same files.
     // oxlint-disable-next-line no-unsafe-type-assertion -- committed fixture written by the Rust test
-    const next = JSON.parse(readFileSync(join(INTEROP_DIR, `${name}.next.json`), "utf8")) as {
+    const next = JSON.parse(readFileSync(join(dir, `${name}.next.json`), "utf8")) as {
       prompt: string;
       models: Json;
       responses: JsonObject[];
@@ -3228,7 +3237,7 @@ async function interopCases(): Promise<Case[]> {
       name,
       input: {
         upstreamTests: [],
-        fixture: `${INTEROP_DIR}/${name}.jsonl`,
+        fixture: `${dir}/${name}.jsonl`,
         next: toJson(next),
         t0: T0,
       },

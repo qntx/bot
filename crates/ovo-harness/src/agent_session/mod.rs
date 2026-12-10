@@ -3,6 +3,7 @@
 pub mod compaction;
 pub mod events;
 mod recovery;
+pub mod stats;
 pub mod tree;
 
 use std::path::PathBuf;
@@ -29,6 +30,7 @@ use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
 use serde_json::{Map, Value};
+pub use stats::{ContextUsage, SessionStats, TokenTotals};
 use tokio::sync::mpsc;
 pub use tree::{
     ForkMessage, NavigateTreeError, NavigateTreeOptions, NavigationRun, TreeNavigation,
@@ -1382,8 +1384,17 @@ impl AgentSession {
     /// Flush and join the session writer. The runtime must not be used after
     /// this call.
     pub async fn close(&self) {
+        drop(self.close_with_manager().await);
+    }
+
+    /// Abort, flush, and join the writer, handing back the session manager
+    /// it owned (`None` when the writer was already closed). The runtime
+    /// needs the manager of an in-memory session after teardown: the
+    /// aborted turn is persisted to it before the fork's branch drops it
+    /// again (agent-session-runtime.ts L357-L363, #8724).
+    pub(crate) async fn close_with_manager(&self) -> Option<SessionManager> {
         self.abort().await;
-        self.shared.writer.close().await;
+        self.shared.writer.close().await
     }
 }
 

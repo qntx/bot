@@ -38,6 +38,7 @@ mod models_overlay;
 mod models_vectors;
 mod paths_vectors;
 mod robustness;
+mod settings_migrate;
 mod settings_vectors;
 mod trust_vectors;
 
