@@ -498,20 +498,30 @@ async fn execute_navigation(
     })
 }
 
-/// Release the tree-navigation occupancy: clear the cancellation token and event
-/// sender, resolve the settled waiter so `abort()` wakes, and drop the settled slot.
-fn release_navigation(shared: &Arc<Shared>, settled_sender: oneshot::Sender<()>) {
-    {
-        let mut state = shared.lock();
-        state.branch_summary_token = None;
-        state.navigation_sender = None;
+/// The tree-navigation occupancy. Dropping it clears the cancellation token and
+/// event sender and resolves the settled waiter so `abort()` wakes — also when
+/// the `navigate_tree` future itself is dropped between its persistence reads.
+struct NavigationOccupancy {
+    shared: Arc<Shared>,
+    settled: Option<oneshot::Sender<()>>,
+}
+
+impl Drop for NavigationOccupancy {
+    fn drop(&mut self) {
+        {
+            let mut state = self.shared.lock();
+            state.branch_summary_token = None;
+            state.navigation_sender = None;
+        }
+        if let Some(settled) = self.settled.take() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "abort() may not be waiting; resolving the waiter is best-effort wakeup"
+            )]
+            let _ = settled.send(());
+        }
+        self.shared.lock().navigation_settled = None;
     }
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "abort() may not be waiting; resolving the waiter is best-effort wakeup"
-    )]
-    let _ = settled_sender.send(());
-    shared.lock().navigation_settled = None;
 }
 
 impl AgentSession {
@@ -540,6 +550,10 @@ impl AgentSession {
             state.navigation_sender = Some(events.clone());
             state.navigation_settled = Some(settled);
         }
+        let occupancy = NavigationOccupancy {
+            shared: Arc::clone(&self.shared),
+            settled: Some(settled_sender),
+        };
 
         let target = target_id.to_owned();
         let read = self
@@ -552,11 +566,9 @@ impl AgentSession {
             })
             .await;
         let Some((old_leaf, target_entry)) = read else {
-            release_navigation(&self.shared, settled_sender);
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
         let Some(target_entry) = target_entry else {
-            release_navigation(&self.shared, settled_sender);
             return NavigationRun::finished(Err(NavigateTreeError::EntryNotFound(
                 target_id.to_owned(),
             )));
@@ -564,7 +576,6 @@ impl AgentSession {
         let (new_leaf, editor_text) = resolve_tree_navigation_target(&target_entry);
         if target_id == old_leaf.as_deref().unwrap_or("") && new_leaf.as_deref() == Some(target_id)
         {
-            release_navigation(&self.shared, settled_sender);
             return NavigationRun::finished(Ok(TreeNavigation {
                 editor_text: None,
                 cancelled: false,
@@ -573,7 +584,6 @@ impl AgentSession {
             }));
         }
         if options.summarize && self.model().is_none() {
-            release_navigation(&self.shared, settled_sender);
             return NavigationRun::finished(Err(NavigateTreeError::NoModel));
         }
 
@@ -592,7 +602,6 @@ impl AgentSession {
             })
             .await;
         let Some(entries) = entries else {
-            release_navigation(&self.shared, settled_sender);
             return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
         };
 
@@ -609,10 +618,9 @@ impl AgentSession {
             options,
             token,
         };
-        let shared_finish = Arc::clone(&context.shared);
         self.spawner.spawn(Box::pin(async move {
             let result = execute_navigation(context).await;
-            release_navigation(&shared_finish, settled_sender);
+            drop(occupancy);
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the caller may drop the navigation run without awaiting its outcome"
@@ -849,6 +857,17 @@ mod tests {
             .await;
         let repeat = again.outcome().await.expect_err("missing entry again");
         assert!(matches!(repeat, NavigateTreeError::EntryNotFound(_)));
+
+        // A caller that drops the future between the persistence reads must
+        // not leave the session occupied.
+        let mut dropped =
+            Box::pin(runtime.navigate_tree("missing", NavigateTreeOptions::default()));
+        if futures::poll!(dropped.as_mut()).is_pending() {
+            assert!(runtime.shared.lock().branch_summary_token.is_some());
+        }
+        drop(dropped);
+        assert!(runtime.shared.lock().branch_summary_token.is_none());
+        assert!(runtime.shared.lock().navigation_settled.is_none());
         runtime.close().await;
     }
 
