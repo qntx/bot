@@ -498,6 +498,22 @@ async fn execute_navigation(
     })
 }
 
+/// Release the tree-navigation occupancy: clear the cancellation token and event
+/// sender, resolve the settled waiter so `abort()` wakes, and drop the settled slot.
+fn release_navigation(shared: &Arc<Shared>, settled_sender: oneshot::Sender<()>) {
+    {
+        let mut state = shared.lock();
+        state.branch_summary_token = None;
+        state.navigation_sender = None;
+    }
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "abort() may not be waiting; resolving the waiter is best-effort wakeup"
+    )]
+    let _ = settled_sender.send(());
+    shared.lock().navigation_settled = None;
+}
+
 impl AgentSession {
     /// Navigate to a different node in the session tree.
     #[must_use]
@@ -506,73 +522,6 @@ impl AgentSession {
         target_id: &str,
         options: NavigateTreeOptions,
     ) -> NavigationRun {
-        let busy = {
-            let state = self.shared.lock();
-            if state.active || state.prompt_preflight > 0 {
-                Some(NavigateTreeError::Streaming)
-            } else if state.manual_compaction_active
-                || state.compaction_token.is_some()
-                || state.branch_summary_token.is_some()
-            {
-                Some(NavigateTreeError::Busy)
-            } else {
-                None
-            }
-        };
-        if let Some(error) = busy {
-            return NavigationRun::finished(Err(error));
-        }
-
-        let target = target_id.to_owned();
-        let read = self
-            .shared
-            .writer
-            .read(move |session| {
-                let old_leaf = session.session().leaf_id().map(str::to_owned);
-                let entry = session.session().entry(&target).cloned();
-                (old_leaf, entry)
-            })
-            .await;
-        let Some((old_leaf, target_entry)) = read else {
-            return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
-        };
-        let Some(target_entry) = target_entry else {
-            return NavigationRun::finished(Err(NavigateTreeError::EntryNotFound(
-                target_id.to_owned(),
-            )));
-        };
-        let (new_leaf, editor_text) = resolve_tree_navigation_target(&target_entry);
-        if target_id == old_leaf.as_deref().unwrap_or("") && new_leaf.as_deref() == Some(target_id)
-        {
-            return NavigationRun::finished(Ok(TreeNavigation {
-                editor_text: None,
-                cancelled: false,
-                aborted: false,
-                summary_entry: None,
-            }));
-        }
-        if options.summarize && self.model().is_none() {
-            return NavigationRun::finished(Err(NavigateTreeError::NoModel));
-        }
-
-        let leaf_for_entries = new_leaf.clone();
-        let old_for_entries = old_leaf.clone();
-        let entries = self
-            .shared
-            .writer
-            .read(move |session| {
-                collect_entries_for_branch_summary(
-                    session.session(),
-                    old_for_entries.as_deref(),
-                    leaf_for_entries.as_deref(),
-                )
-                .0
-            })
-            .await;
-        let Some(entries) = entries else {
-            return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
-        };
-
         let (run, events, outcome) = NavigationRun::channel();
         let (settled_sender, settled) = Settled::new();
         let token = CancellationToken::new();
@@ -591,6 +540,62 @@ impl AgentSession {
             state.navigation_sender = Some(events.clone());
             state.navigation_settled = Some(settled);
         }
+
+        let target = target_id.to_owned();
+        let read = self
+            .shared
+            .writer
+            .read(move |session| {
+                let old_leaf = session.session().leaf_id().map(str::to_owned);
+                let entry = session.session().entry(&target).cloned();
+                (old_leaf, entry)
+            })
+            .await;
+        let Some((old_leaf, target_entry)) = read else {
+            release_navigation(&self.shared, settled_sender);
+            return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
+        };
+        let Some(target_entry) = target_entry else {
+            release_navigation(&self.shared, settled_sender);
+            return NavigationRun::finished(Err(NavigateTreeError::EntryNotFound(
+                target_id.to_owned(),
+            )));
+        };
+        let (new_leaf, editor_text) = resolve_tree_navigation_target(&target_entry);
+        if target_id == old_leaf.as_deref().unwrap_or("") && new_leaf.as_deref() == Some(target_id)
+        {
+            release_navigation(&self.shared, settled_sender);
+            return NavigationRun::finished(Ok(TreeNavigation {
+                editor_text: None,
+                cancelled: false,
+                aborted: false,
+                summary_entry: None,
+            }));
+        }
+        if options.summarize && self.model().is_none() {
+            release_navigation(&self.shared, settled_sender);
+            return NavigationRun::finished(Err(NavigateTreeError::NoModel));
+        }
+
+        let leaf_for_entries = new_leaf.clone();
+        let old_for_entries = old_leaf.clone();
+        let entries = self
+            .shared
+            .writer
+            .read(move |session| {
+                collect_entries_for_branch_summary(
+                    session.session(),
+                    old_for_entries.as_deref(),
+                    leaf_for_entries.as_deref(),
+                )
+                .0
+            })
+            .await;
+        let Some(entries) = entries else {
+            release_navigation(&self.shared, settled_sender);
+            return NavigationRun::finished(Err(NavigateTreeError::Persist(WriteError::Closed)));
+        };
+
         let context = NavigationContext {
             shared: Arc::clone(&self.shared),
             agent: Arc::clone(&self.agent),
@@ -607,22 +612,12 @@ impl AgentSession {
         let shared_finish = Arc::clone(&context.shared);
         self.spawner.spawn(Box::pin(async move {
             let result = execute_navigation(context).await;
-            {
-                let mut state = shared_finish.lock();
-                state.branch_summary_token = None;
-                state.navigation_sender = None;
-            }
+            release_navigation(&shared_finish, settled_sender);
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the caller may drop the navigation run without awaiting its outcome"
             )]
             let _ = outcome.send(result);
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "abort() may not be waiting; resolving the waiter is best-effort wakeup"
-            )]
-            let _ = settled_sender.send(());
-            shared_finish.lock().navigation_settled = None;
             drop(events);
         }));
         run
@@ -787,6 +782,73 @@ mod tests {
 
         assert!(matches!(error, NavigateTreeError::Streaming));
         runtime.shared.lock().prompt_preflight = 0;
+        runtime.close().await;
+    }
+
+    /// Each early return of `navigate_tree` releases the occupancy it took
+    /// before the persistence reads: no token or settled waiter survives, so
+    /// a following navigation is not rejected as busy.
+    #[tokio::test(flavor = "current_thread")]
+    async fn navigation_early_returns_release_the_occupancy() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let faux = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions::default())
+            .expect("faux");
+        let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
+        models.set_provider(Arc::clone(&faux.provider));
+        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
+        let store = ovo_session::SessionStore::new(temp.path().join("agent"), Arc::clone(&sources));
+        let session = store
+            .create(
+                &temp.path().to_string_lossy(),
+                ovo_session::CreateOptions::default(),
+            )
+            .expect("session");
+        let options = crate::AgentSessionOptions::new(
+            temp.path().to_path_buf(),
+            models,
+            ovo_config::SettingsManager::in_memory(Map::new()),
+            Arc::new(ovo_tools::LocalExecutor::new()),
+            Arc::new(TokioSpawn),
+            sources,
+            temp.path().to_path_buf(),
+        );
+        let runtime = AgentSession::new(options, session).await.expect("runtime");
+
+        let missing = runtime
+            .navigate_tree("missing", NavigateTreeOptions::default())
+            .await;
+        let error = missing.outcome().await.expect_err("missing entry");
+        assert!(matches!(error, NavigateTreeError::EntryNotFound(_)));
+        assert!(!runtime.is_compacting());
+        assert!(runtime.shared.lock().branch_summary_token.is_none());
+        assert!(runtime.shared.lock().navigation_settled.is_none());
+
+        runtime
+            .shared
+            .append(NewEntry::ThinkingLevelChange {
+                thinking_level: "high".to_owned(),
+            })
+            .await
+            .expect("append");
+        let leaf = runtime
+            .read_session(|manager| manager.session().leaf_id().map(str::to_owned))
+            .await
+            .expect("read")
+            .expect("leaf");
+        let noop = runtime
+            .navigate_tree(&leaf, NavigateTreeOptions::default())
+            .await;
+        let navigation = noop.outcome().await.expect("no-op navigation");
+        assert!(navigation.summary_entry.is_none());
+        assert!(!runtime.is_compacting());
+        assert!(runtime.shared.lock().branch_summary_token.is_none());
+        assert!(runtime.shared.lock().navigation_settled.is_none());
+
+        let again = runtime
+            .navigate_tree("missing", NavigateTreeOptions::default())
+            .await;
+        let repeat = again.outcome().await.expect_err("missing entry again");
+        assert!(matches!(repeat, NavigateTreeError::EntryNotFound(_)));
         runtime.close().await;
     }
 
