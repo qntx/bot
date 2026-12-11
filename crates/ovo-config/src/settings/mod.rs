@@ -474,6 +474,128 @@ fn legacy_keys(document: &Map<String, Value>) -> Vec<String> {
     keys
 }
 
+/// `SettingsManager.migrateSettings` (settings-manager.ts L399-L472).
+///
+/// All five migrations in upstream order, with JavaScript object key
+/// order: assigning an existing key keeps its position, a new key is
+/// appended, `delete` removes the key and keeps the others in order. The
+/// settings manager itself never migrates; the caller is `ovo import-pi`,
+/// which rewrites a legacy pi settings file once at import time.
+pub fn migrate_legacy_settings(document: &mut Map<String, Value>) {
+    // queueMode -> steeringMode
+    if document.contains_key("queueMode")
+        && !document.contains_key("steeringMode")
+        && let Some(value) = document.shift_remove("queueMode")
+    {
+        document.insert("steeringMode".to_owned(), value);
+    }
+
+    // legacy websockets boolean -> transport enum
+    if !document.contains_key("transport")
+        && let Some(websockets) = document.get("websockets").and_then(Value::as_bool)
+    {
+        document.shift_remove("websockets");
+        document.insert(
+            "transport".to_owned(),
+            Value::from(if websockets { "websocket" } else { "sse" }),
+        );
+    }
+
+    // showCacheMissNotices -> notices.*; keys already set in notices win
+    if let Some(shown) = document
+        .get("showCacheMissNotices")
+        .and_then(Value::as_bool)
+    {
+        let mut migrated = Map::new();
+        for key in [
+            "cacheMisses",
+            "cacheWarming",
+            "compactionCosts",
+            "reasoningDrops",
+        ] {
+            migrated.insert(key.to_owned(), Value::from(shown));
+        }
+        // An existing notices object spreads over the defaults; upstream's
+        // typeof check also accepts arrays, which spread as indexed keys.
+        match document.get("notices") {
+            Some(Value::Object(existing)) => {
+                for (key, value) in existing {
+                    insert_js(&mut migrated, key, value.clone());
+                }
+            }
+            Some(Value::Array(items)) => {
+                for (index, value) in items.iter().enumerate() {
+                    insert_js(&mut migrated, &index.to_string(), value.clone());
+                }
+            }
+            _ => {}
+        }
+        insert_js(document, "notices", Value::Object(migrated));
+    }
+    document.shift_remove("showCacheMissNotices");
+
+    // old skills object format -> new array format
+    if let Some(Value::Object(skills)) = document.get("skills").cloned() {
+        if let Some(enable) = skills.get("enableSkillCommands")
+            && !document.contains_key("enableSkillCommands")
+        {
+            document.insert("enableSkillCommands".to_owned(), enable.clone());
+        }
+        match skills.get("customDirectories") {
+            Some(Value::Array(directories)) if !directories.is_empty() => {
+                insert_js(document, "skills", Value::Array(directories.clone()));
+            }
+            _ => {
+                document.shift_remove("skills");
+            }
+        }
+    }
+
+    // retry.maxDelayMs -> retry.provider.maxRetryDelayMs
+    if let Some(Value::Object(retry)) = document.get_mut("retry") {
+        let provider_unset = match retry.get("provider") {
+            Some(Value::Object(provider)) => {
+                provider.get("maxRetryDelayMs").is_none_or(Value::is_null)
+            }
+            _ => true,
+        };
+        let migrating = retry.get("maxDelayMs").is_some_and(Value::is_number) && provider_unset;
+        let delay = retry.shift_remove("maxDelayMs");
+        if migrating && let Some(delay) = delay {
+            // Upstream spreads the existing provider object first and
+            // appends maxRetryDelayMs; its typeof check also accepts
+            // arrays, which spread as indexed keys, while null and
+            // non-objects spread as nothing.
+            if let Some(Value::Object(provider)) = retry.get_mut("provider") {
+                provider.insert("maxRetryDelayMs".to_owned(), delay);
+            } else {
+                let mut provider = spread_array_keys(retry.get("provider"));
+                provider.insert("maxRetryDelayMs".to_owned(), delay);
+                insert_js(retry, "provider", Value::Object(provider));
+            }
+        }
+    }
+}
+
+/// JavaScript array spread into an object literal: indexed keys in order;
+/// anything else spreads as nothing.
+fn spread_array_keys(value: Option<&Value>) -> Map<String, Value> {
+    let mut object = Map::new();
+    if let Some(Value::Array(items)) = value {
+        for (index, item) in items.iter().enumerate() {
+            object.insert(index.to_string(), item.clone());
+        }
+    }
+    object
+}
+
+/// JavaScript assignment key order: an existing key keeps its position, a
+/// new key is appended (`serde_json`'s `insert` already replaces in place
+/// and appends when new — this names the rule once).
+fn insert_js(document: &mut Map<String, Value>, key: &str, value: Value) {
+    document.insert(key.to_owned(), value);
+}
+
 fn load_scope(
     backend: &Backend,
     scope: SettingsScope,

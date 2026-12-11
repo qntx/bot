@@ -48,7 +48,7 @@ pub(crate) enum ListModels {
     clippy::struct_field_names,
     reason = "the field names mirror upstream's Args (fileArgs, messages, diagnostics)"
 )]
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Args {
     /// `--print` / `-p`.
     pub print: bool,

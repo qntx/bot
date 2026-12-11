@@ -21,3 +21,9 @@ the fork-message list are exposed through `set_session_name`,
 `session_name`, and `user_messages_for_forking`. The branch-summary
 preparation and generation functions in `compaction` are library building
 blocks used by that navigation.
+
+`runtime::AgentSessionRuntime` owns the current session and replaces it
+through a host-provided `SessionFactory`: new session, switch, fork
+(before a user message or at an entry, upstream's clone), import of a
+session file, and dispose. `AgentSession::session_stats` reports message
+counts, token and cost totals, and the current context usage.

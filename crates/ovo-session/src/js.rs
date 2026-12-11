@@ -61,7 +61,7 @@ fn time_clip(time: f64) -> Option<i64> {
 /// JS throws a `RangeError` for dates outside ±8.64e15 ms; this port clamps
 /// into the range instead so a corrupt timestamp never fails serialization.
 #[must_use]
-pub(crate) fn to_iso_string(ms: i64) -> String {
+pub fn to_iso_string(ms: i64) -> String {
     let ms = ms.clamp(-MAX_TIME_MS, MAX_TIME_MS);
     let days = ms.div_euclid(MS_PER_DAY);
     let day_ms = ms - days * MS_PER_DAY;

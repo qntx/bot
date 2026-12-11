@@ -1,0 +1,335 @@
+//! `CLI-IMPORT-PI` — `ovo import-pi` through the real binary.
+
+#![expect(
+    clippy::expect_used,
+    clippy::indexing_slicing,
+    clippy::tests_outside_test_module,
+    clippy::shadow_unrelated,
+    clippy::panic,
+    reason = "subprocess integration tests"
+)]
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+struct Root {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+}
+
+impl Root {
+    fn new() -> Self {
+        let temp_root = std::fs::canonicalize(std::env::temp_dir()).expect("canonical");
+        let temp = tempfile::Builder::new()
+            .prefix("ovo-import-pi-test-")
+            .tempdir_in(temp_root)
+            .expect("tempdir");
+        let root = temp.path().to_path_buf();
+        for dir in ["work", "home", "tmp", "agent", "pi-agent"] {
+            std::fs::create_dir_all(root.join(dir)).expect("mkdir");
+        }
+        Self { _temp: temp, root }
+    }
+
+    fn pi(&self) -> PathBuf {
+        self.root.join("pi-agent")
+    }
+
+    fn ovo(&self) -> PathBuf {
+        self.root.join("agent")
+    }
+
+    fn command(&self, argv: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_ovo"));
+        command
+            .args(argv)
+            .current_dir(self.root.join("work"))
+            .env_clear()
+            .env("PATH", std::env::var("PATH").unwrap_or_default())
+            .env("HOME", self.root.join("home"))
+            .env("TMPDIR", self.root.join("tmp"))
+            .env("TZ", "UTC")
+            .env("OVO_CODING_AGENT_DIR", self.ovo())
+            .env("PI_CODING_AGENT_DIR", self.pi())
+            .env("OVO_PACKAGE_DIR", "/pi-package")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn run(&self, argv: &[&str]) -> (String, String, i32) {
+        let output = self.command(argv).output().expect("run ovo");
+        (
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+            output.status.code().unwrap_or(-1),
+        )
+    }
+}
+
+fn encoded(cwd: &Path) -> String {
+    let stripped = cwd.to_string_lossy();
+    let stripped = stripped.strip_prefix('/').unwrap_or(&stripped);
+    let encoded: String = stripped
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    format!("--{encoded}--")
+}
+
+fn session_lines(id: &str, cwd: &str, text: &str, parent: Option<&str>) -> String {
+    let mut header = serde_json::json!({
+        "type": "session", "version": 3, "id": id,
+        "timestamp": "2026-01-02T03:04:05.678Z", "cwd": cwd,
+    });
+    if let Some(parent) = parent {
+        header["parentSession"] = serde_json::Value::from(parent);
+    }
+    let user = serde_json::json!({
+        "type": "message", "id": "00000001", "parentId": null,
+        "timestamp": "2026-01-02T03:04:05.678Z",
+        "message": {
+            "role": "user",
+            "content": [{"type": "text", "text": text}],
+            "timestamp": 1_767_323_045_000_i64,
+        },
+    });
+    let assistant = serde_json::json!({
+        "type": "message", "id": "00000002", "parentId": "00000001",
+        "timestamp": "2026-01-02T03:04:05.678Z",
+        "message": {
+            "role": "assistant",
+            "content": [{"type": "text", "text": "pi answer"}],
+            "api": "faux", "provider": "faux", "model": "faux-1",
+            "usage": {"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,
+                      "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
+            "stopReason": "stop", "timestamp": 1_767_323_045_678_i64,
+        },
+    });
+    format!(
+        "{}\n{}\n{}\n",
+        ovo_ai::json::to_string(&header).expect("header"),
+        ovo_ai::json::to_string(&user).expect("user"),
+        ovo_ai::json::to_string(&assistant).expect("assistant")
+    )
+}
+
+fn write_pi_tree(root: &Root) -> (PathBuf, PathBuf) {
+    let pi = root.pi();
+    let work = root.root.join("work");
+    let other = root.root.join("other");
+    std::fs::create_dir_all(&other).expect("other");
+    // Legacy settings.
+    std::fs::write(
+        pi.join("settings.json"),
+        r#"{"queueMode":"all","websockets":true,"showCacheMissNotices":true}"#,
+    )
+    .expect("settings");
+    std::fs::write(pi.join("models.json"), "{}\n").expect("models");
+    // Prompts and skills.
+    std::fs::create_dir_all(pi.join("prompts")).expect("prompts");
+    std::fs::write(pi.join("prompts/review.md"), "review this\n").expect("prompt");
+    std::fs::create_dir_all(pi.join("skills/reno")).expect("skill");
+    std::fs::write(pi.join("skills/reno/SKILL.md"), "---\nname: reno\n---\n").expect("skill file");
+    // Never imported.
+    std::fs::write(pi.join("auth.json"), "{}").expect("auth");
+    std::fs::write(pi.join("trust.json"), "{}").expect("trust");
+    // Sessions in two cwd directories.
+    let work_sessions = pi.join("sessions").join(encoded(&work));
+    let other_sessions = pi.join("sessions").join(encoded(&other));
+    std::fs::create_dir_all(&work_sessions).expect("work sessions");
+    std::fs::create_dir_all(&other_sessions).expect("other sessions");
+    let parent_file = work_sessions.join("2026-01-02T03-04-05-678Z_a1a1a1a1.jsonl");
+    std::fs::write(
+        &parent_file,
+        session_lines("a1a1a1a1", &work.to_string_lossy(), "parent session", None),
+    )
+    .expect("parent session");
+    let child_file = other_sessions.join("2026-01-02T03-04-05-678Z_b2b2b2b2.jsonl");
+    std::fs::write(
+        &child_file,
+        session_lines(
+            "b2b2b2b2",
+            &other.to_string_lossy(),
+            "forked session",
+            Some(&parent_file.to_string_lossy()),
+        ),
+    )
+    .expect("child session");
+    // A symlink inside skills.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(pi.join("skills/reno/SKILL.md"), pi.join("skills/link.md"))
+        .expect("symlink");
+    (parent_file, child_file)
+}
+
+#[test]
+/// parity: CLI-IMPORT-PI
+fn import_pi_full_tree() {
+    let root = Root::new();
+    let (parent_file, _) = write_pi_tree(&root);
+    // An existing destination file is skipped.
+    std::fs::create_dir_all(root.ovo().join("prompts")).expect("dest prompts");
+    std::fs::write(root.ovo().join("prompts/review.md"), "mine\n").expect("existing");
+
+    let (stdout, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let lines: Vec<&str> = stdout.lines().collect();
+    let pos = |needle: &str| {
+        lines
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("{needle} missing in {stdout}"))
+    };
+    // Walk order: settings.json, models.json, prompts/, sessions/, skills/.
+    assert!(pos("Imported settings.json") < pos("Imported models.json"));
+    assert!(pos("Imported models.json") < pos("prompts/review.md"));
+    assert!(pos("prompts/review.md") < pos("sessions/"));
+    assert!(pos("sessions/") < pos("skills/reno/SKILL.md"));
+    assert!(stdout.contains("Skipped prompts/review.md (already exists)"));
+    #[cfg(unix)]
+    assert!(
+        stdout.contains("Skipped skills/link.md (symlink)"),
+        "stdout: {stdout}"
+    );
+    // Never imported.
+    assert!(!root.ovo().join("auth.json").exists(), "auth not copied");
+    assert!(!root.ovo().join("trust.json").exists(), "trust not copied");
+    // Existing file untouched.
+    assert_eq!(
+        std::fs::read_to_string(root.ovo().join("prompts/review.md")).expect("read"),
+        "mine\n"
+    );
+    // Settings migrated: exact bytes, key order, two-space indent.
+    let expected = "{\n  \"steeringMode\": \"all\",\n  \"transport\": \"websocket\",\n  \"notices\": {\n    \"cacheMisses\": true,\n    \"cacheWarming\": true,\n    \"compactionCosts\": true,\n    \"reasoningDrops\": true\n  }\n}";
+    assert_eq!(
+        std::fs::read_to_string(root.ovo().join("settings.json")).expect("settings"),
+        expected
+    );
+    // The forked session's parent is rewritten into the destination tree.
+    let dest_sessions = root.ovo().join("sessions");
+    let child_dest = dest_sessions
+        .join(encoded(&root.root.join("other")))
+        .join("2026-01-02T03-04-05-678Z_b2b2b2b2.jsonl");
+    let child_text = std::fs::read_to_string(&child_dest).expect("child dest");
+    let expected_parent = dest_sessions
+        .join(encoded(&root.root.join("work")))
+        .join("2026-01-02T03-04-05-678Z_a1a1a1a1.jsonl")
+        .to_string_lossy()
+        .into_owned();
+    let first_line = child_text.lines().next().expect("header");
+    assert!(
+        first_line.contains(&format!("\"parentSession\":\"{expected_parent}\"")),
+        "header: {first_line}\nexpected parent: {expected_parent}\nsource parent file: {}",
+        parent_file.display()
+    );
+    assert!(
+        !first_line.contains(root.pi().to_string_lossy().as_ref()),
+        "no pi paths left: {first_line}"
+    );
+}
+
+#[test]
+/// parity: CLI-IMPORT-PI
+fn import_pi_missing_source() {
+    let root = Root::new();
+    std::fs::remove_dir_all(root.pi()).expect("remove pi");
+    let missing = root.pi();
+    let (_, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 1);
+    assert_eq!(
+        stderr.trim(),
+        format!("No pi agent directory at {}", missing.display()),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+/// parity: CLI-IMPORT-PI
+fn import_pi_invalid_settings_fails_but_imports_the_rest() {
+    let root = Root::new();
+    std::fs::write(root.pi().join("settings.json"), "{not json").expect("settings");
+    std::fs::write(root.pi().join("models.json"), "{}").expect("models");
+    let (_, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 1, "exit 1 at the end");
+    assert!(
+        stderr.starts_with("Failed: settings.json: "),
+        "stderr: {stderr}"
+    );
+    assert!(!root.ovo().join("settings.json").exists(), "not copied");
+    assert!(root.ovo().join("models.json").exists(), "rest imported");
+}
+
+fn faux_script(text: &str) -> String {
+    let message = serde_json::json!({
+        "role": "assistant",
+        "content": [{"type": "text", "text": text}],
+        "api": "faux", "provider": "faux", "model": "faux-1",
+        "usage": {"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,
+                  "cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},
+        "stopReason": "stop", "timestamp": 1_767_323_045_678_i64,
+    });
+    serde_json::json!({
+        "models": [{"id":"faux-1"}],
+        "responses": [message],
+    })
+    .to_string()
+}
+
+#[test]
+/// parity: CLI-IMPORT-PI
+fn imported_session_is_listed_and_continues() {
+    let root = Root::new();
+    let work = root.root.join("work");
+    let work_sessions = root.pi().join("sessions").join(encoded(&work));
+    std::fs::create_dir_all(&work_sessions).expect("sessions");
+    std::fs::write(
+        work_sessions.join("2026-01-02T03-04-05-678Z_a1a1a1a1.jsonl"),
+        session_lines(
+            "a1a1a1a1",
+            &work.to_string_lossy(),
+            "imported question",
+            None,
+        ),
+    )
+    .expect("session");
+
+    let (_, stderr, code) = root.run(&["import-pi"]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+
+    // `ovo sessions list` in the imported cwd shows the session.
+    let (stdout, stderr, code) = root.run(&["sessions", "list"]);
+    assert_eq!(code, 0, "stderr: {stderr}");
+    assert!(stdout.contains("a1a1a1a1"), "stdout: {stdout}");
+    assert!(stdout.contains("imported question"), "stdout: {stdout}");
+
+    // `ovo -p --continue` under test-faux continues it.
+    let script = root.root.join("script.json");
+    std::fs::write(&script, faux_script("continued answer")).expect("script");
+    let log = root.root.join("requests.jsonl");
+    let mut command = root.command(&["-p", "--continue", "follow up"]);
+    command
+        .env("OVO_TEST_FAUX_SCRIPT", &script)
+        .env("OVO_TEST_FAUX_LOG", &log)
+        .env("OVO_TEST_CLOCK_MS", "1767323045678");
+    let output = command.output().expect("continue run");
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(stdout.contains("continued answer"), "stdout: {stdout}");
+    // The continued session file gained the new turn.
+    let continued = root
+        .ovo()
+        .join("sessions")
+        .join(encoded(&work))
+        .join("2026-01-02T03-04-05-678Z_a1a1a1a1.jsonl");
+    let text = std::fs::read_to_string(&continued).expect("continued file");
+    assert!(text.contains("follow up"), "new user message appended");
+}

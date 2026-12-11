@@ -9,10 +9,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use futures::StreamExt;
-use ovo_ai::models::{CreateModelsOptions, create_models};
+use ovo_ai::models::CreateModelsOptions;
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_harness::tools::parse_tools_option;
-use ovo_harness::{AgentSession, AgentSessionOptions};
+use ovo_harness::{
+    AgentSession, AgentSessionOptions, AgentSessionRuntime, CreatedSession, FactoryError,
+    SessionFactory, SessionRequest,
+};
 use ovo_session::{CreateOptions, OpenOptions, SessionManager, SessionStore, SystemSources};
 
 use crate::args::{AgentDirArg, Args, DiagnosticKind};
@@ -40,17 +43,17 @@ fn resolve_agent_dir(flag: Option<&str>, cwd: &Path) -> ovo_config::AgentDir {
     ovo_config::AgentDir::resolve(std::env::var_os("OVO_CODING_AGENT_DIR").as_deref(), &home)
 }
 
-fn home_dir() -> PathBuf {
+pub(crate) fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map_or_default(PathBuf::from)
 }
 
-fn stderr_line(message: &str) {
+pub(crate) fn stderr_line(message: &str) {
     let mut stderr = std::io::stderr().lock();
     drop(writeln!(stderr, "{message}"));
     drop(stderr.flush());
 }
 
-fn stdout_write(text: &str) {
+pub(crate) fn stdout_write(text: &str) {
     let mut stdout = std::io::stdout().lock();
     drop(write!(stdout, "{text}"));
     drop(stdout.flush());
@@ -94,6 +97,15 @@ pub(crate) async fn run() -> ExitCode {
     // migrates (deviation `no-migrations`).
     if let Err(legacy) = agent.check_layout(&cwd) {
         stderr_line(&format!("Warning: {legacy}"));
+    }
+    // Subcommands dispatch on the first positional argument, after the
+    // agent-dir flag is taken out (upstream subcommands come first).
+    if let Some((first, rest)) = argv.split_first() {
+        match first.as_str() {
+            "sessions" => return crate::sessions::run(rest, &agent, &cwd),
+            "import-pi" => return crate::import_pi::run(rest, &agent),
+            _ => {}
+        }
     }
     let args = crate::args::parse_args(&argv);
 
@@ -160,15 +172,14 @@ struct SelectedSession {
     manager: SessionManager,
 }
 
-/// `--session-dir` → env (`~`-expanded) → settings `sessionDir` → store
-/// default.
-fn session_dir(
-    args: &Args,
-    cwd: &Path,
-    store: &SessionStore,
+/// `--session-dir` → env (`~`-expanded) → settings `sessionDir`; `None`
+/// when none of them sets one — the store default is the caller's
+/// fallback where the resolution needs one.
+pub(crate) fn custom_session_dir(
+    flag: Option<&str>,
     settings: &ovo_config::SettingsManager,
 ) -> Option<PathBuf> {
-    if let Some(dir) = &args.session_dir {
+    if let Some(dir) = flag {
         return Some(ovo_config::paths::normalize(dir, &home_dir()));
     }
     if let Ok(dir) = std::env::var("OVO_CODING_AGENT_SESSION_DIR")
@@ -176,10 +187,7 @@ fn session_dir(
     {
         return Some(ovo_config::paths::normalize(&dir, &home_dir()));
     }
-    if let Some(dir) = settings.session_dir(&home_dir()) {
-        return Some(PathBuf::from(dir));
-    }
-    store.default_session_dir(&cwd.to_string_lossy()).ok()
+    settings.session_dir(&home_dir()).map(PathBuf::from)
 }
 
 fn package_dir() -> PathBuf {
@@ -202,6 +210,70 @@ fn looks_like_path(arg: &str) -> bool {
     arg.contains('/') || arg.contains('\\') || arg.ends_with(".jsonl")
 }
 
+/// A resolved session argument: the session file and whether it belongs
+/// to the current working directory's project.
+pub(crate) struct ResolvedSession {
+    /// The session file path.
+    pub path: PathBuf,
+    /// False when the session was only found among another project's
+    /// sessions.
+    pub in_project: bool,
+    /// The other project's cwd when `in_project` is false.
+    pub other_cwd: Option<String>,
+}
+
+/// `<path|id>` resolution shared by `--session` and `ovo sessions delete`:
+/// a path when `looks_like_path`, else exact id, id prefix among this
+/// cwd's sessions, then exact id or prefix among all sessions.
+pub(crate) fn resolve_session_arg(
+    store: &SessionStore,
+    cwd: &str,
+    session_dir: Option<&Path>,
+    session_arg: &str,
+) -> Result<ResolvedSession, String> {
+    if looks_like_path(session_arg) {
+        return Ok(ResolvedSession {
+            path: ovo_config::paths::resolve(session_arg, Path::new(cwd), &home_dir()),
+            in_project: true,
+            other_cwd: None,
+        });
+    }
+    if let Some(path) = store.find_by_id(cwd, session_arg, session_dir) {
+        return Ok(ResolvedSession {
+            path,
+            in_project: true,
+            other_cwd: None,
+        });
+    }
+    // main.ts L320-L322: exact id first, then prefix.
+    let prefix_match = store
+        .list(cwd, session_dir, None)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|entry| entry.id.starts_with(session_arg))
+        .map(|entry| entry.path);
+    if let Some(path) = prefix_match {
+        return Ok(ResolvedSession {
+            path,
+            in_project: true,
+            other_cwd: None,
+        });
+    }
+    let all = store.list_all(session_dir, None).unwrap_or_default();
+    if let Some(entry) = all
+        .iter()
+        .find(|entry| entry.id == session_arg)
+        .or_else(|| all.iter().find(|entry| entry.id.starts_with(session_arg)))
+    {
+        return Ok(ResolvedSession {
+            path: entry.path.clone(),
+            in_project: false,
+            other_cwd: Some(entry.cwd.clone()),
+        });
+    }
+    Err(format!("No session found matching '{session_arg}'"))
+}
+
 /// `--session <arg>`: path, exact id, id prefix in this project, or a
 /// different project's session (upstream's interactive fork prompt is an
 /// error in ovo).
@@ -211,50 +283,19 @@ fn open_session_arg(
     session_dir: Option<&Path>,
     session_arg: &str,
 ) -> Result<SelectedSession, RunError> {
-    let mut options = OpenOptions::default();
-    options.session_dir = session_dir.map(Path::to_path_buf);
-    if looks_like_path(session_arg) {
-        let path = ovo_config::paths::resolve(session_arg, Path::new(cwd), &home_dir());
-        let manager = store
-            .open(&path, options)
-            .map_err(|e| fatal(e.to_string()))?;
-        return Ok(SelectedSession { manager });
-    }
-    if let Some(path) = store.find_by_id(cwd, session_arg, session_dir) {
-        let manager = store
-            .open(&path, options)
-            .map_err(|e| fatal(e.to_string()))?;
-        return Ok(SelectedSession { manager });
-    }
-    let matches: Vec<PathBuf> = store
-        .list(cwd, session_dir, None)
-        .unwrap_or_default()
-        .iter()
-        .filter(|entry| entry.id.starts_with(session_arg))
-        .map(|entry| entry.path.clone())
-        .collect();
-    // main.ts L320-L322: exact id first, then prefix.
-    let other_project = if matches.is_empty() {
-        let all = store.list_all(session_dir, None).unwrap_or_default();
-        all.iter()
-            .find(|entry| entry.id == session_arg)
-            .or_else(|| all.iter().find(|entry| entry.id.starts_with(session_arg)))
-            .map(|entry| (entry.path.clone(), entry.cwd.clone()))
-    } else {
-        None
-    };
-    if let Some(path) = matches.into_iter().next() {
-        let manager = store
-            .open(&path, options)
-            .map_err(|e| fatal(e.to_string()))?;
-        return Ok(SelectedSession { manager });
-    }
-    if let Some((_path, other_cwd)) = other_project {
+    let resolved = resolve_session_arg(store, cwd, session_dir, session_arg).map_err(fatal)?;
+    if !resolved.in_project {
         return Err(fatal(format!(
-            "Session found in different project: {other_cwd}. Forking a session into this directory is not available in ovo yet."
+            "Session found in different project: {}. Forking a session into this directory is not available in ovo yet.",
+            resolved.other_cwd.unwrap_or_default()
         )));
     }
-    Err(fatal(format!("No session found matching '{session_arg}'")))
+    let mut options = OpenOptions::default();
+    options.session_dir = session_dir.map(Path::to_path_buf);
+    let manager = store
+        .open(&resolved.path, options)
+        .map_err(|e| fatal(e.to_string()))?;
+    Ok(SelectedSession { manager })
 }
 
 fn select_session(
@@ -439,11 +480,11 @@ async fn run_print(
     #[cfg(not(feature = "test-faux"))]
     let frozen_ms: Option<i64> = None;
     let executor = Arc::new(ovo_tools::LocalExecutor::new());
-    let (runtime, sources, models) =
-        assemble_runtime(args, &cwd, frozen_ms, &executor, agent).await?;
+    let (runtime, sources) = assemble_runtime(args, &cwd, frozen_ms, &executor, agent).await?;
     let Some(runtime) = runtime else {
         return Ok(ExitCode::from(1));
     };
+    let session = Arc::clone(runtime.session());
 
     // `--list-models` runs after runtime creation exactly like upstream
     // (main.ts L955-L968) and exits 0 regardless of model availability.
@@ -452,23 +493,23 @@ async fn run_print(
             crate::args::ListModels::Bare => None,
             crate::args::ListModels::Query(query) => Some(query.as_str()),
         };
-        list_models(&models, search).await;
+        list_models(session.models(), search).await;
         return Ok(ExitCode::SUCCESS);
     }
 
-    if runtime.model().is_none() {
+    if session.model().is_none() {
         let message = ovo_harness::model::format_no_models_available_message(&package_dir());
         stderr_line(&message);
         return Ok(ExitCode::from(1));
     }
-    if let Some(fallback) = runtime.model_fallback_message() {
+    if let Some(fallback) = session.model_fallback_message() {
         stderr_line(&format!("Warning: {fallback}"));
     }
 
     // Signals: first signal aborts the run and kills the tool process tree;
     // a second exits immediately. SIGTERM 143, SIGHUP 129, SIGINT 130.
     let signal_code = Arc::new(AtomicU8::new(0));
-    spawn_signal_handlers(&runtime, &signal_code, &executor);
+    spawn_signal_handlers(&session, &signal_code, &executor);
     drop(sources);
 
     let images = if processed.images.is_empty() {
@@ -488,7 +529,7 @@ async fn run_print(
         if signal_code.load(Ordering::SeqCst) != 0 {
             break;
         }
-        match runtime
+        match session
             .prompt(text, prompt_images.unwrap_or_default())
             .await
         {
@@ -514,9 +555,10 @@ async fn run_print(
         }
     }
 
-    runtime.close().await;
+    let final_messages = session.messages();
+    runtime.dispose().await;
 
-    let outcome = compute_outcome(&runtime.messages(), prompt_error.as_deref());
+    let outcome = compute_outcome(&final_messages, prompt_error.as_deref());
     stdout_write(&outcome.stdout);
     if !outcome.stderr.is_empty() {
         let mut stderr = std::io::stderr().lock();
@@ -535,14 +577,14 @@ async fn run_print(
 /// `--approve`/`--no-approve` override, then the stored decision, then the
 /// global `defaultProjectTrust` policy; `ask` is denial in print mode, and
 /// nothing is written or printed.
-fn project_trust(
+pub(crate) fn project_trust(
     cwd: &Path,
-    args: &Args,
+    trust_override: Option<bool>,
     trust_store: &ovo_config::TrustStore,
     default_policy: ovo_config::settings::DefaultProjectTrust,
 ) -> Result<bool, String> {
     let mut input = ovo_config::trust::TrustInput::new(cwd.to_path_buf(), home_dir());
-    input.trust_override = args.project_trust_override;
+    input.trust_override = trust_override;
     input.default_project_trust = default_policy;
     match ovo_config::trust::resolve_project_trust(&input, trust_store) {
         Ok(ovo_config::trust::TrustOutcome::Decided(trusted)) => Ok(trusted),
@@ -584,146 +626,96 @@ fn settings_diagnostics(
 }
 
 /// Everything before the first prompt: clock sources, session selection,
-/// validation, provider registration, model resolution, runtime creation.
+/// and the runtime start. Trust, settings, resources, and model resolution
+/// are scoped to the session cwd inside [`CliSessionFactory`], matching
+/// upstream's `createAgentSessionRuntime` split (main.ts L810-L966).
+/// The print path's startup-settings sequence, shared with the sessions
+/// subcommands: the untrusted bootstrap load yields the trust policy,
+/// project trust resolves against it, then the trusted cwd-scoped load.
+pub(crate) struct StartupSettings {
+    /// The trusted cwd-scoped settings.
+    pub settings: ovo_config::SettingsManager,
+    /// The resolved project trust.
+    pub trusted: bool,
+    /// The global default-project-trust policy.
+    pub policy: ovo_config::settings::DefaultProjectTrust,
+}
+
+/// Load the startup settings for one working directory.
+///
+/// # Errors
+/// Returns the trust-store failure (fatal upstream, never a silent
+/// denial).
+pub(crate) fn load_startup_settings(
+    agent: &ovo_config::AgentDir,
+    cwd: &Path,
+    trust_override: Option<bool>,
+) -> Result<StartupSettings, String> {
+    let trust_store = ovo_config::TrustStore::new(agent);
+    let bootstrap = ovo_config::SettingsManager::load(agent, cwd, false);
+    let policy = bootstrap.default_project_trust();
+    let trusted = project_trust(cwd, trust_override, &trust_store, policy)?;
+    let settings = ovo_config::SettingsManager::load(agent, cwd, trusted);
+    Ok(StartupSettings {
+        settings,
+        trusted,
+        policy,
+    })
+}
+
 async fn assemble_runtime(
     args: &Args,
     cwd: &Path,
     frozen_ms: Option<i64>,
     executor: &Arc<ovo_tools::LocalExecutor>,
     agent: &ovo_config::AgentDir,
-) -> Result<
-    (
-        Option<Arc<AgentSession>>,
-        Arc<dyn ovo_session::Sources>,
-        Arc<ovo_ai::models::Models>,
-    ),
-    RunError,
-> {
+) -> Result<(Option<AgentSessionRuntime>, Arc<dyn ovo_session::Sources>), RunError> {
     let sources = build_sources(frozen_ms);
     let store = SessionStore::new(agent.path(), Arc::clone(&sources));
     let cwd_string = cwd.to_string_lossy().into_owned();
-    let trust_store = ovo_config::TrustStore::new(agent);
 
     // Trust resolves before any project file is read; the policy comes from
     // the global settings only (an untrusted bootstrap load).
-    let bootstrap = ovo_config::SettingsManager::load(agent, cwd, false);
-    let policy = bootstrap.default_project_trust();
-    let trusted = project_trust(cwd, args, &trust_store, policy).map_err(RunError::Message)?;
+    let startup = load_startup_settings(agent, cwd, args.project_trust_override)
+        .map_err(RunError::Message)?;
+    let trusted = startup.trusted;
+    let policy = startup.policy;
+    let mut startup_settings = startup.settings;
+    let mut startup_diagnostics = settings_diagnostics(&mut startup_settings);
 
-    let mut startup_settings = ovo_config::SettingsManager::load(agent, cwd, trusted);
-    let mut diagnostics = settings_diagnostics(&mut startup_settings);
-
-    let session_dir = session_dir(args, cwd, &store, &startup_settings);
+    let session_dir = custom_session_dir(args.session_dir.as_deref(), &startup_settings)
+        .or_else(|| store.default_session_dir(&cwd_string).ok());
     let selected = select_session(args, &store, &cwd_string, session_dir.as_deref(), &sources)?;
     let session_cwd = selected.manager.session().cwd().to_owned();
 
     // main.ts L752-L777: a persisted session whose stored working directory
     // no longer exists fails right after session selection, before the
-    // trust store, models.json, or any runtime service loads. Print mode
-    // prints the error and exits 1. `models` is never read when the runtime
-    // is absent, so the tuple carries an empty registry.
-    if let Some(message) = stored_cwd_missing_message(&selected.manager, &session_cwd, &cwd_string)
-    {
-        stderr_line(&message);
-        let empty = create_models(CreateModelsOptions::default());
-        return Ok((None, sources, empty));
+    // factory builds anything. Print mode prints the error and exits 1.
+    if let Err(missing) = ovo_session::assert_session_cwd_exists(&selected.manager, &cwd_string) {
+        stderr_line(&missing.to_string());
+        return Ok((None, sources));
     }
 
-    // The same trust function applies again to the session cwd (a
-    // `--session` from another project).
-    let session_trusted = if session_cwd == cwd_string {
-        trusted
-    } else {
-        project_trust(Path::new(&session_cwd), args, &trust_store, policy)
-            .map_err(RunError::Message)?
-    };
-    let mut settings =
-        ovo_config::SettingsManager::load(agent, Path::new(&session_cwd), session_trusted);
-    diagnostics.extend(settings_diagnostics(&mut settings));
-
-    // Resource loading (DefaultResourceLoader.reload): context files,
-    // system prompts, skills, and prompt templates resolve against the
-    // session working directory under its own trust state. The warnings
-    // print during runtime creation below, exactly where upstream's
-    // reload console.errors fire inside createAgentSession.
-    let mut resource_options = ovo_harness::resources::ResourceOptions::new(
-        Path::new(&session_cwd),
-        agent.path(),
-        &home_dir(),
-        session_trusted,
-    );
-    resource_options.global_skills = settings_entries(settings.global_settings(), "skills");
-    resource_options.project_skills = settings_entries(settings.project_settings(), "skills");
-    resource_options.global_prompts = settings_entries(settings.global_settings(), "prompts");
-    resource_options.project_prompts = settings_entries(settings.project_settings(), "prompts");
-    resource_options.no_context_files = args.no_context_files;
-    resource_options
-        .system_prompt
-        .clone_from(&args.system_prompt);
-    resource_options
-        .append_system_prompt
-        .clone_from(&args.append_system_prompt);
-    resource_options.skill_paths.clone_from(&args.skill_paths);
-    resource_options.no_skills = args.no_skills;
-    resource_options
-        .prompt_template_paths
-        .clone_from(&args.prompt_template_paths);
-    resource_options.no_prompt_templates = args.no_prompt_templates;
-    let resources = ovo_harness::resources::load_resources(&resource_options);
-
-    validate_flag_combinations(args)?;
-
-    let (models, runtime_credentials) =
-        build_models(frozen_ms, agent, &mut diagnostics, &settings)?;
-
-    let resolved = resolve_cli_model(args, &models).await?;
-
-    // Model scope: `--models` overrides `enabledModels`; resolution runs
-    // over the available models only (design §1.10).
-    let patterns = args
-        .models_patterns
-        .clone()
-        .or_else(|| settings.enabled_models());
-    let scoped_models = if let Some(patterns) = patterns
-        && !patterns.is_empty()
-    {
-        // main.ts never catches a modelRuntime.getAvailable failure: an
-        // auth store or probe error here is a fatal startup error.
-        let available = models
-            .get_available(None)
-            .await
-            .map_err(|error| RunError::Message(error.to_string()))?;
-        let scope = ovo_harness::model::resolve_model_scope(&patterns, &available);
-        for diagnostic in scope.diagnostics {
-            diagnostics.push(ovo_harness::diagnostics::Diagnostic::warning(
-                diagnostic.message,
-            ));
-        }
-        scope.scoped_models
-    } else {
-        Vec::new()
-    };
-
-    let runtime = build_runtime(
-        args,
-        &session_cwd,
-        RuntimeParts {
-            executor,
-            sources: &sources,
-            models: Arc::clone(&models),
-            resolved,
-            manager: selected.manager,
-            settings,
-            scoped_models,
-            runtime_credentials: &runtime_credentials,
-            resources: &resources,
-        },
-    )
-    .await?;
+    let factory = Arc::new(CliSessionFactory {
+        args: args.clone(),
+        agent: agent.clone(),
+        frozen_ms,
+        executor: Arc::clone(executor),
+        sources: Arc::clone(&sources),
+        process_cwd: cwd_string,
+        process_trusted: trusted,
+        policy,
+    });
+    let request = SessionRequest::new(PathBuf::from(&session_cwd), selected.manager);
+    let mut runtime = AgentSessionRuntime::start(store, factory, request)
+        .await
+        .map_err(|error| fatal(error.to_string()))?;
 
     // Diagnostics print after runtime creation in upstream order,
-    // deduplicated by type+message, first wins.
-    for diagnostic in ovo_harness::diagnostics::deduplicate_diagnostics(diagnostics) {
+    // deduplicated by type+message, first wins: the startup settings
+    // diagnostics first, then the unreported build diagnostics.
+    startup_diagnostics.extend(runtime.take_unreported_diagnostics());
+    for diagnostic in ovo_harness::diagnostics::deduplicate_diagnostics(startup_diagnostics) {
         let prefix = match diagnostic.kind {
             ovo_harness::diagnostics::DiagnosticKind::Error => "Error",
             ovo_harness::diagnostics::DiagnosticKind::Warning => "Warning",
@@ -731,7 +723,7 @@ async fn assemble_runtime(
         stderr_line(&format!("{prefix}: {}", diagnostic.message));
     }
 
-    Ok((runtime, sources, models))
+    Ok((Some(runtime), sources))
 }
 
 /// Frozen-clock test environment or the wall clock.
@@ -742,25 +734,6 @@ fn build_sources(frozen_ms: Option<i64>) -> Arc<dyn ovo_session::Sources> {
     }
     let _ = frozen_ms;
     Arc::new(SystemSources)
-}
-
-/// core/session-cwd.ts: a persisted session whose stored working directory
-/// no longer exists fails before anything runs — printed without the
-/// `Error: ` prefix (main.ts L766-L769 prints the error message itself).
-/// Returns the message the caller prints, or `None` when the cwd exists.
-fn stored_cwd_missing_message(
-    manager: &SessionManager,
-    session_cwd: &str,
-    cwd_string: &str,
-) -> Option<String> {
-    let file = manager.session_file()?;
-    if session_cwd.is_empty() || Path::new(session_cwd).exists() {
-        return None;
-    }
-    Some(format!(
-        "Stored session working directory does not exist: {session_cwd}\nSession file: {}\nCurrent working directory: {cwd_string}",
-        file.display()
-    ))
 }
 
 /// `applyHttpProxySettings` (http-dispatcher.ts L45-L50) as a pure snapshot:
@@ -917,6 +890,141 @@ async fn resolve_cli_model(
     })
 }
 
+/// The CLI's `CreateAgentSessionRuntimeFactory` (main.ts L810-L966):
+/// everything downstream of session selection is scoped to the session's
+/// own cwd, so a replacement session rebuilds trust, settings, resources,
+/// and models for that cwd.
+struct CliSessionFactory {
+    args: Args,
+    agent: ovo_config::AgentDir,
+    frozen_ms: Option<i64>,
+    executor: Arc<ovo_tools::LocalExecutor>,
+    sources: Arc<dyn ovo_session::Sources>,
+    process_cwd: String,
+    process_trusted: bool,
+    policy: ovo_config::settings::DefaultProjectTrust,
+}
+
+impl SessionFactory for CliSessionFactory {
+    fn create(
+        &self,
+        request: SessionRequest,
+    ) -> futures::future::BoxFuture<'_, Result<CreatedSession, FactoryError>> {
+        Box::pin(async move {
+            self.build(request).await.map_err(|error| {
+                let boxed: FactoryError = Box::new(error);
+                boxed
+            })
+        })
+    }
+}
+
+impl CliSessionFactory {
+    async fn build(&self, request: SessionRequest) -> Result<CreatedSession, RunError> {
+        let args = &self.args;
+        let agent = &self.agent;
+        let session_cwd = request.cwd.to_string_lossy().into_owned();
+        let trust_store = ovo_config::TrustStore::new(agent);
+
+        // The same trust function applies again to the session cwd (a
+        // `--session` from another project).
+        let session_trusted = if session_cwd == self.process_cwd {
+            self.process_trusted
+        } else {
+            project_trust(
+                &request.cwd,
+                args.project_trust_override,
+                &trust_store,
+                self.policy,
+            )
+            .map_err(RunError::Message)?
+        };
+        let mut settings = ovo_config::SettingsManager::load(agent, &request.cwd, session_trusted);
+        let mut diagnostics = settings_diagnostics(&mut settings);
+
+        // Resource loading (DefaultResourceLoader.reload): context files,
+        // system prompts, skills, and prompt templates resolve against the
+        // session working directory under its own trust state. The warnings
+        // print where upstream's reload console.errors fire inside
+        // createAgentSession.
+        let mut resource_options = ovo_harness::resources::ResourceOptions::new(
+            &request.cwd,
+            agent.path(),
+            &home_dir(),
+            session_trusted,
+        );
+        resource_options.global_skills = settings_entries(settings.global_settings(), "skills");
+        resource_options.project_skills = settings_entries(settings.project_settings(), "skills");
+        resource_options.global_prompts = settings_entries(settings.global_settings(), "prompts");
+        resource_options.project_prompts = settings_entries(settings.project_settings(), "prompts");
+        resource_options.no_context_files = args.no_context_files;
+        resource_options
+            .system_prompt
+            .clone_from(&args.system_prompt);
+        resource_options
+            .append_system_prompt
+            .clone_from(&args.append_system_prompt);
+        resource_options.skill_paths.clone_from(&args.skill_paths);
+        resource_options.no_skills = args.no_skills;
+        resource_options
+            .prompt_template_paths
+            .clone_from(&args.prompt_template_paths);
+        resource_options.no_prompt_templates = args.no_prompt_templates;
+        let resources = ovo_harness::resources::load_resources(&resource_options);
+
+        validate_flag_combinations(args)?;
+
+        let (models, runtime_credentials) =
+            build_models(self.frozen_ms, agent, &mut diagnostics, &settings)?;
+
+        let resolved = resolve_cli_model(args, &models).await?;
+
+        // Model scope: `--models` overrides `enabledModels`; resolution runs
+        // over the available models only (design §1.10).
+        let patterns = args
+            .models_patterns
+            .clone()
+            .or_else(|| settings.enabled_models());
+        let scoped_models = if let Some(patterns) = patterns
+            && !patterns.is_empty()
+        {
+            // main.ts never catches a modelRuntime.getAvailable failure: an
+            // auth store or probe error here is a fatal startup error.
+            let available = models
+                .get_available(None)
+                .await
+                .map_err(|error| RunError::Message(error.to_string()))?;
+            let scope = ovo_harness::model::resolve_model_scope(&patterns, &available);
+            for diagnostic in scope.diagnostics {
+                diagnostics.push(ovo_harness::diagnostics::Diagnostic::warning(
+                    diagnostic.message,
+                ));
+            }
+            scope.scoped_models
+        } else {
+            Vec::new()
+        };
+
+        let session = build_session(
+            args,
+            &session_cwd,
+            RuntimeParts {
+                executor: &self.executor,
+                sources: &self.sources,
+                models,
+                resolved,
+                manager: request.manager,
+                settings,
+                scoped_models,
+                runtime_credentials: &runtime_credentials,
+                resources: &resources,
+            },
+        )
+        .await?;
+        Ok(CreatedSession::new(session, diagnostics))
+    }
+}
+
 /// The model and thinking level resolved from the CLI flags.
 struct ResolvedModel {
     model: Option<Model>,
@@ -924,7 +1032,7 @@ struct ResolvedModel {
 }
 
 /// Assemble `AgentSessionOptions` from the resolved pieces and construct the
-/// runtime. main.ts L939-L942: with a CLI thinking level and a model, re-set
+/// session. main.ts L939-L942: with a CLI thinking level and a model, re-set
 /// the runtime's own (clamped) level so the session records it.
 /// The assembled pieces `build_runtime` consumes, grouped so the runtime
 /// constructor reads like upstream's single createAgentSession call.
@@ -940,11 +1048,11 @@ struct RuntimeParts<'a> {
     resources: &'a ovo_harness::resources::Resources,
 }
 
-async fn build_runtime(
+async fn build_session(
     args: &Args,
     session_cwd: &str,
     parts: RuntimeParts<'_>,
-) -> Result<Option<Arc<AgentSession>>, RunError> {
+) -> Result<AgentSession, RunError> {
     let RuntimeParts {
         executor,
         sources,
@@ -1000,17 +1108,17 @@ async fn build_runtime(
         stderr_line(&format!("Warning: {warning}"));
     }
 
-    let runtime = Arc::new(AgentSession::new(options, manager).await.map_err(|e| {
+    let session = AgentSession::new(options, manager).await.map_err(|e| {
         fatal(match e {
             ovo_harness::CreateError::Persist(write) => write_error_detail(&write),
             other => other.to_string(),
         })
-    })?);
-    if resolved.thinking.is_some() && runtime.model().is_some() {
-        let level = runtime.thinking_level();
-        runtime.set_thinking_level(level).await;
+    })?;
+    if resolved.thinking.is_some() && session.model().is_some() {
+        let level = session.thinking_level();
+        session.set_thinking_level(level).await;
     }
-    Ok(Some(runtime))
+    Ok(session)
 }
 
 struct Outcome {

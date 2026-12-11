@@ -26,6 +26,8 @@ mod messages;
 mod paths;
 mod projection;
 mod session;
+mod session_cwd;
+mod session_import;
 mod sources;
 mod storage;
 mod tree;
@@ -37,12 +39,14 @@ mod session_tests;
 mod storage_tests;
 
 pub use entry::{Entry, EntryError, EntryKind, SessionHeader};
+pub use js::to_iso_string;
 pub use lines::parse_session_lines;
 pub use list::{ListProgress, ListProgressFn, SessionInfo};
 pub use messages::{
     BashExecutionMessage, BranchSummaryMessage, CompactionSummaryMessage, CustomRoleMessage,
     SessionMessage, SessionMessageError,
 };
+pub use paths::paths_equal;
 pub use projection::{
     ContextMessage, LeafSelector, ModelSelection, ProjectedEntry, SessionContext,
     SessionProjection, build_context_entries, build_session_context, build_session_projection,
@@ -51,6 +55,8 @@ pub use projection::{
 pub use session::{
     AppendError, BranchError, LoadError, NewEntry, NewSessionError, NewSessionOptions, Session,
 };
+pub use session_cwd::{MissingSessionCwd, assert_session_cwd_exists};
+pub use session_import::retarget_parent_session;
 pub use sources::{Sources, SystemSources};
 pub use storage::{
     CreateBranchedSessionError, CreateError, CreateOptions, ForkError, ForkOptions, ListError,

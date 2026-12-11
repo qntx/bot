@@ -30,13 +30,19 @@ pub mod diagnostics;
 pub mod model;
 pub mod providers;
 pub mod resources;
+pub mod runtime;
 pub mod system_prompt;
 pub mod tools;
 pub mod writer;
 
 pub use agent_session::events::SessionEvent;
 pub use agent_session::{
-    AgentSession, AgentSessionOptions, CompactError, CompactionRun, CreateError, ForkMessage,
-    NavigateTreeError, NavigateTreeOptions, NavigationRun, PromptError, PromptRun, TreeNavigation,
+    AgentSession, AgentSessionOptions, CompactError, CompactionRun, ContextUsage, CreateError,
+    ForkMessage, NavigateTreeError, NavigateTreeOptions, NavigationRun, PromptError, PromptRun,
+    SessionStats, TokenTotals, TreeNavigation,
+};
+pub use runtime::{
+    AgentSessionRuntime, CreatedSession, FactoryError, ForkPosition, RuntimeError, SessionFactory,
+    SessionRequest,
 };
 pub use writer::WriteError;

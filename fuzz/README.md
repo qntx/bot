@@ -14,3 +14,8 @@ error).
 `streaming_json` feeds arbitrary bytes (lossy UTF-8, random chunking) to
 `StreamingJsonParser` and asserts the applied value equals the whole-text
 result without panicking.
+
+`session_import` feeds arbitrary bytes to the session-file `parentSession`
+rewrite and asserts the bytes after the header line survive unchanged, the
+rewritten header parses with its parent inside the destination tree, and a
+second rewrite is a no-op.

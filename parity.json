@@ -781,6 +781,74 @@
       ],
       "classes": ["wall-clock"],
       "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "RUNTIME-LIFECYCLE",
+      "upstream": [
+        "packages/coding-agent/src/core/agent-session-runtime.ts",
+        "packages/coding-agent/src/core/session-cwd.ts"
+      ],
+      "vectors": ["vectors/harness/lifecycle.json"],
+      "rust": [
+        "crates/ovo-harness/tests/it/lifecycle_vectors.rs",
+        "crates/ovo-harness/tests/it/runtime.rs"
+      ],
+      "classes": ["wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "SESSION-FORK-CLONE",
+      "upstream": [
+        "packages/coding-agent/src/core/session-manager.ts",
+        "packages/coding-agent/src/core/agent-session-runtime.ts"
+      ],
+      "vectors": ["vectors/harness/lifecycle.json"],
+      "rust": [
+        "crates/ovo-harness/tests/it/lifecycle_vectors.rs",
+        "crates/ovo-harness/tests/it/runtime.rs",
+        "crates/ovo-harness/tests/it/runtime_interop.rs"
+      ],
+      "classes": ["wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "RUNTIME-STATS",
+      "upstream": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/usage-totals.ts"
+      ],
+      "vectors": ["vectors/harness/lifecycle.json"],
+      "rust": [
+        "crates/ovo-harness/tests/it/lifecycle_vectors.rs",
+        "crates/ovo-harness/tests/it/runtime.rs"
+      ],
+      "classes": ["wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "CLI-SESSIONS",
+      "upstream": [
+        "packages/coding-agent/src/core/session-manager.ts",
+        "packages/coding-agent/src/modes/interactive/components/session-selector.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-cli/tests/sessions.rs"],
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
+    },
+    {
+      "id": "CLI-IMPORT-PI",
+      "upstream": [
+        "packages/coding-agent/src/core/settings-manager.ts",
+        "packages/coding-agent/src/config.ts"
+      ],
+      "vectors": ["vectors/config/settings.json"],
+      "rust": [
+        "crates/ovo-config/tests/it/settings_migrate.rs",
+        "crates/ovo-cli/tests/import_pi.rs"
+      ],
+      "classes": ["engine-error-text", "no-migrations", "settings-ill-typed"],
+      "upstreamPackage": "@earendil-works/pi-coding-agent@1.7.0"
     }
   ],
   "classes": {
@@ -1545,7 +1613,10 @@
     "packages/coding-agent/test/settings-manager-bug.test.ts": ["CONFIG-SETTINGS"],
     "packages/coding-agent/test/settings-diagnostics.test.ts": ["CONFIG-SETTINGS"],
     "packages/coding-agent/test/agent-session-tree-navigation.test.ts": ["RUNTIME-TREE-NAV"],
-    "packages/coding-agent/test/agent-session-branching.test.ts": ["RUNTIME-TREE-NAV"],
+    "packages/coding-agent/test/agent-session-branching.test.ts": [
+      "RUNTIME-TREE-NAV",
+      "SESSION-FORK-CLONE"
+    ],
     "packages/coding-agent/test/suite/regressions/11451-thinking-level-after-tree-navigation.test.ts": [
       "RUNTIME-TREE-NAV"
     ],
@@ -1571,6 +1642,23 @@
       "RUNTIME-TREE-NAV",
       "COMPACT-BRANCH-SUMMARY"
     ],
-    "packages/coding-agent/test/interactive-mode-tree-navigation.test.ts": { "milestone": "M7" }
+    "packages/coding-agent/test/interactive-mode-tree-navigation.test.ts": {
+      "milestone": "M7"
+    },
+    "packages/coding-agent/test/suite/agent-session-runtime.test.ts": [
+      "RUNTIME-LIFECYCLE",
+      "SESSION-FORK-CLONE"
+    ],
+    "packages/coding-agent/test/agent-session-runtime-events.test.ts": ["RUNTIME-LIFECYCLE"],
+    "packages/coding-agent/test/agent-session-runtime-diagnostics.test.ts": ["RUNTIME-LIFECYCLE"],
+    "packages/coding-agent/test/agent-session-stats.test.ts": ["RUNTIME-STATS"],
+    "packages/coding-agent/test/suite/regressions/8724-in-memory-fork-active-tool.test.ts": [
+      "SESSION-FORK-CLONE"
+    ],
+    "packages/coding-agent/test/suite/regressions/9124-runtime-dispose-tool-settlement.test.ts": [
+      "RUNTIME-LIFECYCLE"
+    ],
+    "packages/coding-agent/test/interactive-mode-resume-missing-cwd.test.ts": ["RUNTIME-LIFECYCLE"],
+    "packages/coding-agent/test/interactive-mode-import-command.test.ts": ["RUNTIME-LIFECYCLE"]
   }
 }

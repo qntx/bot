@@ -31,5 +31,12 @@ an untrusted project yields only the agent-dir context file) with a
 commands other than template/skill expansion, OAuth login/refresh and
 the interactive/JSON/RPC modes are not implemented yet.
 
+`ovo sessions list [--all]` prints the sessions of the current directory
+(or of every project) one per line, tab-separated; `ovo sessions delete
+<path|id>` moves one to the trash (or deletes it). `ovo import-pi` copies
+pi's settings (legacy keys migrated), `models.json`, prompts, skills and
+sessions from `~/.pi/agent` (or `PI_CODING_AGENT_DIR`) into ovo's agent
+directory, never overwriting a file; `auth.json` is not copied.
+
 Security note: a key passed with `--api-key` is visible in `ps` output;
 prefer the provider's environment variable.

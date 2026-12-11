@@ -53,6 +53,12 @@ test = false
 doc  = false
 
 [[bin]]
+name = "session_import"
+path = "fuzz_targets/session_import.rs"
+test = false
+doc  = false
+
+[[bin]]
 name = "session_load"
 path = "fuzz_targets/session_load.rs"
 test = false

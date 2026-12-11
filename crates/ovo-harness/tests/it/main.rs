@@ -29,8 +29,11 @@
 
 mod compaction_properties;
 mod compaction_vectors;
+mod lifecycle_vectors;
 mod resources_trust;
 mod resources_vectors;
+mod runtime;
+mod runtime_interop;
 mod session_vectors;
 mod support;
 mod tree;

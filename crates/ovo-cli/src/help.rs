@@ -42,6 +42,12 @@ pub(crate) fn help_text() -> String {
          \x20 --help, -h                     Show this help\n\
          \x20 --version, -v                  Show version number\n\
          \n\
+         Commands:\n\
+         \x20 sessions list [--all] [--session-dir <dir>]   List sessions (tab-separated: path, modified, count, [cwd,] title)\n\
+         \x20 sessions delete <path|id> [--session-dir <dir>]  Move a session to trash (or delete it)\n\
+         \x20 import-pi                      Import a pi agent directory (never overwrites; auth.json,\n\
+         \x20                                trust.json, extensions, packages, themes, and project .pi/ are not imported)\n\
+         \n\
          Not implemented yet: interactive mode, subcommands (install, remove, update, list,\n\
          config, auth, mcp), and every other upstream flag; they are rejected when typed.\n\
          \n\

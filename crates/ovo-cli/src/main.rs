@@ -11,7 +11,9 @@
 mod app;
 mod args;
 mod help;
+mod import_pi;
 mod input;
+mod sessions;
 #[cfg(feature = "test-faux")]
 mod test_faux;
 

@@ -153,7 +153,7 @@ pub struct ForkMessage {
     pub text: String,
 }
 
-fn content_text(content: Option<&Value>, separator: &str) -> String {
+pub(crate) fn content_text(content: Option<&Value>, separator: &str) -> String {
     match content {
         Some(Value::String(text)) => text.clone(),
         Some(Value::Array(blocks)) => blocks
