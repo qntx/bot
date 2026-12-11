@@ -316,6 +316,18 @@ async fn drain_bytes(mut file: std::fs::File, count: usize) -> std::fs::File {
     .expect("drain task")
 }
 
+#[cfg(unix)]
+async fn read_one_byte(mut file: std::fs::File) -> (std::fs::File, u8) {
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read as _;
+        let mut buffer = [0u8; 1];
+        file.read_exact(&mut buffer).expect("first payload byte");
+        (file, buffer[0])
+    })
+    .await
+    .expect("read task")
+}
+
 /// An aborted write keeps its mutation-queue slot while the in-flight FIFO
 /// write is still blocked. Tool filesystem operations are not injectable, so
 /// the pipe buffer is the controlled in-flight operation.
@@ -335,6 +347,8 @@ async fn aborted_write_keeps_queue_locked_until_fs_write_settles() {
         token.clone(),
     ));
     let read_end = open_fifo_read_end(&path).await;
+    let (read_end, first_byte) = read_one_byte(read_end).await;
+    assert_eq!(first_byte, b'x');
     token.cancel();
     let mut second = tokio::spawn(finish_tool(
         write as Arc<dyn AgentTool>,
@@ -346,7 +360,7 @@ async fn aborted_write_keeps_queue_locked_until_fs_write_settles() {
             .await
             .is_err()
     );
-    let read_end = drain_bytes(read_end, 200_000).await;
+    let read_end = drain_bytes(read_end, 200_000 - 1).await;
     let first_result = first.await.expect("first task");
     assert_eq!(first_result.err().as_deref(), Some("Operation aborted"));
     second.await.expect("second task").expect("second write");
@@ -379,6 +393,8 @@ async fn aborted_edit_keeps_queue_locked_until_fs_write_settles() {
     ));
     input_writer.await.expect("input writer task");
     let read_end = open_fifo_read_end(&path).await;
+    let (read_end, first_byte) = read_one_byte(read_end).await;
+    assert_eq!(first_byte, b'y');
     token.cancel();
     let mut second = tokio::spawn(finish_tool(
         write as Arc<dyn AgentTool>,
@@ -390,7 +406,7 @@ async fn aborted_edit_keeps_queue_locked_until_fs_write_settles() {
             .await
             .is_err()
     );
-    let read_end = drain_bytes(read_end, 200_006).await;
+    let read_end = drain_bytes(read_end, 200_006 - 1).await;
     let first_result = first.await.expect("first task");
     assert_eq!(first_result.err().as_deref(), Some("Operation aborted"));
     second.await.expect("second task").expect("second write");
