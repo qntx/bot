@@ -1,1 +1,5 @@
-{ "title": "bot", "description": "Documentation stub.", "pages": ["index"] }
+{
+  "title": "bot",
+  "description": "Local desktop AI bot documentation.",
+  "pages": ["index", "architecture", "cli", "development"]
+}
