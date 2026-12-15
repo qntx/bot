@@ -18,9 +18,7 @@ dist
 /fuzz/target
 
 # Internal documentation (kept locally, not published)
-docs/*
-!docs/index.mdx
-!docs/meta.json
+docs/internal/
 
 # Tauri codegen output (JSON schemas are generated at build time)
 apps/desktop/src-tauri/gen/schemas
