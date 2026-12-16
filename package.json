@@ -43,6 +43,7 @@
     "vite-plus": "1.9.0"
   },
   "overrides": {
+    "semver@7.8.5": "7.8.6",
     "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0"
   },
   "devEngines": {
