@@ -3,8 +3,8 @@
 ## Prerequisites
 
 - **Bun 1.4** — package scripts, tests, and tooling.
-- **Rust 1.100** — via `rust-toolchain.toml` (`[workspace.package].rust-version`
-  stays at the 1.99 MSRV).
+- **Rust 1.100.1** — via `rust-toolchain.toml`; `[workspace.package].rust-version`
+  is `1.100`.
 - **Rust nightly** — the toolchain pinned in `.github/nightly-toolchain`,
   for `cargo fmt` (`group_imports` is nightly-only) and cargo-fuzz.
 - **cargo-deny** for the supply-chain check (`cargo install cargo-deny`) and

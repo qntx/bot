@@ -837,7 +837,7 @@ fn list_values(values: &[Value]) -> String {
     }
     let listed =
         ovo_ai::json::to_string(values.get(..LISTED_VALUES).unwrap_or(&[])).unwrap_or_default();
-    let trimmed = listed.strip_suffix(']').unwrap_or(&listed);
+    let trimmed = listed.trim_suffix(']');
     format!("{trimmed}, ... and {} more]", values.len() - LISTED_VALUES)
 }
 

@@ -45,7 +45,7 @@ fn normalize_windows_shell_path(path: &str) -> String {
     if !(rest.is_empty() || rest.starts_with('/')) {
         return path.to_owned();
     }
-    let suffix = rest.strip_prefix('/').unwrap_or("").replace('/', "\\");
+    let suffix = rest.trim_prefix('/').replace('/', "\\");
     format!("{}:\\{suffix}", drive.to_ascii_uppercase())
 }
 

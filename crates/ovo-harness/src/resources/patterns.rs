@@ -25,7 +25,7 @@ fn posix(path: &Path) -> String {
 }
 
 fn relative_posix(base: &Path, path: &Path) -> String {
-    path.strip_prefix(base).map_or_else(|_| posix(path), posix)
+    posix(path.trim_prefix(base))
 }
 
 /// `matchesAnyPattern`: the relative path, the file name, or the absolute

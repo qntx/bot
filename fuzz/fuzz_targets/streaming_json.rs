@@ -5,9 +5,9 @@ use serde_json::Value;
 
 use ovo_ai::json::streaming::StreamingJsonParser;
 
-/// Arbitrary bytes become a lossy UTF-8 document split into random pieces;
-/// applying every piece's changes must yield the same value as one append of
-/// the whole text, and nothing may panic.
+// Arbitrary bytes become a lossy UTF-8 document split into random pieces;
+// applying every piece's changes must yield the same value as one append of
+// the whole text, and nothing may panic.
 fuzz_target!(|data: &[u8]| {
 	let text = String::from_utf8_lossy(data);
 	// First bytes choose the cut points (max 7 pieces).

@@ -444,11 +444,7 @@ mod parity_vectors {
                 .iter()
                 .map(|entry| {
                     let input = entry["input"].as_str().unwrap();
-                    let path = lexical(
-                        &root
-                            .path()
-                            .join(input.strip_prefix("$ROOT/").unwrap_or(input)),
-                    );
+                    let path = lexical(&root.path().join(input.trim_prefix("$ROOT/")));
                     serde_json::json!({
                         "input": input,
                         "value": mask(&slash(&canonicalize(&path)), root.path(), &home),

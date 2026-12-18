@@ -198,7 +198,7 @@ struct FindState {
 impl FindState {
     fn line(&mut self, raw_line: &[u8]) {
         let text = String::from_utf8_lossy(raw_line);
-        let text = text.strip_suffix('\r').unwrap_or(&text);
+        let text = text.trim_suffix('\r');
         let line = search::js_trim(text);
         if line.is_empty() {
             return;

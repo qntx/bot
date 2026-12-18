@@ -63,7 +63,7 @@ fn short(value: &impl serde::Serialize) -> String {
 
 /// `root` as it appears inside an encoded session directory name.
 pub(crate) fn encoded_root(root: &str) -> String {
-    let without_lead = root.strip_prefix(['/', '\\']).unwrap_or(root);
+    let without_lead = root.trim_prefix(['/', '\\']);
     without_lead.replace(['/', '\\', ':'], "-")
 }
 

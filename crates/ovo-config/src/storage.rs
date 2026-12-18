@@ -16,9 +16,7 @@ pub(crate) fn read_text(path: &Path) -> io::Result<Option<String>> {
         Err(error) => return Err(error),
     };
     let text = String::from_utf8_lossy(&bytes);
-    Ok(Some(
-        text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned(),
-    ))
+    Ok(Some(text.trim_prefix('\u{feff}').to_owned()))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

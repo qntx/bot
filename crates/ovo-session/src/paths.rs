@@ -42,10 +42,7 @@ pub(crate) fn resolve(path: &str) -> Result<PathBuf, RelativePath> {
 /// first leading `/` or `\` is stripped.
 #[must_use]
 pub(crate) fn encode_cwd(resolved: &str) -> String {
-    let stripped = resolved
-        .strip_prefix('/')
-        .or_else(|| resolved.strip_prefix('\\'))
-        .unwrap_or(resolved);
+    let stripped = resolved.trim_prefix(['/', '\\']);
     let encoded: String = stripped
         .chars()
         .map(|c| {

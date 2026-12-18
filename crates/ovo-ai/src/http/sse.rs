@@ -291,7 +291,7 @@ impl SseDecoder {
     /// [`SseCapError::EventTooLarge`] once the lines accumulated into the
     /// current record pass the byte cap.
     pub fn decode(&mut self, line: &str) -> Result<Option<SseEvent>, SseCapError> {
-        let line = line.strip_suffix('\r').unwrap_or(line);
+        let line = line.trim_suffix('\r');
         if line.is_empty() {
             if self.event.is_none() && self.data.is_empty() {
                 return Ok(None);
@@ -316,7 +316,7 @@ impl SseDecoder {
             return Ok(None);
         }
         let (fieldname, value) = line.split_once(':').map_or((line, ""), |(f, v)| (f, v));
-        let value = value.strip_prefix(' ').unwrap_or(value);
+        let value = value.trim_prefix(' ');
         match fieldname {
             "event" => self.event = Some(value.to_owned()),
             "data" => self.data.push(value.to_owned()),

@@ -131,7 +131,7 @@ async fn prompt_to_end(session: &Arc<AgentSession>, text: &str) {
 
 fn encoded_inner(root: &Path) -> String {
     let cwd = root.to_string_lossy().into_owned();
-    let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
+    let stripped = cwd.trim_prefix('/');
     stripped
         .chars()
         .map(|c| {

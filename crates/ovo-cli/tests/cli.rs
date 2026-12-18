@@ -485,7 +485,7 @@ fn interop_pi_to_ovo() {
     // $ROOT/$ENCODED_ROOT normalisation against this test's root.
     let encoded_inner = {
         let cwd = root.path().to_string_lossy().into_owned();
-        let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
+        let stripped = cwd.trim_prefix('/');
         stripped
             .chars()
             .map(|c| {
@@ -540,7 +540,7 @@ fn interop_pi_to_ovo() {
 fn normalize_placeholders(value: &mut serde_json::Value, root: &Root) {
     let root_text = root.path().to_string_lossy().into_owned();
     let cwd = root_text.clone();
-    let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
+    let stripped = cwd.trim_prefix('/');
     let encoded: String = stripped
         .chars()
         .map(|c| {
@@ -609,7 +609,7 @@ fn interop_pi_compacted_to_ovo() {
         .expect("write work file");
     }
     let cwd = root.path().to_string_lossy().into_owned();
-    let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
+    let stripped = cwd.trim_prefix('/');
     let encoded_inner: String = stripped
         .chars()
         .map(|c| {

@@ -66,7 +66,7 @@ fn js_index_of(text: &str, needle: &str, from: usize) -> Option<usize> {
 
 /// Strip one leading U+FEFF (upstream `stripBom`).
 pub(crate) fn strip_bom(text: &str) -> &str {
-    text.strip_prefix('\u{feff}').unwrap_or(text)
+    text.trim_prefix('\u{feff}')
 }
 
 /// YAML document to JSON. `Real` parses as f64 — non-finite values read
