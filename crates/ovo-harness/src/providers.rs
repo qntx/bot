@@ -41,7 +41,7 @@ async fn resolve_or_throw(
     if is_command_config_value(config) {
         return Err(format!(
             "Failed to resolve {description} from shell command: {}",
-            config.strip_prefix('!').unwrap_or(config)
+            config.trim_prefix('!')
         ));
     }
     let missing = get_missing_config_value_env_var_names(config, env);

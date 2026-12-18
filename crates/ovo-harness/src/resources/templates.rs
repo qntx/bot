@@ -284,9 +284,7 @@ fn load_template_file(file_path: &Path) -> TemplateFile {
     let file_name = file_path
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    let name = file_name
-        .strip_suffix(".md")
-        .map_or_else(|| file_name.clone(), str::to_owned);
+    let name = file_name.trim_suffix(".md").to_owned();
     let frontmatter_description = parsed.string("description").unwrap_or_default();
     let mut description = frontmatter_description.to_owned();
     if description.is_empty()

@@ -89,7 +89,7 @@ impl ModelsConfig {
     #[must_use]
     pub fn parse(text: &str, path_for_messages: &Path) -> ModelsLoad {
         let path = lexical(path_for_messages);
-        let stripped = strip_json_comments(text.strip_prefix('\u{feff}').unwrap_or(text));
+        let stripped = strip_json_comments(text.trim_prefix('\u{feff}'));
         let parsed: Value = match ovo_ai::json::from_str(&stripped) {
             Ok(value) => value,
             Err(error) => {

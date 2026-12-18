@@ -94,7 +94,7 @@ proptest! {
         prop_assert!(result.output_bytes <= max_bytes);
         prop_assert!(result.output_lines <= max_lines);
         if result.truncated {
-            let stem = text.strip_suffix('\n').unwrap_or(&text);
+            let stem = text.trim_suffix('\n');
             prop_assert!(stem.ends_with(&result.content) || result.content.is_empty());
         } else {
             prop_assert_eq!(&result.content, &text);

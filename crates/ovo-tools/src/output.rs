@@ -99,7 +99,7 @@ impl OutputFileStream {
 }
 
 fn decode_whole_output(bytes: &[u8]) -> String {
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let bytes = bytes.trim_prefix(&[0xef, 0xbb, 0xbf]);
     String::from_utf8_lossy(bytes).into_owned()
 }
 

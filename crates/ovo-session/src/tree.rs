@@ -67,7 +67,7 @@ impl<'a> SessionTree<'a> {
             by_id.insert(id, index);
         }
         let mut roots: Vec<usize> = Vec::new();
-        let mut children_of: Vec<Vec<usize>> = (0..nodes.len()).map(|_| Vec::new()).collect();
+        let mut children_of: Vec<Vec<usize>> = Vec::from_fn(nodes.len(), |_| Vec::new());
         for (index, node) in nodes.iter().enumerate() {
             let parent = node.entry.parent_id();
             let self_id = node.entry.id();

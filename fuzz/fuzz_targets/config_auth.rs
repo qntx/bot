@@ -10,7 +10,7 @@ use ovo_config::fuzzing::auth as fuzz_auth;
 
 fn input_text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
     let text = String::from_utf8_lossy(bytes);
-    let without_bom = text.strip_prefix('\u{feff}').unwrap_or(&text);
+    let without_bom = text.trim_prefix('\u{feff}');
     std::borrow::Cow::Owned(without_bom.to_owned())
 }
 

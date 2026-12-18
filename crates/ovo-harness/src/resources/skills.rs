@@ -267,7 +267,7 @@ pub(crate) fn add_ignore_rules(patterns: &mut Vec<String>, dir: &Path, root: &Pa
             continue;
         };
         for line in content.split('\n') {
-            let line = line.strip_suffix('\r').unwrap_or(line);
+            let line = line.trim_suffix('\r');
             if let Some(pattern) = prefix_ignore_pattern(line, &prefix) {
                 patterns.push(pattern);
             }

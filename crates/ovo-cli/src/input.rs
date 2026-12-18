@@ -32,7 +32,7 @@ pub(crate) struct ProcessedFiles {
 }
 
 fn strip_bom(text: &str) -> &str {
-    text.strip_prefix('\u{feff}').unwrap_or(text)
+    text.trim_prefix('\u{feff}')
 }
 
 /// `processFileArguments` — text files inline, images as attachments.

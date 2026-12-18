@@ -278,7 +278,7 @@ fn split_patch_lines(text: &str) -> Vec<String> {
     if has_trailing {
         result.pop();
     } else if let Some(last) = result.pop() {
-        result.push(last.strip_suffix('\n').unwrap_or(&last).to_owned());
+        result.push(last.trim_suffix('\n').to_owned());
     }
     result
 }

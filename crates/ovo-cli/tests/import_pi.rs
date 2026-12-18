@@ -70,7 +70,7 @@ impl Root {
 
 fn encoded(cwd: &Path) -> String {
     let stripped = cwd.to_string_lossy();
-    let stripped = stripped.strip_prefix('/').unwrap_or(&stripped);
+    let stripped = stripped.trim_prefix('/');
     let encoded: String = stripped
         .chars()
         .map(|c| {

@@ -141,7 +141,7 @@ pub fn encoded_cwd(root: &Path) -> String {
     // `--` + cwd with every non-alphanumeric replaced by `-` + `--`; the
     // session dir encoding (ovo-session paths.ts).
     let cwd = root.to_string_lossy().into_owned();
-    let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
+    let stripped = cwd.trim_prefix('/');
     let out: String = stripped
         .chars()
         .map(|c| {

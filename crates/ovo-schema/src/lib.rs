@@ -730,8 +730,7 @@ pub fn format_validation_path(pointer: &str) -> String {
         return "root".to_owned();
     }
     pointer
-        .strip_prefix('/')
-        .unwrap_or(pointer)
+        .trim_prefix('/')
         .split('/')
         .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
         .collect::<Vec<_>>()

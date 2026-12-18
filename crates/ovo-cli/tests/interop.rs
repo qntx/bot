@@ -197,7 +197,7 @@ fn padded_root(temp: &Path) -> PathBuf {
 
 fn encoded_inner(root: &Path) -> String {
     let cwd = root.to_string_lossy().into_owned();
-    let stripped = cwd.strip_prefix('/').unwrap_or(&cwd);
+    let stripped = cwd.trim_prefix('/');
     stripped
         .chars()
         .map(|c| {
