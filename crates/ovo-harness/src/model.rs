@@ -4,18 +4,19 @@ use ovo_ai::models::Models;
 use ovo_ai::types::model::{Model, ThinkingLevel};
 
 /// Default chat model ids in upstream's provider-map order.
-pub const DEFAULT_MODEL_PER_PROVIDER: [(&str, &str); 42] = [
+pub const DEFAULT_MODEL_PER_PROVIDER: [(&str, &str); 43] = [
     ("amazon-bedrock", "us.anthropic.claude-opus-5-5"),
     ("ant-ling", "Ling-3.1-flash"),
     ("anthropic", "claude-opus-5-5"),
     ("openai", "gpt-6.2-sol"),
     ("azure", "gpt-6.2-sol"),
     ("openai-codex", "gpt-6.2-sol"),
-    ("radius", "balanced"),
+    ("radius", "deepseek-v4.1-flash"),
     ("nvidia", "nvidia/nemotron-3.5-super-vl-120b-a12b"),
     ("deepseek", "deepseek-v4-pro"),
     ("google", "gemini-4-argon"),
     ("google-vertex", "gemini-4-argon"),
+    ("google-ai-ultra", "gemini-4-hydrogen"),
     ("github-copilot", "gpt-6.1-sol"),
     ("openrouter", "moonshotai/kimi-k2.7-code"),
     ("vercel-ai-gateway", "zai/glm-5.3"),
@@ -198,19 +199,35 @@ fn is_alias(id: &str) -> bool {
     !(suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
+#[expect(
+    clippy::float_cmp,
+    reason = "upstream filters `(model.rank ?? 0) === lowestRank` — JS strict equality"
+)]
 fn best_fuzzy_match(matches: &[Model]) -> Option<Model> {
-    let aliases = matches
+    if matches.is_empty()
+        || matches
+            .iter()
+            .any(|model| model.rank.is_some_and(f64::is_nan))
+    {
+        return None;
+    }
+    let lowest_rank = matches
+        .iter()
+        .map(|model| model.rank.unwrap_or(0.0))
+        .fold(f64::INFINITY, f64::min);
+    let ranked = matches
+        .iter()
+        .filter(|model| model.rank.unwrap_or(0.0) == lowest_rank)
+        .cloned()
+        .collect::<Vec<_>>();
+    let aliases = ranked
         .iter()
         .filter(|model| is_alias(&model.id))
         .cloned()
         .collect::<Vec<_>>();
-    let pool = if aliases.is_empty() {
-        matches.to_vec()
-    } else {
-        aliases
-    };
-    pool.into_iter()
-        .max_by(|left, right| left.id.cmp(&right.id))
+    let mut pool = if aliases.is_empty() { ranked } else { aliases };
+    pool.sort_by(|left, right| ovo_tools::locale_compare(&right.id, &left.id));
+    pool.into_iter().next()
 }
 
 #[expect(
@@ -1082,6 +1099,8 @@ pub fn resolve_model_scope(patterns: &[String], models: &[Model]) -> ScopeResult
 
 #[cfg(test)]
 mod tests {
+    #![expect(clippy::panic, reason = "unit tests use fixed inputs")]
+
     use std::sync::Arc;
 
     use ovo_ai::models::{CreateModelsOptions, create_models};
@@ -1296,6 +1315,38 @@ mod tests {
             )]
         );
         assert_eq!(result.diagnostics, Vec::new());
+    }
+
+    #[test]
+    fn fuzzy_resolution_prefers_the_lowest_rank() {
+        // Upstream model-resolver.test.ts: "fuzzy matches prefer the lowest rank".
+        let mut catalog = Vec::new();
+        for (id, rank) in [
+            ("qwen3.8-27b", None),
+            ("unsloth/Qwen3.8-27B-GGUF:Q4_K_M", Some(2.0)),
+            ("z-lab/Qwen3.8-27B-DFlash2-GGUF:Q4_K_M", Some(3.0)),
+        ] {
+            let mut model = scope_model("llama.cpp", id);
+            model.rank = rank;
+            catalog.push(model);
+        }
+        let usable = |_provider: &str| true;
+        let result = resolve_reference("qwen3.8", None, &catalog, &usable);
+        let ReferenceResult::Resolved { model, .. } = result else {
+            panic!("qwen3.8 did not resolve");
+        };
+        assert_eq!(model.id, "qwen3.8-27b");
+
+        // Upstream: "rank orders fuzzy matches inside an explicit provider".
+        let scoped = resolve_reference("27b", Some("llama.cpp"), &catalog, &usable);
+        let ReferenceResult::Resolved {
+            model: scoped_model,
+            ..
+        } = scoped
+        else {
+            panic!("27b did not resolve");
+        };
+        assert_eq!(scoped_model.id, "qwen3.8-27b");
     }
 
     #[tokio::test(flavor = "current_thread")]

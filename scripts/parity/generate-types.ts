@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { resolveUpstreamPackage } from "../upstream-package.ts";
+import { resolvePiAiPackage } from "../upstream-package.ts";
 
 // Parity vectors for AI-TYPES-SERDE: upstream JSON objects ovo must decode
 // into its types and re-encode to equal values (class key-order: compared by
@@ -24,7 +24,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 // (a) Every catalog model from the pi-ai package data files, deduped.
-const upstream = resolveUpstreamPackage(join(import.meta.dirname, "../.."), "AI-TYPES-SERDE");
+const upstream = resolvePiAiPackage(join(import.meta.dirname, "../.."));
 const dataDir = join(upstream.directory, "dist/providers/data");
 const seen = new Set<string>();
 for (const file of readdirSync(dataDir).filter((name) => name.endsWith(".json"))) {

@@ -1,7 +1,7 @@
 /// <reference types="node" />
 /* oxlint-disable no-unsafe-type-assertion -- arguments are test-authored JSON in the shapes below */
 /* oxlint-disable no-restricted-types -- trust decisions use null for "no decision" */
-// Drives upstream @earendil-works/pi-coding-agent@1.7.0 config stores on a directory shared with a
+// Drives upstream @earendil-works/pi-coding-agent@1.10.0 config stores on a directory shared with a
 // running ovo, for crates/ovo-config's live interop and lock-contention tests
 // (`tests/it/interop_live.rs`). One command per process: `node scripts/parity/config-driver.ts
 // <command> '<json>'`; the result is one JSON line on stdout. `hold-lock` prints `locked`, keeps a
@@ -9,7 +9,7 @@
 import { createRequire } from "node:module";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { ProjectTrustStore, SettingsManager } from "pi-coding-agent-1.7.0";
+import { ProjectTrustStore, SettingsManager } from "@earendil-works/pi-coding-agent";
 
 import { AuthStorage, readStoredCredential } from "./pi-config-internal.js";
 
@@ -22,7 +22,7 @@ type Lockfile = {
 };
 
 // proper-lockfile is pi's own dependency: resolve it from the pi package, as pi does.
-const fromPi = createRequire(fileURLToPath(import.meta.resolve("pi-coding-agent-1.7.0")));
+const fromPi = createRequire(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
 const lockfileModule = (await import(pathToFileURL(fromPi.resolve("proper-lockfile")).href)) as {
   default: Lockfile;
 };

@@ -486,9 +486,9 @@ mod info_details {
     }
 }
 
-// The 1.8.0 session-directory semantics; vectors cannot cover them because
-// the generator package is pinned to 1.7.0. Mirrors `file-operations.test.ts`
-// describe "SessionManager session directory".
+// Session-directory semantics mirroring `file-operations.test.ts` describe
+// "SessionManager session directory"; the session-dir/* vectors cover the same
+// behavior end-to-end.
 mod session_directory {
     use super::*;
     use crate::session::NewSessionOptions;

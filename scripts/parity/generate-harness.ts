@@ -28,12 +28,12 @@ import {
   parseArgs,
   SessionManager,
   SettingsManager,
-} from "pi-coding-agent-1.7.0";
+} from "@earendil-works/pi-coding-agent";
 import type {
   AgentSession,
   AgentSessionEvent,
   CreateAgentSessionOptions,
-} from "pi-coding-agent-1.7.0";
+} from "@earendil-works/pi-coding-agent";
 
 type ThinkingLevel = NonNullable<CreateAgentSessionOptions["thinkingLevel"]>;
 type ProviderConfigInput = Parameters<ModelRuntime["registerProvider"]>[1];
@@ -43,23 +43,11 @@ type ChatModelConfig = Extract<
 >;
 
 // HARNESS-* vectors: upstream's real `createAgentSession` (`core/sdk.ts`) and `AgentSession` from
-// `@earendil-works/pi-coding-agent@1.7.0` (alias `pi-coding-agent-1.7.0`), driven the way print mode
+// `@earendil-works/pi-coding-agent@1.10.0`, driven the way print mode
 // drives them, with upstream's faux provider (`registerFauxProvider` of the pi-ai instance that
 // package resolves) and the real built-in tools in a temporary directory. The session is set up as
 // `ovo -p` sets it up: in-memory settings (no settings files: every default), no extensions, skills,
 // prompt templates, themes or context files, a file-backed session in a custom session directory.
-// 1.8.0 is younger than the 7-day dependency cooldown. Between v1.7.0 and fc505649 the files this
-// capability ports are identical (`core/sdk.ts`, `core/system-prompt.ts`, `core/messages.ts`,
-// `modes/print-mode.ts`, `main.ts`, `cli/args.ts`, `cli/initial-message.ts`,
-// `cli/file-processor.ts`, `core/settings-manager.ts`, `core/settings-defaults.ts`,
-// `core/auth-guidance.ts`, `config.ts`, `core/tools/index.ts`, `packages/agent/src/*`,
-// `packages/ai/src/utils/transcript.ts`, `packages/ai/src/providers/faux.ts`) except
-// `core/agent-session.ts` (#12708 queueing of a prompt that races another prompt's preflight,
-// tree navigation, `appendUsage`: none is reached by sequential print-mode prompts),
-// `core/model-resolver.ts` (opencode's default model id), `ai/utils/retry.ts` and
-// `ai/utils/overflow.ts` (new provider patterns no case uses) and `core/session-manager.ts`
-// (#12702 custom session directory: every case passes the session directory explicitly).
-//
 // Determinism, by the least invasive means (all listed):
 // - `Date`: a subclass whose zero-argument constructor and `Date.now()` return the frozen `T0`;
 //   `new Date(x)` and `Date.parse` are untouched; TZ=UTC. Durations come from `performance.now()`
@@ -95,7 +83,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = Record<string, Json>;
 type Case = { name: string; input: JsonObject; expected: JsonObject; classes: string[] };
 
-const UPSTREAM = "@earendil-works/pi-coding-agent@1.7.0";
+const UPSTREAM = "@earendil-works/pi-coding-agent@1.10.0";
 const SCRIPT = "scripts/parity/generate-harness.ts";
 const PACKAGE_DIR = "/pi-package";
 const T0 = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
@@ -167,11 +155,13 @@ for (const key of Object.keys(process.env)) {
 process.env["PI_PACKAGE_DIR"] = PACKAGE_DIR;
 process.env["PI_OFFLINE"] = "1";
 
-// The faux provider must be the pi-ai instance pi-coding-agent-1.7.0 itself resolves.
-const codingAgentEntry = import.meta.resolve("pi-coding-agent-1.7.0");
+// The faux provider must be the pi-ai instance @earendil-works/pi-coding-agent itself resolves.
+const codingAgentEntry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const piAiPackageJson = findPackageJSON("@earendil-works/pi-ai", codingAgentEntry);
 if (piAiPackageJson === undefined) {
-  throw new Error("generator: @earendil-works/pi-ai is not resolvable from pi-coding-agent-1.7.0");
+  throw new Error(
+    "generator: @earendil-works/pi-ai is not resolvable from @earendil-works/pi-coding-agent",
+  );
 }
 type PackageJson = {
   version: string;
@@ -179,8 +169,8 @@ type PackageJson = {
 };
 // oxlint-disable-next-line no-unsafe-type-assertion -- package.json of an installed package
 const piAiPackage = JSON.parse(readFileSync(piAiPackageJson, "utf8")) as PackageJson;
-if (piAiPackage.version !== "1.7.0") {
-  throw new Error(`generator: pi-ai ${piAiPackage.version} resolved, expected 1.7.0`);
+if (piAiPackage.version !== "1.10.0") {
+  throw new Error(`generator: pi-ai ${piAiPackage.version} resolved, expected 1.10.0`);
 }
 const compatExport = piAiPackage.exports["./compat"];
 const compatPath = compatExport?.import ?? compatExport?.default;
@@ -222,6 +212,8 @@ type FauxModel = {
   input?: string[];
   contextWindow?: number;
   maxTokens?: number;
+  rank?: number;
+  label?: string;
 };
 type Create = {
   /** Faux model id passed as the explicit model (`--model`); absent: upstream's resolution. */
@@ -1656,6 +1648,8 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
       baseUrl: model.baseUrl,
+      rank: model.rank,
+      label: model.label,
     })),
   } as ProviderConfigInput;
   modelRuntime.registerProvider("faux", providerConfig);
@@ -1858,7 +1852,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
 // Print mode through upstream's real CLI
 // ---------------------------------------------------------------------------------------------
 
-// The CLI cases run upstream's published `pi` binary (`dist/cli.js` of pi-coding-agent-1.7.0) as a
+// The CLI cases run upstream's published `pi` binary (`dist/cli.js` of @earendil-works/pi-coding-agent) as a
 // child process per step: `node --import harness-preload.js <cli> -e harness-faux-extension.js
 // <argv>` in `$ROOT/work`, stdin piped (closed after `stdin`), stdout and stderr captured. The
 // preload freezes the clock at `T0 + 1000 * step` and counts UUIDs from 1 per process; the extension
@@ -2430,6 +2424,21 @@ function configScenarios(): CliScenario[] {
       models: two,
       agentFiles: {},
       steps: [{ argv: ["--list-models"], responses: [] }],
+    },
+    {
+      name: "config-list-models-rank",
+      upstreamTests: [],
+      fauxApiKey: "faux-key",
+      models: [
+        { id: "faux-z" },
+        { id: "faux-y" },
+        { id: "faux-b", rank: 1 },
+        { id: "faux-a", rank: 1, label: "Vision Turbo" },
+      ],
+      steps: [
+        { argv: ["--list-models"], responses: [] },
+        { argv: ["--list-models", "vision"], responses: [] },
+      ],
     },
     {
       name: "config-legacy-oauth-json",

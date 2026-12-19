@@ -10,6 +10,7 @@ use tempfile as _;
 use tokio as _;
 
 mod async_file;
+mod collate;
 mod context;
 mod diff;
 mod edit_diff;
@@ -27,6 +28,7 @@ mod text;
 mod tools;
 mod truncate;
 
+pub use collate::locale_compare;
 pub use context::{ImageOptions, SessionContext, ToolContext, ToolContextError};
 pub use diff::{DiffString, generate_diff_string, generate_unified_patch};
 pub use exec::{

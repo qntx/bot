@@ -129,7 +129,7 @@ fn write_pi_tree(root: &Root) -> (PathBuf, PathBuf) {
     // Legacy settings.
     std::fs::write(
         pi.join("settings.json"),
-        r#"{"queueMode":"all","websockets":true,"showCacheMissNotices":true}"#,
+        r#"{"radiusIntroShown":true,"codemode":{"inlineBudget":3000},"queueMode":"all","websockets":true,"showCacheMissNotices":true}"#,
     )
     .expect("settings");
     std::fs::write(pi.join("models.json"), "{}\n").expect("models");
@@ -208,7 +208,7 @@ fn import_pi_full_tree() {
         "mine\n"
     );
     // Settings migrated: exact bytes, key order, two-space indent.
-    let expected = "{\n  \"steeringMode\": \"all\",\n  \"transport\": \"websocket\",\n  \"notices\": {\n    \"cacheMisses\": true,\n    \"cacheWarming\": true,\n    \"compactionCosts\": true,\n    \"reasoningDrops\": true\n  }\n}";
+    let expected = "{\n  \"radiusIntroShown\": true,\n  \"codemode\": {\n    \"inlineBudget\": 3000\n  },\n  \"steeringMode\": \"all\",\n  \"transport\": \"websocket\",\n  \"notices\": {\n    \"cacheMisses\": true,\n    \"cacheWarming\": true,\n    \"compactionCosts\": true,\n    \"reasoningDrops\": true\n  }\n}";
     assert_eq!(
         std::fs::read_to_string(root.ovo().join("settings.json")).expect("settings"),
         expected

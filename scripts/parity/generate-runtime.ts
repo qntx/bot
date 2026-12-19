@@ -26,17 +26,17 @@ import {
   ModelRuntime,
   SessionManager,
   SettingsManager,
-} from "pi-coding-agent-1.7.0";
+} from "@earendil-works/pi-coding-agent";
 import type {
   AgentSession,
   AgentSessionEvent,
   AgentSessionRuntime,
   CreateAgentSessionRuntimeFactory,
-} from "pi-coding-agent-1.7.0";
+} from "@earendil-works/pi-coding-agent";
 
 // Session-runtime vectors: upstream's real `createAgentSessionRuntime` (`core/agent-session-runtime.ts`)
-// over `createAgentSession` (`core/sdk.ts`) from `@earendil-works/pi-coding-agent@1.7.0` (alias
-// `pi-coding-agent-1.7.0`), with upstream's faux provider and the real built-in tools in a temporary
+// over `createAgentSession` (`core/sdk.ts`) from `@earendil-works/pi-coding-agent@1.10.0`,
+// with upstream's faux provider and the real built-in tools in a temporary
 // directory, set up as `generate-harness.ts` sets up a print-mode session (in-memory settings, no
 // extensions, skills, prompt templates, themes or context files, a file-backed session in a custom
 // session directory). Every step runs on `runtime.session` (tree navigation, session names, fork
@@ -45,16 +45,6 @@ import type {
 // (before a user message, and at an entry: upstream's clone) and `importFromJsonl`, record the
 // session identity and `getSessionStats()` after every step, and, at the end, every session file
 // under the scenario root together with what upstream's `SessionManager.open(...)` projects from it.
-//
-// 1.8.0 is younger than the 7-day dependency cooldown. Between v1.7.0 and fc505649 the code these
-// vectors exercise is identical except (a) `navigateTree` to a user or custom message: fc505649
-// summarizes from the old leaf to the target's parent and treats only "target is the leaf and stays
-// the leaf" as a no-op (#12576); (b) `collectEntriesForBranchSummary(…, null)`; (c) the runtime's
-// custom session directory (#12702) and the fork's cwd override (fc505649 re-opens the current file
-// with the runtime's cwd). No case navigates to a user or custom message on the old branch with a
-// summary, or to a user message at the leaf; every switch and import targets the custom session
-// directory, and no case forks a session continued in another cwd. Those paths are covered by
-// Rust tests written from fc505649 (see the lane report).
 //
 // Determinism (as generate-harness.ts): `Date` frozen at `T0` (+`at` per step), TZ=UTC; counter
 // `crypto.randomUUID` (entry ids); zero-filled `getRandomValues` (pi-ai `uuidv7`: session ids are
@@ -71,7 +61,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = Record<string, Json>;
 type Case = { name: string; input: JsonObject; expected: JsonObject; classes: string[] };
 
-const UPSTREAM = "@earendil-works/pi-coding-agent@1.7.0";
+const UPSTREAM = "@earendil-works/pi-coding-agent@1.10.0";
 const SCRIPT = "scripts/parity/generate-runtime.ts";
 const PACKAGE_DIR = "/pi-package";
 const T0 = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
@@ -128,18 +118,20 @@ for (const key of Object.keys(process.env)) {
 process.env["PI_PACKAGE_DIR"] = PACKAGE_DIR;
 process.env["PI_OFFLINE"] = "1";
 
-const codingAgentEntry = import.meta.resolve("pi-coding-agent-1.7.0");
+const codingAgentEntry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const piAiPackageJson = findPackageJSON("@earendil-works/pi-ai", codingAgentEntry);
 if (piAiPackageJson === undefined) {
-  throw new Error("generator: @earendil-works/pi-ai is not resolvable from pi-coding-agent-1.7.0");
+  throw new Error(
+    "generator: @earendil-works/pi-ai is not resolvable from @earendil-works/pi-coding-agent",
+  );
 }
 type PackageJson = {
   version: string;
   exports: Record<string, { import?: string; default?: string }>;
 };
 const piAiPackage = JSON.parse(readFileSync(piAiPackageJson, "utf8")) as PackageJson;
-if (piAiPackage.version !== "1.7.0") {
-  throw new Error(`generator: pi-ai ${piAiPackage.version} resolved, expected 1.7.0`);
+if (piAiPackage.version !== "1.10.0") {
+  throw new Error(`generator: pi-ai ${piAiPackage.version} resolved, expected 1.10.0`);
 }
 const compatPath =
   piAiPackage.exports["./compat"]?.import ?? piAiPackage.exports["./compat"]?.default;
@@ -226,6 +218,8 @@ type Scenario = {
   seed?: (manager: SessionManager, refs: Map<string, string>) => void;
   /** Further session files written before the runtime starts (`sessionFile`). */
   files?: (root: string, refs: Map<string, string>) => void;
+  /** Directories created before the runtime starts, recorded in the input for the replay. */
+  dirs?: string[];
   /** Start from `SessionManager.inMemory` instead of a file-backed session. */
   inMemory?: boolean;
   /** Record the session identity and statistics per step and every session file at the end. */
@@ -439,6 +433,107 @@ function treeScenarios(): Scenario[] {
       steps: [
         { op: "navigateTree", target: "e", options: { summarize: true }, responses: [summary()] },
       ],
+    },
+    {
+      // The target user message is on the abandoned branch itself: its parent becomes the leaf,
+      // so the user message leaves the context and is summarized with the rest of the branch.
+      name: "navigate/user-on-old-branch-with-summary",
+      upstreamTests: [TREE, R12576, BRANCH_SUMMARY],
+      seed: (manager, refs) => seedChain(manager, refs, mainChain),
+      steps: [
+        {
+          op: "navigateTree",
+          target: "u2",
+          options: { summarize: true },
+          responses: [summary()],
+        },
+        { op: "prompt", text: "Picked up", responses: [answer("Resumed.")] },
+      ],
+    },
+    {
+      // The first user message's parent is the root (`null`): everything on the branch,
+      // the user message included, is summarized.
+      name: "navigate/root-user-with-summary",
+      upstreamTests: [TREE, R12576, BRANCH_SUMMARY],
+      seed: (manager, refs) => seedChain(manager, refs, mainChain),
+      steps: [
+        {
+          op: "navigateTree",
+          target: "u1",
+          options: { summarize: true },
+          responses: [summary()],
+        },
+      ],
+    },
+    {
+      // A custom message resolves like a user message: the leaf moves to its parent and the
+      // custom message is summarized with the abandoned branch.
+      name: "navigate/custom-on-old-branch-with-summary",
+      upstreamTests: [TREE, R12576, BRANCH_SUMMARY],
+      seed: (manager, refs) => {
+        seedChain(manager, refs, [
+          ["u1", "user", "First message"],
+          ["a1", "assistant", "First answer"],
+        ]);
+        now = T0 + 3000;
+        refs.set("c1", manager.appendCustomMessageEntry("note", "custom text", true));
+        seedChain(
+          manager,
+          refs,
+          [
+            ["u2", "user", "Second message"],
+            ["a2", "assistant", "Second answer"],
+          ],
+          4000,
+        );
+      },
+      steps: [
+        {
+          op: "navigateTree",
+          target: "c1",
+          options: { summarize: true },
+          responses: [summary()],
+        },
+      ],
+    },
+    {
+      // The leaf user message is not a no-op: it moves to its parent and is summarized away,
+      // its text returning for the editor (#12576).
+      name: "navigate/user-at-leaf-with-summary",
+      upstreamTests: [TREE, R12576, BRANCH_SUMMARY],
+      // The seeded thinking entry keeps the leaf on `u2`: opening the session appends a
+      // thinking_level_change only when the branch has none (core/sdk.ts).
+      seed: (manager, refs) => {
+        seedChain(manager, refs, [
+          ["u1", "user", "First message"],
+          ["a1", "assistant", "First answer"],
+        ]);
+        now = T0 + 3000;
+        manager.appendThinkingLevelChange("off");
+        seedChain(manager, refs, [["u2", "user", "Draft to revise"]], 4000);
+      },
+      steps: [
+        {
+          op: "navigateTree",
+          target: "u2",
+          options: { summarize: true },
+          responses: [summary()],
+        },
+      ],
+    },
+    {
+      name: "navigate/user-at-leaf-without-summary",
+      upstreamTests: [TREE, R12576],
+      seed: (manager, refs) => {
+        seedChain(manager, refs, [
+          ["u1", "user", "First message"],
+          ["a1", "assistant", "First answer"],
+        ]);
+        now = T0 + 3000;
+        manager.appendThinkingLevelChange("off");
+        seedChain(manager, refs, [["u2", "user", "Draft to revise"]], 4000);
+      },
+      steps: [{ op: "navigateTree", target: "u2", options: { summarize: false } }],
     },
     {
       name: "navigate/labels",
@@ -805,6 +900,30 @@ function lifecycleScenarios(): Scenario[] {
         { op: "fork", target: "$leaf", position: "at", at: 2000 },
         { op: "fork", target: "a1", position: "at", at: 3000 },
         { op: "prompt", text: "after the clone", at: 4000, responses: [answer("three")] },
+      ],
+    },
+    {
+      // The session file belongs to `work`; the runtime continues it in `other` (cwdOverride),
+      // so the fork re-opens the current file with the runtime's cwd and the branched session
+      // carries `other`, not the header's `work`.
+      name: "fork/continued-in-another-cwd",
+      upstreamTests: [RUNTIME_SUITE, BRANCHING],
+      dirs: ["$ROOT/other"],
+      files: (root, refs) => {
+        sessionFileAt(
+          refs,
+          "worksession",
+          join(root, "sessions", "worksession.jsonl"),
+          join(root, "work"),
+          mainChain,
+          500,
+        );
+      },
+      steps: [
+        { op: "switchSession", session: "worksession", cwdOverride: "$ROOT/other", at: 6000 },
+        { op: "prompt", text: "continued elsewhere", at: 7000, responses: [answer("elsewhere")] },
+        { op: "fork", target: "u2", at: 8000 },
+        { op: "prompt", text: "forked elsewhere", at: 9000, responses: [answer("forked")] },
       ],
     },
     {
@@ -1202,6 +1321,9 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   for (const dir of [cwd, agentDir, sessionDir, join(root, "home"), join(root, "tmp")]) {
     mkdirSync(dir, { recursive: true });
   }
+  for (const dir of scenario.dirs ?? []) {
+    mkdirSync(dir.replaceAll("$ROOT", root), { recursive: true });
+  }
   process.env["HOME"] = join(root, "home");
   process.env["TMPDIR"] = join(root, "tmp");
   process.env["PI_CODING_AGENT_DIR"] = agentDir;
@@ -1440,6 +1562,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
     ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
     ...(scenario.inMemory === true ? { inMemory: true } : {}),
     ...(scenario.lifecycle === true ? { files: normalize(toJson(files), root) } : {}),
+    ...(scenario.dirs === undefined ? {} : { dirs: scenario.dirs }),
     refs: normalize(toJson(Object.fromEntries(refs)), root),
     steps: inputSteps,
   };

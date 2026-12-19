@@ -29,7 +29,7 @@ function isStreamModule(value: unknown): value is { stream: StreamFn; streamSimp
   );
 }
 
-const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("pi-ai-1.10.0"))));
+const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
 const completions: unknown = await import(
   pathToFileURL(join(piAiDir, "dist/api/openai-completions.js")).href
 );

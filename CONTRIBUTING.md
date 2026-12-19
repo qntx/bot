@@ -86,15 +86,14 @@ Contributions are dual-licensed under MIT OR Apache-2.0.
 
 ## Upstream reference checkout
 
-The parity tooling pins upstream pi at `@earendil-works/pi-*` 1.5.2, commit
-`b4afdddf44e059c67ccf5097e5317d913521b470` (the `upstream` block of
-`parity.json`). The v1.5.0 tag does not contain that commit, so clone and
-check out the commit itself. `list-upstream-tests.ts` (part of vector
-regeneration) needs this read-only checkout under `3rdparty/` (gitignored):
+The parity tooling pins upstream pi at `@earendil-works/pi-*` 1.10.0, commit
+`23b38e60d3506a7fefc2b31db65e680f4d7a8350` (tag `v1.10.0`, the `upstream` block
+of `parity.json`). `list-upstream-tests.ts` (part of vector regeneration) needs
+this read-only checkout under `3rdparty/` (gitignored):
 
 ```bash
 git clone https://github.com/earendil-works/pi 3rdparty/pi
-git -C 3rdparty/pi checkout b4afdddf44e059c67ccf5097e5317d913521b470
+git -C 3rdparty/pi checkout 23b38e60d3506a7fefc2b31db65e680f4d7a8350
 ```
 
 It is a reference only: never build, install, or commit it.

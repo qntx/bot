@@ -1,4 +1,4 @@
-// Functions that @earendil-works/pi-ai@1.5.2 does not export from its
+// Functions that @earendil-works/pi-ai@1.10.0 does not export from its
 // package entry point; re-exported from the installed artifact's dist/
 // so vectors are generated from the published package on any machine.
 // This is a .js shim so `tsc --noEmit` never descends into the dist
@@ -52,7 +52,7 @@ export {
   AuthStorage,
   ReadOnlyAuthStorage,
 } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
-// Built-in tool internals of @earendil-works/pi-coding-agent@1.7.0 (alias pi-coding-agent-1.7.0),
+// Built-in tool internals of @earendil-works/pi-coding-agent@1.10.0,
 // used by generate-tools.ts.
 export {
   applyEditsToNormalizedContent,
@@ -60,18 +60,18 @@ export {
   generateEditDiff,
   normalizeForFuzzyMatch,
   normalizeToLF,
-} from "../../node_modules/pi-coding-agent-1.7.0/dist/core/tools/edit-diff.js";
+} from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/edit-diff.js";
 export {
   sliceHead,
   sliceTail,
-} from "../../node_modules/pi-coding-agent-1.7.0/dist/core/tools/truncate.js";
+} from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/truncate.js";
 export {
   expandPath,
   resolveReadPath,
   resolveToCwd,
-} from "../../node_modules/pi-coding-agent-1.7.0/dist/core/tools/path-utils.js";
-export { detectSupportedImageMimeType } from "../../node_modules/pi-coding-agent-1.7.0/dist/utils/mime.js";
-// Compaction internals of pi-coding-agent-1.7.0 that its package entry does not export, used by
+} from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js";
+export { detectSupportedImageMimeType } from "../../node_modules/@earendil-works/pi-coding-agent/dist/utils/mime.js";
+// Compaction internals of @earendil-works/pi-coding-agent that its package entry does not export, used by
 // generate-compaction.ts.
 export {
   completeSummarization,
@@ -79,10 +79,10 @@ export {
   estimateProjectedContextTokens,
   getSummarizationFailure,
   prepareCompaction,
-} from "../../node_modules/pi-coding-agent-1.7.0/dist/core/compaction/compaction.js";
+} from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/compaction.js";
 export {
   computeFileLists,
   createFileOps,
   extractFileOpsFromMessage,
   formatFileOperations,
-} from "../../node_modules/pi-coding-agent-1.7.0/dist/core/compaction/utils.js";
+} from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/compaction/utils.js";

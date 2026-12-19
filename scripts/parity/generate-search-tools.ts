@@ -21,7 +21,7 @@ import {
   createGrepToolDefinition,
   createLsToolDefinition,
   createPowerShellToolDefinition,
-} from "pi-coding-agent-1.10.0";
+} from "@earendil-works/pi-coding-agent";
 
 import {
   FD_VERSION,
@@ -31,8 +31,7 @@ import {
 } from "./fetch-search-tools.ts";
 
 // TOOLS-GREP, TOOLS-FIND, TOOLS-LS, TOOLS-POWERSHELL vectors: upstream's real `grep`, `find`, `ls`
-// and `powershell` tools from `@earendil-works/pi-coding-agent@1.10.0` (installed as alias
-// `pi-coding-agent-1.10.0` during the re-pin transition).
+// and `powershell` tools from `@earendil-works/pi-coding-agent@1.10.0`.
 //
 // grep and find run ripgrep 16.0.0 and fd 10.5.2, installed by fetch-search-tools.ts (run it first;
 // this generator refuses other versions). Upstream's tools manager looks in the agent bin directory

@@ -8,8 +8,8 @@ import {
   fauxThinking,
   fauxToolCall,
   normalizeContext,
-} from "pi-ai-1.10.0";
-import type { AssistantMessage, AssistantMessageEvent, Context } from "pi-ai-1.10.0";
+} from "@earendil-works/pi-ai";
+import type { AssistantMessage, AssistantMessageEvent, Context } from "@earendil-works/pi-ai";
 
 // AI-FAUX vectors: scripted messages streamed through the published faux
 // provider (`createFauxCore`) with fixed-size chunks. Each case records every

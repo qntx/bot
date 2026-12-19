@@ -133,8 +133,11 @@ fn find_shadowed_context_file(cwd: &Path) -> Option<PathBuf> {
 }
 
 /// `loadProjectContextFiles`: the agent directory first, then the
-/// ancestors ordered root to working directory, deduplicated by path
-/// string, skipping the shadowed main-worktree file.
+/// ancestors ordered root to working directory.
+///
+/// Deduplicated by realpath and platform casing (`getResourcePathKey`: the
+/// agent directory can name an ancestor's file through a symlink or, on
+/// Windows, in different casing), skipping the shadowed main-worktree file.
 ///
 /// An untrusted project yields only the agent directory file — stricter
 /// than upstream, which reads project files regardless (class
@@ -151,7 +154,7 @@ pub fn load_project_context_files(
     let (global, global_warnings) = load_context_file_from_dir(agent_dir);
     warnings.extend(global_warnings);
     if let Some(file) = global {
-        seen.insert(file.path.clone());
+        seen.insert(resource_path_key(&file.path));
         context_files.push(file);
     }
     if !trusted {
@@ -171,9 +174,8 @@ pub fn load_project_context_files(
         });
         if let Some(file) = context_file
             && !is_shadowed
-            && !seen.contains(&file.path)
+            && seen.insert(resource_path_key(&file.path))
         {
-            seen.insert(file.path.clone());
             ancestors.insert(0, file);
         }
         let Some(parent) = current.parent().map(Path::to_path_buf) else {

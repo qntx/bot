@@ -773,6 +773,17 @@ pub(crate) fn run_step(step: &Map<String, Value>, ctx: &mut Ctx) -> Outcome {
                 Err(error) => Err(err(&error, false)),
             }
         }
+        "getSessionDir" => Ok(ctx
+            .manager(&on_name)
+            .session_dir()
+            .map_or(Value::Null, |dir| Value::String(path_string(dir)))),
+        "getCustomSessionDir" => Ok(ctx
+            .manager(&on_name)
+            .custom_session_dir()
+            .map_or(Value::Null, |dir| Value::String(path_string(dir)))),
+        "usesDefaultSessionDir" => Ok(Value::Bool(
+            ctx.manager(&on_name).uses_default_session_dir(),
+        )),
         "snapshot" => Ok(snapshot(ctx.manager(&on_name))),
         "identity" => {
             let session = ctx.manager(&on_name).session();

@@ -286,6 +286,17 @@ async fn run_case(case: &Value) {
     let sources = Arc::new(VectorSources::new(now, ids));
     let store = SessionStore::new(&agent, sources.clone());
 
+    // Directories the scenario declares (`dirs` in the input) exist before
+    // the runtime starts.
+    for dir in input
+        .get("dirs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        std::fs::create_dir_all(dir.replace("$ROOT", &root_text)).expect("scenario dir");
+    }
     // The generator mkdirs the existing cwds of its scenario (cross-cwd's
     // `elsewhere`) but records only files: reconstruct them from the input
     // files' header cwds, except the ones the case expects to be missing.

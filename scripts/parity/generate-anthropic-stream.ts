@@ -7,8 +7,8 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { normalizeContext } from "pi-ai-1.10.0";
-import type { Context } from "pi-ai-1.10.0";
+import { normalizeContext } from "@earendil-works/pi-ai";
+import type { Context } from "@earendil-works/pi-ai";
 
 type StreamResult = AsyncIterable<Record<string, unknown>> & {
   result: () => Promise<Record<string, unknown>>;
@@ -34,7 +34,7 @@ function isStreamModule(value: unknown): value is {
   );
 }
 
-const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("pi-ai-1.10.0"))));
+const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
 const anthropicModule: unknown = await import(
   pathToFileURL(join(piAiDir, "dist/api/anthropic-messages.js")).href
 );

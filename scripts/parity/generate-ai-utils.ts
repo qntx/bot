@@ -10,7 +10,7 @@ import {
   isRetryableAssistantError,
   normalizeContext,
   retryDelayMs,
-} from "pi-ai-1.10.0";
+} from "@earendil-works/pi-ai";
 import type {
   AssistantMessage,
   ImageContent,
@@ -20,7 +20,7 @@ import type {
   Model,
   ModelThinkingLevel,
   Usage,
-} from "pi-ai-1.10.0";
+} from "@earendil-works/pi-ai";
 
 import {
   adjustMaxTokensForThinking,
@@ -34,7 +34,7 @@ import {
   estimateTextTokens,
   resolveSamplingParams,
   thinkingBudgetForLevel,
-} from "./pi-internal-1.10.js";
+} from "./pi-internal.js";
 
 type Case = { name: string; kind: string; args: unknown; result: unknown };
 const push = (cases: Case[], name: string, kind: string, args: unknown, result: unknown) =>
@@ -928,9 +928,9 @@ function isPromptCacheModule(value: unknown): value is PromptCacheModule {
     typeof value.clampOpenAIPromptCacheKey === "function"
   );
 }
-const hashModule: unknown = await import(import.meta.resolve("pi-ai-1.10.0/utils/hash"));
+const hashModule: unknown = await import(import.meta.resolve("@earendil-works/pi-ai/utils/hash"));
 const promptCacheModule: unknown = await import(
-  import.meta.resolve("pi-ai-1.10.0/api/openai-prompt-cache")
+  import.meta.resolve("@earendil-works/pi-ai/api/openai-prompt-cache")
 );
 if (!isHashModule(hashModule) || !isPromptCacheModule(promptCacheModule)) {
   throw new Error("hash/prompt-cache dist modules lack the expected exports");
@@ -994,7 +994,7 @@ function isOpenRouterCostModule(value: unknown): value is OpenRouterCostModule {
   );
 }
 const openRouterCostModule: unknown = await import(
-  import.meta.resolve("pi-ai-1.10.0/utils/openrouter-cost")
+  import.meta.resolve("@earendil-works/pi-ai/utils/openrouter-cost")
 );
 if (!isOpenRouterCostModule(openRouterCostModule)) {
   throw new Error("openrouter-cost dist module lacks the expected exports");

@@ -2,7 +2,7 @@
   "generator": {
     "script": "scripts/parity/generate-session.ts",
     "node": "v26.13.0",
-    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+    "upstream": "@earendil-works/pi-coding-agent@1.10.0"
   },
   "cases": [
     {

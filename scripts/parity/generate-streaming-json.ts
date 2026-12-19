@@ -6,8 +6,8 @@ import {
   repairJson,
   StreamingJsonParser,
   ToolCallArgumentsStream,
-} from "pi-ai-1.10.0";
-import type { JsonChange } from "pi-ai-1.10.0";
+} from "@earendil-works/pi-ai";
+import type { JsonChange } from "@earendil-works/pi-ai";
 
 // Parity vectors for AI-JSON-PARTIAL: incremental parsing changes, repair,
 // and finished-argument parsing. `argumentsError` embeds the V8 message, so

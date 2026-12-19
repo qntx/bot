@@ -4,7 +4,12 @@
 /* oxlint-disable no-restricted-types -- JSON data and scripted "no override" entries are null */
 import { mkdirSync, writeFileSync } from "node:fs";
 
-import { Agent, runAgentLoop, runAgentLoopContinue, runToolCall } from "pi-agent-core-1.10.0";
+import {
+  Agent,
+  runAgentLoop,
+  runAgentLoopContinue,
+  runToolCall,
+} from "@earendil-works/pi-agent-core";
 import type {
   AfterToolCallResult,
   AgentContext,
@@ -22,9 +27,14 @@ import type {
   StreamFn,
   ThinkingLevel,
   ToolExecutionMode,
-} from "pi-agent-core-1.10.0";
-import { createAssistantMessageEventStream, fauxProvider } from "pi-ai-1.10.0";
-import type { AssistantMessage, AssistantMessageEventStream, Message, Model } from "pi-ai-1.10.0";
+} from "@earendil-works/pi-agent-core";
+import { createAssistantMessageEventStream, fauxProvider } from "@earendil-works/pi-ai";
+import type {
+  AssistantMessage,
+  AssistantMessageEventStream,
+  Message,
+  Model,
+} from "@earendil-works/pi-ai";
 
 // AGENT-LOOP and AGENT-STATE vectors: declarative scenarios driven through upstream's
 // `runAgentLoop`/`runAgentLoopContinue`/`runToolCall` and the `Agent` class with upstream's faux
@@ -34,11 +44,11 @@ import type { AssistantMessage, AssistantMessageEventStream, Message, Model } fr
 // (class `wall-clock`): every `timestamp` >= 1e12 (a Date.now() value) becomes 0 and every
 // `durationMs` becomes 0; scripted timestamps are small and compared exactly.
 
-declare module "pi-agent-core-1.10.0" {
+declare module "@earendil-works/pi-agent-core" {
   // oxlint-disable-next-line consistent-type-definitions -- declaration merging needs an interface
   interface CustomAgentMessages {
     notification: { role: "notification"; text: string; timestamp: number };
-    custom: { role: "custom"; text: string; timestamp: number };
+    generatorCustom: { role: "custom"; text: string; timestamp: number };
   }
 }
 

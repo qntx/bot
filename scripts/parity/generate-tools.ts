@@ -32,8 +32,8 @@ import {
   truncateHead,
   truncateLine,
   truncateTail,
-} from "pi-coding-agent-1.10.0";
-import type { BashOperations } from "pi-coding-agent-1.10.0";
+} from "@earendil-works/pi-coding-agent";
+import type { BashOperations } from "@earendil-works/pi-coding-agent";
 
 import {
   applyEditsToNormalizedContent,
@@ -44,12 +44,11 @@ import {
   normalizeToLF,
   sliceHead,
   sliceTail,
-} from "./pi-internal-1.10.js";
+} from "./pi-internal.js";
 
 // TOOLS-* vectors: upstream's real built-in tools (`read`, `write`, `edit`, `bash`) and their pure
 // helpers (truncation, edit matching and diffs, image sniffing) from
-// `@earendil-works/pi-coding-agent@1.10.0` (installed as alias `pi-coding-agent-1.10.0` during the
-// re-pin transition).
+// `@earendil-works/pi-coding-agent@1.10.0`.
 //
 // Determinism, by the least invasive means (all listed):
 // - Filesystem: one temporary root per case, written as `$ROOT` in inputs and outputs. Before every
