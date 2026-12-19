@@ -297,7 +297,7 @@ pub struct CompactionOptions {
 
 impl CompactionOptions {
     /// Settings for one selected model: a `provider/modelId` override first,
-    /// then the ordinary values (`settings-manager.ts` L862–L909).
+    /// then the ordinary values (`settings-manager.ts` L872–L919).
     #[must_use]
     pub fn settings_for(&self, model: Option<&ovo_ai::types::model::Model>) -> CompactionSettings {
         let Some(model) = model else {
@@ -461,7 +461,7 @@ mod tests {
 
     #[test]
     fn compaction_options_settings_for_merge_rules() {
-        // Ports settings-manager.ts L862-L909.
+        // Ports settings-manager.ts L872-L919.
         use ovo_testkit::faux::{FauxOptions, faux_provider};
 
         let ordinary = CompactionSettings {

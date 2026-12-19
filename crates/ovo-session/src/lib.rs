@@ -4,7 +4,7 @@
 //! blocking filesystem storage with discovery and listing.
 //!
 //! All behavior mirrors `packages/coding-agent/src/core/session-manager.ts`
-//! at upstream commit fc505649 unless a method documents a deviation.
+//! at upstream commit 23b38e60 unless a method documents a deviation.
 //! Wire format reads and writes go through `ovo_ai::json`, so bytes match
 //! `JSON.stringify`/`JSON.parse` exactly.
 

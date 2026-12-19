@@ -287,7 +287,7 @@ const optBool = (value: Json | undefined): boolean | undefined =>
   typeof value === "boolean" ? value : undefined;
 const asNever = (value: Json | undefined): never => value as never;
 
-/** Every SettingsManager getter at fc505649, by its upstream name without `get`. */
+/** Every SettingsManager getter at 23b38e60, by its upstream name without `get`. */
 const SETTINGS_GETTERS: Record<string, Getter> = {
   settings: (m) => m.getSettings(),
   globalSettings: (m) => m.getGlobalSettings(),
@@ -366,7 +366,7 @@ const SETTINGS_GETTERS: Record<string, Getter> = {
 /** Getters that read the process environment; their cases set `env` (PI_* names map to OVO_*). */
 const ENV_GETTERS = new Set(["externalEditorCommand", "clearOnShrink", "showHardwareCursor"]);
 
-/** Every SettingsManager setter at fc505649, by its upstream name. `null` stands for undefined. */
+/** Every SettingsManager setter at 23b38e60, by its upstream name. `null` stands for undefined. */
 const SETTINGS_SETTERS: Record<string, Setter> = {
   setLastChangelogVersion: (m, a) => m.setLastChangelogVersion(str(a[0])),
   setRadiusIntroShown: (m) => m.setRadiusIntroShown(),

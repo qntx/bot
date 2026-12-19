@@ -747,7 +747,7 @@ pub async fn resolve_cli_model(
     }
 }
 
-/// `findInitialModel` steps 2-4 (model-resolver.ts L566-L599).
+/// `findInitialModel` steps 2-4 (model-resolver.ts L573-L607).
 ///
 /// The settings default provider/model when that provider has configured
 /// auth, then the per-provider defaults over the available models, then
@@ -980,7 +980,7 @@ fn glob_match(pattern: &str, candidate: &str) -> bool {
     glob.compile_matcher().is_match(candidate)
 }
 
-/// `resolveModelScopeFromModels` (model-resolver.ts L332-L406).
+/// `resolveModelScopeFromModels` (model-resolver.ts L336-L410).
 ///
 /// Exact first, globs over `provider/id` and the bare id, `:level`
 /// suffixes, no-match/invalid-thinking-level/ambiguous diagnostics.

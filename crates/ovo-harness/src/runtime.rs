@@ -441,7 +441,7 @@ impl AgentSessionRuntime {
                 .cloned()
                 .ok_or(RuntimeError::Unsaved)?;
             // Keep the cwd the session runs in; it differs from the
-            // header's after "continue in current cwd" (fc505649 L339).
+            // header's after "continue in current cwd" (23b38e60 L339).
             let mut manager = self.store.open(&current_file, {
                 let mut options = OpenOptions::default();
                 options.session_dir = custom_dir;
