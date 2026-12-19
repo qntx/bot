@@ -11106,6 +11106,342 @@
       "classes": []
     },
     {
+      "name": "session-dir/default-per-open-cwd",
+      "input": {
+        "upstreamTests": [
+          "session-manager/file-operations.test.ts: creates new sessions in the default directory of the cwd a session is opened with",
+          "session-manager/file-operations.test.ts: creates the session directory only when the first session file is written"
+        ],
+        "steps": [
+          {
+            "op": "mkdir",
+            "on": "s",
+            "path": "$ROOT/project-a",
+            "at": 1767323046678
+          },
+          {
+            "op": "mkdir",
+            "on": "s",
+            "path": "$ROOT/project-b",
+            "at": 1767323047678
+          },
+          {
+            "op": "create",
+            "as": "s",
+            "cwd": "$ROOT/project-a",
+            "at": 1767323048678
+          },
+          {
+            "op": "getSessionDir",
+            "on": "s",
+            "at": 1767323049678
+          },
+          {
+            "op": "usesDefaultSessionDir",
+            "on": "s",
+            "at": 1767323050678
+          },
+          {
+            "op": "getCustomSessionDir",
+            "on": "s",
+            "at": 1767323051678
+          },
+          {
+            "op": "exists",
+            "on": "s",
+            "path": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-a--",
+            "at": 1767323052678
+          },
+          {
+            "op": "appendMessage",
+            "on": "s",
+            "message": {
+              "role": "user",
+              "content": "from a",
+              "timestamp": 1
+            },
+            "at": 1767323053678
+          },
+          {
+            "op": "exists",
+            "on": "s",
+            "path": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-a--",
+            "at": 1767323054678
+          },
+          {
+            "op": "open",
+            "as": "r",
+            "path": {
+              "$file": "s"
+            },
+            "cwd": "$ROOT/project-b",
+            "at": 1767323055678
+          },
+          {
+            "op": "getSessionDir",
+            "on": "r",
+            "at": 1767323056678
+          },
+          {
+            "op": "usesDefaultSessionDir",
+            "on": "r",
+            "at": 1767323057678
+          },
+          {
+            "op": "getCustomSessionDir",
+            "on": "r",
+            "at": 1767323058678
+          },
+          {
+            "op": "newSession",
+            "on": "r",
+            "at": 1767323059678
+          },
+          {
+            "op": "exists",
+            "on": "s",
+            "path": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--",
+            "at": 1767323060678
+          },
+          {
+            "op": "appendMessage",
+            "on": "r",
+            "message": {
+              "role": "user",
+              "content": "new",
+              "timestamp": 1
+            },
+            "at": 1767323061678
+          },
+          {
+            "op": "exists",
+            "on": "s",
+            "path": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--",
+            "at": 1767323062678
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "ok": null
+          },
+          {
+            "ok": null
+          },
+          {
+            "ok": null,
+            "uuidv7": [
+              "019b7ca9-e51e-7000-8000-002800000000"
+            ]
+          },
+          {
+            "ok": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-a--"
+          },
+          {
+            "ok": true
+          },
+          {
+            "ok": null
+          },
+          {
+            "ok": false
+          },
+          {
+            "ok": "00000001"
+          },
+          {
+            "ok": true
+          },
+          {
+            "ok": null
+          },
+          {
+            "ok": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--"
+          },
+          {
+            "ok": true
+          },
+          {
+            "ok": null
+          },
+          {
+            "ok": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--/2026-01-02T03-04-19-678Z_019b7ca9-e51e-7000-8000-002a00000000.jsonl",
+            "uuidv7": [
+              "019b7ca9-e51e-7000-8000-002a00000000"
+            ]
+          },
+          {
+            "ok": false
+          },
+          {
+            "ok": "00000002"
+          },
+          {
+            "ok": true
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "session-dir/custom-kept",
+      "input": {
+        "upstreamTests": [
+          "session-manager/file-operations.test.ts: keeps a custom session directory"
+        ],
+        "steps": [
+          {
+            "op": "mkdir",
+            "on": "s",
+            "path": "$ROOT/project-a",
+            "at": 1767323046678
+          },
+          {
+            "op": "mkdir",
+            "on": "s",
+            "path": "$ROOT/project-b",
+            "at": 1767323047678
+          },
+          {
+            "op": "create",
+            "as": "s",
+            "cwd": "$ROOT/project-a",
+            "sessionDir": "$ROOT/custom",
+            "at": 1767323048678
+          },
+          {
+            "op": "appendMessage",
+            "on": "s",
+            "message": {
+              "role": "user",
+              "content": "from a",
+              "timestamp": 1
+            },
+            "at": 1767323049678
+          },
+          {
+            "op": "open",
+            "as": "r",
+            "path": {
+              "$file": "s"
+            },
+            "sessionDir": "$ROOT/custom",
+            "cwd": "$ROOT/project-b",
+            "at": 1767323050678
+          },
+          {
+            "op": "getSessionDir",
+            "on": "r",
+            "at": 1767323051678
+          },
+          {
+            "op": "getCustomSessionDir",
+            "on": "r",
+            "at": 1767323052678
+          },
+          {
+            "op": "usesDefaultSessionDir",
+            "on": "r",
+            "at": 1767323053678
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "ok": null
+          },
+          {
+            "ok": null
+          },
+          {
+            "ok": null,
+            "uuidv7": [
+              "019b7ca9-e51e-7000-8000-002c00000000"
+            ]
+          },
+          {
+            "ok": "00000001"
+          },
+          {
+            "ok": null
+          },
+          {
+            "ok": "$ROOT/custom"
+          },
+          {
+            "ok": "$ROOT/custom"
+          },
+          {
+            "ok": false
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "session-dir/explicit-default-is-default",
+      "input": {
+        "upstreamTests": [
+          "session-manager/file-operations.test.ts: treats the cwd's default directory passed as session directory as default storage"
+        ],
+        "steps": [
+          {
+            "op": "mkdir",
+            "on": "s",
+            "path": "$ROOT/project-a",
+            "at": 1767323046678
+          },
+          {
+            "op": "create",
+            "as": "s",
+            "cwd": "$ROOT/project-a",
+            "sessionDir": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-a--",
+            "at": 1767323047678
+          },
+          {
+            "op": "getSessionDir",
+            "on": "s",
+            "at": 1767323048678
+          },
+          {
+            "op": "usesDefaultSessionDir",
+            "on": "s",
+            "at": 1767323049678
+          },
+          {
+            "op": "getCustomSessionDir",
+            "on": "s",
+            "at": 1767323050678
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "ok": null
+          },
+          {
+            "ok": null,
+            "uuidv7": [
+              "019b7ca9-e51e-7000-8000-002e00000000"
+            ]
+          },
+          {
+            "ok": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-a--"
+          },
+          {
+            "ok": true
+          },
+          {
+            "ok": null
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
       "name": "load-entries/preloaded",
       "input": {
         "upstreamTests": [
@@ -11321,7 +11657,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-002800000000"
+              "019b7ca9-e51e-7000-8000-003000000000"
             ]
           },
           {
@@ -11348,17 +11684,17 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-002a00000000"
+              "019b7ca9-e51e-7000-8000-003200000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-002a00000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-003200000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-002a00000000",
+                "id": "019b7ca9-e51e-7000-8000-003200000000",
                 "timestamp": "2026-01-02T03:04:14.678Z",
                 "cwd": "/project"
               },
@@ -11542,12 +11878,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-002a00000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-003200000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-002a00000000",
+                "id": "019b7ca9-e51e-7000-8000-003200000000",
                 "timestamp": "2026-01-02T03:04:14.678Z",
                 "cwd": "/project"
               },
@@ -12062,17 +12398,17 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-002c00000000"
+              "019b7ca9-e51e-7000-8000-003400000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-002c00000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-003400000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-002c00000000",
+                "id": "019b7ca9-e51e-7000-8000-003400000000",
                 "timestamp": "2026-01-02T03:04:24.678Z",
                 "cwd": "/project"
               },
@@ -12566,7 +12902,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-002e00000000"
+              "019b7ca9-e51e-7000-8000-003600000000"
             ]
           },
           {
@@ -12773,17 +13109,17 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-003000000000"
+              "019b7ca9-e51e-7000-8000-003800000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-003000000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-003800000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-003000000000",
+                "id": "019b7ca9-e51e-7000-8000-003800000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -12917,17 +13253,17 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-003200000000"
+              "019b7ca9-e51e-7000-8000-003a00000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-003200000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-003a00000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-003200000000",
+                "id": "019b7ca9-e51e-7000-8000-003a00000000",
                 "timestamp": "2026-01-02T03:04:25.678Z",
                 "cwd": "/project",
                 "parentSession": "parent.jsonl"
@@ -12955,17 +13291,17 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-003400000000"
+              "019b7ca9-e51e-7000-8000-003c00000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-003400000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-003c00000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-003400000000",
+                "id": "019b7ca9-e51e-7000-8000-003c00000000",
                 "timestamp": "2026-01-02T03:04:27.678Z",
                 "cwd": "/project"
               },
@@ -13206,24 +13542,24 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-003600000000"
+              "019b7ca9-e51e-7000-8000-003e00000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-003600000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-003e00000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-003600000000",
+                "id": "019b7ca9-e51e-7000-8000-003e00000000",
                 "timestamp": "2026-01-02T03:04:10.678Z",
                 "cwd": "$ROOT/project",
                 "parentSession": "$ROOT/source.jsonl"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/project/2026-01-02T03-04-10-678Z_019b7ca9-e51e-7000-8000-003600000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7ca9-e51e-7000-8000-003600000000\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"cwd\":\"$ROOT/project\",\"parentSession\":\"$ROOT/source.jsonl\"}\n{\"type\":\"message\",\"id\":\"entry-1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"api\":\"openai-responses\",\"provider\":\"openai\",\"model\":\"gpt-5.4\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n",
+              "sessionFile": "$ROOT/project/2026-01-02T03-04-10-678Z_019b7ca9-e51e-7000-8000-003e00000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7ca9-e51e-7000-8000-003e00000000\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"cwd\":\"$ROOT/project\",\"parentSession\":\"$ROOT/source.jsonl\"}\n{\"type\":\"message\",\"id\":\"entry-1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hello\"}],\"api\":\"openai-responses\",\"provider\":\"openai\",\"model\":\"gpt-5.4\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n",
               "leafId": "entry-1",
               "entryCount": 1,
               "entries": [
@@ -13509,24 +13845,24 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-003800000000"
+              "019b7ca9-e51e-7000-8000-004000000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-003800000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-004000000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-003800000000",
+                "id": "019b7ca9-e51e-7000-8000-004000000000",
                 "timestamp": "2026-01-02T03:04:16.678Z",
                 "cwd": "$ROOT/project",
                 "parentSession": "$ROOT/fifty.jsonl"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-16-678Z_019b7ca9-e51e-7000-8000-003800000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7ca9-e51e-7000-8000-003800000000\",\"timestamp\":\"2026-01-02T03:04:16.678Z\",\"cwd\":\"$ROOT/project\",\"parentSession\":\"$ROOT/fifty.jsonl\"}\n{\"type\":\"message\",\"id\":\"e0\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 0\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e1\",\"parentId\":\"e0\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 1\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e2\",\"parentId\":\"e1\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 2\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e3\",\"parentId\":\"e2\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 3\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e4\",\"parentId\":\"e3\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 4\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e5\",\"parentId\":\"e4\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 5\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e6\",\"parentId\":\"e5\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 6\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e7\",\"parentId\":\"e6\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 7\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e8\",\"parentId\":\"e7\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 8\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e9\",\"parentId\":\"e8\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 9\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e10\",\"parentId\":\"e9\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 10\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e11\",\"parentId\":\"e10\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 11\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e12\",\"parentId\":\"e11\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 12\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e13\",\"parentId\":\"e12\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 13\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e14\",\"parentId\":\"e13\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 14\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e15\",\"parentId\":\"e14\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 15\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e16\",\"parentId\":\"e15\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 16\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e17\",\"parentId\":\"e16\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 17\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e18\",\"parentId\":\"e17\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 18\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e19\",\"parentId\":\"e18\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 19\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e20\",\"parentId\":\"e19\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 20\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e21\",\"parentId\":\"e20\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 21\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e22\",\"parentId\":\"e21\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 22\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e23\",\"parentId\":\"e22\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 23\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e24\",\"parentId\":\"e23\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 24\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e25\",\"parentId\":\"e24\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 25\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e26\",\"parentId\":\"e25\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 26\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e27\",\"parentId\":\"e26\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 27\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e28\",\"parentId\":\"e27\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 28\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e29\",\"parentId\":\"e28\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 29\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e30\",\"parentId\":\"e29\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 30\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e31\",\"parentId\":\"e30\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 31\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e32\",\"parentId\":\"e31\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 32\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e33\",\"parentId\":\"e32\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 33\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e34\",\"parentId\":\"e33\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 34\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e35\",\"parentId\":\"e34\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 35\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e36\",\"parentId\":\"e35\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 36\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e37\",\"parentId\":\"e36\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 37\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e38\",\"parentId\":\"e37\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 38\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e39\",\"parentId\":\"e38\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 39\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e40\",\"parentId\":\"e39\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 40\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e41\",\"parentId\":\"e40\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 41\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e42\",\"parentId\":\"e41\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 42\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e43\",\"parentId\":\"e42\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 43\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e44\",\"parentId\":\"e43\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 44\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e45\",\"parentId\":\"e44\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 45\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e46\",\"parentId\":\"e45\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 46\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e47\",\"parentId\":\"e46\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 47\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e48\",\"parentId\":\"e47\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 48\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e49\",\"parentId\":\"e48\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 49\",\"timestamp\":0}}\n",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-16-678Z_019b7ca9-e51e-7000-8000-004000000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7ca9-e51e-7000-8000-004000000000\",\"timestamp\":\"2026-01-02T03:04:16.678Z\",\"cwd\":\"$ROOT/project\",\"parentSession\":\"$ROOT/fifty.jsonl\"}\n{\"type\":\"message\",\"id\":\"e0\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 0\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e1\",\"parentId\":\"e0\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 1\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e2\",\"parentId\":\"e1\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 2\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e3\",\"parentId\":\"e2\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 3\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e4\",\"parentId\":\"e3\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 4\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e5\",\"parentId\":\"e4\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 5\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e6\",\"parentId\":\"e5\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 6\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e7\",\"parentId\":\"e6\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 7\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e8\",\"parentId\":\"e7\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 8\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e9\",\"parentId\":\"e8\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 9\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e10\",\"parentId\":\"e9\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 10\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e11\",\"parentId\":\"e10\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 11\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e12\",\"parentId\":\"e11\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 12\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e13\",\"parentId\":\"e12\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 13\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e14\",\"parentId\":\"e13\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 14\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e15\",\"parentId\":\"e14\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 15\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e16\",\"parentId\":\"e15\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 16\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e17\",\"parentId\":\"e16\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 17\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e18\",\"parentId\":\"e17\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 18\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e19\",\"parentId\":\"e18\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 19\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e20\",\"parentId\":\"e19\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 20\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e21\",\"parentId\":\"e20\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 21\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e22\",\"parentId\":\"e21\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 22\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e23\",\"parentId\":\"e22\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 23\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e24\",\"parentId\":\"e23\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 24\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e25\",\"parentId\":\"e24\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 25\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e26\",\"parentId\":\"e25\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 26\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e27\",\"parentId\":\"e26\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 27\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e28\",\"parentId\":\"e27\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 28\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e29\",\"parentId\":\"e28\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 29\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e30\",\"parentId\":\"e29\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 30\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e31\",\"parentId\":\"e30\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 31\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e32\",\"parentId\":\"e31\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 32\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e33\",\"parentId\":\"e32\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 33\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e34\",\"parentId\":\"e33\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 34\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e35\",\"parentId\":\"e34\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 35\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e36\",\"parentId\":\"e35\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 36\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e37\",\"parentId\":\"e36\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 37\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e38\",\"parentId\":\"e37\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 38\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e39\",\"parentId\":\"e38\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 39\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e40\",\"parentId\":\"e39\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 40\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e41\",\"parentId\":\"e40\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 41\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e42\",\"parentId\":\"e41\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 42\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e43\",\"parentId\":\"e42\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 43\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e44\",\"parentId\":\"e43\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 44\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e45\",\"parentId\":\"e44\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 45\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e46\",\"parentId\":\"e45\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 46\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e47\",\"parentId\":\"e46\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 47\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e48\",\"parentId\":\"e47\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 48\",\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"e49\",\"parentId\":\"e48\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"message 49\",\"timestamp\":0}}\n",
               "leafId": "e49",
               "entryCount": 50,
               "entries": [
@@ -15713,17 +16049,17 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-003a00000000"
+              "019b7ca9-e51e-7000-8000-004200000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-003a00000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-004200000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-003a00000000",
+                "id": "019b7ca9-e51e-7000-8000-004200000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "$ROOT/project"
               },
@@ -15754,7 +16090,7 @@
             "ok": "00000001"
           },
           {
-            "ok": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7ca9-e51e-7000-8000-003a00000000\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"user\",\"content\":\"creates it\",\"timestamp\":1}}\n"
+            "ok": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7ca9-e51e-7000-8000-004200000000\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"user\",\"content\":\"creates it\",\"timestamp\":1}}\n"
           },
           {
             "ok": null
@@ -15762,23 +16098,23 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-003c00000000"
+              "019b7ca9-e51e-7000-8000-004400000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-003c00000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-004400000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-003c00000000",
+                "id": "019b7ca9-e51e-7000-8000-004400000000",
                 "timestamp": "2026-01-02T03:04:12.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
               "sessionFile": "$ROOT/empty.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7ca9-e51e-7000-8000-003c00000000\",\"timestamp\":\"2026-01-02T03:04:12.678Z\",\"cwd\":\"$ROOT/project\"}\n",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7ca9-e51e-7000-8000-004400000000\",\"timestamp\":\"2026-01-02T03:04:12.678Z\",\"cwd\":\"$ROOT/project\"}\n",
               "leafId": null,
               "entryCount": 0,
               "entries": [],
@@ -15801,18 +16137,18 @@
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-003c00000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-004400000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-003c00000000",
+                "id": "019b7ca9-e51e-7000-8000-004400000000",
                 "timestamp": "2026-01-02T03:04:12.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
               "sessionFile": "$ROOT/empty.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7ca9-e51e-7000-8000-003c00000000\",\"timestamp\":\"2026-01-02T03:04:12.678Z\",\"cwd\":\"$ROOT/project\"}\n",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7ca9-e51e-7000-8000-004400000000\",\"timestamp\":\"2026-01-02T03:04:12.678Z\",\"cwd\":\"$ROOT/project\"}\n",
               "leafId": null,
               "entryCount": 0,
               "entries": [],
@@ -16720,22 +17056,22 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-003e00000000"
+              "019b7ca9-e51e-7000-8000-004600000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-003e00000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-004600000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-003e00000000",
+                "id": "019b7ca9-e51e-7000-8000-004600000000",
                 "timestamp": "2026-01-02T03:04:07.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/d0/2026-01-02T03-04-07-678Z_019b7ca9-e51e-7000-8000-003e00000000.jsonl",
+              "sessionFile": "$ROOT/d0/2026-01-02T03-04-07-678Z_019b7ca9-e51e-7000-8000-004600000000.jsonl",
               "file": null,
               "leafId": null,
               "entryCount": 0,
@@ -16757,22 +17093,22 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-004000000000"
+              "019b7ca9-e51e-7000-8000-004800000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-004000000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-004800000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-004000000000",
+                "id": "019b7ca9-e51e-7000-8000-004800000000",
                 "timestamp": "2026-01-02T03:04:09.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/nonexistent/2026-01-02T03-04-09-678Z_019b7ca9-e51e-7000-8000-004000000000.jsonl",
+              "sessionFile": "$ROOT/nonexistent/2026-01-02T03-04-09-678Z_019b7ca9-e51e-7000-8000-004800000000.jsonl",
               "file": null,
               "leafId": null,
               "entryCount": 0,
@@ -16803,22 +17139,22 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7ca9-e51e-7000-8000-004200000000"
+              "019b7ca9-e51e-7000-8000-004a00000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7ca9-e51e-7000-8000-004200000000",
+              "sessionId": "019b7ca9-e51e-7000-8000-004a00000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7ca9-e51e-7000-8000-004200000000",
+                "id": "019b7ca9-e51e-7000-8000-004a00000000",
                 "timestamp": "2026-01-02T03:04:14.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/d2/2026-01-02T03-04-14-678Z_019b7ca9-e51e-7000-8000-004200000000.jsonl",
+              "sessionFile": "$ROOT/d2/2026-01-02T03-04-14-678Z_019b7ca9-e51e-7000-8000-004a00000000.jsonl",
               "file": null,
               "leafId": null,
               "entryCount": 0,
@@ -17012,22 +17348,22 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-0846-7000-8000-004400000000"
+              "019b7caa-0846-7000-8000-004c00000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-004400000000",
+              "sessionId": "019b7caa-0846-7000-8000-004c00000000",
               "cwd": "$ROOT/project-a",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-004400000000",
+                "id": "019b7caa-0846-7000-8000-004c00000000",
                 "timestamp": "2026-01-02T03:04:36.678Z",
                 "cwd": "$ROOT/project-a"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-a--/2026-01-02T03-04-36-678Z_019b7caa-0846-7000-8000-004400000000.jsonl",
+              "sessionFile": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-a--/2026-01-02T03-04-36-678Z_019b7caa-0846-7000-8000-004c00000000.jsonl",
               "file": null,
               "leafId": null,
               "entryCount": 0,
@@ -17203,7 +17539,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-0846-7000-8000-004600000000"
+              "019b7caa-0846-7000-8000-004e00000000"
             ]
           },
           {
@@ -17218,7 +17554,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-0846-7000-8000-004800000000"
+              "019b7caa-0846-7000-8000-005000000000"
             ]
           },
           {
@@ -17234,8 +17570,8 @@
             "ok": {
               "sessions": [
                 {
-                  "path": "$ROOT/flat/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004600000000.jsonl",
-                  "id": "019b7caa-0846-7000-8000-004600000000",
+                  "path": "$ROOT/flat/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004e00000000.jsonl",
+                  "id": "019b7caa-0846-7000-8000-004e00000000",
                   "cwd": "$ROOT/project-a",
                   "name": null,
                   "parentSessionPath": null,
@@ -17259,7 +17595,7 @@
                 }
               ],
               "finalPartial": [
-                "$ROOT/flat/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004600000000.jsonl"
+                "$ROOT/flat/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004e00000000.jsonl"
               ]
             }
           },
@@ -17267,8 +17603,8 @@
             "ok": {
               "sessions": [
                 {
-                  "path": "$ROOT/flat/2026-01-02T03-04-10-678Z_019b7caa-0846-7000-8000-004800000000.jsonl",
-                  "id": "019b7caa-0846-7000-8000-004800000000",
+                  "path": "$ROOT/flat/2026-01-02T03-04-10-678Z_019b7caa-0846-7000-8000-005000000000.jsonl",
+                  "id": "019b7caa-0846-7000-8000-005000000000",
                   "cwd": "$ROOT/project-b",
                   "name": null,
                   "parentSessionPath": null,
@@ -17279,8 +17615,8 @@
                   "allMessagesText": "from B reply to from B"
                 },
                 {
-                  "path": "$ROOT/flat/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004600000000.jsonl",
-                  "id": "019b7caa-0846-7000-8000-004600000000",
+                  "path": "$ROOT/flat/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004e00000000.jsonl",
+                  "id": "019b7caa-0846-7000-8000-004e00000000",
                   "cwd": "$ROOT/project-a",
                   "name": null,
                   "parentSessionPath": null,
@@ -17304,8 +17640,8 @@
                 }
               ],
               "finalPartial": [
-                "$ROOT/flat/2026-01-02T03-04-10-678Z_019b7caa-0846-7000-8000-004800000000.jsonl",
-                "$ROOT/flat/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004600000000.jsonl"
+                "$ROOT/flat/2026-01-02T03-04-10-678Z_019b7caa-0846-7000-8000-005000000000.jsonl",
+                "$ROOT/flat/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004e00000000.jsonl"
               ]
             }
           },
@@ -17314,18 +17650,18 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-004600000000",
+              "sessionId": "019b7caa-0846-7000-8000-004e00000000",
               "cwd": "$ROOT/project-a",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-004600000000",
+                "id": "019b7caa-0846-7000-8000-004e00000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "$ROOT/project-a"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/flat/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004600000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-004600000000\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project-a\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"message\":{\"role\":\"user\",\"content\":\"from A\",\"timestamp\":1700000000000}}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"reply to from A\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":1700000001000}}\n",
+              "sessionFile": "$ROOT/flat/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004e00000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-004e00000000\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project-a\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"message\":{\"role\":\"user\",\"content\":\"from A\",\"timestamp\":1700000000000}}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"reply to from A\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":1700000001000}}\n",
               "leafId": "00000002",
               "entryCount": 2,
               "entries": [
@@ -17808,7 +18144,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-0846-7000-8000-004a00000000"
+              "019b7caa-0846-7000-8000-005200000000"
             ]
           },
           {
@@ -17822,17 +18158,17 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-004a00000000",
+              "sessionId": "019b7caa-0846-7000-8000-005200000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-004a00000000",
+                "id": "019b7caa-0846-7000-8000-005200000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004a00000000.jsonl",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-005200000000.jsonl",
               "file": null,
               "leafId": "00000003",
               "entryCount": 3,
@@ -17981,18 +18317,18 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-004a00000000",
+              "sessionId": "019b7caa-0846-7000-8000-005200000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-004a00000000",
+                "id": "019b7caa-0846-7000-8000-005200000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004a00000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-004a00000000\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"model_change\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4-5\"}\n{\"type\":\"thinking_level_change\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"thinkingLevel\":\"off\"}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"system\",\"content\":\"\",\"sections\":{\"preamble\":\"You are a test.\"},\"toolsAdded\":[{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\",\"timestamp\":1}}\n",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-005200000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-005200000000\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"model_change\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4-5\"}\n{\"type\":\"thinking_level_change\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"thinkingLevel\":\"off\"}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"system\",\"content\":\"\",\"sections\":{\"preamble\":\"You are a test.\"},\"toolsAdded\":[{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\",\"timestamp\":1}}\n",
               "leafId": "00000004",
               "entryCount": 4,
               "entries": [
@@ -18179,18 +18515,18 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-004a00000000",
+              "sessionId": "019b7caa-0846-7000-8000-005200000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-004a00000000",
+                "id": "019b7caa-0846-7000-8000-005200000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004a00000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-004a00000000\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"model_change\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4-5\"}\n{\"type\":\"thinking_level_change\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"thinkingLevel\":\"off\"}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"system\",\"content\":\"\",\"sections\":{\"preamble\":\"You are a test.\"},\"toolsAdded\":[{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\",\"timestamp\":1}}\n{\"type\":\"custom\",\"customType\":\"preset-state\",\"data\":{\"name\":\"plan\"},\"id\":\"00000005\",\"parentId\":\"00000004\",\"timestamp\":\"2026-01-02T03:04:13.678Z\"}\n{\"type\":\"message\",\"id\":\"00000006\",\"parentId\":\"00000005\",\"timestamp\":\"2026-01-02T03:04:14.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"first answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-005200000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-005200000000\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"model_change\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4-5\"}\n{\"type\":\"thinking_level_change\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"thinkingLevel\":\"off\"}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"system\",\"content\":\"\",\"sections\":{\"preamble\":\"You are a test.\"},\"toolsAdded\":[{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\",\"timestamp\":1}}\n{\"type\":\"custom\",\"customType\":\"preset-state\",\"data\":{\"name\":\"plan\"},\"id\":\"00000005\",\"parentId\":\"00000004\",\"timestamp\":\"2026-01-02T03:04:13.678Z\"}\n{\"type\":\"message\",\"id\":\"00000006\",\"parentId\":\"00000005\",\"timestamp\":\"2026-01-02T03:04:14.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"first answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n",
               "leafId": "00000006",
               "entryCount": 6,
               "entries": [
@@ -18503,18 +18839,18 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-004a00000000",
+              "sessionId": "019b7caa-0846-7000-8000-005200000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-004a00000000",
+                "id": "019b7caa-0846-7000-8000-005200000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-004a00000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-004a00000000\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"model_change\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4-5\"}\n{\"type\":\"thinking_level_change\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"thinkingLevel\":\"off\"}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"system\",\"content\":\"\",\"sections\":{\"preamble\":\"You are a test.\"},\"toolsAdded\":[{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\",\"timestamp\":1}}\n{\"type\":\"custom\",\"customType\":\"preset-state\",\"data\":{\"name\":\"plan\"},\"id\":\"00000005\",\"parentId\":\"00000004\",\"timestamp\":\"2026-01-02T03:04:13.678Z\"}\n{\"type\":\"message\",\"id\":\"00000006\",\"parentId\":\"00000005\",\"timestamp\":\"2026-01-02T03:04:14.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"first answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-06-678Z_019b7caa-0846-7000-8000-005200000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-005200000000\",\"timestamp\":\"2026-01-02T03:04:06.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"model_change\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4-5\"}\n{\"type\":\"thinking_level_change\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"thinkingLevel\":\"off\"}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000002\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"system\",\"content\":\"\",\"sections\":{\"preamble\":\"You are a test.\"},\"toolsAdded\":[{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{}}}],\"timestamp\":0}}\n{\"type\":\"message\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\",\"timestamp\":1}}\n{\"type\":\"custom\",\"customType\":\"preset-state\",\"data\":{\"name\":\"plan\"},\"id\":\"00000005\",\"parentId\":\"00000004\",\"timestamp\":\"2026-01-02T03:04:13.678Z\"}\n{\"type\":\"message\",\"id\":\"00000006\",\"parentId\":\"00000005\",\"timestamp\":\"2026-01-02T03:04:14.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"first answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n",
               "leafId": "00000006",
               "entryCount": 6,
               "entries": [
@@ -18825,7 +19161,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-0846-7000-8000-004c00000000"
+              "019b7caa-0846-7000-8000-005400000000"
             ]
           },
           {
@@ -18835,22 +19171,22 @@
             "ok": null
           },
           {
-            "error": "EACCES: permission denied, open '$ROOT/sessions/2026-01-02T03-04-18-678Z_019b7caa-0846-7000-8000-004c00000000.jsonl'"
+            "error": "EACCES: permission denied, open '$ROOT/sessions/2026-01-02T03-04-18-678Z_019b7caa-0846-7000-8000-005400000000.jsonl'"
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-004c00000000",
+              "sessionId": "019b7caa-0846-7000-8000-005400000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-004c00000000",
+                "id": "019b7caa-0846-7000-8000-005400000000",
                 "timestamp": "2026-01-02T03:04:18.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-18-678Z_019b7caa-0846-7000-8000-004c00000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-004c00000000\",\"timestamp\":\"2026-01-02T03:04:18.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000007\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:19.678Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\",\"timestamp\":1}}\n",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-18-678Z_019b7caa-0846-7000-8000-005400000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-005400000000\",\"timestamp\":\"2026-01-02T03:04:18.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000007\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:19.678Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\",\"timestamp\":1}}\n",
               "leafId": "00000007",
               "entryCount": 1,
               "entries": [
@@ -18916,18 +19252,18 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-004c00000000",
+              "sessionId": "019b7caa-0846-7000-8000-005400000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-004c00000000",
+                "id": "019b7caa-0846-7000-8000-005400000000",
                 "timestamp": "2026-01-02T03:04:18.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-18-678Z_019b7caa-0846-7000-8000-004c00000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-004c00000000\",\"timestamp\":\"2026-01-02T03:04:18.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000007\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:19.678Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000009\",\"parentId\":\"00000007\",\"timestamp\":\"2026-01-02T03:04:24.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"second answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-18-678Z_019b7caa-0846-7000-8000-005400000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-005400000000\",\"timestamp\":\"2026-01-02T03:04:18.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"message\",\"id\":\"00000007\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:19.678Z\",\"message\":{\"role\":\"user\",\"content\":\"first question\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000009\",\"parentId\":\"00000007\",\"timestamp\":\"2026-01-02T03:04:24.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"second answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n",
               "leafId": "00000009",
               "entryCount": 2,
               "entries": [
@@ -19099,7 +19435,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-0846-7000-8000-004e00000000"
+              "019b7caa-0846-7000-8000-005600000000"
             ]
           },
           {
@@ -19109,24 +19445,24 @@
             "ok": null
           },
           {
-            "error": "EACCES: permission denied, open '$ROOT/locked/2026-01-02T03-04-27-678Z_019b7caa-0846-7000-8000-004e00000000.jsonl'"
+            "error": "EACCES: permission denied, open '$ROOT/locked/2026-01-02T03-04-27-678Z_019b7caa-0846-7000-8000-005600000000.jsonl'"
           },
           {
             "ok": null
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-004e00000000",
+              "sessionId": "019b7caa-0846-7000-8000-005600000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-004e00000000",
+                "id": "019b7caa-0846-7000-8000-005600000000",
                 "timestamp": "2026-01-02T03:04:27.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/locked/2026-01-02T03-04-27-678Z_019b7caa-0846-7000-8000-004e00000000.jsonl",
+              "sessionFile": "$ROOT/locked/2026-01-02T03-04-27-678Z_019b7caa-0846-7000-8000-005600000000.jsonl",
               "file": null,
               "leafId": "0000000a",
               "entryCount": 1,
@@ -19178,18 +19514,18 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-004e00000000",
+              "sessionId": "019b7caa-0846-7000-8000-005600000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-004e00000000",
+                "id": "019b7caa-0846-7000-8000-005600000000",
                 "timestamp": "2026-01-02T03:04:27.678Z",
                 "cwd": "$ROOT/project"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/locked/2026-01-02T03-04-27-678Z_019b7caa-0846-7000-8000-004e00000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-004e00000000\",\"timestamp\":\"2026-01-02T03:04:27.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"model_change\",\"id\":\"0000000a\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:28.678Z\",\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4-5\"}\n{\"type\":\"message\",\"id\":\"0000000c\",\"parentId\":\"0000000a\",\"timestamp\":\"2026-01-02T03:04:33.678Z\",\"message\":{\"role\":\"user\",\"content\":\"second question\",\"timestamp\":1}}\n",
+              "sessionFile": "$ROOT/locked/2026-01-02T03-04-27-678Z_019b7caa-0846-7000-8000-005600000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-0846-7000-8000-005600000000\",\"timestamp\":\"2026-01-02T03:04:27.678Z\",\"cwd\":\"$ROOT/project\"}\n{\"type\":\"model_change\",\"id\":\"0000000a\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:28.678Z\",\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4-5\"}\n{\"type\":\"message\",\"id\":\"0000000c\",\"parentId\":\"0000000a\",\"timestamp\":\"2026-01-02T03:04:33.678Z\",\"message\":{\"role\":\"user\",\"content\":\"second question\",\"timestamp\":1}}\n",
               "leafId": "0000000c",
               "entryCount": 2,
               "entries": [
@@ -19770,7 +20106,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-0846-7000-8000-005000000000"
+              "019b7caa-0846-7000-8000-005800000000"
             ]
           },
           {
@@ -19790,12 +20126,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-005000000000",
+              "sessionId": "019b7caa-0846-7000-8000-005800000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-005000000000",
+                "id": "019b7caa-0846-7000-8000-005800000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -20010,12 +20346,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-005000000000",
+              "sessionId": "019b7caa-0846-7000-8000-005800000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-005000000000",
+                "id": "019b7caa-0846-7000-8000-005800000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -20482,12 +20818,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-005000000000",
+              "sessionId": "019b7caa-0846-7000-8000-005800000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-005000000000",
+                "id": "019b7caa-0846-7000-8000-005800000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -20802,7 +21138,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-0846-7000-8000-005200000000"
+              "019b7caa-0846-7000-8000-005a00000000"
             ]
           },
           {
@@ -20816,12 +21152,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-005200000000",
+              "sessionId": "019b7caa-0846-7000-8000-005a00000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-005200000000",
+                "id": "019b7caa-0846-7000-8000-005a00000000",
                 "timestamp": "2026-01-02T03:04:28.678Z",
                 "cwd": "/project"
               },
@@ -20944,7 +21280,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-0846-7000-8000-005400000000"
+              "019b7caa-0846-7000-8000-005c00000000"
             ]
           },
           {
@@ -20961,12 +21297,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-0846-7000-8000-005400000000",
+              "sessionId": "019b7caa-0846-7000-8000-005c00000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-0846-7000-8000-005400000000",
+                "id": "019b7caa-0846-7000-8000-005c00000000",
                 "timestamp": "2026-01-02T03:04:33.678Z",
                 "cwd": "/project"
               },
@@ -21113,7 +21449,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-13fe-7000-8000-005600000000"
+              "019b7caa-13fe-7000-8000-005e00000000"
             ]
           },
           {
@@ -21136,12 +21472,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-13fe-7000-8000-005600000000",
+              "sessionId": "019b7caa-13fe-7000-8000-005e00000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-13fe-7000-8000-005600000000",
+                "id": "019b7caa-13fe-7000-8000-005e00000000",
                 "timestamp": "2026-01-02T03:04:39.678Z",
                 "cwd": "/project"
               },
@@ -21431,7 +21767,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-005800000000"
+              "019b7caa-333e-7000-8000-006000000000"
             ]
           },
           {
@@ -21448,12 +21784,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-005800000000",
+              "sessionId": "019b7caa-333e-7000-8000-006000000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-005800000000",
+                "id": "019b7caa-333e-7000-8000-006000000000",
                 "timestamp": "2026-01-02T03:04:47.678Z",
                 "cwd": "/project"
               },
@@ -21679,7 +22015,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-005a00000000"
+              "019b7caa-333e-7000-8000-006200000000"
             ]
           },
           {
@@ -21696,12 +22032,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-005a00000000",
+              "sessionId": "019b7caa-333e-7000-8000-006200000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-005a00000000",
+                "id": "019b7caa-333e-7000-8000-006200000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -23110,7 +23446,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-005c00000000"
+              "019b7caa-333e-7000-8000-006400000000"
             ]
           },
           {
@@ -23120,8 +23456,8 @@
             "ok": {
               "sessions": [
                 {
-                  "path": "$ROOT/agent/sessions/--$ENCODED_ROOT-project--/2026-01-02T03-04-19-678Z_019b7caa-333e-7000-8000-005c00000000.jsonl",
-                  "id": "019b7caa-333e-7000-8000-005c00000000",
+                  "path": "$ROOT/agent/sessions/--$ENCODED_ROOT-project--/2026-01-02T03-04-19-678Z_019b7caa-333e-7000-8000-006400000000.jsonl",
+                  "id": "019b7caa-333e-7000-8000-006400000000",
                   "cwd": "$ROOT/project",
                   "name": null,
                   "parentSessionPath": null,
@@ -23140,7 +23476,7 @@
                 }
               ],
               "finalPartial": [
-                "$ROOT/agent/sessions/--$ENCODED_ROOT-project--/2026-01-02T03-04-19-678Z_019b7caa-333e-7000-8000-005c00000000.jsonl"
+                "$ROOT/agent/sessions/--$ENCODED_ROOT-project--/2026-01-02T03-04-19-678Z_019b7caa-333e-7000-8000-006400000000.jsonl"
               ]
             }
           },
@@ -23148,8 +23484,8 @@
             "ok": {
               "sessions": [
                 {
-                  "path": "$ROOT/agent/sessions/--$ENCODED_ROOT-project--/2026-01-02T03-04-19-678Z_019b7caa-333e-7000-8000-005c00000000.jsonl",
-                  "id": "019b7caa-333e-7000-8000-005c00000000",
+                  "path": "$ROOT/agent/sessions/--$ENCODED_ROOT-project--/2026-01-02T03-04-19-678Z_019b7caa-333e-7000-8000-006400000000.jsonl",
+                  "id": "019b7caa-333e-7000-8000-006400000000",
                   "cwd": "$ROOT/project",
                   "name": null,
                   "parentSessionPath": null,
@@ -23202,7 +23538,7 @@
                 }
               ],
               "finalPartial": [
-                "$ROOT/agent/sessions/--$ENCODED_ROOT-project--/2026-01-02T03-04-19-678Z_019b7caa-333e-7000-8000-005c00000000.jsonl",
+                "$ROOT/agent/sessions/--$ENCODED_ROOT-project--/2026-01-02T03-04-19-678Z_019b7caa-333e-7000-8000-006400000000.jsonl",
                 "$ROOT/agent/sessions/--regular--/regular.jsonl",
                 "$ROOT/agent/sessions/--linked--/linked.jsonl"
               ]
@@ -25190,7 +25526,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-005e00000000"
+              "019b7caa-333e-7000-8000-006600000000"
             ]
           },
           {
@@ -25228,12 +25564,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-005e00000000",
+              "sessionId": "019b7caa-333e-7000-8000-006600000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-005e00000000",
+                "id": "019b7caa-333e-7000-8000-006600000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -25753,7 +26089,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-006000000000"
+              "019b7caa-333e-7000-8000-006800000000"
             ]
           },
           {
@@ -25764,12 +26100,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-006000000000",
+              "sessionId": "019b7caa-333e-7000-8000-006800000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-006000000000",
+                "id": "019b7caa-333e-7000-8000-006800000000",
                 "timestamp": "2026-01-02T03:04:19.678Z",
                 "cwd": "/project"
               },
@@ -26043,7 +26379,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-006200000000"
+              "019b7caa-333e-7000-8000-006a00000000"
             ]
           },
           {
@@ -26064,17 +26400,17 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-006400000000"
+              "019b7caa-333e-7000-8000-006c00000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-006400000000",
+              "sessionId": "019b7caa-333e-7000-8000-006c00000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-006400000000",
+                "id": "019b7caa-333e-7000-8000-006c00000000",
                 "timestamp": "2026-01-02T03:04:12.678Z",
                 "cwd": "/project"
               },
@@ -26345,12 +26681,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-006400000000",
+              "sessionId": "019b7caa-333e-7000-8000-006c00000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-006400000000",
+                "id": "019b7caa-333e-7000-8000-006c00000000",
                 "timestamp": "2026-01-02T03:04:12.678Z",
                 "cwd": "/project"
               },
@@ -27160,26 +27496,26 @@
             }
           },
           {
-            "ok": "$ROOT/sessions/2026-01-02T03-04-11-678Z_019b7caa-333e-7000-8000-006600000000.jsonl",
+            "ok": "$ROOT/sessions/2026-01-02T03-04-11-678Z_019b7caa-333e-7000-8000-006e00000000.jsonl",
             "uuidv7": [
-              "019b7caa-333e-7000-8000-006600000000"
+              "019b7caa-333e-7000-8000-006e00000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-006600000000",
+              "sessionId": "019b7caa-333e-7000-8000-006e00000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-006600000000",
+                "id": "019b7caa-333e-7000-8000-006e00000000",
                 "timestamp": "2026-01-02T03:04:11.678Z",
                 "cwd": "$ROOT/project",
                 "parentSession": "$ROOT/tree.jsonl"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-11-678Z_019b7caa-333e-7000-8000-006600000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-006600000000\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"cwd\":\"$ROOT/project\",\"parentSession\":\"$ROOT/tree.jsonl\"}\n{\"type\":\"message\",\"id\":\"o1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"role\":\"user\",\"content\":\"orphan\",\"timestamp\":1}}\n",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-11-678Z_019b7caa-333e-7000-8000-006e00000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-006e00000000\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"cwd\":\"$ROOT/project\",\"parentSession\":\"$ROOT/tree.jsonl\"}\n{\"type\":\"message\",\"id\":\"o1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"role\":\"user\",\"content\":\"orphan\",\"timestamp\":1}}\n",
               "leafId": "o1",
               "entryCount": 1,
               "entries": [
@@ -27321,7 +27657,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-006800000000"
+              "019b7caa-333e-7000-8000-007000000000"
             ]
           },
           {
@@ -27344,12 +27680,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-006800000000",
+              "sessionId": "019b7caa-333e-7000-8000-007000000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-006800000000",
+                "id": "019b7caa-333e-7000-8000-007000000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -27873,24 +28209,24 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-006a00000000"
+              "019b7caa-333e-7000-8000-007200000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-006a00000000",
+              "sessionId": "019b7caa-333e-7000-8000-007200000000",
               "cwd": "$ROOT/other-project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-006a00000000",
+                "id": "019b7caa-333e-7000-8000-007200000000",
                 "timestamp": "2026-01-02T03:04:11.678Z",
                 "cwd": "$ROOT/other-project",
                 "parentSession": "$ROOT/unknown.jsonl"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/forks/2026-01-02T03-04-11-678Z_019b7caa-333e-7000-8000-006a00000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-006a00000000\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"cwd\":\"$ROOT/other-project\",\"parentSession\":\"$ROOT/unknown.jsonl\"}\n{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1,\"extraMessageField\":true},\"extraEntryField\":\"kept\"}\n{\"type\":\"future_entry\",\"id\":\"f1\",\"parentId\":\"u1\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"payload\":{\"1\":\"one\",\"a\":\"a\"}}\n{\"type\":\"message\",\"id\":\"x1\",\"parentId\":\"f1\",\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"role\":\"notification\",\"text\":\"unknown role\",\"timestamp\":3}}\n{\"type\":\"label\",\"id\":\"l1\",\"parentId\":\"x1\",\"timestamp\":\"2026-01-01T00:00:04.000Z\",\"targetId\":\"u1\",\"label\":\"bookmark\",\"extraLabel\":1}\n{\"type\":\"compaction\",\"id\":\"k1\",\"parentId\":\"l1\",\"timestamp\":\"2026-01-01T00:00:05.000Z\",\"summary\":\"s\",\"firstKeptEntryId\":\"l1\",\"tokensBefore\":3,\"estimatedTokensAfter\":1}\n{\"id\":\"nt1\",\"parentId\":\"k1\",\"timestamp\":\"2026-01-01T00:00:06.000Z\",\"note\":\"no type field\"}\n{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"k1\",\"timestamp\":\"2026-01-01T00:00:07.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2,\"futureAssistantField\":{\"x\":1}}}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":\"a1\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"user\",\"content\":\"appended\",\"timestamp\":1}}\n",
+              "sessionFile": "$ROOT/forks/2026-01-02T03-04-11-678Z_019b7caa-333e-7000-8000-007200000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-007200000000\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"cwd\":\"$ROOT/other-project\",\"parentSession\":\"$ROOT/unknown.jsonl\"}\n{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1,\"extraMessageField\":true},\"extraEntryField\":\"kept\"}\n{\"type\":\"future_entry\",\"id\":\"f1\",\"parentId\":\"u1\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"payload\":{\"1\":\"one\",\"a\":\"a\"}}\n{\"type\":\"message\",\"id\":\"x1\",\"parentId\":\"f1\",\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"role\":\"notification\",\"text\":\"unknown role\",\"timestamp\":3}}\n{\"type\":\"label\",\"id\":\"l1\",\"parentId\":\"x1\",\"timestamp\":\"2026-01-01T00:00:04.000Z\",\"targetId\":\"u1\",\"label\":\"bookmark\",\"extraLabel\":1}\n{\"type\":\"compaction\",\"id\":\"k1\",\"parentId\":\"l1\",\"timestamp\":\"2026-01-01T00:00:05.000Z\",\"summary\":\"s\",\"firstKeptEntryId\":\"l1\",\"tokensBefore\":3,\"estimatedTokensAfter\":1}\n{\"id\":\"nt1\",\"parentId\":\"k1\",\"timestamp\":\"2026-01-01T00:00:06.000Z\",\"note\":\"no type field\"}\n{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"k1\",\"timestamp\":\"2026-01-01T00:00:07.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2,\"futureAssistantField\":{\"x\":1}}}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":\"a1\",\"timestamp\":\"2026-01-02T03:04:09.678Z\",\"message\":{\"role\":\"user\",\"content\":\"appended\",\"timestamp\":1}}\n",
               "leafId": "00000001",
               "entryCount": 8,
               "entries": [
@@ -28203,26 +28539,26 @@
             }
           },
           {
-            "ok": "$ROOT/sessions/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-006c00000000.jsonl",
+            "ok": "$ROOT/sessions/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-007400000000.jsonl",
             "uuidv7": [
-              "019b7caa-333e-7000-8000-006c00000000"
+              "019b7caa-333e-7000-8000-007400000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-006c00000000",
+              "sessionId": "019b7caa-333e-7000-8000-007400000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-006c00000000",
+                "id": "019b7caa-333e-7000-8000-007400000000",
                 "timestamp": "2026-01-02T03:04:13.678Z",
                 "cwd": "$ROOT/project",
                 "parentSession": "$ROOT/unknown.jsonl"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-006c00000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-006c00000000\",\"timestamp\":\"2026-01-02T03:04:13.678Z\",\"cwd\":\"$ROOT/project\",\"parentSession\":\"$ROOT/unknown.jsonl\"}\n{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1,\"extraMessageField\":true},\"extraEntryField\":\"kept\"}\n{\"type\":\"future_entry\",\"id\":\"f1\",\"parentId\":\"u1\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"payload\":{\"1\":\"one\",\"a\":\"a\"}}\n{\"type\":\"message\",\"id\":\"x1\",\"parentId\":\"f1\",\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"role\":\"notification\",\"text\":\"unknown role\",\"timestamp\":3}}\n{\"type\":\"compaction\",\"id\":\"k1\",\"parentId\":\"x1\",\"timestamp\":\"2026-01-01T00:00:05.000Z\",\"summary\":\"s\",\"firstKeptEntryId\":\"k1\",\"tokensBefore\":3,\"estimatedTokensAfter\":1}\n{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"k1\",\"timestamp\":\"2026-01-01T00:00:07.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2,\"futureAssistantField\":{\"x\":1}}}\n{\"type\":\"label\",\"id\":\"00000002\",\"parentId\":\"a1\",\"timestamp\":\"2026-01-01T00:00:04.000Z\",\"targetId\":\"u1\",\"label\":\"bookmark\"}\n",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-007400000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-007400000000\",\"timestamp\":\"2026-01-02T03:04:13.678Z\",\"cwd\":\"$ROOT/project\",\"parentSession\":\"$ROOT/unknown.jsonl\"}\n{\"type\":\"message\",\"id\":\"u1\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\",\"timestamp\":1,\"extraMessageField\":true},\"extraEntryField\":\"kept\"}\n{\"type\":\"future_entry\",\"id\":\"f1\",\"parentId\":\"u1\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"payload\":{\"1\":\"one\",\"a\":\"a\"}}\n{\"type\":\"message\",\"id\":\"x1\",\"parentId\":\"f1\",\"timestamp\":\"2026-01-01T00:00:03.000Z\",\"message\":{\"role\":\"notification\",\"text\":\"unknown role\",\"timestamp\":3}}\n{\"type\":\"compaction\",\"id\":\"k1\",\"parentId\":\"x1\",\"timestamp\":\"2026-01-01T00:00:05.000Z\",\"summary\":\"s\",\"firstKeptEntryId\":\"k1\",\"tokensBefore\":3,\"estimatedTokensAfter\":1}\n{\"type\":\"message\",\"id\":\"a1\",\"parentId\":\"k1\",\"timestamp\":\"2026-01-01T00:00:07.000Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2,\"futureAssistantField\":{\"x\":1}}}\n{\"type\":\"label\",\"id\":\"00000002\",\"parentId\":\"a1\",\"timestamp\":\"2026-01-01T00:00:04.000Z\",\"targetId\":\"u1\",\"label\":\"bookmark\"}\n",
               "leafId": "00000002",
               "entryCount": 6,
               "entries": [
@@ -29119,24 +29455,24 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-006e00000000"
+              "019b7caa-333e-7000-8000-007600000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-006e00000000",
+              "sessionId": "019b7caa-333e-7000-8000-007600000000",
               "cwd": "$ROOT/project-b",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-006e00000000",
+                "id": "019b7caa-333e-7000-8000-007600000000",
                 "timestamp": "2026-01-02T03:04:13.678Z",
                 "cwd": "$ROOT/project-b",
                 "parentSession": "$ROOT/sessions-a/2026-01-02T03-04-06-678Z_source.jsonl"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-006e00000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-006e00000000\",\"timestamp\":\"2026-01-02T03:04:13.678Z\",\"cwd\":\"$ROOT/project-b\",\"parentSession\":\"$ROOT/sessions-a/2026-01-02T03-04-06-678Z_source.jsonl\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"message\":{\"role\":\"user\",\"content\":\"one\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"two\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"user\",\"content\":\"alternative\",\"timestamp\":1}}\n{\"type\":\"label\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"targetId\":\"00000001\",\"label\":\"start\"}\n",
+              "sessionFile": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-007600000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-007600000000\",\"timestamp\":\"2026-01-02T03:04:13.678Z\",\"cwd\":\"$ROOT/project-b\",\"parentSession\":\"$ROOT/sessions-a/2026-01-02T03-04-06-678Z_source.jsonl\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"message\":{\"role\":\"user\",\"content\":\"one\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"two\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"user\",\"content\":\"alternative\",\"timestamp\":1}}\n{\"type\":\"label\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"targetId\":\"00000001\",\"label\":\"start\"}\n",
               "leafId": "00000004",
               "entryCount": 4,
               "entries": [
@@ -29301,19 +29637,19 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-006e00000000",
+              "sessionId": "019b7caa-333e-7000-8000-007600000000",
               "cwd": "$ROOT/project-b",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-006e00000000",
+                "id": "019b7caa-333e-7000-8000-007600000000",
                 "timestamp": "2026-01-02T03:04:13.678Z",
                 "cwd": "$ROOT/project-b",
                 "parentSession": "$ROOT/sessions-a/2026-01-02T03-04-06-678Z_source.jsonl"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-006e00000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-006e00000000\",\"timestamp\":\"2026-01-02T03:04:13.678Z\",\"cwd\":\"$ROOT/project-b\",\"parentSession\":\"$ROOT/sessions-a/2026-01-02T03-04-06-678Z_source.jsonl\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"message\":{\"role\":\"user\",\"content\":\"one\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"two\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"user\",\"content\":\"alternative\",\"timestamp\":1}}\n{\"type\":\"label\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"targetId\":\"00000001\",\"label\":\"start\"}\n{\"type\":\"message\",\"id\":\"00000005\",\"parentId\":\"00000004\",\"timestamp\":\"2026-01-02T03:04:15.678Z\",\"message\":{\"role\":\"user\",\"content\":\"continued in b\",\"timestamp\":1}}\n",
+              "sessionFile": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-007600000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-007600000000\",\"timestamp\":\"2026-01-02T03:04:13.678Z\",\"cwd\":\"$ROOT/project-b\",\"parentSession\":\"$ROOT/sessions-a/2026-01-02T03-04-06-678Z_source.jsonl\"}\n{\"type\":\"message\",\"id\":\"00000001\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:07.678Z\",\"message\":{\"role\":\"user\",\"content\":\"one\",\"timestamp\":1}}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"two\"}],\"api\":\"anthropic-messages\",\"provider\":\"anthropic\",\"model\":\"claude-test\",\"usage\":{\"input\":1,\"output\":1,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":2,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":2}}\n{\"type\":\"message\",\"id\":\"00000003\",\"parentId\":\"00000001\",\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"user\",\"content\":\"alternative\",\"timestamp\":1}}\n{\"type\":\"label\",\"id\":\"00000004\",\"parentId\":\"00000003\",\"timestamp\":\"2026-01-02T03:04:11.678Z\",\"targetId\":\"00000001\",\"label\":\"start\"}\n{\"type\":\"message\",\"id\":\"00000005\",\"parentId\":\"00000004\",\"timestamp\":\"2026-01-02T03:04:15.678Z\",\"message\":{\"role\":\"user\",\"content\":\"continued in b\",\"timestamp\":1}}\n",
               "leafId": "00000005",
               "entryCount": 5,
               "entries": [
@@ -29513,8 +29849,8 @@
             "ok": {
               "sessions": [
                 {
-                  "path": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-006e00000000.jsonl",
-                  "id": "019b7caa-333e-7000-8000-006e00000000",
+                  "path": "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-007600000000.jsonl",
+                  "id": "019b7caa-333e-7000-8000-007600000000",
                   "cwd": "$ROOT/project-b",
                   "name": null,
                   "parentSessionPath": "$ROOT/sessions-a/2026-01-02T03-04-06-678Z_source.jsonl",
@@ -29533,7 +29869,7 @@
                 }
               ],
               "finalPartial": [
-                "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-006e00000000.jsonl"
+                "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--/2026-01-02T03-04-13-678Z_019b7caa-333e-7000-8000-007600000000.jsonl"
               ]
             }
           }
@@ -29603,7 +29939,7 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-007000000000"
+              "019b7caa-333e-7000-8000-007800000000"
             ]
           },
           {
@@ -29611,12 +29947,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-007000000000",
+              "sessionId": "019b7caa-333e-7000-8000-007800000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-007000000000",
+                "id": "019b7caa-333e-7000-8000-007800000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -29669,12 +30005,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-007000000000",
+              "sessionId": "019b7caa-333e-7000-8000-007800000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-007000000000",
+                "id": "019b7caa-333e-7000-8000-007800000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -29748,12 +30084,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-007000000000",
+              "sessionId": "019b7caa-333e-7000-8000-007800000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-007000000000",
+                "id": "019b7caa-333e-7000-8000-007800000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -29848,12 +30184,12 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-007000000000",
+              "sessionId": "019b7caa-333e-7000-8000-007800000000",
               "cwd": "/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-007000000000",
+                "id": "019b7caa-333e-7000-8000-007800000000",
                 "timestamp": "2026-01-02T03:04:06.678Z",
                 "cwd": "/project"
               },
@@ -30038,32 +30374,32 @@
           {
             "ok": null,
             "uuidv7": [
-              "019b7caa-333e-7000-8000-007200000000"
+              "019b7caa-333e-7000-8000-007a00000000"
             ]
           },
           {
             "ok": "00000001"
           },
           {
-            "ok": "$ROOT/sessions/2026-01-02T03-04-08-678Z_019b7caa-333e-7000-8000-007400000000.jsonl",
+            "ok": "$ROOT/sessions/2026-01-02T03-04-08-678Z_019b7caa-333e-7000-8000-007c00000000.jsonl",
             "uuidv7": [
-              "019b7caa-333e-7000-8000-007400000000"
+              "019b7caa-333e-7000-8000-007c00000000"
             ]
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-007400000000",
+              "sessionId": "019b7caa-333e-7000-8000-007c00000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-007400000000",
+                "id": "019b7caa-333e-7000-8000-007c00000000",
                 "timestamp": "2026-01-02T03:04:08.678Z",
                 "cwd": "$ROOT/project",
                 "parentSession": "/prev.jsonl"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-08-678Z_019b7caa-333e-7000-8000-007400000000.jsonl",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-08-678Z_019b7caa-333e-7000-8000-007c00000000.jsonl",
               "file": null,
               "leafId": null,
               "entryCount": 0,
@@ -30087,19 +30423,19 @@
           },
           {
             "ok": {
-              "sessionId": "019b7caa-333e-7000-8000-007400000000",
+              "sessionId": "019b7caa-333e-7000-8000-007c00000000",
               "cwd": "$ROOT/project",
               "header": {
                 "type": "session",
                 "version": 3,
-                "id": "019b7caa-333e-7000-8000-007400000000",
+                "id": "019b7caa-333e-7000-8000-007c00000000",
                 "timestamp": "2026-01-02T03:04:08.678Z",
                 "cwd": "$ROOT/project",
                 "parentSession": "/prev.jsonl"
               },
               "isPersisted": true,
-              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-08-678Z_019b7caa-333e-7000-8000-007400000000.jsonl",
-              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-007400000000\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"cwd\":\"$ROOT/project\",\"parentSession\":\"/prev.jsonl\"}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"user\",\"content\":\"second session\",\"timestamp\":1}}\n",
+              "sessionFile": "$ROOT/sessions/2026-01-02T03-04-08-678Z_019b7caa-333e-7000-8000-007c00000000.jsonl",
+              "file": "{\"type\":\"session\",\"version\":3,\"id\":\"019b7caa-333e-7000-8000-007c00000000\",\"timestamp\":\"2026-01-02T03:04:08.678Z\",\"cwd\":\"$ROOT/project\",\"parentSession\":\"/prev.jsonl\"}\n{\"type\":\"message\",\"id\":\"00000002\",\"parentId\":null,\"timestamp\":\"2026-01-02T03:04:10.678Z\",\"message\":{\"role\":\"user\",\"content\":\"second session\",\"timestamp\":1}}\n",
               "leafId": "00000002",
               "entryCount": 1,
               "entries": [

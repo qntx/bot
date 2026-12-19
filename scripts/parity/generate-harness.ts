@@ -48,18 +48,6 @@ type ChatModelConfig = Extract<
 // package resolves) and the real built-in tools in a temporary directory. The session is set up as
 // `ovo -p` sets it up: in-memory settings (no settings files: every default), no extensions, skills,
 // prompt templates, themes or context files, a file-backed session in a custom session directory.
-// 1.8.0 is younger than the 7-day dependency cooldown. Between v1.7.0 and fc505649 the files this
-// capability ports are identical (`core/sdk.ts`, `core/system-prompt.ts`, `core/messages.ts`,
-// `modes/print-mode.ts`, `main.ts`, `cli/args.ts`, `cli/initial-message.ts`,
-// `cli/file-processor.ts`, `core/settings-manager.ts`, `core/settings-defaults.ts`,
-// `core/auth-guidance.ts`, `config.ts`, `core/tools/index.ts`, `packages/agent/src/*`,
-// `packages/ai/src/utils/transcript.ts`, `packages/ai/src/providers/faux.ts`) except
-// `core/agent-session.ts` (#12708 queueing of a prompt that races another prompt's preflight,
-// tree navigation, `appendUsage`: none is reached by sequential print-mode prompts),
-// `core/model-resolver.ts` (opencode's default model id), `ai/utils/retry.ts` and
-// `ai/utils/overflow.ts` (new provider patterns no case uses) and `core/session-manager.ts`
-// (#12702 custom session directory: every case passes the session directory explicitly).
-//
 // Determinism, by the least invasive means (all listed):
 // - `Date`: a subclass whose zero-argument constructor and `Date.now()` return the frozen `T0`;
 //   `new Date(x)` and `Date.parse` are untouched; TZ=UTC. Durations come from `performance.now()`

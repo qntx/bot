@@ -39478,6 +39478,18 @@
           {
             "oldLeafId": null,
             "targetId": "0000000b"
+          },
+          {
+            "oldLeafId": "0000000b",
+            "targetId": null
+          },
+          {
+            "oldLeafId": "00000011",
+            "targetId": null
+          },
+          {
+            "oldLeafId": null,
+            "targetId": null
           }
         ]
       },
@@ -40005,6 +40017,497 @@
           {
             "entries": [],
             "commonAncestorId": "00000004"
+          },
+          {
+            "entries": [],
+            "commonAncestorId": null
+          },
+          {
+            "entries": [
+              {
+                "type": "message",
+                "id": "00000001",
+                "parentId": null,
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "user",
+                  "content": "Investigate login",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000002",
+                "parentId": "00000001",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Looking."
+                    },
+                    {
+                      "type": "toolCall",
+                      "id": "r1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "src/login.ts"
+                      }
+                    }
+                  ],
+                  "api": "anthropic-messages",
+                  "provider": "anthropic",
+                  "model": "claude-sonnet-4-5",
+                  "usage": {
+                    "input": 100,
+                    "output": 50,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 150,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000003",
+                "parentId": "00000002",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "toolResult",
+                  "toolCallId": "r1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "login code"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000004",
+                "parentId": "00000003",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Found the bug."
+                    }
+                  ],
+                  "api": "anthropic-messages",
+                  "provider": "anthropic",
+                  "model": "claude-sonnet-4-5",
+                  "usage": {
+                    "input": 100,
+                    "output": 50,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 150,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000005",
+                "parentId": "00000004",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "user",
+                  "content": "Fix it in place",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000006",
+                "parentId": "00000005",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "e1",
+                      "name": "edit",
+                      "arguments": {
+                        "path": "src/login.ts",
+                        "edits": []
+                      }
+                    }
+                  ],
+                  "api": "anthropic-messages",
+                  "provider": "anthropic",
+                  "model": "claude-sonnet-4-5",
+                  "usage": {
+                    "input": 100,
+                    "output": 50,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 150,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000007",
+                "parentId": "00000006",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "toolResult",
+                  "toolCallId": "e1",
+                  "toolName": "edit",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "edited"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "label",
+                "id": "00000008",
+                "parentId": "00000007",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "targetId": "00000006",
+                "label": "edit point"
+              },
+              {
+                "type": "custom_message",
+                "customType": "note",
+                "content": "custom note in branch",
+                "display": true,
+                "details": {
+                  "k": 1
+                },
+                "id": "00000009",
+                "parentId": "00000008",
+                "timestamp": "2026-01-02T03:04:05.678Z"
+              },
+              {
+                "type": "compaction",
+                "id": "0000000a",
+                "parentId": "00000009",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "summary": "compacted part of branch A",
+                "firstKeptEntryId": "00000005",
+                "tokensBefore": 500,
+                "details": {
+                  "readFiles": [
+                    "docs/x.md"
+                  ],
+                  "modifiedFiles": [
+                    "src/old.ts"
+                  ]
+                }
+              },
+              {
+                "type": "message",
+                "id": "0000000b",
+                "parentId": "0000000a",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Branch A done."
+                    }
+                  ],
+                  "api": "anthropic-messages",
+                  "provider": "anthropic",
+                  "model": "claude-sonnet-4-5",
+                  "usage": {
+                    "input": 100,
+                    "output": 50,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 150,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 1767323045678
+                }
+              }
+            ],
+            "commonAncestorId": null
+          },
+          {
+            "entries": [
+              {
+                "type": "message",
+                "id": "00000001",
+                "parentId": null,
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "user",
+                  "content": "Investigate login",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000002",
+                "parentId": "00000001",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Looking."
+                    },
+                    {
+                      "type": "toolCall",
+                      "id": "r1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "src/login.ts"
+                      }
+                    }
+                  ],
+                  "api": "anthropic-messages",
+                  "provider": "anthropic",
+                  "model": "claude-sonnet-4-5",
+                  "usage": {
+                    "input": 100,
+                    "output": 50,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 150,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000003",
+                "parentId": "00000002",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "toolResult",
+                  "toolCallId": "r1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "login code"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000004",
+                "parentId": "00000003",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Found the bug."
+                    }
+                  ],
+                  "api": "anthropic-messages",
+                  "provider": "anthropic",
+                  "model": "claude-sonnet-4-5",
+                  "usage": {
+                    "input": 100,
+                    "output": 50,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 150,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "0000000c",
+                "parentId": "00000004",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "user",
+                  "content": "Rewrite instead",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "branch_summary",
+                "id": "0000000d",
+                "parentId": "0000000c",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "fromId": "0000000c",
+                "summary": "earlier branch summary",
+                "details": {
+                  "readFiles": [
+                    "src/b.ts"
+                  ],
+                  "modifiedFiles": [
+                    "src/c.ts"
+                  ]
+                }
+              },
+              {
+                "type": "message",
+                "id": "0000000e",
+                "parentId": "0000000d",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Rewritten."
+                    }
+                  ],
+                  "api": "anthropic-messages",
+                  "provider": "anthropic",
+                  "model": "claude-sonnet-4-5",
+                  "usage": {
+                    "input": 100,
+                    "output": 50,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 150,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "context_edit",
+                "id": "0000000f",
+                "parentId": "0000000e",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "targetId": "0000000e",
+                "replacement": {
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Rewritten (edited)."
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "branch_summary",
+                "id": "00000010",
+                "parentId": "0000000f",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "fromId": "0000000f",
+                "summary": "extension summary",
+                "details": {
+                  "readFiles": [
+                    "hook.ts"
+                  ],
+                  "modifiedFiles": []
+                },
+                "fromHook": true
+              },
+              {
+                "type": "message",
+                "id": "00000011",
+                "parentId": "00000010",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Branch B done."
+                    }
+                  ],
+                  "api": "anthropic-messages",
+                  "provider": "anthropic",
+                  "model": "claude-sonnet-4-5",
+                  "usage": {
+                    "input": 100,
+                    "output": 50,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 150,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 1767323045678
+                }
+              }
+            ],
+            "commonAncestorId": null
           },
           {
             "entries": [],

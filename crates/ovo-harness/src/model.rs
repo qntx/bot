@@ -199,17 +199,6 @@ fn is_alias(id: &str) -> bool {
     !(suffix.len() == 8 && suffix.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-fn collator() -> Option<icu_collator::CollatorBorrowed<'static>> {
-    let mut options = icu_collator::options::CollatorOptions::default();
-    options.strength = Some(icu_collator::options::Strength::Tertiary);
-    options.alternate_handling = Some(icu_collator::options::AlternateHandling::NonIgnorable);
-    icu_collator::Collator::try_new(icu_collator::CollatorPreferences::default(), options).ok()
-}
-
-fn locale_compare(left: &str, right: &str) -> std::cmp::Ordering {
-    collator().map_or_else(|| left.cmp(right), |collator| collator.compare(left, right))
-}
-
 #[expect(
     clippy::float_cmp,
     reason = "upstream filters `(model.rank ?? 0) === lowestRank` — JS strict equality"
@@ -237,7 +226,7 @@ fn best_fuzzy_match(matches: &[Model]) -> Option<Model> {
         .cloned()
         .collect::<Vec<_>>();
     let mut pool = if aliases.is_empty() { ranked } else { aliases };
-    pool.sort_by(|left, right| locale_compare(&right.id, &left.id));
+    pool.sort_by(|left, right| ovo_tools::locale_compare(&right.id, &left.id));
     pool.into_iter().next()
 }
 

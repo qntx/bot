@@ -29,12 +29,10 @@ import {
 import type { SessionEntry, SessionInfo, SessionTreeNode } from "@earendil-works/pi-coding-agent";
 
 // SESSION-* vectors: declarative scenarios driven through upstream's real `SessionManager` (in
-// memory and on a temporary directory) and its exported projection functions. The upstream package
-// is `@earendil-works/pi-coding-agent@1.10.0`: 1.8.0 is younger than
-// the 7-day dependency cooldown, and 1.7.0's session manager differs from 1.8.0 only in the
-// session-directory selection of commit 9063e9d1f, which no scenario observes (no step records
-// getSessionDir/getCustomSessionDir/usesDefaultSessionDir or directory creation before the first
-// write, and every open that later creates files passes a session directory).
+// memory and on a temporary directory) and its exported projection functions, from
+// `@earendil-works/pi-coding-agent@1.10.0`. The session-directory selection
+// (`getSessionDir`/`getCustomSessionDir`/`usesDefaultSessionDir`) and the lazy creation of the
+// directory at the first session-file write are covered by the `session-dir/*` scenarios.
 //
 // Determinism, by the least invasive means (all listed):
 // - `Date`: a subclass whose zero-argument constructor and `Date.now()` return the step's `at`
@@ -455,6 +453,12 @@ async function runStep(step: Step, ctx: Context): Promise<Json> {
       return on().createBranchedSession(str(a["leafId"])) ?? null;
     case "newSession":
       return on().newSession(any(a["options"])) ?? null;
+    case "getSessionDir":
+      return on().getSessionDir();
+    case "getCustomSessionDir":
+      return on().getCustomSessionDir() ?? null;
+    case "usesDefaultSessionDir":
+      return on().usesDefaultSessionDir();
     case "snapshot":
       return snapshot(on());
     case "identity": {
@@ -1225,6 +1229,71 @@ add(
   ]),
 );
 
+// session-manager/file-operations.test.ts — session directory selection and lazy creation
+const FO = "session-manager/file-operations.test.ts";
+add(
+  "session-dir/default-per-open-cwd",
+  [
+    `${FO}: creates new sessions in the default directory of the cwd a session is opened with`,
+    `${FO}: creates the session directory only when the first session file is written`,
+  ],
+  scenario([
+    op("mkdir", { path: "$ROOT/project-a" }),
+    op("mkdir", { path: "$ROOT/project-b" }),
+    { op: "create", as: "s", cwd: "$ROOT/project-a" },
+    op("getSessionDir", {}, "s"),
+    op("usesDefaultSessionDir", {}, "s"),
+    op("getCustomSessionDir", {}, "s"),
+    op("exists", { path: "$ROOT/agent/sessions/--$ENCODED_ROOT-project-a--" }),
+    msg(user("from a"), undefined, "s"),
+    op("exists", { path: "$ROOT/agent/sessions/--$ENCODED_ROOT-project-a--" }),
+    { op: "open", as: "r", path: { $file: "s" }, cwd: "$ROOT/project-b" },
+    op("getSessionDir", {}, "r"),
+    op("usesDefaultSessionDir", {}, "r"),
+    op("getCustomSessionDir", {}, "r"),
+    op("newSession", {}, "r"),
+    op("exists", { path: "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--" }),
+    msg(user("new"), undefined, "r"),
+    op("exists", { path: "$ROOT/agent/sessions/--$ENCODED_ROOT-project-b--" }),
+  ]),
+);
+add(
+  "session-dir/custom-kept",
+  [`${FO}: keeps a custom session directory`],
+  scenario([
+    op("mkdir", { path: "$ROOT/project-a" }),
+    op("mkdir", { path: "$ROOT/project-b" }),
+    { op: "create", as: "s", cwd: "$ROOT/project-a", sessionDir: "$ROOT/custom" },
+    msg(user("from a"), undefined, "s"),
+    {
+      op: "open",
+      as: "r",
+      path: { $file: "s" },
+      sessionDir: "$ROOT/custom",
+      cwd: "$ROOT/project-b",
+    },
+    op("getSessionDir", {}, "r"),
+    op("getCustomSessionDir", {}, "r"),
+    op("usesDefaultSessionDir", {}, "r"),
+  ]),
+);
+add(
+  "session-dir/explicit-default-is-default",
+  [`${FO}: treats the cwd's default directory passed as session directory as default storage`],
+  scenario([
+    op("mkdir", { path: "$ROOT/project-a" }),
+    {
+      op: "create",
+      as: "s",
+      cwd: "$ROOT/project-a",
+      sessionDir: "$ROOT/agent/sessions/--$ENCODED_ROOT-project-a--",
+    },
+    op("getSessionDir", {}, "s"),
+    op("usesDefaultSessionDir", {}, "s"),
+    op("getCustomSessionDir", {}, "s"),
+  ]),
+);
+
 // load-entries.test.ts (inMemory with preloaded entries)
 const LE = "session-manager/load-entries.test.ts";
 add(
@@ -1576,7 +1645,6 @@ add(
 );
 
 // file-operations.test.ts
-const FO = "session-manager/file-operations.test.ts";
 const validHeaderLine = line({
   type: "session",
   version: 3,

@@ -424,17 +424,6 @@ fn fuzzy_matches(text: &str, query: &str) -> bool {
         })
 }
 
-fn collator() -> Option<icu_collator::CollatorBorrowed<'static>> {
-    let mut options = icu_collator::options::CollatorOptions::default();
-    options.strength = Some(icu_collator::options::Strength::Tertiary);
-    options.alternate_handling = Some(icu_collator::options::AlternateHandling::NonIgnorable);
-    icu_collator::Collator::try_new(icu_collator::CollatorPreferences::default(), options).ok()
-}
-
-fn locale_compare(left: &str, right: &str) -> std::cmp::Ordering {
-    collator().map_or_else(|| left.cmp(right), |collator| collator.compare(left, right))
-}
-
 fn rank_compare(left: Option<f64>, right: Option<f64>) -> std::cmp::Ordering {
     left.unwrap_or(0.0)
         .partial_cmp(&right.unwrap_or(0.0))
@@ -472,9 +461,9 @@ async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>)
         return;
     }
     filtered.sort_by(|a, b| {
-        locale_compare(a.provider.as_str(), b.provider.as_str())
+        ovo_tools::locale_compare(a.provider.as_str(), b.provider.as_str())
             .then_with(|| rank_compare(a.rank, b.rank))
-            .then_with(|| locale_compare(&a.id, &b.id))
+            .then_with(|| ovo_tools::locale_compare(&a.id, &b.id))
     });
     let rows: Vec<[String; 6]> = filtered
         .iter()

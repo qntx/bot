@@ -1,4 +1,5 @@
-//! Tree-navigation behaviour that the 1.7.0 vectors cannot carry.
+//! Tree-navigation internals beyond the vector scenarios: summary attachment, nested
+//! summaries, and error paths.
 
 use std::sync::{Arc, Mutex};
 

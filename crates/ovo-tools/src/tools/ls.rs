@@ -51,13 +51,6 @@ impl LsTool {
     }
 }
 
-fn collator() -> Option<icu_collator::CollatorBorrowed<'static>> {
-    let mut options = icu_collator::options::CollatorOptions::default();
-    options.strength = Some(icu_collator::options::Strength::Tertiary);
-    options.alternate_handling = Some(icu_collator::options::AlternateHandling::NonIgnorable);
-    icu_collator::Collator::try_new(icu_collator::CollatorPreferences::default(), options).ok()
-}
-
 impl AgentTool for LsTool {
     fn tool(&self) -> &Tool {
         &self.declaration
@@ -107,11 +100,7 @@ impl AgentTool for LsTool {
             })? {
                 entries.push(entry.file_name().to_string_lossy().into_owned());
             }
-            {
-                if let Some(collator) = collator() {
-                    entries.sort_by(|a, b| collator.compare(&a.to_lowercase(), &b.to_lowercase()));
-                }
-            }
+            entries.sort_by(|a, b| crate::locale_compare(&a.to_lowercase(), &b.to_lowercase()));
             if call.signal.is_cancelled() {
                 return Err(String::from("Operation aborted"));
             }

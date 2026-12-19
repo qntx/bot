@@ -43,10 +43,7 @@ import type { FileOps } from "./pi-internal.js";
 // (`core/compaction/{compaction,utils,branch-summarization}.ts`) of
 // `@earendil-works/pi-coding-agent@1.10.0`, called on constructed
 // sessions and messages; every input is recorded by value and every output is recorded as upstream
-// returns it. 1.8.0 is younger than the 7-day dependency cooldown; between v1.7.0 and fc505649
-// `compaction.ts`, `utils.ts`, `messages.ts`, `usage-totals.ts` and `tools/truncate.ts` are
-// identical and `branch-summarization.ts` differs only in `collectEntriesForBranchSummary` accepting
-// `null` for the root (1.8.0; covered by a Rust test, not by these vectors).
+// returns it.
 //
 // Model calls go through a recording `streamFn` (upstream's `StreamFn` parameter): it records the
 // model id, the transcript context and the request options, then answers with the case's scripted
@@ -1652,13 +1649,17 @@ const ts = (n: number): string => new Date(n).toISOString();
 function branchCases(): void {
   const { session, ids } = branchTree();
   const all = session.getEntries().map((entry) => asObject(toJson(entry)));
-  const pairs: Array<[string | null, string]> = [
+  const pairs: Array<[string | null, string | null]> = [
     [ids["lastA"] ?? null, ids["lastB"] ?? ""],
     [ids["lastB"] ?? null, ids["lastA"] ?? ""],
     [ids["lastA"] ?? null, ids["u1"] ?? ""],
     [ids["lastA"] ?? null, ids["lastA"] ?? ""],
     [ids["a2"] ?? null, ids["lastA"] ?? ""],
     [null, ids["lastA"] ?? ""],
+    // Null target (the root): the whole branch from the old leaf is summarized.
+    [ids["lastA"] ?? null, null],
+    [ids["lastB"] ?? null, null],
+    [null, null],
   ];
   push(
     "collect-entries/tree",
