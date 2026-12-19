@@ -29,7 +29,7 @@ import {
   ModelRuntime,
   ProjectTrustStore,
   SettingsManager,
-} from "pi-coding-agent-1.7.0";
+} from "@earendil-works/pi-coding-agent";
 
 import {
   AuthStorage,
@@ -53,10 +53,7 @@ import {
 
 // CONFIG-* vectors for crates/ovo-config, driven through upstream's real SettingsManager,
 // AuthStorage, ModelConfig/ModelRuntime, ProjectTrustStore, keybindings loader, path helpers and
-// startup migrations of @earendil-works/pi-coding-agent@1.7.0 (alias pi-coding-agent-1.7.0). 1.8.0
-// is inside the 7-day cooldown; the lane's proof (type-stripped fc505649 source against the 1.7.0
-// dist) shows every file used here equal to fc505649 except core/keybindings.js (load errors) and
-// pi-tui's default keys, whose cases carry class `upstream-1.8.0` and state the fc505649 rule.
+// startup migrations of @earendil-works/pi-coding-agent@1.10.0.
 //
 // Each case names the upstream test it ports (`upstream`), or `lane` for coverage the lane adds.
 // Determinism: one temporary root per case written as `$ROOT` (its realpath too), `$HOME` for the
@@ -252,7 +249,7 @@ function writeVectors(file: string, format: string, cases: Case[]): void {
     generator: {
       script: "scripts/parity/generate-config.ts",
       node: process.version,
-      upstream: "@earendil-works/pi-coding-agent@1.7.0",
+      upstream: "@earendil-works/pi-coding-agent@1.10.0",
     },
     format,
     cases,
@@ -297,6 +294,7 @@ const SETTINGS_GETTERS: Record<string, Getter> = {
   projectSettings: (m) => m.getProjectSettings(),
   isProjectTrusted: (m) => m.isProjectTrusted(),
   lastChangelogVersion: (m) => m.getLastChangelogVersion(),
+  radiusIntroShown: (m) => m.getRadiusIntroShown(),
   extensionChangelogVersion: (m, a) => m.getExtensionChangelogVersion(str(a[0])),
   sessionDir: (m) => m.getSessionDir(),
   defaultProvider: (m) => m.getDefaultProvider(),
@@ -371,6 +369,7 @@ const ENV_GETTERS = new Set(["externalEditorCommand", "clearOnShrink", "showHard
 /** Every SettingsManager setter at fc505649, by its upstream name. `null` stands for undefined. */
 const SETTINGS_SETTERS: Record<string, Setter> = {
   setLastChangelogVersion: (m, a) => m.setLastChangelogVersion(str(a[0])),
+  setRadiusIntroShown: (m) => m.setRadiusIntroShown(),
   setExtensionChangelogVersion: (m, a) => m.setExtensionChangelogVersion(str(a[0]), str(a[1])),
   setDefaultProvider: (m, a) => m.setDefaultProvider(str(a[0])),
   setDefaultModel: (m, a) => m.setDefaultModel(str(a[0])),
@@ -1494,12 +1493,32 @@ const SETTINGS_SCENARIOS: Array<Scenario<SettingsInput>> = [
     },
   },
   {
+    name: "radius-intro-shown/persist-and-ill-typed",
+    upstream: "lane (settings-manager.ts getRadiusIntroShown/setRadiusIntroShown)",
+    input: {
+      steps: [
+        get("radiusIntroShown"),
+        set("setRadiusIntroShown"),
+        get("radiusIntroShown"),
+        { op: "recreate" },
+        get("radiusIntroShown"),
+        write("global", pretty({ radiusIntroShown: false })),
+        { op: "recreate" },
+        get("radiusIntroShown"),
+        write("global", pretty({ radiusIntroShown: "true" })),
+        { op: "recreate" },
+        get("radiusIntroShown"),
+      ],
+    },
+  },
+  {
     name: "writes/every-global-setter",
     upstream: "lane",
     input: {
       files: { global: pretty({ zeta: { keep: true }, theme: "old", terminal: { extra: 1 } }) },
       steps: [
         set("setLastChangelogVersion", "1.2.3"),
+        set("setRadiusIntroShown"),
         set("setExtensionChangelogVersion", "ext-a", "0.1.0"),
         set("setExtensionChangelogVersion", "ext-b", "0.2.0"),
         set("setDefaultProvider", "anthropic"),
@@ -1559,6 +1578,7 @@ const SETTINGS_SCENARIOS: Array<Scenario<SettingsInput>> = [
         set("setNotice", "compactionCosts", true),
         set("setHttpIdleTimeoutMs", -1),
         get("settings"),
+        get("radiusIntroShown"),
         get("trackingId"),
         get("editorPaddingX"),
         get("autocompleteMaxVisible"),
@@ -2569,7 +2589,7 @@ const COMPOSE_SCENARIOS: Array<Scenario<ComposeInput>> = [
 ];
 
 function schemaDigestCase(): Case {
-  const entry = fileURLToPath(import.meta.resolve("pi-coding-agent-1.7.0"));
+  const entry = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
   const bytes = readFileSync(join(dirname(dirname(entry)), "schemas", "models.schema.json"));
   return {
     name: "schema/published-models-schema",
@@ -2942,7 +2962,7 @@ const KEY_ID_SAMPLES = [
   "pageup",
 ];
 
-/** Fc505649's `Invalid keybindings file <path>: <message>` for a file 1.7.0 silently ignores. */
+/** Upstream's keybindings.json load result, with the temporary path masked. */
 function keybindingsLoad(content: string | undefined): Json {
   const { root, roots } = makeRoot();
   try {
@@ -2950,26 +2970,18 @@ function keybindingsLoad(content: string | undefined): Json {
     if (content !== undefined) {
       makeEntry(path, content);
     }
-    let error: string | null = null;
-    if (content !== undefined) {
-      try {
-        const parsed = JSON.parse(content.replace(/^\uFEFF/, "")) as unknown;
-        if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-          error = `Invalid keybindings file ${path}: expected a JSON object`;
-        }
-      } catch (error_) {
-        error = `Invalid keybindings file ${path}: ${errorMessage(error_)}`;
-      }
-    }
-    const bindings = KeybindingsManager.loadFromFile(path);
+    const loaded = KeybindingsManager.loadFromFile(path) as {
+      bindings: JsonObject;
+      error?: string;
+    };
     const raw =
-      content === undefined || error !== null
+      content === undefined || loaded.error !== undefined
         ? null
         : (JSON.parse(content.replace(/^\uFEFF/, "")) as JsonObject);
     return record(
       {
-        bindings,
-        error,
+        bindings: loaded.bindings,
+        error: loaded.error ?? null,
         migrated: raw === null ? null : migrateKeybindingsConfig(raw).migrated,
       },
       roots,
@@ -3011,13 +3023,12 @@ const KEYBINDINGS_LOAD: Array<Scenario<{ content?: string }>> = [
     name: "load/parse-error",
     upstream:
       "keybindings.test.ts: reports a parse error in keybindings.json and falls back to defaults",
-    classes: ["upstream-1.8.0", "engine-error-text"],
+    classes: ["engine-error-text"],
     input: { content: "{ not json" },
   },
   {
     name: "load/not-an-object",
     upstream: "lane",
-    classes: ["upstream-1.8.0"],
     input: { content: "[]" },
   },
 ];
@@ -3030,14 +3041,7 @@ function keybindingsCases(): Case[] {
     defaultKeys: typeof def.defaultKeys === "string" ? [def.defaultKeys] : [...def.defaultKeys],
     description: def.description ?? null,
   }));
-  // fc505649 pi-tui keybindings.ts: shift+backspace / shift+delete added after 1.7.0.
   for (const def of definitions) {
-    if (def.id === "tui.editor.deleteCharBackward") {
-      def.defaultKeys = ["backspace", "shift+backspace"];
-    }
-    if (def.id === "tui.editor.deleteCharForward") {
-      def.defaultKeys = ["delete", "shift+delete", "ctrl+d"];
-    }
     // keybindings.ts orders the tree arrow keys by process.platform === "darwin"; this case is
     // the explicit non-Darwin platform, independent of the generating host.
     if (def.id === "app.tree.foldOrUp") {
@@ -3061,7 +3065,6 @@ function keybindingsCases(): Case[] {
     {
       name: "defaults/non-windows",
       upstream: "keybindings.test.ts: keeps non-Windows defaults on other platforms",
-      classes: ["upstream-1.8.0"],
       input: { platform: { windows: false, wsl: false, macos: false } },
       expected: { definitions },
     },

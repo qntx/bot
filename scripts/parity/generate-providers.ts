@@ -37,7 +37,7 @@ function isAllModule(value: unknown): value is { builtinProviders: () => unknown
   );
 }
 
-const all: unknown = await import(import.meta.resolve("pi-ai-1.10.0/providers/all"));
+const all: unknown = await import(import.meta.resolve("@earendil-works/pi-ai/providers/all"));
 const builtin = isAllModule(all) ? all.builtinProviders() : undefined;
 if (!isProviderList(builtin)) {
   throw new Error("providers/all dist module has no builtinProviders");

@@ -17,7 +17,7 @@ fn repo_root() -> PathBuf {
 }
 
 fn node_available(root: &Path) -> bool {
-    root.join("node_modules/pi-coding-agent-1.7.0/package.json")
+    root.join("node_modules/@earendil-works/pi-coding-agent/package.json")
         .exists()
         && Command::new("node")
             .arg("--version")
@@ -32,9 +32,9 @@ fn require_node(root: &Path) -> bool {
     }
     assert!(
         std::env::var_os("OVO_REQUIRE_NODE").is_none(),
-        "node or node_modules/pi-coding-agent-1.7.0 is missing"
+        "node or node_modules/@earendil-works/pi-coding-agent is missing"
     );
-    println!("skipping live interop: node or pi-coding-agent-1.7.0 is missing");
+    println!("skipping live interop: node or @earendil-works/pi-coding-agent is missing");
     false
 }
 

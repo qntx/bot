@@ -198,7 +198,7 @@ export declare function resolveToCwd(filePath: string, cwd: string): string;
 
 export declare function detectSupportedImageMimeType(buffer: Uint8Array): string | null;
 
-// Compaction internals of pi-coding-agent-1.7.0 (generate-compaction.ts).
+// Compaction internals of @earendil-works/pi-coding-agent (generate-compaction.ts).
 export declare function completeSummarization(
   model: unknown,
   context: unknown,

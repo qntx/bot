@@ -91,6 +91,7 @@ fn get(
         "projectSettings" => v!(manager.project_settings()),
         "isProjectTrusted" => v!(manager.is_project_trusted()),
         "lastChangelogVersion" => v!(manager.last_changelog_version()),
+        "radiusIntroShown" => v!(manager.radius_intro_shown()),
         "extensionChangelogVersion" => v!(manager.extension_changelog_version(args.first().and_then(Value::as_str).unwrap_or_default())),
         "sessionDir" => v!(manager.session_dir(home)),
         "defaultProvider" => v!(manager.default_provider()),
@@ -198,6 +199,7 @@ fn set(
     let n = |i: usize| a(i).and_then(Value::as_f64).unwrap_or(0.0);
     let r = match name {
         "setLastChangelogVersion" => manager.set_last_changelog_version(s(0)),
+        "setRadiusIntroShown" => manager.set_radius_intro_shown(),
         "setExtensionChangelogVersion" => manager.set_extension_changelog_version(s(0), s(1)),
         "setDefaultProvider" => manager.set_default_provider(s(0)),
         "setDefaultModel" => manager.set_default_model(s(0)),

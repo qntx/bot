@@ -212,6 +212,20 @@ impl SettingsManager {
         )
     }
 
+    /// Whether the one-time Radius intro has been shown.
+    #[must_use]
+    pub fn radius_intro_shown(&self) -> bool {
+        self.settings().get("radiusIntroShown") == Some(&Value::Bool(true))
+    }
+
+    /// Marks the one-time Radius intro as shown.
+    ///
+    /// # Errors
+    /// Returns an error when persistence fails.
+    pub fn set_radius_intro_shown(&mut self) -> Result<(), SettingsWriteError> {
+        self.set_global_value("radiusIntroShown", Some(Value::Bool(true)))
+    }
+
     /// Last seen changelog version of one extension.
     #[must_use]
     pub fn extension_changelog_version(&self, key: &str) -> Option<String> {

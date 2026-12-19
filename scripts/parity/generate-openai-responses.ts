@@ -17,7 +17,7 @@ for (const key of ["OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "OPENAI_BASE_URL"]) {
   Reflect.deleteProperty(process.env, key);
 }
 
-const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("pi-ai-1.10.0"))));
+const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
 type StreamFn = (
   model: unknown,
   context: unknown,

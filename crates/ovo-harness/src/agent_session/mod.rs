@@ -37,7 +37,7 @@ pub use tree::{
 };
 
 use crate::system_prompt::{
-    SystemPromptOptions, build_system_prompt, build_system_prompt_sections,
+    SystemPromptModel, SystemPromptOptions, build_system_prompt, build_system_prompt_sections,
     diff_system_prompt_sections,
 };
 use crate::tools::{
@@ -1053,13 +1053,7 @@ impl AgentSession {
     /// Current structured system prompt text.
     #[must_use]
     pub fn system_prompt(&self) -> String {
-        build_system_prompt(
-            &self
-                .system_base
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone(),
-        )
+        build_system_prompt(&self.prompt_options())
     }
 
     /// Active built-in tool names.
@@ -1096,6 +1090,11 @@ impl AgentSession {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         options.selected_tools = self.active_tool_names();
+        options.model = self.model().map(|model| SystemPromptModel {
+            id: model.id,
+            name: model.name,
+            provider: model.provider.to_string(),
+        });
         options
     }
 

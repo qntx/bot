@@ -25,12 +25,12 @@ import {
   buildSessionContext,
   buildSessionProjection,
   SessionManager,
-} from "pi-coding-agent-1.7.0";
-import type { SessionEntry, SessionInfo, SessionTreeNode } from "pi-coding-agent-1.7.0";
+} from "@earendil-works/pi-coding-agent";
+import type { SessionEntry, SessionInfo, SessionTreeNode } from "@earendil-works/pi-coding-agent";
 
 // SESSION-* vectors: declarative scenarios driven through upstream's real `SessionManager` (in
 // memory and on a temporary directory) and its exported projection functions. The upstream package
-// is `@earendil-works/pi-coding-agent@1.7.0` (alias `pi-coding-agent-1.7.0`): 1.8.0 is younger than
+// is `@earendil-works/pi-coding-agent@1.10.0`: 1.8.0 is younger than
 // the 7-day dependency cooldown, and 1.7.0's session manager differs from 1.8.0 only in the
 // session-directory selection of commit 9063e9d1f, which no scenario observes (no step records
 // getSessionDir/getCustomSessionDir/usesDefaultSessionDir or directory creation before the first
@@ -3071,7 +3071,7 @@ function dateCases(): Case[] {
 
 // ---------------------------------------------------------------------------------------------
 
-const UPSTREAM = "@earendil-works/pi-coding-agent@1.7.0";
+const UPSTREAM = "@earendil-works/pi-coding-agent@1.10.0";
 
 const write = (path: string, entries: Case[]): void => {
   writeFileSync(

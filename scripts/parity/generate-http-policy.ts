@@ -1,6 +1,6 @@
 // Generates vectors/ai/http-*.json from the REAL upstream code:
 // - pi-ai dist functions (provider-retry, error-body, headers, node-http-proxy)
-//   via pi-internal-1.10.js
+//   via pi-internal.js
 // - @anthropic-ai/sdk 0.129.0 and openai 7.19.0 client instances (shouldRetry,
 //   retryRequest driven end-to-end with stubbed timers) — located inside bun's
 //   isolated node_modules/.bun layout because they are transitive deps.
@@ -15,7 +15,7 @@ import {
   providerHeadersToRecord,
   resolveHttpProxyUrlForTarget,
   retryProviderRequest,
-} from "./pi-internal-1.10.js";
+} from "./pi-internal.js";
 
 const NOW = 1_700_000_000_000;
 const realRandom = Math.random;

@@ -26,7 +26,7 @@ import {
   resolveTranscriptTools,
   toToolDeclaration,
   withoutInitialSystemMessage,
-} from "pi-ai-1.10.0";
+} from "@earendil-works/pi-ai";
 import type {
   AssistantMessage,
   Context,
@@ -39,7 +39,7 @@ import type {
   Tool,
   ToolCall,
   ToolResultMessage,
-} from "pi-ai-1.10.0";
+} from "@earendil-works/pi-ai";
 
 // Not exported from the npm package; re-exported from the installed
 // artifact through a .js shim so typecheck never enters dist sources.
@@ -48,7 +48,7 @@ import {
   sanitizeSurrogates,
   splitErrorToolResultImages,
   transformMessages,
-} from "./pi-internal-1.10.js";
+} from "./pi-internal.js";
 
 type AssistantBlock = TextContent | ThinkingContent | ToolCall;
 

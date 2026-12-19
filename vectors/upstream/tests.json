@@ -3,7 +3,7 @@
     "script": "scripts/parity/list-upstream-tests.ts",
     "node": "v26.13.0"
   },
-  "commit": "b4afdddf44e059c67ccf5097e5317d913521b470",
+  "commit": "23b38e60d3506a7fefc2b31db65e680f4d7a8350",
   "files": {
     "packages/agent/test/agent-loop.test.ts": [
       "uses the configured default when a legacy caller omits streamFn",
@@ -19,6 +19,8 @@
       "should emit tool_execution_end in completion order but persist tool results in source order",
       "should inject queued messages after all tool calls complete",
       "should force sequential execution when a tool has executionMode=sequential even with default parallel config",
+      "answers every tool call of a sequential batch aborted mid-batch",
+      "answers every tool call of a parallel batch aborted while calls are prepared",
       "should force sequential execution when one of multiple tools has executionMode=sequential",
       "should allow parallel execution when all tools have executionMode=parallel",
       "runs finishTurn after tool-result messages and before turn_end",
@@ -155,6 +157,12 @@
       "prices 1h cache writes reported only in message_delta",
       "falls back to the 5m rate when no breakdown is reported"
     ],
+    "packages/ai/test/anthropic-claude-code-tool-names.test.ts": [
+      "sends tools under Claude Code's names by default",
+      "sends tools under their own names from a provider set not to rename them",
+      "sends tools under their own names when one request asks for it",
+      "keeps the Claude Code identity in the system prompt when tools keep their names"
+    ],
     "packages/ai/test/anthropic-eager-tool-input-compat.test.ts": [
       "sends per-tool eager_input_streaming by default",
       "uses the legacy fine-grained tool streaming beta when eager tool input streaming is disabled",
@@ -208,6 +216,7 @@
       "leaves strict tool rejections to the strict tool fallback",
       "starts a new thread when a retried continue finds the thread in flight",
       "does not use threads with cacheRetention none",
+      "uses threads for any provider on api.anthropic.com, not for other endpoints",
       "matches Claude Code tool names across turns with OAuth",
       "sends cache warming replays without a thread and keeps the conversation's thread"
     ],
@@ -267,6 +276,7 @@
     "packages/ai/test/anthropic-strict-tool-schema.test.ts": [
       "only sends the full input schema for strict JSON-schema tools",
       "keeps root definitions in non-strict schemas so property refs resolve",
+      "preserves the declared dialect and tuple syntax in non-strict schemas",
       "sends prefer tools non-strict when they use keywords Anthropic strict mode rejects"
     ],
     "packages/ai/test/anthropic-temperature-compat.test.ts": [
@@ -345,7 +355,7 @@
       "forwards provider-neutral tool choice from simple options"
     ],
     "packages/ai/test/baseten-models.test.ts": [
-      "keeps both GLM 5.2 endpoints text-only",
+      "keeps GLM 5.2 text-only",
       "sends Baseten chat_template_args with reasoning effort",
       "disables Baseten opt-in reasoning when thinking is off",
       "resolves BASETEN_API_KEY from the environment"
@@ -367,11 +377,14 @@
       "moves images of error tool results after the tool results",
       "keeps images in error tool results for non-Claude models",
       "skips assistant messages with only unknown content blocks",
-      "removes empty property names only from replayed Bedrock input"
+      "removes empty property names only from replayed Bedrock input",
+      "sends earlier reasoning back by default",
+      "drops earlier reasoning for Kimi K3 models"
     ],
     "packages/ai/test/bedrock-credentials.test.ts": [
       "prefers explicit and scoped profiles over ambient AWS access keys",
       "uses ambient AWS access keys when no profile is configured",
+      "keeps ambient AWS access keys when a proxy is set",
       "uses ambient AWS access keys when only an ambient profile is set"
     ],
     "packages/ai/test/bedrock-custom-headers.test.ts": [
@@ -408,6 +421,9 @@
       "should get all available Bedrock models",
       "exposes Claude Opus 5 through an inference profile only",
       "should make a simple request with ${model.id}"
+    ],
+    "packages/ai/test/bedrock-proxy-credentials.test.ts": [
+      "resolves profile credentials through the configured proxy"
     ],
     "packages/ai/test/bedrock-raw-stop-reason.test.ts": [
       "forwards SDK stream items in order before normalizing them",
@@ -453,6 +469,9 @@
       "sends reasoning.effort when only model.name identifies a GPT model",
       "sends flat reasoning_effort for gpt-oss, clamped to high",
       "sends no reasoning fields when reasoning is off",
+      "sends reasoning_effort=none when reasoning is off and the model maps off",
+      "sends no reasoning_effort when reasoning is off and the model hides off",
+      "sends no reasoning_effort when the model lists no effort values",
       "uses the model maxTokens cap instead of Bedrock's 4096-token default for adaptive Claude models",
       "uses adaptive thinking when model.name contains the model name but ARN does not",
       "injects cache points when model.name identifies a supported Claude model",
@@ -491,8 +510,15 @@
       "routes OpenAI GPT-6 Luna through the Decisions API with images",
       "lists OpenAI Decisions models only for API key credentials",
       "routes GitHub Copilot Microsoft-Decision-1 to the account's /v1/systemone endpoint",
+      "routes GitHub Copilot GPT-6 Luna Decisions to the account's /v1/decisions endpoint with images",
+      "lists every GitHub Copilot classifier for credentials without a recorded classifier catalog",
       "adds the System One version prefix to the GitHub Copilot catalog base URL",
       "routes OpenRouter classifier models through the System One API"
+    ],
+    "packages/ai/test/claude-model-generation.test.ts": [
+      "follows the thinking toggle of Anthropic's own models.dev entry on other hosts",
+      "finds Anthropic's entry through canonical_id when the host id does not resemble Anthropic's",
+      "keeps thinking off unsupported on the authored Fable 5.2 when models.dev does not list it"
     ],
     "packages/ai/test/cloudflare-ai-binding.test.ts": [
       "passes requests to the binding untouched",
@@ -523,6 +549,7 @@
     "packages/ai/test/constrained-sampling.test.ts": [
       "converts supported constraints and falls back when unsupported",
       "derives strict provider schemas without changing tool definitions",
+      "keeps strict mode for enum-only schemas",
       "falls back or rejects schemas that cannot be safely converted",
       "replays grammar calls as custom Responses items",
       "drops foreign item ids when replaying grammar calls as custom Responses items",
@@ -545,12 +572,12 @@
       "gemini-2.5-flash - should detect overflow via isContextOverflow",
       "claude-sonnet-4-5 - should detect overflow via isContextOverflow",
       "grok-4.3 - should detect overflow via isContextOverflow",
-      "llama-3.3-70b-versatile - should detect overflow via isContextOverflow",
+      "gpt-oss-120b - should detect overflow via isContextOverflow",
       "available model - should detect overflow via isContextOverflow",
       "Kimi-K2.5 - should detect overflow via isContextOverflow",
       "Kimi-K3 - should detect overflow via isContextOverflow",
       "glm-5.2 - should detect overflow via isContextOverflow when z.ai reports it",
-      "devstral-medium-latest - should detect overflow via isContextOverflow",
+      "mistral-medium-latest - should detect overflow via isContextOverflow",
       "MiniMax-M2.7 - should detect overflow via isContextOverflow",
       "mimo-v2.6-pro - should detect overflow via isContextOverflow",
       "mimo-v2.6-pro - should detect overflow via isContextOverflow",
@@ -565,7 +592,7 @@
       "anthropic/claude-sonnet-4.5 via OpenRouter - should detect overflow via isContextOverflow",
       "deepseek/deepseek-v3.2 via OpenRouter - should detect overflow via isContextOverflow",
       "mistralai/mistral-large-2512 via OpenRouter - should detect overflow via isContextOverflow",
-      "google/gemini-2.5-flash via OpenRouter - should detect overflow via isContextOverflow",
+      "google/gemini-3.8-flash via OpenRouter - should detect overflow via isContextOverflow",
       "meta-llama/llama-4-scout via OpenRouter - should detect overflow via isContextOverflow",
       "gpt-oss:20b - should detect overflow via isContextOverflow (ollama silently truncates)",
       "should detect overflow via isContextOverflow",
@@ -755,9 +782,10 @@
       "passes fetch through streamSimple to the Anthropic SDK",
       "passes fetch through streamSimple to OpenAI SDK adapters",
       "uses fetch for Mistral, Codex SSE, and pi-messages HTTP requests",
-      "rejects custom fetch for Google adapters instead of silently bypassing it",
-      "allows Google adapters to receive globalThis.fetch explicitly",
-      "uses fetch for image generation"
+      "passes fetch through streamSimple to the Google GenAI SDK adapters",
+      "keeps the global dispatcher for Google adapters when no fetch is given",
+      "uses fetch for image generation",
+      "rejects a custom fetch for Amazon Bedrock"
     ],
     "packages/ai/test/fireworks-model-generation.test.ts": [
       "combines upstream effort and toggle metadata with narrow corrections",
@@ -783,16 +811,15 @@
       "sends cache_control on tools for native Anthropic models",
       "sends eager_input_streaming on tools for native Anthropic models"
     ],
-    "packages/ai/test/generate-models-strict.test.ts": [
-      "fails before mutating generated data when an Individual model loses tool support"
-    ],
     "packages/ai/test/github-copilot-anthropic.test.ts": [
       "applies Copilot-specific adaptive thinking effort overrides",
+      "does not offer thinking off on Claude Sonnet 5.5",
       "uses Bearer auth, Copilot headers, and valid Anthropic Messages payload",
       "omits interleaved-thinking beta for adaptive-thinking models"
     ],
     "packages/ai/test/github-copilot-oauth.test.ts": [
       "filters models to the authenticated account picker catalog",
+      "filters classifier models to the decision models in the account catalog",
       "falls back to explicitly enabled policy models when the picker catalog is empty",
       "does not fall back to policy models for non-Individual accounts",
       "does not retry model catalog throttling during credential refresh",
@@ -807,6 +834,39 @@
       "times out after repeated slow_down responses"
     ],
     "packages/ai/test/github-copilot-request-size-overflow.test.ts": [],
+    "packages/ai/test/google-ai-ultra-oauth.test.ts": [
+      "rejects a URL without the sign-in's state, before exchanging the code",
+      "exchanges the decoded code from a matching URL with the app's client",
+      "shows the Unpaid Services terms right after the sign-in link",
+      "retries once with Google's time when the local clock is ahead",
+      "handles a nonce rejection and a clock rejection in one refresh",
+      "keeps the nonce that worked when the successful response sends none",
+      "gives up after one clock retry"
+    ],
+    "packages/ai/test/google-interactions-errors.test.ts": [
+      "keeps Google's allowance text, adding only the reset (for a Retry-After of 5 minutes or more) and the guide",
+      "explains the allowance itself when Google's text does not: a quota violation, a sanitized text or a long Retry-After",
+      "reports a limit of zero as a model the plan does not include",
+      "leaves a per-minute 429 to the shared retry rules",
+      "reports models outside the plan",
+      "asks to sign in again on 401 bodies sent as JSON arrays",
+      "tells scope, disabled-service and plan errors apart",
+      "reads the message from an SSE error frame",
+      "does not retry the monthly allowance, at request or agent level",
+      "does not retry a model the plan does not include, at request or agent level",
+      "retries a per-minute 429 and then streams the answer"
+    ],
+    "packages/ai/test/google-interactions-replay.test.ts": [
+      "replays the model's own signed thought before its function call",
+      "marks function calls from another model with Google's skip sentinel"
+    ],
+    "packages/ai/test/google-interactions.test.ts": [
+      "turns thought, text and function_call steps into one message",
+      "fails a stream that closes before interaction.completed",
+      "sends a stateless request with a supported thinking level and no sampling settings",
+      "covers only the wait for the response headers, not a long stream",
+      "fails when the response headers do not arrive in time"
+    ],
     "packages/ai/test/google-raw-stop-reason.test.ts": [
       "preserves raw Gemini finish reasons for Google Generative AI errors",
       "preserves raw Gemini finish reasons for Google Vertex errors",
@@ -821,6 +881,8 @@
       "preserves $schema in parametersJsonSchema when useParameters=false",
       "handles tools without $schema gracefully",
       "uses validated function calling for strict tools on Gemini 3",
+      "detects prefixed Gemini 3+ IDs and lets compat.supportsStrictMode override the detection",
+      "sends VALIDATED for prefixed Gemini 3+ IDs and for compat.supportsStrictMode",
       "returns undefined for empty tool list",
       "rewrites only schema-bearing keywords",
       "rewrites string and number const values to single-value enums in parametersJsonSchema"
@@ -829,17 +891,20 @@
       "does not add skip_thought_signature_validator for unsigned Google Gen AI tool calls",
       "does not add skip_thought_signature_validator for unsigned Vertex tool calls",
       "preserves valid thoughtSignature when present for the same provider and model",
+      "preserves URL-safe base64 thoughtSignature for the same provider and model",
       "does not add a thoughtSignature for non-Gemini-3 models"
     ],
     "packages/ai/test/google-shared-image-tool-result-routing.test.ts": [
       "keeps separate synthetic image turn for Gemini 2.x Google API models",
       "nests image tool results for Gemini 3 Google API models",
+      "nests image tool results for prefixed Gemini 3+ IDs",
       "treats whitespace-only tool result text as no text"
     ],
     "packages/ai/test/google-shared-retry.test.ts": [
       "retries a headers-less SDK error with a retryable status",
       "does not retry when maxRetries is unset",
-      "does not retry a non-retryable status"
+      "does not retry a non-retryable status",
+      "reports the failed status to onResponse with empty headers"
     ],
     "packages/ai/test/google-shared-signed-empty-blocks.test.ts": [
       "keeps a signed empty thinking block so its signature is echoed back",
@@ -847,6 +912,11 @@
       "still drops unsigned empty blocks",
       "still drops signed empty blocks from a different provider/model (signature unusable)"
     ],
+    "packages/ai/test/google-stop-reason-continuation.test.ts": [
+      "maps CONTINUATION to length, like MAX_TOKENS",
+      "ends the turn as length instead of letting the SDK send a continuation request"
+    ],
+    "packages/ai/test/google-stream-errors.test.ts": [],
     "packages/ai/test/google-thinking-disable.test.ts": [
       "disables thinking for budget-based reasoning models",
       "disables thinking for adaptive reasoning models",
@@ -860,7 +930,10 @@
       "exhaustively resolves supported logical levels and mapping values",
       "honors uppercase provider values for standard Google Generative AI levels",
       "uses mapped Google Generative AI levels for token budgets",
+      "uses the high token budget for xhigh on Google Generative AI",
       "maps Google Vertex extended levels",
+      "uses the high token budget for xhigh on Google Vertex",
+      "uses Gemini 2.5 Flash-Lite token budgets on Google Vertex",
       "uses mapped Google Vertex levels for token budgets"
     ],
     "packages/ai/test/google-thinking-signature.test.ts": [
@@ -895,7 +968,9 @@
       "sends the OpenCode session header to custom providers pointing at OpenCode"
     ],
     "packages/ai/test/image-model-data.test.ts": [
-      "emits image-only models from the image listing as image models",
+      "keeps the image output rate apart from the text output rate",
+      "emits image-only models without endpoints as openrouter-chat-images models",
+      "selects openrouter-images only when endpoints lists /api/v1/images without /api/v1/chat/completions",
       "emits separate chat and image entries for an id that supports both operations",
       "ignores listed models that neither support tools nor emit images",
       "emits decision models as System One classifier models"
@@ -1005,6 +1080,7 @@
       "caches label tokens per server and model",
       "validates option counts before sending requests",
       "passes completion payloads and responses through the request hooks",
+      "reports each failed completion attempt to onResponse",
       "reports server errors and cancellation",
       "rejects models for other classifier APIs",
       "derives the server root from OpenAI-compatible base URLs",
@@ -1055,7 +1131,8 @@
       "omits prompt cache key when cache retention is disabled"
     ],
     "packages/ai/test/mistral-tool-schema.test.ts": [
-      "strips TypeBox symbol keys before the SDK validates tool schemas"
+      "strips TypeBox symbol keys before the SDK validates tool schemas",
+      "does not send strict tools unless the model enables strict mode"
     ],
     "packages/ai/test/model-catalog-types.test.ts": [
       "derives model API, ID, and provider literals from grouped model data",
@@ -1074,8 +1151,6 @@
       "groups models by API and keys them by type and id",
       "keys chat and image models with the same id separately",
       "validates without replacing existing data",
-      "rejects a missing upstream model from an exact generated allowlist",
-      "rejects an unexpected model from an exact generated allowlist",
       "reads and validates API-grouped model data",
       "rejects a missing model data directory",
       "rejects a model without a known type",
@@ -1099,6 +1174,7 @@
     "packages/ai/test/models-runtime.test.ts": [
       "enumerates credential metadata without exposing secrets",
       "applies request-wide pricing tiers above the configured input threshold",
+      "prices image output tokens at the image rate and the rest of output at the output rate",
       "marks catalog-derived totals as not provider-reported",
       "registers, replaces, and deletes providers",
       "lists and finds models per provider",
@@ -1109,6 +1185,7 @@
       "restores cached models before waiting for network auth",
       "lets providers choose persistent deletion and ephemeral publication atomically",
       "persists dynamic catalogs and restores them without network access",
+      "merges fetched models over the baseline once per publish",
       "passes effective API-key credentials and refresh options while skipping unconfigured providers",
       "passes the registered provider's base URL, including wrapper overrides, to refreshModels",
       "refreshes expired OAuth before refreshing models",
@@ -1173,6 +1250,7 @@
       "resolves with undefined after cancel",
       "rejects the wait on abort and on timeout",
       "fails instead of picking another port when the requested port is taken",
+      "closes a browser's unused connection so a later login on the same port gets its callback",
       "returns the browser callback and aborts the manual prompt",
       "returns pasted input and stops waiting for the browser",
       "uses only the manual prompt without a callback server",
@@ -1222,6 +1300,12 @@
       "lets model and caller headers override originator and User-Agent",
       "preserves gpt-5.5 xhigh reasoning effort from simple options",
       "forwards required tool choice",
+      "sends the system prompt as a leading developer item instead of instructions",
+      "reconstructs the initial request effort and emits only level changes",
+      "uses only retained replies from the requested model to establish the baseline",
+      "sends the off level, an omitted reasoning option, as the request baseline",
+      "sends thinking levels as reasoning.effort without supportsMidConvoEffort",
+      "sends maxTokens as max_output_tokens unless the model opts out",
       "sets Codex strict mode explicitly and honors constrained sampling",
       "does not set session-id/x-client-request-id headers when sessionId is not provided",
       "forwards auto transport and raw provider events from streamSimple",
@@ -1232,6 +1316,7 @@
       "falls back to SSE when a websocket is idle before the first event",
       "errors when a websocket is idle after the stream started",
       "opens a fresh cached websocket before the backend connection age limit",
+      "keeps sending input deltas in websocket-cached mode when the thinking level changes",
       "sends only response input deltas in websocket-cached mode",
       "zstd-compresses SSE request bodies",
       "uses exponential backoff across repeated SSE retries without retry headers"
@@ -1288,15 +1373,41 @@
     ],
     "packages/ai/test/openai-completions-raw-stop-reason.test.ts": [
       "preserves raw finish reasons for successful stops",
-      "preserves raw finish reasons for provider error stops"
+      "preserves raw finish reasons for provider error stops",
+      "retries a stream that ends with finish_reason error",
+      "records a native reason hidden behind a successful finish_reason without changing a turn with text",
+      "retries a stop after reasoning only when the native reason is MALFORMED_RESPONSE",
+      "matches MALFORMED_RESPONSE case-insensitively on whitespace-only stops",
+      "records the native reason of a tool call",
+      "adds the native reason to an error message and keeps it retryable",
+      "keeps the native reason when a trailing chunk repeats finish_reason without it",
+      "does not repeat a native reason equal to finish_reason",
+      "ignores native_finish_reason from providers other than OpenRouter"
     ],
     "packages/ai/test/openai-completions-reasoning-details.test.ts": [
       "preserves reasoning_details in the thinking signature",
       "falls back to encrypted tool-call signatures for older stored assistant messages",
       "preserves signed text and summary reasoning_details in their original sequence",
       "merges consecutive text and summary reasoning_details deltas before replay",
+      "preserves a signature delivered in a text-less reasoning.text delta",
+      "normalizes standalone signature-only reasoning.text deltas with null or missing text",
+      "keeps reasoning.text entries with different indexes separate so both signatures survive",
       "places thinking before text when one delta carries reasoning_content and content",
       "places thinking before text when one delta carries reasoning_details and content"
+    ],
+    "packages/ai/test/openai-completions-reasoning-opaque.test.ts": [
+      "replays reasoning_opaque with the reasoning_text it streamed after",
+      "replays the latest reasoning_opaque with the concatenated reasoning text",
+      "replays a reasoning_opaque that arrived without reasoning text",
+      "reads reasoning_text and reasoning_opaque from the same chunk",
+      "replays reasoning_details instead of reasoning_opaque when a stream has both",
+      "keeps reasoning_opaque on the thinking block when the stream fails",
+      "does not replay reasoning_opaque to another model"
+    ],
+    "packages/ai/test/openai-completions-reasoning.test.ts": [
+      "reads the stored formats",
+      "does not parse signatures that cannot be JSON",
+      "reads encrypted details stored on tool calls by older sessions"
     ],
     "packages/ai/test/openai-completions-response-model.test.ts": [
       "surfaces routed chunk.model on responseModel without changing model",
@@ -1330,7 +1441,7 @@
       "omits strict when compat disables strict mode",
       "defaults unknown OpenAI-compatible endpoints to non-strict tools",
       "preserves strict tools for capable built-in Chat Completions models",
-      "maps Groq Qwen reasoning levels to default reasoning_effort",
+      "sends non-strict tools to Groq, which does not constrain tool call arguments",
       "keeps normal reasoning_effort for groq models without compat mapping",
       "enables tool_stream for supported z.ai models with tools",
       "stores z.ai tool_stream support in model compat metadata",
@@ -1347,9 +1458,8 @@
       "ignores empty custom objects on function tool call deltas",
       "coalesces tool call deltas by stable index when provider mutates ids mid-stream",
       "accumulates mixed content, reasoning, and parallel tool call deltas independently",
-      "uses system messages for non-OpenAI/Anthropic OpenRouter reasoning model instructions",
-      "keeps developer messages for OpenAI and Anthropic OpenRouter batch instructions",
       "keeps developer messages for OpenAI reasoning model instructions",
+      "uses system messages for reasoning model instructions on other OpenAI-compatible hosts",
       "stores OpenRouter Kimi K2.6 reasoning replay compat in built-in metadata",
       "stores Xiaomi MiMo reasoning replay compat in built-in metadata",
       "stores Qwen Token Plan reasoning replay compat in built-in metadata",
@@ -1357,8 +1467,6 @@
       "normalizes OpenCode Go reasoning deltas to reasoning_content for replay",
       "keeps non-OpenCode Go reasoning deltas on the original reasoning field",
       "replays OpenCode Go reasoning thinking blocks as reasoning_content",
-      "sends thinking disabled for OpenCode Kimi K2.6 when thinking is off",
-      "sends thinking enabled for OpenCode Kimi K2.6 when thinking is enabled",
       "omits disabled thinking for Moonshot Kimi K2.7 Code models",
       "keeps disabled thinking for Moonshot Kimi K2.6 when thinking is off",
       "sends max_tokens for OpenCode completions models",
@@ -1368,12 +1476,15 @@
       "does not double-count reasoning tokens in completion usage",
       "preserves prompt_tokens_details cache read/write fields from chunk usage",
       "preserves prompt_tokens_details cache read/write fields from choice usage fallback",
+      "reads top-level reasoning_tokens when completion_tokens_details has none",
+      "sends reasoning_effort for GitHub Copilot completions models with effort levels",
       "uses OpenRouter reasoning object instead of reasoning_effort",
       "uses configurable chat template boolean thinking kwargs",
       "uses qwen chat template thinking kwargs",
       "uses configurable chat template effort kwargs with static kwargs",
       "uses Ant Ling compatibility metadata",
-      "omits Ant Ling reasoning for unmapped direct reasoning efforts and non-reasoning models"
+      "sends identical requests for the deprecated ant-ling format and deepseek",
+      "toggles Ant Ling thinking on or off for every thinking level"
     ],
     "packages/ai/test/openai-completions-tool-result-images.test.ts": [
       "omits empty text parts from user messages with images",
@@ -1386,6 +1497,7 @@
     "packages/ai/test/openai-decisions.test.ts": [
       "maps questions to Decisions types and answers back by name",
       "prices long-context requests at the long-context input rate",
+      "reports cached and cache-write input tokens separately at the catalog price",
       "sends images after the state in one user message",
       "rejects more than 128 images before sending",
       "fails the result when a question is refused and keeps the billed usage",
@@ -1396,6 +1508,7 @@
       "includes the API error body for other HTTP failures",
       "rejects models for other classifier APIs and missing API keys"
     ],
+    "packages/ai/test/openai-reasoning-replay-e2e.test.ts": [],
     "packages/ai/test/openai-responses-cache-affinity-e2e.test.ts": [
       "handles direct OpenAI Responses requests with aligned cache-affinity identifiers"
     ],
@@ -1406,7 +1519,6 @@
     "packages/ai/test/openai-responses-compat.test.ts": [
       "omits reasoning when no reasoning is requested",
       "forwards required tool choice",
-      "sets strict mode explicitly for Cloudflare OpenAI Responses tools",
       "sets cache-affinity headers for official OpenAI Responses requests with a sessionId",
       "clamps prompt_cache_key to OpenAI's 64-character limit",
       "sets cache-affinity headers for proxy OpenAI Responses requests with a sessionId",
@@ -1423,6 +1535,13 @@
     "packages/ai/test/openai-responses-empty-tool-result.test.ts": [],
     "packages/ai/test/openai-responses-foreign-toolcall-id.test.ts": [
       "hashes foreign Copilot tool item IDs into a bounded Codex-safe fc_<hash> shape"
+    ],
+    "packages/ai/test/openai-responses-input-transformations.test.ts": [
+      "records removed reasoning items with their reasons",
+      "records removals on incomplete responses",
+      "keeps reasons the SDK does not know yet",
+      "ignores turn boundaries, other transformations and malformed reports",
+      "records removals that Codex reports in response.done"
     ],
     "packages/ai/test/openai-responses-message-id.test.ts": [
       "generates unique fallback message IDs for multiple text blocks in one assistant turn"
@@ -1467,6 +1586,9 @@
       "preserves unknown provider incomplete reasons as non-retryable errors",
       "rejects failed terminal events with the provider error"
     ],
+    "packages/ai/test/openai-responses-tool-call-replay.test.ts": [
+      "replays function and custom tool calls with the status the API returned"
+    ],
     "packages/ai/test/openai-responses-tool-result-images.test.ts": [
       "should send tool result images in function_call_output",
       "should send tool result images in function_call_output"
@@ -1485,6 +1607,17 @@
     "packages/ai/test/openrouter-cache-write-repro.test.ts": [
       "regression: preserves cache_write_tokens on openai-completions stream path"
     ],
+    "packages/ai/test/openrouter-chat-images.test.ts": [
+      "returns text plus images in final output",
+      "passes through abort signal and returns aborted result",
+      "generateImages resolves the final assistant images result",
+      "maps aspectRatio and size options to OpenRouter image_config",
+      "returns stopReason error and preserves reported zero cost on OpenRouter finish_reason error",
+      "returns stopReason error when OpenRouter returns no choices or a choice error",
+      "applies OpenRouter reported usage.cost on successful image generation",
+      "reports reasoning and image tokens as subsets of output tokens",
+      "does not retry failed requests when maxRetries is omitted"
+    ],
     "packages/ai/test/openrouter-cost.test.ts": [
       "recognizes both the built-in provider and custom providers using OpenRouter's endpoint",
       "uses OpenRouter's reported cost for non-BYOK requests",
@@ -1493,9 +1626,9 @@
       "keeps the catalog total when OpenRouter's accounting is incomplete"
     ],
     "packages/ai/test/openrouter-images.test.ts": [
-      "returns text plus images in final output",
+      "posts prompt, options, and input_references to POST /api/v1/images and parses inline images and usage",
       "passes through abort signal and returns aborted result",
-      "generateImages resolves the final assistant images result"
+      "returns stopReason error on HTTP failure without retrying by default, on empty data, and on a missing media type"
     ],
     "packages/ai/test/openrouter-oauth.test.ts": [
       "is exposed alongside API-key auth",
@@ -1525,6 +1658,7 @@
       "keeps only the key's chat models, with the key's limits and prices"
     ],
     "packages/ai/test/overflow.test.ts": [
+      "detects OpenCode Go request body size overflow sent as HTTP 400",
       "limits HTTP-status matching to failed responses",
       "detects explicit Ollama prompt-too-long errors",
       "detects z.ai prompt-too-long errors",
@@ -1548,9 +1682,27 @@
       "does not treat normal length stops with output as context overflow",
       "does not treat zero-output length stops far below context as context overflow"
     ],
+    "packages/ai/test/pi-decision.test.ts": [
+      "posts canonical context and options to /decision and returns typed answers with authoritative cost",
+      "returns an error result when the backend responds with an error envelope",
+      "reports an error response to onResponse even when its body fails",
+      "rejects out-of-range probabilities and unknown choices",
+      "forwards images when the model supports image input and rejects them on text-only models"
+    ],
+    "packages/ai/test/pi-image.test.ts": [
+      "posts canonical context and options to /image and returns output blocks with authoritative cost",
+      "calculates cost from model pricing when usage omits cost",
+      "accepts provider-reported cost without token counts",
+      "returns an error result when the backend responds with an error envelope",
+      "reports an error response to onResponse even when its body fails",
+      "rejects malformed output blocks",
+      "forwards input images when supported and rejects them on text-only models",
+      "reports aborted when signal is aborted"
+    ],
     "packages/ai/test/pi-messages.test.ts": [
       "streams text and tool calls and resolves the terminal message",
       "forwards parsed wire events in order before converting them",
+      "skips wire events whose data is null",
       "appends debug=1 and reports response headers via onResponse",
       "surfaces backend error responses with diagnostics",
       "propagates server-sent error events",
@@ -1564,7 +1716,7 @@
       "throws synchronously when auth is missing"
     ],
     "packages/ai/test/provider-error-body-passthrough.test.ts": [
-      "surfaces the HTTP body reason instead of the opaque SDK message (openrouter images)"
+      "surfaces the HTTP body reason instead of an opaque status message (openrouter chat images)"
     ],
     "packages/ai/test/provider-error-body-regression.test.ts": [
       "openai-completions (body-blind text) surfaces status + body",
@@ -1573,18 +1725,27 @@
       "bedrock (body-blind) surfaces the gateway body instead of Unknown: UnknownError",
       "bedrock preserves the SDK validation message when the response body is a stream"
     ],
+    "packages/ai/test/provider-error-response.test.ts": [
+      "${adapter.api} reports each failed attempt to onResponse"
+    ],
     "packages/ai/test/provider-retry.test.ts": [
       "retries retryable provider errors",
       "does not retry errors the provider marks as non-retryable",
       "does not retry statuses listed in noRetryStatuses",
       "rejects a provider-requested retry delay above the limit",
       "allows disabling the provider-requested retry delay cap",
-      "aborts a provider-requested retry delay"
+      "aborts a provider-requested retry delay",
+      "reports each failed attempt's status and headers before retrying",
+      "reports the final non-retryable failure",
+      "does not report failures without an HTTP status",
+      "fails the request with the callback's error when the callback throws",
+      "does not report a failure after the request was aborted"
     ],
     "packages/ai/test/providers.test.ts": [
       "builtinModels registers every builtin provider with models",
       "returns empty results for unknown provider ids",
       "stores native constrained-sampling capabilities in model metadata",
+      "sends effort changes in the conversation and warms the cache on GitHub Copilot",
       "keeps the conservative resize profile on every vision model",
       "records known direct-provider image request limits",
       "does not infer image limits from gateway API compatibility",
@@ -1615,9 +1776,8 @@
     ],
     "packages/ai/test/qwen-token-plan-models.test.ts": [
       "exposes exactly the documented Individual text models",
-      "reuses the international Token Plan environment variable",
       "exposes exactly the documented Individual text models on the China endpoint",
-      "uses the China Token Plan environment variable",
+      "keeps a per-plan key away from the other plan",
       "exposes glm-5.3 reasoning_effort levels for qwen-token-plan-individual"
     ],
     "packages/ai/test/radius-oauth.test.ts": [
@@ -1633,7 +1793,12 @@
       "does not apply the public Radius catalog to custom gateways",
       "replaces the static public catalog with refreshed models",
       "replaces the static public catalog with a cached catalog without network access",
-      "exposes no models when the organization disabled all of them"
+      "exposes no models when the organization disabled all of them",
+      "exposes classifier models from /v1/config without listing them in getModels()",
+      "exposes image models from /v1/config without listing them in getModels()",
+      "skips image models whose output omits image and filters unknown modalities",
+      "succeeds with empty image and classifier lists when /v1/config omits them",
+      "includes decision and image models when /v1/config returns them"
     ],
     "packages/ai/test/radius-thinking-replay-e2e.test.ts": [],
     "packages/ai/test/reasoning-options.test.ts": [
@@ -1650,10 +1815,12 @@
       "should expose responseId"
     ],
     "packages/ai/test/retry.test.ts": [
+      "does not match a generic connection limit",
       "matches explicit provider retry guidance",
       "matches Bun fetch socket drop wording",
       "matches upstream request buffer exhaustion wording",
       "matches gateway wording for a stream cut short mid-reply",
+      "matches gateway wording for a closed connection",
       "matches OpenAI Responses streams that end before terminal events",
       "matches Azure peak-load capacity errors",
       "keeps provider limit errors non-retryable",
@@ -1666,7 +1833,7 @@
       "does not retry a non-retryable error (quota/billing)",
       "retries a transient error up to maxRetries then returns the final error",
       "reports capped retry delays",
-      "stops retrying once a call succeeds",
+      "stops retrying once a call succeeds and removes backoff abort listeners",
       "reports an aborted retried call as unsuccessful",
       "does not retry when policy is disabled",
       "emits onRetryAttemptStart after backoff before each retried call",
@@ -1681,6 +1848,12 @@
       "merges stream-option keys over thinking-level keys",
       "overrides named request fields",
       "is ignored by non-OpenAI-compatible APIs"
+    ],
+    "packages/ai/test/sse.test.ts": [
+      "gives the same events for every chunking and line ending",
+      "does not end an event at a CRLF split across chunks",
+      "does not carry an empty event name into the next event",
+      "drops comment lines of events without data"
     ],
     "packages/ai/test/stream.test.ts": [
       "should complete basic text generation",
@@ -1929,8 +2102,7 @@
       "includes max but not xhigh for Anthropic Sonnet 4.6 on anthropic-messages API",
       "includes xhigh and max for Anthropic Sonnet 5 on anthropic-messages API",
       "includes xhigh and max but not off for Anthropic Claude Fable 5 on anthropic-messages API",
-      "does not include xhigh or max for Claude Sonnet 4.5",
-      "does not support off for GPT-6.1 Sol",
+      "does not include xhigh or max for Claude Haiku 4.5",
       "supports off but not minimal for GPT-6.1 Terra",
       "includes only medium/high/xhigh for OpenAI GPT-5.5 Pro",
       "includes only medium/high/xhigh for OpenRouter GPT-5.5 Pro",
@@ -1984,7 +2156,7 @@
     ],
     "packages/ai/test/together-models.test.ts": [
       "registers the default Kimi K3 model via OpenAI-compatible Chat Completions API",
-      "models Together reasoning controls from the Together API surface",
+      "gives every Together reasoning model the Together thinking toggle",
       "resolves TOGETHER_API_KEY from the environment"
     ],
     "packages/ai/test/tokens.test.ts": [
@@ -2048,7 +2220,7 @@
       "should filter out tool calls without corresponding tool results"
     ],
     "packages/ai/test/total-tokens.test.ts": [
-      "claude-sonnet-4-5 - should return totalTokens equal to sum of components",
+      "claude-sonnet-4-6 - should return totalTokens equal to sum of components",
       "gpt-4o-mini - should return totalTokens equal to sum of components",
       "claude-haiku-4.5 - should return totalTokens equal to sum of components",
       "gpt-4o-mini - should return totalTokens equal to sum of components",
@@ -2056,13 +2228,13 @@
       "grok-4.3 - should return totalTokens equal to sum of components",
       "openai/gpt-oss-120b - should return totalTokens equal to sum of components",
       "gpt-oss-120b - should return totalTokens equal to sum of components",
-      "@cf/moonshotai/kimi-k2.6 - should return totalTokens equal to sum of components",
-      "workers-ai/@cf/moonshotai/kimi-k2.6 - should return totalTokens equal to sum of components",
+      "@cf/zai-org/glm-5.3 - should return totalTokens equal to sum of components",
+      "workers-ai/@cf/zai-org/glm-5.3 - should return totalTokens equal to sum of components",
       "Kimi-K2.5 - should return totalTokens equal to sum of components",
       "Kimi-K2.6 - should return totalTokens equal to sum of components",
       "GLM 5.2 - should return totalTokens equal to sum of components",
       "glm-5.2 - should return totalTokens equal to sum of components",
-      "devstral-medium-latest - should return totalTokens equal to sum of components",
+      "mistral-medium-latest - should return totalTokens equal to sum of components",
       "MiniMax-M2.7 - should return totalTokens equal to sum of components",
       "mimo-v2.6-pro - should return totalTokens equal to sum of components",
       "mimo-v2.6-pro - should return totalTokens equal to sum of components",
@@ -2077,7 +2249,7 @@
       "anthropic/claude-sonnet-4.5 - should return totalTokens equal to sum of components",
       "deepseek/deepseek-chat - should return totalTokens equal to sum of components",
       "mistralai/mistral-small-3.2-24b-instruct - should return totalTokens equal to sum of components",
-      "google/gemini-2.5-flash - should return totalTokens equal to sum of components",
+      "google/gemini-3.8-flash - should return totalTokens equal to sum of components",
       "deepseek/deepseek-chat - should return totalTokens equal to sum of components",
       "claude-sonnet-4-5 - should return totalTokens equal to sum of components"
     ],
@@ -2116,6 +2288,7 @@
     "packages/ai/test/typesafe-system-one.test.ts": [
       "maps public bool questions and answers to TypeSafe noul values",
       "posts OpenRouter System One requests to its TypeSafe-compatible endpoint",
+      "trusts OpenRouter's System One cost only with its BYOK accounting, like chat usage",
       "rejects models for other classifier APIs",
       "rejects image input for text-only models before sending",
       "sends images to TypeSafe as assets with the opt-in header",
@@ -2272,12 +2445,21 @@
       "reproduces empty thinking signatures and preserves them for replay"
     ],
     "packages/ai/test/zai-coding-plan-models.test.ts": [
-      "exposes GLM-4.6V on the China Coding Plan catalog",
+      "exposes GLM-5.3-Flash on the China Coding Plan catalog",
       "uses API-equivalent reference costs for Coding Plan models",
       "keeps zero costs for Coding Plan models without a matching API price"
     ],
     "packages/ai/test/zen.test.ts": [
       "${label}: ${model.id}"
+    ],
+    "packages/coding-agent/test/agent-dir-arg.test.ts": [
+      "returns the arguments unchanged and leaves the variable alone without --agent-dir",
+      "takes the flag out in any position, so subcommands still come first",
+      "sets the variable to the last --agent-dir",
+      "sets an absolute path, so a resume command does not depend on the directory it runs in",
+      "leaves arguments after -- as messages",
+      "reports a missing directory",
+      "makes the CLI read models.json from that directory"
     ],
     "packages/coding-agent/test/agent-session-auto-compaction-queue.test.ts": [
       "should resume after threshold compaction when only agent-level queued messages exist",
@@ -2332,10 +2514,14 @@
       "retries provider network_error failures",
       "prompt waits for full agent loop when retry produces tool calls"
     ],
+    "packages/coding-agent/test/agent-session-runtime-diagnostics.test.ts": [
+      "returns each diagnostic once, at startup and after replacements"
+    ],
     "packages/coding-agent/test/agent-session-runtime-events.test.ts": [
       "emits session_before_switch and session_start for new and resume flows",
       "honors session_before_switch cancellation",
       "runs beforeSessionInvalidate after session_shutdown and before rebindSession",
+      "emits session_start after reload when extensions were bound without bindings",
       "emits session_before_fork and session_start and honors cancellation"
     ],
     "packages/coding-agent/test/agent-session-stats.test.ts": [
@@ -2456,11 +2642,14 @@
       "captures unknown long flags with string values",
       "captures unknown boolean long flags",
       "captures unknown long flags with equals syntax",
-      "parses multiple flags together"
+      "parses multiple flags together",
+      "records restriction and resource flags as typed, in order, with their values",
+      "leaves out flags kept in the session, session pickers, secrets, cosmetics and messages"
     ],
     "packages/coding-agent/test/assistant-message.test.ts": [
       "reuses its Markdown across streaming and its end, and renders like a new component after a theme change",
       "adds OSC 133 zone markers to assistant messages without tool calls",
+      "adds OSC 133 zone markers once across repeated renders",
       "does not add OSC 133 zone markers when assistant message contains tool calls",
       "renders length stops with neutral truncation wording",
       "coalesces adjacent thinking blocks into one hidden thinking label",
@@ -2493,6 +2682,7 @@
       "rejects an unknown provider and lists the providers with a login flow",
       "requires an interactive terminal after checking the arguments",
       "signs in with an account in the browser without asking for a method",
+      "reports the sign-in with the provider's own text",
       "lists several other sign-in methods",
       "offers no other sign-in methods when the provider has no method choice",
       "--no-browser takes the only other sign-in method and opens nothing",
@@ -2522,6 +2712,7 @@
     "packages/coding-agent/test/auth-storage.test.ts": [
       "reads and resolves stored API-key credentials",
       "resolves command-backed API-key credentials",
+      "runs a command-backed key again after it is saved",
       "returns OAuth credentials unchanged",
       "credential-scoped env takes precedence and remains inspectable",
       "coalesces file reloads across concurrent readers and storage instances",
@@ -2567,7 +2758,9 @@
     ],
     "packages/coding-agent/test/bash-execution-width.test.ts": [
       "collapsed preview lines respect render-time width, not construction-time width",
-      "re-computes lines when width changes between renders"
+      "re-computes lines when width changes between renders",
+      "names the interrupt key, which is the key that cancels the command",
+      "follows a remapped interrupt key"
     ],
     "packages/coding-agent/test/bash-executor-truncation.test.ts": [
       "does not mark short output as truncated"
@@ -2611,6 +2804,7 @@
       "detects a miss on a just-completed message with idle time",
       "flags model switches on detected misses",
       "uses only cache-warm usage entries as cache refreshes",
+      "does not flag a model switch after a cache warm recorded with the served model ID",
       "returns undefined for healthy turns",
       "returns undefined for the first turn of a session"
     ],
@@ -2630,7 +2824,8 @@
       "canonicalizes old repository URLs without changing external links",
       "ignores prerelease and build suffixes of the last seen version",
       "compares release versions numerically",
-      "returns undefined for a last seen version without major.minor.patch"
+      "returns undefined for a last seen version without major.minor.patch",
+      "returns no entries for an unreadable changelog without printing"
     ],
     "packages/coding-agent/test/chat-viewport.test.ts": [
       "defaults the transcript scrollbar to auto and accepts overrides"
@@ -2667,6 +2862,7 @@
       "waits for the native write before emitting remote OSC 52",
       "a rejected native write falls back to pbcopy",
       "a read-only native clipboard uses the command writer",
+      "wl-copy copies as text/plain",
       "tries xclip and xsel after wl-copy fails",
       "local Linux failure does not report an unverified OSC 52 write as success",
       "display-less Linux falls back to OSC 52",
@@ -2759,6 +2955,7 @@
       "should skip all-zero assistant usage",
       "should return undefined if no assistant messages",
       "uses the last non-zero assistant usage as the context anchor",
+      "does not count !! bash output that is excluded from the LLM context",
       "should return true when context exceeds threshold",
       "should return false when disabled",
       "should find cut point based on actual token differences",
@@ -2782,9 +2979,12 @@
       "should produce valid session after compaction"
     ],
     "packages/coding-agent/test/config-schemas.test.ts": [
-      "matches the four committed artifacts",
+      "matches the five committed artifacts",
       "preserves editor guidance in the generated theme schema",
       "preserves moved model and settings guidance",
+      "names exactly the fields the loader lets project override entries set",
+      "accepts $schema in mcp.json and keeps it when /mcp saves a change",
+      "agrees with the mcp.json runtime validator",
       "rejects non-positive model token limits",
       "validates keybinding syntax",
       "rejects settings values that runtime accessors reject",
@@ -2797,6 +2997,9 @@
     ],
     "packages/coding-agent/test/config-selector-keybindings.test.ts": [
       "uses the user's keybindings.json"
+    ],
+    "packages/coding-agent/test/config-selector.test.ts": [
+      "keeps the selection when a cursor key leaves the query unchanged"
     ],
     "packages/coding-agent/test/config-value-migration.test.ts": [
       "leaves uppercase auth.json API key values unchanged",
@@ -2830,11 +3033,13 @@
       "normalizes Windows paths and deduplicates package extensions",
       "does not attribute sibling single-file packages",
       "ignores extension paths in the error message",
-      "decodes frame paths independently from malformed error text"
+      "decodes frame paths independently from malformed error text",
+      "keeps the kind so the next start can tell a lost terminal from a crash (#12317)"
     ],
     "packages/coding-agent/test/credential-print.test.ts": [
       "prints a resolved API key",
       "resolves --model without --provider only among catalog models of configured providers",
+      "resolves --model without --provider for a key from an environment variable",
       "prints bearer tokens resolved from an Authorization header",
       "refreshes an expired OAuth token before printing it",
       "reports unknown auth options like package commands",
@@ -2842,7 +3047,9 @@
     ],
     "packages/coding-agent/test/custom-editor-keybindings.test.ts": [
       "gives an explicit history binding precedence over model cycling",
-      "pages an open autocomplete menu before pasting an image with the same key (#7629)"
+      "pages an open autocomplete menu before pasting an image with the same key (#7629)",
+      "completes a suggested slash command before running follow-up on Alt+Enter",
+      "applies non-command autocomplete without submitting follow-up on Alt+Enter"
     ],
     "packages/coding-agent/test/custom-message.test.ts": [
       "provides output padding to custom renderers and updates it",
@@ -2880,6 +3087,19 @@
     "packages/coding-agent/test/documentation.test.ts": [
       "has valid navigation and no orphaned Markdown pages"
     ],
+    "packages/coding-agent/test/easter-egg-radius.test.ts": [
+      "starts as the pi logo: ten one-cell blocks in its cells, face on",
+      "never shows more than ten blocks' worth of pieces",
+      "ends as the Radius logo in color: bars, swoop and leg, face on",
+      "bends the turquoise block into the swoop where the three blocks met, without moving it",
+      "tilts to a still three-quarter view while the blocks move",
+      "shows the title as the morph finishes",
+      "shows the hint to leave only after every other caption",
+      "offers sign-up only when asked to",
+      "has the rainbow text in a feature",
+      "holds longer features longer",
+      "cycles through every feature in order, one at a time"
+    ],
     "packages/coding-agent/test/edit-diff-window.test.ts": [
       "matches the whole-file diff and patch when lines are distinct",
       "produces a patch that applies when lines repeat",
@@ -2915,7 +3135,10 @@
       "truncates all output when maxBuffer is zero",
       "caps combined output at maxBuffer, terminates the command, and reports truncation",
       "still flushes incomplete UTF-8 at normal EOF when output was not truncated",
-      "leaves output up to maxBuffer unchanged"
+      "leaves output up to maxBuffer unchanged",
+      "reports 128 + SIGTERM for a timeout",
+      "reports 128 + SIGTERM for an abort",
+      "reports 128 + the signal number for a command killed by someone else"
     ],
     "packages/coding-agent/test/experimental.test.ts": [
       "returns false when PI_EXPERIMENTAL is unset",
@@ -2924,15 +3147,24 @@
       "returns false when PI_EXPERIMENTAL is set to 0",
       "returns false when PI_EXPERIMENTAL is set to a non-1 value"
     ],
+    "packages/coding-agent/test/export-html-ansi-links.test.ts": [
+      "converts OSC 8 hyperlinks to anchors",
+      "keeps styled text nested inside the anchor and closes an unterminated link",
+      "drops links with unsafe schemes and other escape sequences"
+    ],
     "packages/coding-agent/test/export-html-cjk.test.ts": [
       "renders emphasis delimited next to CJK punctuation",
       "keeps CommonMark flanking rules for non-CJK text"
     ],
     "packages/coding-agent/test/export-html-cost.test.ts": [
-      "uses recorded totals while falling back to component sums for old sessions"
+      "uses recorded totals while falling back to component sums for old sessions",
+      "counts the usage /session counts besides assistant replies"
     ],
     "packages/coding-agent/test/export-html-deep-tree.test.ts": [
       "builds and flattens a single-child chain deeper than the call stack"
+    ],
+    "packages/coding-agent/test/export-html-embedded-scripts.test.ts": [
+      "keeps the dollar sign in the header cost"
     ],
     "packages/coding-agent/test/export-html-skill-block.test.ts": [
       "strips skill wrapper XML from user message rendering",
@@ -2965,6 +3197,9 @@
     "packages/coding-agent/test/export-jsonl-share.test.ts": [
       "adds presentation data without changing conversation IDs or links"
     ],
+    "packages/coding-agent/test/extension-editor.test.ts": [
+      "names the key that submits the editor"
+    ],
     "packages/coding-agent/test/extension-keybinding-hints.test.ts": [
       "tool renderers receive keyText and keyHint in the render context",
       "message renderers receive keyText and keyHint in the render options",
@@ -2992,6 +3227,7 @@
       "does not recurse beyond one level",
       "handles mixed direct files and subdirectories",
       "skips non-existent paths declared in package.json",
+      "loads a configured symlink to a discovered extension once",
       "loads extensions and registers commands",
       "loads extensions and registers tools",
       "reports errors for invalid extension code",
@@ -3074,12 +3310,14 @@
     "packages/coding-agent/test/external-editor.test.ts": [
       "edits a prompt inside a private temporary directory",
       "keeps the original content when the editor exits unsuccessfully",
-      "returns empty content when the editor clears the prompt"
+      "returns empty content when the editor clears the prompt",
+      "reports a temp dir it cannot write to"
     ],
     "packages/coding-agent/test/file-mutation-queue.test.ts": [
       "serializes operations for the same file",
       "allows different files to proceed in parallel",
       "uses the same queue for symlink aliases",
+      "uses the same queue for a missing file named in different casing",
       "preserves both parallel edits on the same file",
       "shares the queue between edit and write",
       "keeps write queue locked while an aborted write is still in flight",
@@ -3099,7 +3337,17 @@
       "defaults to disabled with no tracking identifier",
       "generates a tracking identifier on opt-in",
       "does not generate a tracking identifier on opt-out",
-      "keeps the tracking identifier when toggling analytics"
+      "keeps the tracking identifier when toggling analytics",
+      "renders the colored pi logo and analytics opt-in without a theme picker",
+      "submits analytics opt-in on confirm",
+      "submits analytics opt-out after moving down",
+      "cancels on escape"
+    ],
+    "packages/coding-agent/test/flush-stdout.test.ts": [
+      "resolves once stdout has written the output queued before it",
+      "resolves after the timeout when stdout never finishes writing",
+      "writes all queued output before exiting",
+      "exits cleanly when stdout is closed"
     ],
     "packages/coding-agent/test/footer-data-provider.test.ts": [
       "uses HEAD directly in a regular repo from a nested directory",
@@ -3129,10 +3377,17 @@
       "includes unquoted safe session dirs for non-default session dirs",
       "quotes session dirs containing spaces",
       "quotes session dirs containing single quotes",
+      "includes a non-default agent dir, which the environment would not carry to a resumed process",
+      "leaves out an agent dir that names the default one",
+      "resumes a session file outside the session directory by its path",
       "returns undefined when stdout is not a TTY",
       "returns undefined for in-memory sessions",
       "returns undefined when the session file is missing",
-      "returns undefined when the session file is not set"
+      "returns undefined when the session file is not set",
+      "appends the flags as typed after the session, in the session's directory",
+      "does not change the command printed on exit",
+      "is undefined when flags were typed in another directory than the session's",
+      "resumes a session from another directory when pi was started without flags"
     ],
     "packages/coding-agent/test/frontmatter.test.ts": [
       "parses keys, strips quotes, and returns body",
@@ -3234,8 +3489,10 @@
       "does not warn when Anthropic extra usage warning is disabled"
     ],
     "packages/coding-agent/test/interactive-mode-assistant-diagnostics.test.ts": [
-      "shows Anthropic thinking drops when cache miss notices are enabled",
-      "does not repeat unchanged Anthropic thinking drops"
+      "shows Anthropic thinking drops when reasoning drop notices are enabled",
+      "does not repeat unchanged Anthropic thinking drops",
+      "shows OpenAI reasoning removals with their reasons",
+      "shows OpenAI reasoning removals only when new items are removed"
     ],
     "packages/coding-agent/test/interactive-mode-bug-report-hint.test.ts": [
       "identifies extensions with frames in a crash stack",
@@ -3249,7 +3506,7 @@
       "shows a status message when there is nothing to clone"
     ],
     "packages/coding-agent/test/interactive-mode-compaction.test.ts": [
-      "uses the cache miss notice setting for compaction and branch summary costs",
+      "uses the compaction cost notice setting for compaction and branch summary costs",
       "renders each compaction cost after its summary",
       "renders retained entries and appends the latest summary cost at the bottom",
       "updates the working state when the same agent run resumes after compaction",
@@ -3268,6 +3525,8 @@
     ],
     "packages/coding-agent/test/interactive-mode-extension-dialogs.test.ts": [
       "shows the earlier confirm again after the later one is answered",
+      "reports the first line of a multi-line selector title as the blocked message",
+      "reports the kind passed with blockedKind",
       "removes a hidden dialog when its signal aborts",
       "stacks concurrent inline custom components",
       "shows a confirm opened from an inline custom component and then restores the component",
@@ -3354,7 +3613,9 @@
     "packages/coding-agent/test/interactive-mode-tree-navigation.test.ts": [
       "allows navigation when compaction finishes while the dialog is open",
       "still aborts an active response before navigating",
-      "rechecks availability after the response abort settles"
+      "rechecks availability after the response abort settles",
+      "navigates when the selected leaf is a user message",
+      "keeps selecting an assistant message at the leaf a no-op"
     ],
     "packages/coding-agent/test/interactive-tui.test.ts": [
       "selects the alternate-screen renderer only when requested",
@@ -3379,34 +3640,53 @@
     ],
     "packages/coding-agent/test/keybindings.test.ts": [
       "uses Windows keybindings on native Windows",
-      "uses Windows keybindings in WSL without relying on Windows Terminal detection",
+      "uses Windows keybindings in WSL, detected by the shared WSL check",
       "does not use Windows keybindings from WT_SESSION alone",
       "keeps non-Windows defaults on other platforms",
       "keeps ctrl+v as a paste key on WSL",
-      "applies the detected defaults consistently"
+      "applies the detected defaults consistently",
+      "reports a parse error in keybindings.json and falls back to defaults"
     ],
     "packages/coding-agent/test/llama-extension.test.ts": [
       "registers a native provider and /llama command",
       "normalizes management and inference URLs",
       "names the server and the cause when it cannot be reached",
       "exposes loaded and sleeping models with router metadata",
+      "lists loaded models first, then by rank and ID, with each model's rank and label",
+      "keeps labelling the repos of a preset that is not selectable",
+      "uses the trained context length the router reports for unloaded models",
       "discovers chat-template thinking support for loaded models",
+      "offers the effort levels the chat template reports and sends them with enable_thinking",
+      "sends reasoning_effort none for off only when the template renders none as a level",
+      "keeps on and off for enable_thinking templates that report no effort level",
+      "reads the chat template of sleeping models",
+      "keeps the thinking support of models that were unloaded since a refresh saw them run",
       "persists and restores selectable models for cache-only startup refreshes",
       "preserves cached llama.cpp context for unloaded autoload presets",
-      "exposes unloaded presets only when router autoload is enabled",
+      "exposes unloaded models when router autoload is enabled",
       "classifies with selectable models through llama-server",
       "exposes decision models reported by the catalog as native System One classifiers",
+      "sends images to decision models that advertise image input as data URLs",
       "lists decision models that also output text for chat",
       "hides unloaded presets when router autoload is disabled",
+      "refreshes the catalog from LLAMA_BASE_URL and LLAMA_API_KEY without a stored credential",
       "stays dormant until configured and stores URL plus optional key",
       "searches Hugging Face and reads quantizations plus access requirements",
       "loads with SSE progress and waits for the loaded catalog state",
       "downloads with byte progress and returns the refreshed catalog"
     ],
+    "packages/coding-agent/test/llama-model-kind.test.ts": [
+      "ranks and labels every kind, listing loaded models first, then by rank and ID",
+      "matches only the named tag when a preset pins one, ignoring case",
+      "leaves models without a known source unranked and unlabelled"
+    ],
     "packages/coding-agent/test/llama-ui.test.ts": [
       "keeps the browsed model selected when the next search lands",
       "selects the best match when the user did not browse",
-      "selects the best match when the browsed model is not in the new results"
+      "selects the best match when the browsed model is not in the new results",
+      "confirms the highlighted model instead of a typed owner/repository after browsing",
+      "confirms a typed owner/repository when the user did not browse",
+      "lists loaded models first, then by rank and ID, with each model's kind"
     ],
     "packages/coding-agent/test/login-dialog-device-code.test.ts": [
       "opens the verification page and copies the code once after confirmation",
@@ -3460,6 +3740,11 @@
       "cuts the middle of model-facing text over 20KB and keeps the full result for scripts",
       "starts a new session and retries once when the session expired",
       "connects to servers without the tools capability without listing tools",
+      "connects to servers that only speak MCP 2026-07-28, asking for log messages",
+      "starts a stdio server again with MCP 2026-07-28 when it is gone after rejecting initialize",
+      "starts a stdio server again with MCP 2026-07-28 when it refuses it after rejecting initialize",
+      "reports the first failure when starting the server again does not help, and not after a timeout",
+      "follows tool changes of MCP 2026-07-28 servers through a subscription",
       "marks a dropped connection and reconnects on the next call",
       "retries HTTP connections that fail with a transient error",
       "closes a connection that is still initializing before close returns",
@@ -3503,7 +3788,8 @@
     ],
     "packages/coding-agent/test/mermaid.test.ts": [
       "replaces Mermaid code blocks with Unicode diagrams",
-      "leaves unsupported and oversized diagrams unchanged",
+      "leaves unsupported diagrams unchanged and explains oversized ones",
+      "reports warnings instead of width when an oversized diagram also has warnings",
       "renders diagram types added by lovely-mermaid",
       "maps semantic spans through the Pi theme",
       "applies author class styles over the Pi theme",
@@ -3521,6 +3807,9 @@
       "shares one runtime refresh between concurrent callers",
       "keeps the shared refresh alive when one caller stops waiting",
       "aborts an abandoned refresh and allows a later refresh to start"
+    ],
+    "packages/coding-agent/test/model-fallback-diagnostic.test.ts": [
+      "is written to stderr in RPC mode when switch_session falls back to another model"
     ],
     "packages/coding-agent/test/model-registry.test.ts": [
       "overriding baseUrl keeps all built-in models",
@@ -3615,7 +3904,6 @@
     ],
     "packages/coding-agent/test/model-resolver.test.ts": [
       "returns scoped models and structured diagnostics without writing console warnings",
-      "resolveModelScope preserves CLI warning output",
       "adds every provider for a pattern matching the same id on several providers, with a warning",
       "resolves bracketed model ids as exact references before glob matching",
       "resolves bracketed model ids with thinking levels as exact references before glob matching",
@@ -3695,6 +3983,9 @@
       "publishes refreshModels results without forcing ModelsStore persistence",
       "applies legacy OAuth modifyModels after async credential initialization"
     ],
+    "packages/coding-agent/test/model-scope-session-replacement.test.ts": [
+      "reports unmatched enabledModels patterns once at startup, not again on new_session"
+    ],
     "packages/coding-agent/test/model-search.test.ts": [
       "hides names that restate the ID",
       "shows names with words the ID lacks",
@@ -3705,13 +3996,25 @@
     "packages/coding-agent/test/model-selector.test.ts": [
       "keeps the current model marked while browsing",
       "shows model names that differ from the ID",
+      "shows model labels and finds models by them",
+      "puts the lower rank first among similar matches",
+      "keeps a clearly better match of a higher rank first",
       "moves by one page with remapped selection page keys (#7629)",
+      "keeps the selection when a cursor key leaves the query unchanged",
+      "continues the search term from /model <term> when typing",
       "uses the configured save binding",
       "lists every catalog that failed to refresh",
       "keeps the selection on the browsed model",
       "keeps the selection while a search query is active",
       "follows the selected model when new rows shift its position",
       "falls back to the current model when the selected model disappears"
+    ],
+    "packages/coding-agent/test/models-json-error-diagnostic.test.ts": [
+      "is a warning in the services diagnostics, so SDK runtimes report it too",
+      "is written to stderr once in print mode",
+      "is written to stderr once in JSON mode",
+      "is written to stderr once in RPC mode",
+      "is written to stderr once by --list-models"
     ],
     "packages/coding-agent/test/models-store.test.ts": [
       "persists provider catalogs without replacing unrelated providers",
@@ -3730,6 +4033,7 @@
     "packages/coding-agent/test/oauth-selector.test.ts": [
       "projects provider-owned auth options without provider-specific filtering",
       "renders an option without compiled auth status as not configured",
+      "shows a stored credential that does not resolve",
       "shows OAuth auth distinctly in the API key selector",
       "shows environment API key auth as configured",
       "shows models.json API key auth as configured",
@@ -3737,7 +4041,23 @@
       "lists preferred partners first, then the rest alphabetically",
       "shows the brand style of a preferred partner only on its selected row",
       "keeps the accent style without a TUI to animate in",
-      "marks preferred partners with a star"
+      "marks preferred partners with a star",
+      "selects the best match after typing a query, even after scrolling",
+      "keeps the selection when a cursor key leaves the query unchanged"
+    ],
+    "packages/coding-agent/test/output-file-failures.test.ts": [
+      "reports an open failure from close() instead of crashing",
+      "drops a partially written file and does not hang on close",
+      "reports a failure while closing the file, not saved",
+      "leaves a file it did not create in place",
+      "saves the full output when writing succeeds",
+      "ignores writes once closing started",
+      "gives scripts the whole output when it all fits in memory",
+      "keeps the end of one over-long line for scripts",
+      "shows why the full output is missing once, below the output",
+      "reports no failure for output that is not truncated",
+      "decides the result when the command ends, not after the file is closed",
+      "still says the output is truncated"
     ],
     "packages/coding-agent/test/output-pad.test.ts": [],
     "packages/coding-agent/test/package-command-paths.test.ts": [
@@ -3913,6 +4233,9 @@
       "should respect package.json pi.extensions manifest in subdirectories",
       "should handle mixed top-level files and subdirectories",
       "should skip subdirectories without index.ts or manifest",
+      "reports the end of a failing command's output in the error",
+      "returns when the command exits although a background process still holds its output",
+      "announces a package that resolve() installs",
       "should skip a package source that fails to install and report it",
       "should not report install failures for sources that are skipped",
       "should keep a missing source an error when the caller asks for one",
@@ -3921,6 +4244,8 @@
       "should skip npm updates when the installed version is newer than the registry version",
       "should migrate legacy user npm installs into the managed npm root during update",
       "should batch npm updates per scope and run git updates in parallel while skipping pinned npm and current packages",
+      "should not install or check autoload-disabled project deltas over user packages",
+      "should update autoload-disabled project packages without a user package",
       "should warn when an npm update leaves the installed version unchanged",
       "should suggest npm source prefixes for update lookups",
       "should suggest git source prefixes for update lookups",
@@ -4053,7 +4378,18 @@
       "emits session_shutdown in json mode",
       "emits session_shutdown and returns non-zero on assistant error",
       "warns on stderr and returns non-zero when the response was truncated",
-      "waits for the final disposal when SIGTERM arrives during it, and exits on a repeated SIGTERM"
+      "waits for the final disposal when SIGTERM arrives during it, and exits on a repeated SIGTERM",
+      "disposes and exits on SIGHUP on Windows"
+    ],
+    "packages/coding-agent/test/program-resume-reporter.test.ts": [
+      "reports the resume command with an authenticated pid and time",
+      "reports only when the command changes",
+      "sends nothing until there is a session to resume, and clears when it goes away",
+      "reportIfNone checks only while no command is reported",
+      "reports an unchanged command again after a suspend",
+      "does not report again when there was and is nothing to resume",
+      "clears the command on quit, once",
+      "clears instead of reporting a command the protocol cannot carry"
     ],
     "packages/coding-agent/test/program-status-reporter.test.ts": [
       "reports idle, working during a run, and done once it settles",
@@ -4192,6 +4528,8 @@
       "uses readFile for operations without createReadStream and for fractional or negative ranges",
       "reads local files through the default stream",
       "reads a local file up to its size when opened, like fs.readFile",
+      "rejects without an unhandled stream error when aborted while opening a local file",
+      "stops reading a local file when aborted mid-read",
       "reads a 200 MB line with a 64 MB heap",
       "stops consuming the stream when aborted"
     ],
@@ -4209,7 +4547,10 @@
       "fetches the pi.dev catalog without refreshing a stale OAuth login",
       "treats unimplemented pi.dev catalog routes as an unavailable overlay",
       "keeps the saved list and saves nothing when personalization fails",
-      "restores a saved list as is, and falls back to the built-in models only when it is empty"
+      "restores a saved list as is, and falls back to the built-in models only when it is empty",
+      "restores image models saved by pi 1.7.0 with the chat completions image API",
+      "restores a list saved after the rename unchanged, keeping openrouter-images for POST /images",
+      "migrates a pre-rename remote catalog so it does not overwrite chat image models with openrouter-images"
     ],
     "packages/coding-agent/test/resolve-config-value.test.ts": [
       "resolves literals, environment templates, and escapes",
@@ -4271,6 +4612,9 @@
       "should load built-in extensions after file extensions with and without trust resolution",
       "should disable built-in extensions with noExtensions unless loaded with -e builtin:<name>",
       "should apply project built-in extension overrides after trust resolves",
+      "should load the global context once when the agent dir is a symlink to an ancestor",
+      "should load an ancestor context once when it symlinks to the global file",
+      "should keep distinct files with identical content",
       "should skip the main repo's duplicate when the worktree root has its own context",
       "should load the worktree's context once when it symlinks to the main repo's file",
       "should skip the main repo's duplicate when the main repo's file is a symlink",
@@ -4300,6 +4644,7 @@
     "packages/coding-agent/test/rpc-jsonl.test.ts": [
       "serializes strict JSONL records without escaping Unicode separators",
       "splits on LF only and preserves U+2028/U+2029 inside payloads",
+      "does not join a line whose handler threw with the next line",
       "handles CRLF-delimited input",
       "emits a final line without trailing LF"
     ],
@@ -4314,7 +4659,11 @@
       "waits for a command that arrives before an idle shutdown request is processed",
       "lets a shutdown started by stdin EOF finish when one SIGTERM follows",
       "lets a shutdown started by SIGTERM finish when stdin EOF follows",
+      "kills tracked shell trees after dispose on stdin EOF",
       "exits at once on a repeated signal during shutdown"
+    ],
+    "packages/coding-agent/test/rpc-replacement-diagnostics.test.ts": [
+      "writes a diagnostic that first appears on new_session to stderr once"
     ],
     "packages/coding-agent/test/rpc.test.ts": [
       "should get state",
@@ -4350,7 +4699,10 @@
       "marks every model after enabling all",
       "disables only the selected model after enabling all",
       "enables only the selected model after clearing all",
-      "restores the all-enabled state after re-enabling the last disabled model"
+      "restores the all-enabled state after re-enabling the last disabled model",
+      "shows model labels and orders search matches by rank",
+      "selects the best match after typing a query, even after scrolling",
+      "keeps the selection when a cursor key leaves the query unchanged"
     ],
     "packages/coding-agent/test/scrollbar-theme.test.ts": [
       "uses explicitly configured scrollbar colors",
@@ -4359,8 +4711,7 @@
     ],
     "packages/coding-agent/test/sdk-client-identity.test.ts": [
       "identifies pi with a detailed User-Agent and attribution as a CLI agent",
-      "turns attribution off when telemetry is disabled",
-      "turns attribution off with PI_TELEMETRY=0",
+      "always sends provider attribution headers",
       "adds OpenCode session headers for custom OpenCode providers",
       "lets configured OpenCode headers override the session header"
     ],
@@ -4438,6 +4789,7 @@
       "multiple compactions uses latest",
       "buildContextEntries returns compaction-aware entries including custom entries",
       "keeps settings from the full path after compaction",
+      "handles more entries after compaction than fit in the call stack",
       "follows path to specified leaf",
       "includes branch summary in path",
       "complex tree with multiple branches and compaction",
@@ -4482,6 +4834,10 @@
       "filters most recent session by cwd",
       "scopes current-folder APIs by cwd while listing all flat sessions",
       "rejects a cancelled session listing",
+      "creates new sessions in the default directory of the cwd a session is opened with",
+      "keeps a custom session directory",
+      "treats the cwd's default directory passed as session directory as default storage",
+      "creates the session directory only when the first session file is written",
       "truncates and rewrites empty file with valid header",
       "throws and preserves non-empty file without valid header",
       "throws and preserves non-session JSONL files",
@@ -4491,7 +4847,8 @@
       "creates the file when the first user message is appended",
       "appends later entries to the file without rewriting earlier ones",
       "does not keep an entry in memory when writing it fails",
-      "does not keep an entry in memory when creating the file fails"
+      "does not keep an entry in memory when creating the file fails",
+      "does not crash when aborted after a file that is not a session was skipped"
     ],
     "packages/coding-agent/test/session-manager/labels.test.ts": [
       "sets and gets labels",
@@ -4567,12 +4924,15 @@
       "does not start redundant All loads when toggling scopes while All is already loading",
       "threads sessions when parent and child paths use different symlink aliases",
       "sorts threaded sessions by latest activity in their subtree",
-      "treats the current session as active across symlink aliases"
+      "treats the current session as active across symlink aliases",
+      "keeps the next session selected when a progressive reload after delete starts with another session"
     ],
     "packages/coding-agent/test/session-selector-rename.test.ts": [
       "shows rename hint in interactive /resume picker configuration",
       "does not show rename hint in --resume picker configuration",
-      "enters rename mode on Ctrl+R and submits with Enter"
+      "enters rename mode on Ctrl+R and submits with Enter",
+      "names the key that submits the rename",
+      "keeps the renamed session selected when the reload starts with another session"
     ],
     "packages/coding-agent/test/session-selector-search.test.ts": [
       "filters by quoted phrase with whitespace normalization",
@@ -4590,9 +4950,15 @@
       "applies name filter before search query",
       "excludes whitespace-only names from named filter"
     ],
+    "packages/coding-agent/test/session-selector-selection.test.ts": [
+      "selects the best match after typing a query, even after scrolling",
+      "keeps the selection when a cursor key leaves the query unchanged",
+      "keeps the top row selected when sessions arrive after typing a query"
+    ],
     "packages/coding-agent/test/session-share.test.ts": [
       "keeps concurrent session exports isolated",
       "forces gist sharing without checking Radius authentication",
+      "reports a temp dir it cannot write to",
       "reports missing Radius authentication when Radius is forced"
     ],
     "packages/coding-agent/test/settings-diagnostics.test.ts": [
@@ -4620,8 +4986,13 @@
       "should preserve custom settings when changing theme",
       "should let in-memory changes override file changes for same key",
       "creates one global device ID and reuses it in later processes",
+      "is recorded in global settings and resets when the key is removed",
       "should keep local-only extensions in extensions array",
       "should handle packages with filtering objects",
+      "fills in defaults for unset notices",
+      "migrates showCacheMissNotices to every notice and drops it on save",
+      "writes only the toggled notice to global settings",
+      "keeps notices already set over the legacy setting",
       "should reload global settings from disk",
       "should keep previous settings and report the file path when the file is invalid",
       "stores slash-separated automatic theme settings separately from fixed theme names",
@@ -4671,17 +5042,24 @@
     "packages/coding-agent/test/settings-selector.test.ts": [
       "cycles through fullscreen settings",
       "cycles through share destinations",
+      "toggles individual notices in the notices submenu",
       "keeps the configured fixed theme marked while browsing",
       "keeps a configured automatic theme marked while browsing",
       "keeps the configured per-model thinking level marked while browsing",
       "pages a searchable submenu with selection page keys (#7629)"
+    ],
+    "packages/coding-agent/test/settings-submenu.test.ts": [
+      "keeps the selection when a cursor key leaves the query unchanged",
+      "names the configured select keys"
     ],
     "packages/coding-agent/test/shell-kill-process-tree.test.ts": [
       "stops the macOS process group before killing it without resuming it",
       "still kills the group when stopping fails",
       "falls back to killing the shell when the group kill fails",
       "tolerates failure of both group signals and the fallback",
-      "keeps Linux group termination unchanged"
+      "keeps Linux group termination unchanged",
+      "waits for one taskkill of all tracked trees on Windows",
+      "kills each tracked process group on POSIX"
     ],
     "packages/coding-agent/test/shell-path-exists.test.ts": [
       "accepts an explicitly configured shell alias",
@@ -4725,6 +5103,14 @@
     ],
     "packages/coding-agent/test/startup-session-name.test.ts": [
       "sets --name on the selected session before runtime model validation"
+    ],
+    "packages/coding-agent/test/startup-ui-program-status.test.ts": [
+      "reports a selector as blocked on the first line of its title until it is answered",
+      "reports a project trust confirm as a permission request",
+      "reports the project trust prompt as a permission request",
+      "reports the kind an extension passes to a project trust select",
+      "reports first-time setup as a permission request",
+      "reports an input as blocked on its title"
     ],
     "packages/coding-agent/test/status-indicator.test.ts": [
       "keeps idle status at the same height as standalone status indicators",
@@ -4804,9 +5190,12 @@
     ],
     "packages/coding-agent/test/suite/agent-session-codemode.test.ts": [
       "presents callable tools per codemode.mode",
+      "keeps a direct tool activated during a run declared in mode only until the codemode section lists it",
+      "lists the namespaces of codemode and deferred tools, and names only the codemode tools",
+      "lists a pending namespace as connecting, and a script's call to its tool waits for the tool",
       "summarizes union and multi-line output types instead of inlining them",
       "summarizes output fields behind local schema references",
-      "shows the guidelines of tools that do not fit the inline budget through describeTool()",
+      "lists hidden direct tools with their guidelines whatever the budget, and shows them through api()",
       "runs nested calls in parallel and returns only the script result",
       "routes nested calls through extension hooks",
       "adds the usage of nested results to the codemode result",
@@ -4864,6 +5253,9 @@
       "does not trigger threshold compaction when only kept pre-compaction usage exists",
       "does not trigger threshold compaction below the threshold or when disabled"
     ],
+    "packages/coding-agent/test/suite/agent-session-extension-usage.test.ts": [
+      "counts extension usage of any kind in session stats and the per-model breakdown"
+    ],
     "packages/coding-agent/test/suite/agent-session-mcp-oauth.test.ts": [
       "signs in through the browser, refreshes expired tokens, and signs out",
       "accepts a pasted redirect URL when the browser cannot reach the callback",
@@ -4886,6 +5278,7 @@
       "keeps codemode-only MCP tools callable across tree navigation",
       "rejects direct model calls to codemode-only MCP tools",
       "declares directly exposed MCP tools to the model",
+      "reaches a direct MCP tool whose parameter names providers reject from codemode, and says so",
       "lists and reads resources with Codex's resource tools",
       "makes the resource tools callable from codemode for codemode servers",
       "applies per-tool exposure overrides",
@@ -4900,10 +5293,14 @@
       "does not activate another extension's tool named codemode",
       "does not hold the first prompt for codemode servers that are still connecting",
       "keeps the codemode description unchanged when the server connects",
-      "lists a server before it connects and appends its summary with the next prompt",
-      "waits for servers with direct tools before listing the servers",
+      "lists a server as connecting before it connects and appends its summary with the next prompt",
+      "lists a server with direct tools as connecting while the first prompt waits for it",
+      "keeps direct tools declared in mode only until a codemode section lists them",
       "leaves servers with only direct tools out of the servers section",
-      "waits for the servers a codemode script names",
+      "fails a script's call to a tool the connecting server does not bring",
+      "waits for a connecting server before a script looks up tools",
+      "fails a script's call to a server that failed to connect, with why",
+      "answers a search across namespaces without waiting for a connecting server, and says so",
       "waits for servers whose script identifiers differ from their names",
       "does not wait for servers a codemode script does not name",
       "waits for servers before tool_search searches",
@@ -4918,6 +5315,8 @@
       "rejects names another extension registered",
       "reports registered servers when no extension connects them",
       "declares tools tool_search loaded again on resume once their server connects",
+      "keeps restored tools when an extension deactivates only its own tool before they register",
+      "keeps tools tool_search loaded after /reload when an extension deactivates only its own tool",
       "does not activate restored tools that register after the next prompt starts",
       "declares tools tool_search loaded again after /reload"
     ],
@@ -4957,6 +5356,9 @@
       "does not report streamingBehavior to input handlers while idle",
       "reports streamingBehavior to input handlers while streaming",
       "throws when prompted during streaming without a streamingBehavior",
+      "queues the second prompt into the run the first one started",
+      "queues prompts released together from async input handlers",
+      "rejects the second prompt without a streamingBehavior and keeps the first run",
       "throws when prompted during manual compaction",
       "throws when prompting without a model",
       "throws when prompting without configured auth",
@@ -5003,6 +5405,8 @@
     "packages/coding-agent/test/suite/agent-session-runtime.test.ts": [
       "persists message_end assistant replacements to the session manager",
       "settles the active response before session replacement",
+      "keeps a custom session directory across resume, new session and fork",
+      "clones a session continued in another cwd into that cwd",
       "leaves no copy behind when an import fails on a missing session cwd",
       "preserves an existing session when importing a file with the same name",
       "emits session_before_switch and session_start for new and resume flows",
@@ -5031,9 +5435,19 @@
       "normalizes null content when loading custom message entries",
       "keeps valid message content untouched when loading session entries"
     ],
+    "packages/coding-agent/test/suite/print-mode-session-start-events.test.ts": [
+      "streams entries appended by session_start at startup and after ctx.newSession()"
+    ],
     "packages/coding-agent/test/suite/regressions/10285-mcp-tool-renderers.test.ts": [
       "renders calls to MCP tools that are not registered",
       "renders them in HTML exports too"
+    ],
+    "packages/coding-agent/test/suite/regressions/10470-rpc-session-replacement-start-once.test.ts": [
+      "streams entries appended by the startup session_start",
+      "new_session",
+      "switch_session",
+      "fork",
+      "clone"
     ],
     "packages/coding-agent/test/suite/regressions/11156-pi-ai-models-virtual-module.test.ts": [
       "exposes the pi-ai /models entrypoint to extensions",
@@ -5041,6 +5455,10 @@
     ],
     "packages/coding-agent/test/suite/regressions/11227-recovery-omits-tool-results.test.ts": [
       "pre-prompt recovery of a resumed length stop omits the truncated call and its result"
+    ],
+    "packages/coding-agent/test/suite/regressions/11264-pi-events-handler-errors.test.ts": [
+      "reports a throwing handler to the extension error listener instead of stderr",
+      "drops an error from a handler that fails after its session was disposed"
     ],
     "packages/coding-agent/test/suite/regressions/11451-thinking-level-after-tree-navigation.test.ts": [
       "records the live thinking level on the new branch before the next prompt",
@@ -5055,6 +5473,38 @@
     ],
     "packages/coding-agent/test/suite/regressions/11692-dispose-waits-for-oauth-refresh.test.ts": [
       "dispose waits until the rotated token from a background catalog refresh is saved"
+    ],
+    "packages/coding-agent/test/suite/regressions/12066-find-ancestor-glob.test.ts": [
+      "does not match through an ancestor folder with the same name",
+      "anchors path patterns at the search path; a leading **/ matches at any depth",
+      "treats glob characters in the search path literally",
+      "keeps smart case when the search path has upper-case letters",
+      "works through a symlinked search path"
+    ],
+    "packages/coding-agent/test/suite/regressions/12119-copy-after-abort-or-error.test.ts": [
+      "returns the previous answer after Esc during a tool call",
+      "returns the previous answer after a provider error",
+      "keeps a reply that ended normally without text as the last reply"
+    ],
+    "packages/coding-agent/test/suite/regressions/12124-websocket-connection-limit-retry.test.ts": [
+      "retries the turn without the failed partial response or re-running completed tools"
+    ],
+    "packages/coding-agent/test/suite/regressions/12133-sigbreak-shutdown.test.ts": [
+      "SIGBREAK on Windows starts a signal-triggered shutdown",
+      "unregister removes the SIGBREAK listener",
+      "no SIGBREAK listener on other platforms"
+    ],
+    "packages/coding-agent/test/suite/regressions/12164-stored-command-key-auth-status.test.ts": [
+      "reports a stored key whose command fails as stored but not configured"
+    ],
+    "packages/coding-agent/test/suite/regressions/12576-tree-summary-selected-user-message.test.ts": [
+      "includes the selected user message, which leaves the context",
+      "includes the selected first user message when navigating to the root",
+      "includes a selected custom message, which leaves the context",
+      "moves a user message at the leaf back to the editor and summarizes it",
+      "keeps selecting an assistant message at the leaf a no-op",
+      "summarizes only the abandoned branch when the target is on a sibling branch",
+      "still summarizes only the entries after a selected assistant message"
     ],
     "packages/coding-agent/test/suite/regressions/1717-2113-agent-session-event-settlement.test.ts": [
       "keeps persisted assistant/toolResult message order when extension message_end handlers yield",
@@ -5135,9 +5585,11 @@
       "interactive quit prints a resume hint for persisted sessions",
       "signal-triggered shutdown does not print a resume hint",
       "re-entrant shutdown is a no-op",
+      "repeated errors run session cleanup once",
+      "hung session cleanup is cut off by the exit timeout",
+      "a running shutdown (SIGHUP) is not cut short, only bounded",
       "other stdin errors still crash",
-      "uncaught dead terminal errors are not recorded as crashes",
-      "other uncaught errors are still recorded as crashes",
+      "uncaught EPIPE from outside the terminal is recorded as a crash (#12317)",
       "handlers are removed on unregister"
     ],
     "packages/coding-agent/test/suite/regressions/5109-exclude-tools.test.ts": [
@@ -5389,9 +5841,6 @@
       "runs after context handlers on the restored transcript and sends its output verbatim",
       "reports a handler that drops the leading system message but honors its output"
     ],
-    "packages/coding-agent/test/suite/regressions/copilot-request-size-overflow.test.ts": [
-      "compacts an image-heavy history and retries after the real 413"
-    ],
     "packages/coding-agent/test/suite/regressions/extension-factory-cache.test.ts": [
       "caches extension modules for cached same-cwd loads but reruns factories",
       "does not cache direct loadExtensions calls",
@@ -5401,6 +5850,7 @@
     "packages/coding-agent/test/suite/regressions/pre-prompt-compaction-no-continue.test.ts": [
       "compacts length-stop overflow before a new prompt without continuing from an assistant message"
     ],
+    "packages/coding-agent/test/suite/regressions/request-size-overflow.test.ts": [],
     "packages/coding-agent/test/suite/regressions/startup-session-rebind-duplicate-subscription.test.ts": [
       "does not subscribe from the stale startup rebind"
     ],
@@ -5431,11 +5881,14 @@
       "keeps parent formatting across unscoped nested spans",
       "highlights code through highlight.js",
       "colors each line of Python docstrings independently",
+      "colors unscoped highlighted code with the theme foreground",
       "colors diff additions and deletions in fenced diff blocks",
       "keeps cli-highlight default styled scopes mapped to theme styles"
     ],
     "packages/coding-agent/test/system-prompt-updates.test.ts": [
       "declares the prompt and tools once and reuses them across resume",
+      "names the request's model and patches only that section after a model switch",
+      "before_agent_start sees the model of the request after a model switch",
       "does not patch the prompt when the active tools are only reordered",
       "opens a transcript without a system message and declares the prompt on the first request",
       "diffs sections into a patch",
@@ -5449,6 +5902,7 @@
       "shows (none) for empty tools list",
       "shows file paths guideline even with no tools",
       "keeps the default and custom prompt prefixes exact",
+      "names the model before the working directory, also with a custom prompt",
       "preserves an exact forced prompt without sections",
       "maps appended instructions and project context to stable sections",
       "includes all default tools when snippets are provided",
@@ -5577,28 +6031,6 @@
       "keeps undecodable images instead of dropping tool output",
       "preserves surrounding text blocks and their order"
     ],
-    "packages/coding-agent/test/tool-search.test.ts": [
-      "splits camelCase and snake_case, drops stop words, and folds plurals",
-      "preserves non-ASCII words and splits mixed-language identifiers",
-      "normalizes canonically equivalent Unicode text",
-      "ignores whitespace, punctuation, and emoji",
-      "ranks by term relevance and respects the limit",
-      "returns nothing for unknown or empty queries",
-      "ranks a tool first when the query is its name",
-      "ranks a name match above mentions in descriptions",
-      "ranks a tool first when the query contains its whole name",
-      "ranks a tool matching more query terms first, whatever the scores",
-      "includes the namespace in the search text",
-      "reads names and descriptions behind local references",
-      "follows escaped pointer segments",
-      "reads recursive and shared definitions once",
-      "leaves out unreferenced definitions and remote or missing references",
-      "lists everything without a budget",
-      "fills the budget round-robin, cheapest first, and says what is missing",
-      "leaves deferred tools and their namespaces out entirely",
-      "leaves namespace instructions out",
-      "lists only namespaces with a zero budget"
-    ],
     "packages/coding-agent/test/tool-system-prompt-contributions.test.ts": [],
     "packages/coding-agent/test/tools-manager.test.ts": [
       "resolves the version from the release page redirect",
@@ -5621,6 +6053,7 @@
       "should show error when offset is beyond file length",
       "should include truncation details when truncated",
       "should detect image MIME type from file magic (not extension)",
+      "should keep a text-only model's image warning out of what the model gets",
       "should read BMP files from disk as PNG image attachments",
       "should treat files with image extension but non-image content as text",
       "should write file contents",
@@ -5655,6 +6088,7 @@
       "should work without command prefix",
       "should coalesce streaming updates for chatty output",
       "should not count a trailing newline as an extra truncated bash output line",
+      "should show the end of an over-long last line after a short line",
       "should decode UTF-8 characters split across output chunks",
       "should expose local bash operations for extension reuse",
       "should preserve executeBash sanitization when using local bash operations",
@@ -5677,6 +6111,7 @@
       "should respect .gitignore",
       "should surface fd glob parse errors",
       "should treat flag-like patterns as search text",
+      "should ignore a leading ./ in the pattern",
       "should report the result limit only when more results exist",
       "should treat limits below 1 as 1 and floor fractional limits",
       "should report full output totals past the byte cap",
@@ -5742,7 +6177,8 @@
       "fold and navigate with multiple roots",
       "folding root hides descendants even when intermediate nodes are filtered out",
       "search resets fold state",
-      "filter mode change resets fold state"
+      "filter mode change resets fold state",
+      "search accepts Kitty CSI-u and xterm modifyOtherKeys printable keys"
     ],
     "packages/coding-agent/test/trigger-compact-extension.test.ts": [
       "only auto-compacts when context usage crosses the threshold"
@@ -5774,10 +6210,12 @@
       "adds a trust parent option"
     ],
     "packages/coding-agent/test/usage-totals.test.ts": [
-      "marks the combined total as provider-reported only when both totals are"
+      "marks the combined total as provider-reported only when both totals are",
+      "sums image output tokens when either side reports them"
     ],
     "packages/coding-agent/test/user-message.test.ts": [
       "keeps user message height stable while moving closing OSC markers off line end",
+      "adds OSC 133 zone markers once across repeated renders",
       "chains Markdown transformers with user message context",
       "reapplies Markdown transformers when invalidated",
       "passes persisted entry identity in transformer context; live leaves it undefined"
@@ -5813,7 +6251,15 @@
       "does not record a physical selection on every prompt while requests are redirected",
       "records an explicit model override on resume with the next prompt"
     ],
-    "packages/coding-agent/test/windows-shell-config.test.ts": [],
+    "packages/coding-agent/test/windows-shell-config.test.ts": [
+      "prefers Git Bash of git on PATH over the WSL launcher on PATH",
+      "keeps Git Bash under ProgramFiles first without running git"
+    ],
+    "packages/coding-agent/test/wsl.test.ts": [
+      "detects WSL from the kernel release when the WSL variables are missing",
+      "is false on plain Linux and when /proc/version cannot be read",
+      "is false on other platforms, even with WSL variables set"
+    ],
     "packages/schema/test/builders.test.ts": [
       "produce plain JSON Schema",
       "produce every leaf",

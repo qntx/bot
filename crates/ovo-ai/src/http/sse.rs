@@ -238,12 +238,12 @@ pub enum EndOfStream {
 ///
 /// Blank line dispatches when an event or data was seen; `:` lines
 /// are comments kept in `raw`; field values drop one leading space.
-/// `policy` selects the end-of-stream semantics. pi 1.5.2's anthropic
-/// adapter uses its own parser (`iterateSseMessages` in
-/// packages/ai/src/api/anthropic-messages.ts) which emits a trailing
-/// record at EOF — [`EndOfStream::Flush`]; [`EndOfStream::Discard`]
-/// mirrors `@anthropic-ai/sdk` and is kept for the SDK vectors.
-/// `openai-*` uses [`EndOfStream::Flush`].
+/// `policy` selects the end-of-stream semantics. pi 1.10.0's anthropic
+/// adapter uses `SseDecoder` (`packages/ai/src/utils/sse.ts`) through
+/// `iterateSseMessages`, which emits a trailing record at EOF —
+/// [`EndOfStream::Flush`]; [`EndOfStream::Discard`] mirrors
+/// `@anthropic-ai/sdk` and is kept for the SDK vectors. `openai-*` uses
+/// [`EndOfStream::Flush`].
 #[derive(Debug)]
 pub struct SseDecoder {
     event: Option<String>,

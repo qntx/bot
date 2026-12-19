@@ -2,7 +2,7 @@
   "generator": {
     "script": "scripts/parity/generate-config.ts",
     "node": "v26.13.0",
-    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+    "upstream": "@earendil-works/pi-coding-agent@1.10.0"
   },
   "format": "steps over ProjectTrustStore($ROOT/agent) with HOME=$ROOT/home; cwd relative to $ROOT; resolve uses hasUI false and no extensions; files {file, agentDir} present only when changed",
   "cases": [

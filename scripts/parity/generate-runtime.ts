@@ -26,17 +26,17 @@ import {
   ModelRuntime,
   SessionManager,
   SettingsManager,
-} from "pi-coding-agent-1.7.0";
+} from "@earendil-works/pi-coding-agent";
 import type {
   AgentSession,
   AgentSessionEvent,
   AgentSessionRuntime,
   CreateAgentSessionRuntimeFactory,
-} from "pi-coding-agent-1.7.0";
+} from "@earendil-works/pi-coding-agent";
 
 // Session-runtime vectors: upstream's real `createAgentSessionRuntime` (`core/agent-session-runtime.ts`)
-// over `createAgentSession` (`core/sdk.ts`) from `@earendil-works/pi-coding-agent@1.7.0` (alias
-// `pi-coding-agent-1.7.0`), with upstream's faux provider and the real built-in tools in a temporary
+// over `createAgentSession` (`core/sdk.ts`) from `@earendil-works/pi-coding-agent@1.10.0`,
+// with upstream's faux provider and the real built-in tools in a temporary
 // directory, set up as `generate-harness.ts` sets up a print-mode session (in-memory settings, no
 // extensions, skills, prompt templates, themes or context files, a file-backed session in a custom
 // session directory). Every step runs on `runtime.session` (tree navigation, session names, fork
@@ -71,7 +71,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = Record<string, Json>;
 type Case = { name: string; input: JsonObject; expected: JsonObject; classes: string[] };
 
-const UPSTREAM = "@earendil-works/pi-coding-agent@1.7.0";
+const UPSTREAM = "@earendil-works/pi-coding-agent@1.10.0";
 const SCRIPT = "scripts/parity/generate-runtime.ts";
 const PACKAGE_DIR = "/pi-package";
 const T0 = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
@@ -128,18 +128,20 @@ for (const key of Object.keys(process.env)) {
 process.env["PI_PACKAGE_DIR"] = PACKAGE_DIR;
 process.env["PI_OFFLINE"] = "1";
 
-const codingAgentEntry = import.meta.resolve("pi-coding-agent-1.7.0");
+const codingAgentEntry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const piAiPackageJson = findPackageJSON("@earendil-works/pi-ai", codingAgentEntry);
 if (piAiPackageJson === undefined) {
-  throw new Error("generator: @earendil-works/pi-ai is not resolvable from pi-coding-agent-1.7.0");
+  throw new Error(
+    "generator: @earendil-works/pi-ai is not resolvable from @earendil-works/pi-coding-agent",
+  );
 }
 type PackageJson = {
   version: string;
   exports: Record<string, { import?: string; default?: string }>;
 };
 const piAiPackage = JSON.parse(readFileSync(piAiPackageJson, "utf8")) as PackageJson;
-if (piAiPackage.version !== "1.7.0") {
-  throw new Error(`generator: pi-ai ${piAiPackage.version} resolved, expected 1.7.0`);
+if (piAiPackage.version !== "1.10.0") {
+  throw new Error(`generator: pi-ai ${piAiPackage.version} resolved, expected 1.10.0`);
 }
 const compatPath =
   piAiPackage.exports["./compat"]?.import ?? piAiPackage.exports["./compat"]?.default;

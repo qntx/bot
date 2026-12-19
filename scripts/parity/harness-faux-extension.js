@@ -61,6 +61,8 @@ export default function fauxExtension(pi) {
       cost: model.cost,
       contextWindow: model.contextWindow,
       maxTokens: model.maxTokens,
+      rank: model.rank,
+      label: model.label,
     })),
     streamSimple: core.streamSimple,
   });

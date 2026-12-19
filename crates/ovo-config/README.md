@@ -27,7 +27,7 @@ starts a process and never reads the process environment; callers pass home
 directories, environment values, and working directories explicitly. It is
 runtime-free and sits below the async agent crates in the workspace layering.
 
-Behavior mirrors pi 1.7.0 at upstream commit `fc505649`. ovo preserves
+Behavior mirrors pi 1.10.0 at upstream commit `23b38e60`. ovo preserves
 unknown object keys so independent pi and ovo writers can share a config
 tree. Legacy keys and layout items are reported, never renamed, migrated, or
 rewritten.

@@ -28,7 +28,7 @@ function isAllModule(value: unknown): value is AllModule {
   );
 }
 
-const all: unknown = await import(import.meta.resolve("pi-ai-1.10.0/providers/all"));
+const all: unknown = await import(import.meta.resolve("@earendil-works/pi-ai/providers/all"));
 if (!isAllModule(all)) {
   throw new Error("providers/all dist module lacks the built-in catalog getters");
 }

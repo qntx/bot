@@ -2,7 +2,7 @@
   "generator": {
     "script": "scripts/parity/generate-config.ts",
     "node": "v26.13.0",
-    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+    "upstream": "@earendil-works/pi-coding-agent@1.10.0"
   },
   "format": "key-id grammar, KEYBINDINGS defaults, keybindings.json loading",
   "cases": [
@@ -148,9 +148,6 @@
     {
       "name": "defaults/non-windows",
       "upstream": "keybindings.test.ts: keeps non-Windows defaults on other platforms",
-      "classes": [
-        "upstream-1.8.0"
-      ],
       "input": {
         "platform": {
           "windows": false,
@@ -872,7 +869,6 @@
         "migrated": null
       },
       "classes": [
-        "upstream-1.8.0",
         "engine-error-text"
       ]
     },
@@ -886,10 +882,7 @@
         "bindings": {},
         "error": "Invalid keybindings file $ROOT/agent/keybindings.json: expected a JSON object",
         "migrated": null
-      },
-      "classes": [
-        "upstream-1.8.0"
-      ]
+      }
     }
   ]
 }

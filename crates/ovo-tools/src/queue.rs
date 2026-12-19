@@ -73,12 +73,12 @@ impl Completion {
 
 struct ChainGuard {
     state: Arc<State>,
-    key: PathBuf,
+    key: String,
     previous: Arc<Completion>,
     completion: Arc<Completion>,
 }
 
-fn release_chain(state: &Arc<State>, key: &Path, completion: &Arc<Completion>) {
+fn release_chain(state: &Arc<State>, key: &str, completion: &Arc<Completion>) {
     completion.complete();
     let mut queues = state
         .queues
@@ -123,10 +123,17 @@ fn lexical_resolve(path: &Path, cwd: &Path) -> PathBuf {
     resolved
 }
 
+/// `getPathComparisonKey`: absolute paths compare case-folded on Windows
+/// only. The boolean keeps the rule directly testable off Windows.
+fn comparison_key(path: &Path, windows: bool) -> String {
+    let key = path.to_string_lossy().into_owned();
+    if windows { key.to_lowercase() } else { key }
+}
+
 #[derive(Debug, Default)]
 struct State {
     registration: Mutex<()>,
-    queues: StdMutex<HashMap<PathBuf, Entry>>,
+    queues: StdMutex<HashMap<String, Entry>>,
 }
 
 /// Serialize operations targeting the same canonical file.
@@ -142,12 +149,12 @@ impl FileMutationQueue {
         Self::default()
     }
 
-    async fn key(path: &Path) -> Result<PathBuf, QueueError> {
+    async fn key(path: &Path) -> Result<String, QueueError> {
         let cwd =
             std::env::current_dir().map_err(|error| QueueError::RealPath(error.to_string()))?;
         let resolved = lexical_resolve(path, &cwd);
-        match tokio::fs::canonicalize(&resolved).await {
-            Ok(canonical) => Ok(canonical),
+        let canonical = match tokio::fs::canonicalize(&resolved).await {
+            Ok(canonical) => canonical,
             Err(error)
                 if matches!(error.raw_os_error(), Some(2 | 20))
                     || matches!(
@@ -155,14 +162,17 @@ impl FileMutationQueue {
                         std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
                     ) =>
             {
-                Ok(resolved)
+                resolved
             }
-            Err(error) => Err(QueueError::RealPath(node_error::fs_error_with_path(
-                &error,
-                "realpath",
-                &resolved.to_string_lossy(),
-            ))),
-        }
+            Err(error) => {
+                return Err(QueueError::RealPath(node_error::fs_error_with_path(
+                    &error,
+                    "realpath",
+                    &resolved.to_string_lossy(),
+                )));
+            }
+        };
+        Ok(comparison_key(&canonical, cfg!(windows)))
     }
 
     /// Run `fut` after all earlier mutations of the same file finish.
@@ -215,5 +225,17 @@ impl FileMutationQueue {
         }
         let result = fut.await;
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comparison_key_case_folds_only_on_windows() {
+        let path = Path::new("/tmp/MixedCase.TXT");
+        assert_eq!(comparison_key(path, true), "/tmp/mixedcase.txt");
+        assert_eq!(comparison_key(path, false), "/tmp/MixedCase.TXT");
     }
 }

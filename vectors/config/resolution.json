@@ -2,7 +2,7 @@
   "generator": {
     "script": "scripts/parity/generate-config.ts",
     "node": "v26.13.0",
-    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+    "upstream": "@earendil-works/pi-coding-agent@1.10.0"
   },
   "format": "ModelRuntime over $ROOT/agent/{auth,models}.json with env and runtime keys; per query getApiKeyAndHeaders and getProviderAuthStatus; envVars are the provider's key variables in priority order",
   "cases": [
@@ -459,7 +459,7 @@
         "results": [
           {
             "provider": "github-copilot",
-            "model": "claude-fable-5",
+            "model": "claude-fable-5.1",
             "request": {
               "ok": true,
               "apiKey": "<secret:ACCESS>",

@@ -13,8 +13,12 @@ import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-import { formatSkillsForPrompt, loadSkills, parseFrontmatter } from "pi-coding-agent-1.7.0";
-import type { Skill } from "pi-coding-agent-1.7.0";
+import {
+  formatSkillsForPrompt,
+  loadSkills,
+  parseFrontmatter,
+} from "@earendil-works/pi-coding-agent";
+import type { Skill } from "@earendil-works/pi-coding-agent";
 
 import {
   buildSystemPromptSections,
@@ -25,8 +29,7 @@ import {
 } from "./pi-resources-internal.js";
 
 // HARNESS-RESOURCES vectors for crates/ovo-harness `resources`, from upstream's own functions of
-// @earendil-works/pi-coding-agent@1.7.0 (alias pi-coding-agent-1.7.0; the lane's proof shows the
-// files used here equal to fc505649): frontmatter parsing, prompt-template argument parsing,
+// @earendil-works/pi-coding-agent@1.10.0: frontmatter parsing, prompt-template argument parsing,
 // substitution and expansion, skill and prompt-template loading with their diagnostics (print
 // mode never prints them, so they are proven here), the skills prompt block and the system-prompt
 // sections that resources add. Directory listings are sorted (`readdirSync` patched): upstream
@@ -36,7 +39,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = Record<string, Json>;
 type Case = { name: string; input: JsonObject; expected: JsonObject; classes: string[] };
 
-const UPSTREAM = "@earendil-works/pi-coding-agent@1.7.0";
+const UPSTREAM = "@earendil-works/pi-coding-agent@1.10.0";
 const SCRIPT = "scripts/parity/generate-resources.ts";
 const BASE_TMP = realpathSync(tmpdir());
 // The docs section names pi's package directory; a fixed one keeps the vectors host-independent.

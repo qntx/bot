@@ -10,6 +10,18 @@ use serde_json::{Map, Value};
 use crate::resources::context::ContextFile;
 use crate::resources::skills::{Skill, SkillReadTool, format_skills_for_prompt};
 
+/// Identity of the model a system prompt is sent to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SystemPromptModel {
+    /// Model id.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Provider id.
+    pub provider: String,
+}
+
 /// Inputs to system-prompt construction for this slice.
 ///
 /// Hidden tools, forced prompts, and custom sections are absent in this
@@ -36,6 +48,8 @@ pub struct SystemPromptOptions {
     /// Skills rendered as the `skills` section when a reader tool is
     /// selected.
     pub skills: Vec<Skill>,
+    /// Model the prompt is sent to, rendered as the `model` section.
+    pub model: Option<SystemPromptModel>,
 }
 
 impl SystemPromptOptions {
@@ -55,6 +69,7 @@ impl SystemPromptOptions {
             append_system_prompt: String::new(),
             context_files: Vec::new(),
             skills: Vec::new(),
+            model: None,
         }
     }
 }
@@ -107,6 +122,17 @@ fn build_rules(selected_tools: &[String], tool_guidelines: &[(String, Vec<String
         .map(|rule| format!("- {rule}"))
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// `renderModel`: names the model by `name`; the parenthetical adds the id
+/// only when it differs.
+fn render_model(model: &SystemPromptModel) -> String {
+    let details = if model.name == model.id {
+        format!("provider: {}", model.provider)
+    } else {
+        format!("id: {}, provider: {}", model.id, model.provider)
+    };
+    format!("You are powered by the model {} ({details}).", model.name)
 }
 
 /// Build the ordered, independently replaceable sections of the system prompt.
@@ -221,6 +247,12 @@ pub fn build_system_prompt_sections(options: &SystemPromptOptions) -> Vec<(Strin
             ));
         }
     }
+    if let Some(model) = &options.model {
+        sections.push((
+            "model".to_owned(),
+            format!("<model>\n{}\n</model>", render_model(model)),
+        ));
+    }
     sections.push((
         "cwd".to_owned(),
         format!("<cwd>\n{}\n</cwd>", options.cwd.replace('\\', "/")),
@@ -317,6 +349,35 @@ mod tests {
         let prompt = build_system_prompt(&options);
         assert_eq!(prompt.matches("Read whole files.").count(), 1);
         assert!(prompt.contains("- Be concise in your responses"));
+    }
+
+    #[test]
+    fn system_prompt_model_section_names_same_and_distinct_ids() {
+        let mut same = options(1);
+        same.model = Some(SystemPromptModel {
+            id: "faux-1".to_owned(),
+            name: "faux-1".to_owned(),
+            provider: "faux".to_owned(),
+        });
+        let same_prompt = build_system_prompt(&same);
+        assert!(same_prompt.contains(
+            "<model>
+You are powered by the model faux-1 (provider: faux).
+</model>
+
+<cwd>"
+        ));
+        same.model = Some(SystemPromptModel {
+            id: "faux-1".to_owned(),
+            name: "Faux One".to_owned(),
+            provider: "faux".to_owned(),
+        });
+        let distinct_prompt = build_system_prompt(&same);
+        assert!(distinct_prompt.contains(
+            "<model>
+You are powered by the model Faux One (id: faux-1, provider: faux).
+</model>"
+        ));
     }
 
     #[test]

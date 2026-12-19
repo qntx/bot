@@ -14,7 +14,7 @@ const require_ = createRequire(import.meta.url);
 // Resolve the vendored streaming modules through the installed
 // packages (works with any package-manager layout). The SDKs are
 // deps of `@earendil-works/pi-ai`, so resolution starts there.
-const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("pi-ai-1.10.0"))));
+const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
 function sdkFile(package_: string, file: string): string {
   // The package entry (`index.js`) sits at the package root.
   const entry = require_.resolve(package_, { paths: [piAiDir] });

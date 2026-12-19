@@ -23,8 +23,8 @@ import {
   serializeConversation,
   SessionManager,
   shouldCompact,
-} from "pi-coding-agent-1.7.0";
-import type { SessionEntry } from "pi-coding-agent-1.7.0";
+} from "@earendil-works/pi-coding-agent";
+import type { SessionEntry } from "@earendil-works/pi-coding-agent";
 
 import {
   completeSummarization,
@@ -41,7 +41,7 @@ import type { FileOps } from "./pi-internal.js";
 
 // HARNESS-COMPACTION vectors: upstream's compaction and branch-summarization functions
 // (`core/compaction/{compaction,utils,branch-summarization}.ts`) of
-// `@earendil-works/pi-coding-agent@1.7.0` (alias `pi-coding-agent-1.7.0`), called on constructed
+// `@earendil-works/pi-coding-agent@1.10.0`, called on constructed
 // sessions and messages; every input is recorded by value and every output is recorded as upstream
 // returns it. 1.8.0 is younger than the 7-day dependency cooldown; between v1.7.0 and fc505649
 // `compaction.ts`, `utils.ts`, `messages.ts`, `usage-totals.ts` and `tools/truncate.ts` are
@@ -65,7 +65,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = Record<string, Json>;
 type Case = { name: string; input: JsonObject; expected: JsonObject; classes: string[] };
 
-const UPSTREAM = "@earendil-works/pi-coding-agent@1.7.0";
+const UPSTREAM = "@earendil-works/pi-coding-agent@1.10.0";
 const SCRIPT = "scripts/parity/generate-compaction.ts";
 const T0 = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
 const RealDate = Date;
@@ -99,18 +99,20 @@ globalThis.crypto.getRandomValues = <T extends ArrayBufferView | null>(array: T)
   return array;
 };
 
-// The stream helpers must come from the pi-ai instance pi-coding-agent-1.7.0 resolves.
-const codingAgentEntry = import.meta.resolve("pi-coding-agent-1.7.0");
+// The stream helpers must come from the pi-ai instance @earendil-works/pi-coding-agent resolves.
+const codingAgentEntry = import.meta.resolve("@earendil-works/pi-coding-agent");
 const piAiPackageJson = findPackageJSON("@earendil-works/pi-ai", codingAgentEntry);
 if (piAiPackageJson === undefined) {
-  throw new Error("generator: @earendil-works/pi-ai is not resolvable from pi-coding-agent-1.7.0");
+  throw new Error(
+    "generator: @earendil-works/pi-ai is not resolvable from @earendil-works/pi-coding-agent",
+  );
 }
 const piAiPackage = JSON.parse(readFileSync(piAiPackageJson, "utf8")) as {
   version: string;
   exports: Record<string, { import?: string }>;
 };
-if (piAiPackage.version !== "1.7.0") {
-  throw new Error(`generator: pi-ai ${piAiPackage.version} resolved, expected 1.7.0`);
+if (piAiPackage.version !== "1.10.0") {
+  throw new Error(`generator: pi-ai ${piAiPackage.version} resolved, expected 1.10.0`);
 }
 type EventStream = { push: (event: unknown) => void };
 const piAi = (await import(

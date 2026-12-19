@@ -4,10 +4,10 @@
 
 import { writeFileSync } from "node:fs";
 
-import { compile } from "pi-schema-1.10.0";
-import type { JsonSchema } from "pi-schema-1.10.0";
+import { compile } from "@earendil-works/pi-schema";
+import type { JsonSchema } from "@earendil-works/pi-schema";
 
-import { formats } from "../../node_modules/pi-schema-1.10.0/dist/formats/index.js";
+import { formats } from "../../node_modules/@earendil-works/pi-schema/dist/formats/index.js";
 
 type CoerceCase = {
   name: string;

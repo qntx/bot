@@ -2,7 +2,7 @@
   "generator": {
     "script": "scripts/parity/generate-config.ts",
     "node": "v26.13.0",
-    "upstream": "@earendil-works/pi-coding-agent@1.7.0"
+    "upstream": "@earendil-works/pi-coding-agent@1.10.0"
   },
   "format": "pi-written: files pi wrote and pi's view; ovo-written: pi's view of ovo's fixture files and the files after pi writes",
   "cases": [
