@@ -7,6 +7,9 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { normalizeContext } from "pi-ai-1.10.0";
+import type { Context } from "pi-ai-1.10.0";
+
 type StreamResult = AsyncIterable<Record<string, unknown>> & {
   result: () => Promise<Record<string, unknown>>;
   push: (event: Record<string, unknown>) => void;
@@ -17,16 +20,21 @@ type StreamFn = (
   options: Record<string, unknown>,
 ) => StreamResult;
 
-function isStreamModule(value: unknown): value is { stream: StreamFn } {
+function isStreamModule(value: unknown): value is {
+  stream: StreamFn;
+  anthropicMessagesStreams: (settings: Record<string, unknown>) => { stream: StreamFn };
+} {
   return (
     typeof value === "object" &&
     value !== null &&
     "stream" in value &&
-    typeof value.stream === "function"
+    typeof value.stream === "function" &&
+    "anthropicMessagesStreams" in value &&
+    typeof value.anthropicMessagesStreams === "function"
   );
 }
 
-const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
+const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("pi-ai-1.10.0"))));
 const anthropicModule: unknown = await import(
   pathToFileURL(join(piAiDir, "dist/api/anthropic-messages.js")).href
 );
@@ -34,6 +42,7 @@ if (!isStreamModule(anthropicModule)) {
   throw new Error("anthropic-messages dist module has no stream export");
 }
 const streamAnthropic = anthropicModule.stream;
+const withSettings = anthropicModule.anthropicMessagesStreams;
 
 const MODEL = {
   id: "claude-test",
@@ -49,6 +58,17 @@ const MODEL = {
 };
 
 const CONTEXT = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+const toolContext = (name = "read") => ({
+  messages: [{ role: "user", content: "hi", timestamp: 0 }],
+  tools: [
+    {
+      name,
+      description: "read a file",
+      parameters: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+    },
+  ],
+});
+const TOOL_CONTEXT = toolContext();
 
 /** One SSE record. */
 const record = (event: string, data: unknown): string =>
@@ -119,6 +139,11 @@ const toolUse = (index: number, id: string, name: string, parts: string[]) => [
 type Case = {
   name: string;
   provider?: string;
+  apiKey?: string;
+  claudeCodeToolNames?: boolean;
+  /** Provider-wide `AnthropicMessagesSettings`; the request option wins. */
+  settings?: { claudeCodeToolNames?: boolean };
+  context?: unknown;
   sse?: string;
   status?: number;
   body?: string;
@@ -161,6 +186,75 @@ const CASES: Case[] = [
     sse: [
       start(),
       ...toolUse(0, "toolu_1", "read", ['{"pa', 'th": "a.', 'txt"}']),
+      messageDelta("tool_use"),
+      stop,
+    ].join(""),
+  },
+  {
+    name: "oauth-tool-use-canonical-name",
+    apiKey: "sk-ant-oat-oauth-token",
+    context: TOOL_CONTEXT,
+    sse: [
+      start(),
+      ...toolUse(0, "toolu_1", "Read", ['{"path":"a.txt"}']),
+      messageDelta("tool_use"),
+      stop,
+    ].join(""),
+  },
+  {
+    name: "oauth-tool-use-canonical-name-kelvin",
+    apiKey: "sk-ant-oat-oauth-token",
+    context: toolContext("\u212AillShell"),
+    sse: [
+      start(),
+      ...toolUse(0, "toolu_1", "KillShell", ['{"path":"a.txt"}']),
+      messageDelta("tool_use"),
+      stop,
+    ].join(""),
+  },
+  {
+    name: "oauth-tool-use-canonical-name-disabled",
+    apiKey: "sk-ant-oat-oauth-token",
+    claudeCodeToolNames: false,
+    context: TOOL_CONTEXT,
+    sse: [
+      start(),
+      ...toolUse(0, "toolu_1", "Read", ['{"path":"a.txt"}']),
+      messageDelta("tool_use"),
+      stop,
+    ].join(""),
+  },
+  {
+    name: "api-key-tool-use-canonical-name-unchanged",
+    context: TOOL_CONTEXT,
+    sse: [
+      start(),
+      ...toolUse(0, "toolu_1", "Read", ['{"path":"a.txt"}']),
+      messageDelta("tool_use"),
+      stop,
+    ].join(""),
+  },
+  {
+    name: "oauth-tool-use-canonical-name-settings-disabled",
+    apiKey: "sk-ant-oat-oauth-token",
+    settings: { claudeCodeToolNames: false },
+    context: TOOL_CONTEXT,
+    sse: [
+      start(),
+      ...toolUse(0, "toolu_1", "Read", ['{"path":"a.txt"}']),
+      messageDelta("tool_use"),
+      stop,
+    ].join(""),
+  },
+  {
+    name: "oauth-tool-use-canonical-name-option-beats-settings",
+    apiKey: "sk-ant-oat-oauth-token",
+    settings: { claudeCodeToolNames: false },
+    claudeCodeToolNames: true,
+    context: TOOL_CONTEXT,
+    sse: [
+      start(),
+      ...toolUse(0, "toolu_1", "Read", ['{"path":"a.txt"}']),
       messageDelta("tool_use"),
       stop,
     ].join(""),
@@ -383,15 +477,26 @@ for (const testCase of CASES) {
     controller.abort();
   }
   const providerEvents: Array<Record<string, unknown>> = [];
-  const stream = streamAnthropic(model, CONTEXT, {
-    apiKey: "sk-ant-api03-test",
-    maxRetries: 0,
-    fetch,
-    signal: controller.signal,
-    onProviderStreamEvent: (data: Record<string, unknown>) => {
-      providerEvents.push(data);
+  const streamFn = testCase.settings ? withSettings(testCase.settings).stream : streamAnthropic;
+  const stream = streamFn(
+    model,
+    normalizeContext(
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- case contexts are handwritten Context literals
+      (testCase.context ?? CONTEXT) as Context,
+    ),
+    {
+      apiKey: testCase.apiKey ?? "sk-ant-api03-test",
+      maxRetries: 0,
+      fetch,
+      signal: controller.signal,
+      ...(testCase.claudeCodeToolNames === undefined
+        ? {}
+        : { claudeCodeToolNames: testCase.claudeCodeToolNames }),
+      onProviderStreamEvent: (data: Record<string, unknown>) => {
+        providerEvents.push(data);
+      },
     },
-  });
+  );
   snapshotToolcallStart(stream);
   const events: Array<Record<string, unknown>> = [];
   // Cases run one at a time so each records only its own events.
@@ -412,7 +517,11 @@ for (const testCase of CASES) {
 }
 
 const document = {
-  generator: { script: "scripts/parity/generate-anthropic-stream.ts", node: process.version },
+  generator: {
+    script: "scripts/parity/generate-anthropic-stream.ts",
+    node: process.version,
+    upstream: "@earendil-works/pi-ai@1.10.0",
+  },
   model: MODEL,
   context: CONTEXT,
   cases: results,

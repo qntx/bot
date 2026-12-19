@@ -2,6 +2,8 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { resolveUpstreamPackage } from "../upstream-package.ts";
+
 // Parity vectors for AI-TYPES-SERDE: upstream JSON objects ovo must decode
 // into its types and re-encode to equal values (class key-order: compared by
 // value, not bytes). Run with Node via `bun run vectors`.
@@ -22,7 +24,8 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 // (a) Every catalog model from the pi-ai package data files, deduped.
-const dataDir = "node_modules/@earendil-works/pi-ai/dist/providers/data";
+const upstream = resolveUpstreamPackage(join(import.meta.dirname, "../.."), "AI-TYPES-SERDE");
+const dataDir = join(upstream.directory, "dist/providers/data");
 const seen = new Set<string>();
 for (const file of readdirSync(dataDir).filter((name) => name.endsWith(".json"))) {
   const data: unknown = JSON.parse(readFileSync(join(dataDir, file), "utf8"));
@@ -68,6 +71,7 @@ push("usage-full", "usage", {
   cacheWrite: 40,
   cacheWrite1h: 5,
   reasoning: 7,
+  imageOutput: 3,
   totalTokens: 100,
   cost: {
     input: 1,
@@ -307,6 +311,8 @@ push("model-chat-sampling", "model", {
   samplingParams: { temperature: 0.5 },
   samplingParamsByThinkingLevel: { high: { temperature: 1 } },
   thinkingLevelMap: { off: null, high: "high" },
+  rank: -2.5,
+  label: "fast lane",
   type: "chat",
 });
 push("model-image", "model", {
@@ -317,6 +323,8 @@ push("model-image", "model", {
   baseUrl: "https://x",
   input: ["text", "image"],
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  rank: 4,
+  label: "image note",
   type: "image",
   output: ["image", "text"],
 });
@@ -328,6 +336,8 @@ push("model-classifier", "model", {
   baseUrl: "https://x",
   input: ["text"],
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  rank: 9,
+  label: "classifier note",
   type: "classifier",
   contextWindow: 8192,
   compat: { questionField: "items" },
@@ -339,7 +349,7 @@ push("model-extra-fields", "model", {
   provider: "custom-provider",
   baseUrl: "https://x",
   input: ["text"],
-  cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0 },
+  cost: { input: 1, output: 2, cacheRead: 0, cacheWrite: 0, futureCostField: { x: 1 } },
   reasoning: false,
   contextWindow: 1,
   maxTokens: 1,
@@ -351,7 +361,7 @@ const document = {
   generator: {
     script: "scripts/parity/generate-types.ts",
     node: process.version,
-    upstream: "@earendil-works/pi-ai@1.5.2",
+    upstream: "@earendil-works/pi-ai@1.10.0",
   },
   cases,
 };

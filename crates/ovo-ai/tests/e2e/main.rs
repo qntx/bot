@@ -243,7 +243,7 @@ suite!(
     "anthropic",
     "ANTHROPIC_API_KEY",
     "OVO_E2E_ANTHROPIC_MODEL",
-    "claude-sonnet-4-5"
+    "claude-sonnet-4-6"
 );
 suite!(
     openai_responses,
@@ -266,7 +266,7 @@ suite!(
 async fn default_models_resolve_in_catalog() {
     let models = models();
     for (provider, id) in [
-        ("anthropic", "claude-sonnet-4-5"),
+        ("anthropic", "claude-sonnet-4-6"),
         ("openai", "gpt-5.1"),
         ("openrouter", "anthropic/claude-sonnet-4.5"),
     ] {

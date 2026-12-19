@@ -2,7 +2,7 @@
 //!
 //! Dispatch upstream is by string, so these are newtypes over
 //! `Cow<'static, str>` with associated constants for every value known at
-//! v1.5.2 rather than closed enums.
+//! v1.10.0 rather than closed enums.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -69,6 +69,7 @@ open_string!(
     AZURE_OPENAI_RESPONSES = "azure-openai-responses",
     BEDROCK_CONVERSE_STREAM = "bedrock-converse-stream",
     GOOGLE_GENERATIVE_AI = "google-generative-ai",
+    GOOGLE_INTERACTIONS = "google-interactions",
     GOOGLE_VERTEX = "google-vertex",
     MISTRAL_CONVERSATIONS = "mistral-conversations",
     OPENAI_CODEX_RESPONSES = "openai-codex-responses",
@@ -80,7 +81,9 @@ open_string!(
 open_string!(
     ImageApi,
     "Image-generation API family (`KnownImageApi` is open).",
+    OPENROUTER_CHAT_IMAGES = "openrouter-chat-images",
     OPENROUTER_IMAGES = "openrouter-images",
+    PI_IMAGE = "pi-image",
 );
 
 open_string!(
@@ -90,6 +93,7 @@ open_string!(
     CLOUDFLARE_WORKERS_AI_SYSTEM_ONE = "cloudflare-workers-ai-system-one",
     LLAMA_CPP_CLASSIFY = "llama-cpp-classify",
     OPENAI_DECISIONS = "openai-decisions",
+    PI_DECISION = "pi-decision",
 );
 
 open_string!(
@@ -107,6 +111,7 @@ open_string!(
     FIREWORKS = "fireworks",
     GITHUB_COPILOT = "github-copilot",
     GOOGLE = "google",
+    GOOGLE_AI_ULTRA = "google-ai-ultra",
     GOOGLE_VERTEX = "google-vertex",
     GROQ = "groq",
     HUGGINGFACE = "huggingface",
@@ -126,6 +131,7 @@ open_string!(
     QWEN_TOKEN_PLAN = "qwen-token-plan",
     QWEN_TOKEN_PLAN_CN = "qwen-token-plan-cn",
     QWEN_TOKEN_PLAN_INDIVIDUAL = "qwen-token-plan-individual",
+    QWEN_TOKEN_PLAN_INDIVIDUAL_CN = "qwen-token-plan-individual-cn",
     RADIUS = "radius",
     TOGETHER = "together",
     TYPESAFE = "typesafe",

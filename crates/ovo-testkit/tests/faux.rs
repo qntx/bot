@@ -330,6 +330,8 @@ async fn supports_multiple_models_with_per_model_reasoning_and_model_aware_facto
                 context_window: 128_000,
                 max_tokens: 16_384,
                 input: None,
+                rank: Some(7.0),
+                label: Some(String::from("fast lane")),
             },
             FauxModelDefinition {
                 id: String::from("faux-thinker"),
@@ -338,6 +340,8 @@ async fn supports_multiple_models_with_per_model_reasoning_and_model_aware_facto
                 context_window: 128_000,
                 max_tokens: 16_384,
                 input: None,
+                rank: None,
+                label: None,
             },
         ],
         ..FauxOptions::default()
@@ -349,6 +353,8 @@ async fn supports_multiple_models_with_per_model_reasoning_and_model_aware_facto
         }))
     };
     faux.set_responses(vec![factory(), factory()]);
+    assert_eq!(faux.models()[0].rank, Some(7.0));
+    assert_eq!(faux.models()[0].label.as_deref(), Some("fast lane"));
     assert_eq!(
         faux.models()
             .iter()
@@ -400,6 +406,8 @@ async fn rewrites_api_provider_and_model_on_returned_messages() {
             context_window: 128_000,
             max_tokens: 16_384,
             input: None,
+            rank: None,
+            label: None,
         }],
         ..FauxOptions::default()
     });

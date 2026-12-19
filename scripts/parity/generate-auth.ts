@@ -1,7 +1,7 @@
 // Generates vectors/ai/auth-*.json from the REAL upstream modules:
 // pi-ai's dist env-api-keys.js and pi-coding-agent's dist
 // resolve-config-value.js / auth-storage.js (re-exported via
-// pi-internal.js so types resolve to the published .d.ts). Store
+// pi-internal-1.10.js so types resolve to the published .d.ts). Store
 // cases run ReadOnlyAuthStorage against real temp dirs — the strict
 // read path our FileCredentialStore mirrors (AuthStorage is the
 // best-effort writer; it masks corrupt files by design).

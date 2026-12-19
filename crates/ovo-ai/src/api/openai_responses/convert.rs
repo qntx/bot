@@ -360,29 +360,29 @@ impl Input<'_> {
             .next()
             .filter(|item| !different_model && item.starts_with(prefix));
         let mut item = Map::new();
+        let kind = if custom_property.is_some() {
+            "custom_tool_call"
+        } else {
+            "function_call"
+        };
+        item.insert("type".into(), Value::from(kind));
+        if let Some(item_id) = item_id {
+            item.insert("id".into(), Value::from(item_id));
+        }
+        item.insert("call_id".into(), Value::from(call_id));
+        item.insert("name".into(), Value::from(call.name.clone()));
+        item.insert("status".into(), Value::from("completed"));
+        if let Some(namespace) = call.namespace.as_ref().filter(|_| same_model) {
+            item.insert("namespace".into(), Value::from(namespace.clone()));
+        }
         if let Some(property) = custom_property {
             let input = grammar_tool_input(&call.name, &call.arguments, property)
                 .map_err(|error| error.to_string())?;
-            item.insert("type".into(), Value::from("custom_tool_call"));
-            if let Some(item_id) = item_id {
-                item.insert("id".into(), Value::from(item_id));
-            }
-            item.insert("call_id".into(), Value::from(call_id));
-            item.insert("name".into(), Value::from(call.name.clone()));
             item.insert("input".into(), Value::from(sanitize_surrogates(input)));
         } else {
             let arguments =
                 crate::json::to_string(&call.arguments).map_err(|error| error.to_string())?;
-            item.insert("type".into(), Value::from("function_call"));
-            if let Some(item_id) = item_id {
-                item.insert("id".into(), Value::from(item_id));
-            }
-            item.insert("call_id".into(), Value::from(call_id));
-            item.insert("name".into(), Value::from(call.name.clone()));
             item.insert("arguments".into(), Value::from(arguments));
-        }
-        if let Some(namespace) = call.namespace.as_ref().filter(|_| same_model) {
-            item.insert("namespace".into(), Value::from(namespace.clone()));
         }
         Ok(Value::Object(item))
     }

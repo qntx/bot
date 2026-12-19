@@ -1,7 +1,8 @@
 {
   "generator": {
     "script": "scripts/parity/generate-openai-completions-stream.ts",
-    "node": "v26.13.0"
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-ai@1.10.0"
   },
   "cases": [
     {
@@ -255,7 +256,7 @@
           "totalTokens": 120,
           "cost": {
             "input": 0.00009999999999999999,
-            "output": 0.000039999999999999996,
+            "output": 0.00004,
             "cacheRead": 0,
             "cacheWrite": 0,
             "total": 0.00014,
@@ -4239,7 +4240,7 @@
           "totalTokens": 120,
           "cost": {
             "input": 0.000039999999999999996,
-            "output": 0.000039999999999999996,
+            "output": 0.00004,
             "cacheRead": 0.000029999999999999997,
             "cacheWrite": 0,
             "total": 0.00010999999999999999,
@@ -4360,7 +4361,7 @@
           "totalTokens": 120,
           "cost": {
             "input": 0.00007,
-            "output": 0.000039999999999999996,
+            "output": 0.00004,
             "cacheRead": 0.000014999999999999999,
             "cacheWrite": 0,
             "total": 0.000125,
@@ -4481,7 +4482,7 @@
           "totalTokens": 120,
           "cost": {
             "input": 0.000059999999999999995,
-            "output": 0.000039999999999999996,
+            "output": 0.00004,
             "cacheRead": 0.000019999999999999998,
             "cacheWrite": 0,
             "total": 0.00011999999999999999,
@@ -4605,7 +4606,7 @@
           "totalTokens": 230,
           "cost": {
             "input": 0,
-            "output": 0.000039999999999999996,
+            "output": 0.00004,
             "cacheRead": 0.0000049999999999999996,
             "cacheWrite": 0.0003,
             "total": 0.000345,
@@ -4729,10 +4730,10 @@
           "totalTokens": 120,
           "cost": {
             "input": 0.000093,
-            "output": 0.000039999999999999996,
+            "output": 0.00004,
             "cacheRead": 0.0000035,
             "cacheWrite": 0,
-            "total": 0.00013649999999999998,
+            "total": 0.0001365,
             "totalFromProvider": false
           }
         },
@@ -4849,7 +4850,7 @@
           "totalTokens": 55,
           "cost": {
             "input": 0.000049999999999999996,
-            "output": 0.000009999999999999999,
+            "output": 0.00001,
             "cacheRead": 0,
             "cacheWrite": 0,
             "total": 0.000059999999999999995,
@@ -4979,7 +4980,7 @@
           "totalTokens": 120,
           "cost": {
             "input": 0.00009999999999999999,
-            "output": 0.000039999999999999996,
+            "output": 0.00004,
             "cacheRead": 0,
             "cacheWrite": 0,
             "total": 0.0042,
@@ -5112,7 +5113,7 @@
           "totalTokens": 120,
           "cost": {
             "input": 0.00009999999999999999,
-            "output": 0.000039999999999999996,
+            "output": 0.00004,
             "cacheRead": 0,
             "cacheWrite": 0,
             "total": 0.0031,
@@ -5242,7 +5243,7 @@
           "totalTokens": 120,
           "cost": {
             "input": 0.00009999999999999999,
-            "output": 0.000039999999999999996,
+            "output": 0.00004,
             "cacheRead": 0,
             "cacheWrite": 0,
             "total": 0.00014,

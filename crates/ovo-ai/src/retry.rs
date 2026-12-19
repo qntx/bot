@@ -33,6 +33,9 @@ const NON_RETRYABLE_FRAGMENTS: &[&str] = &[
     "subscription_sharing_usage_limit_exceeded",
     "subscription_sharing_workplace_individual_usage_limit_exceeded",
     r#""code"\s*:\s*"?1308(?![0-9])"#,
+    "reached (?:your monthly|today's) .*?(?:allowance|limit)",
+    "Monthly Google AI Ultra allowance reached",
+    "is not available on the Google AI Ultra plan",
 ];
 
 /// Verbatim upstream `RETRYABLE_PROVIDER_ERROR_PATTERN` fragments.
@@ -42,27 +45,36 @@ const RETRYABLE_FRAGMENTS: &[&str] = &[
     "servers are currently busy",
     "currently experiencing high demand",
     "model is at capacity",
+    "admission ceiling",
     "rate.?limit",
     "too many requests",
-    r"(?<![a-z0-9])(?:429|500|502|503|504|520|524)(?![a-z0-9])",
+    "^throttling error:",
+    "rate increased too quickly",
+    r"(?<![a-z0-9])(?:429|500|502|503|504|520|524|525)(?![a-z0-9])",
     "service.?(?:is.?)?(?:temporarily.?)?unavailable",
+    "provider.?(?:is.?)?temporarily.?unavailable",
     "server.?error",
     "internal.?error",
     "provider.?returned.?(?:an.?)?error",
+    r#""type"\s*:\s*"api_error""#,
     "exceeded request buffer limit while retrying upstream",
     "unable to forward upstream",
     "upstream.?request.?failed",
     "upstream_stream_read_error",
     "stream was interrupted",
     "http/?2 stream failed",
+    "upstream.?sse.?stream.?failed",
     "network.?error",
     "connection.?error",
     "connection.?refused",
     "connection.?lost",
+    "connection.?closed",
     "other side closed",
     "fetch failed",
     r"request to \S+ failed, reason:",
     "getaddrinfo",
+    r"(?<![a-z0-9_])(?:ECONNRESET|ECONNABORTED|ECONNREFUSED|ETIMEDOUT|EPIPE)(?![a-z0-9_])",
+    "connection reset by peer",
     "ENOTFOUND",
     "EAI_AGAIN",
     "upstream.?connect",
@@ -74,17 +86,27 @@ const RETRYABLE_FRAGMENTS: &[&str] = &[
     "terminated",
     "websocket.?closed",
     "websocket.?error",
+    "websocket.?connection.?limit.?reached",
     "ended without",
     "stream ended before message_stop",
     "stream ended before a terminal response event",
     "http2 request did not get a response",
+    "provider finish_reason: error",
+    "provider stopped with: error",
+    "provider stopped with: malformed_response",
+    "returned an empty response",
+    "stopped before completing the response",
     "stream disconnected before completion",
     "cut short after the reply had begun",
+    "ended the response before it was complete",
+    "connection to the provider was reset",
+    "reported a failure while generating the response",
     "pending stream has been canceled",
     "retry delay",
     "you can retry your request",
     "try your request again",
     "please retry your request",
+    "repeat the request later",
     "ResourceExhausted",
     "subscription_sharing_usage_unavailable",
     "subscription_sharing_user_unavailable",
@@ -95,11 +117,15 @@ const RETRYABLE_FRAGMENTS: &[&str] = &[
 const JS_SPACE_CLASS: &str = r"[\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
 /// The JS `\S` class (negation of [`JS_SPACE_CLASS`]).
 const JS_NON_SPACE_CLASS: &str = r"[^\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
-/// The JS `.` as a Rust class: JS excludes the line terminators
+/// A single JS `.` as a Rust class: JS excludes the line terminators
 /// `\n\r\u{2028}\u{2029}` and matches one UTF-16 unit, so a whole astral
 /// character is never one `.`; Rust strings carry no lone surrogates, so
 /// excluding astral scalars reproduces the `.test()` semantics.
 const JS_DOT_CLASS: &str = r"[^\n\r\u{2028}\u{2029}\u{10000}-\u{10FFFF}]";
+/// Under an unbounded `*`/`+` repetition the UTF-16 unit count does not
+/// matter for `.test()`: JS can spend two iterations on an astral scalar
+/// and Rust one, reaching the same positions.
+const JS_DOT_REPEATED_CLASS: &str = r"[^\n\r\u{2028}\u{2029}]";
 
 /// Translate one upstream regex fragment into the exact Rust regex with
 /// the same boolean `.test()` semantics under the JS non-unicode `i`
@@ -117,7 +143,9 @@ fn js_fragment_to_rust(fragment: &str) -> Option<String> {
     'outer: while !rest.is_empty() {
         for (lookaround, replacement) in [
             ("(?<![a-z0-9])", "(?:^|[^a-zA-Z0-9])"),
+            ("(?<![a-z0-9_])", "(?:^|[^a-zA-Z0-9_])"),
             ("(?![a-z0-9])", "(?:[^a-zA-Z0-9]|$)"),
+            ("(?![a-z0-9_])", "(?:[^a-zA-Z0-9_]|$)"),
             ("(?![0-9])", "(?:[^0-9]|$)"),
         ] {
             if let Some(tail) = rest.strip_prefix(lookaround) {
@@ -135,6 +163,9 @@ fn js_fragment_to_rust(fragment: &str) -> Option<String> {
                 out.push(c.to_ascii_uppercase());
                 out.push(']');
             }
+            '.' if rest.starts_with('*') || rest.starts_with('+') => {
+                out.push_str(JS_DOT_REPEATED_CLASS);
+            }
             '.' => out.push_str(JS_DOT_CLASS),
             '\\' => {
                 let escaped = rest.chars().next()?;
@@ -150,7 +181,8 @@ fn js_fragment_to_rust(fragment: &str) -> Option<String> {
                 }
             }
             '(' | ')' | '?' | '*' | '+' | '|' => out.push(c),
-            '[' | ']' | '{' | '}' | '$' | '^' => return None,
+            '^' => out.push('^'),
+            '[' | ']' | '{' | '}' | '$' => return None,
             literal if literal.is_ascii() && !literal.is_ascii_control() => out.push(literal),
             _ => return None,
         }
@@ -408,6 +440,7 @@ mod tests {
                 },
                 cache_write1h: None,
                 reasoning: None,
+                image_output: None,
             },
             stop_reason,
             timestamp: 0,

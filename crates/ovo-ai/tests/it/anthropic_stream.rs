@@ -9,7 +9,6 @@ use futures::StreamExt;
 use ovo_ai::api::anthropic_messages::AnthropicMessagesApi;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::StreamOptions;
-use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
@@ -90,11 +89,20 @@ async fn anthropic_stream_replays_upstream_events() {
             model.provider = serde_json::from_value(provider.clone())
                 .unwrap_or_else(|e| panic!("{name}: provider: {e}"));
         }
-        let api = AnthropicMessagesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+        let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+        let api = match case["settings"]["claudeCodeToolNames"].as_bool() {
+            Some(claude_code_tool_names) => {
+                let mut settings =
+                    ovo_ai::api::anthropic_messages::AnthropicMessagesSettings::default();
+                settings.claude_code_tool_names = Some(claude_code_tool_names);
+                AnthropicMessagesApi::with_settings(http, settings)
+            }
+            None => AnthropicMessagesApi::new(http),
+        };
         let mut options = {
             let mut value = StreamOptions::default();
             value.api_key = Some(secrecy::SecretString::from(String::from(
-                "sk-ant-api03-test",
+                case["apiKey"].as_str().unwrap_or("sk-ant-api03-test"),
             )));
             value.max_retries = Some(0);
             value
@@ -118,7 +126,16 @@ async fn anthropic_stream_replays_upstream_events() {
                 })
             }));
         }
-        let mut stream = api.stream(&model, normalize_context(&context), options);
+        let case_context = if let Some(value) = case.get("context") {
+            serde_json::from_value(value.clone()).unwrap_or_else(|e| panic!("{name}: context: {e}"))
+        } else {
+            context.clone()
+        };
+        let mut anthropic_options = ovo_ai::api::anthropic_messages::AnthropicOptions::default();
+        anthropic_options.base = options;
+        anthropic_options.claude_code_tool_names = case["claudeCodeToolNames"].as_bool();
+        let mut stream =
+            api.stream_with(&model, normalize_context(&case_context), anthropic_options);
         let mut events = Vec::new();
         while let Some(event) = stream.next().await {
             events.push(recorded(&event, stream.partial()));

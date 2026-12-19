@@ -18,7 +18,8 @@
       "upstream": ["packages/ai/src/types.ts", "packages/ai/src/providers/model-schema.ts"],
       "vectors": ["vectors/ai/types.json"],
       "rust": ["crates/ovo-ai/tests/it/types.rs"],
-      "classes": ["key-order"]
+      "classes": ["key-order"],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-JSON-PARTIAL",
@@ -84,35 +85,40 @@
       "upstream": ["packages/ai/src/utils/estimate.ts"],
       "vectors": ["vectors/ai/estimate.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-OVERFLOW",
       "upstream": ["packages/ai/src/utils/overflow.ts"],
       "vectors": ["vectors/ai/overflow.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-RETRY-POLICY",
       "upstream": ["packages/ai/src/utils/retry.ts"],
       "vectors": ["vectors/ai/retry.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs", "crates/ovo-ai/tests/it/http_policy.rs"],
-      "classes": []
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-COST",
       "upstream": ["packages/ai/src/models.ts"],
       "vectors": ["vectors/ai/cost.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-SIMPLE-OPTIONS",
       "upstream": ["packages/ai/src/api/simple-options.ts"],
       "vectors": ["vectors/ai/simple-options.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-SCHEMA-COERCE",
@@ -208,7 +214,8 @@
       ],
       "vectors": ["vectors/ai/anthropic-request.json", "vectors/ai/anthropic-stream.json"],
       "rust": ["crates/ovo-ai/tests/it/anthropic.rs", "crates/ovo-ai/tests/it/anthropic_stream.rs"],
-      "classes": ["sdk-headers", "key-order", "wall-clock"]
+      "classes": ["sdk-headers", "key-order", "wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-CONSTRAINED-SAMPLING",
@@ -223,14 +230,33 @@
       "upstream": ["packages/ai/src/utils/openrouter-cost.ts"],
       "vectors": ["vectors/ai/openrouter-cost.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-CATALOG-EMBED",
-      "upstream": ["packages/ai/src/model-catalog.ts", "packages/ai/src/providers/all.ts"],
+      "upstream": [
+        "packages/ai/src/model-catalog.ts",
+        "packages/ai/src/models.generated.ts",
+        "packages/ai/src/providers/all.ts",
+        "packages/ai/catalog/build.ts",
+        "packages/ai/catalog/define.ts",
+        "packages/ai/catalog/generate.ts",
+        "packages/ai/catalog/families/anthropic.ts",
+        "packages/ai/catalog/families/deepseek.ts",
+        "packages/ai/catalog/families/kimi.ts",
+        "packages/ai/catalog/families/openai.ts",
+        "packages/ai/catalog/providers/anthropic.ts",
+        "packages/ai/catalog/providers/deepseek.ts",
+        "packages/ai/catalog/providers/groq.ts",
+        "packages/ai/catalog/providers/openai.ts",
+        "packages/ai/catalog/providers/openrouter.ts",
+        "packages/ai/catalog/providers/xai.ts"
+      ],
       "vectors": ["vectors/ai/catalog.json"],
       "rust": ["crates/ovo-ai/tests/it/catalog.rs"],
-      "classes": []
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-PROVIDERS-CORE",
@@ -246,21 +272,24 @@
       ],
       "vectors": ["vectors/ai/providers.json"],
       "rust": ["crates/ovo-ai/tests/it/providers.rs"],
-      "classes": []
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-FAUX",
       "upstream": ["packages/ai/src/providers/faux.ts"],
       "vectors": ["vectors/ai/faux.json"],
       "rust": ["crates/ovo-testkit/tests/faux.rs", "crates/ovo-ai/tests/it/models.rs"],
-      "classes": []
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-SHORT-HASH",
       "upstream": ["packages/ai/src/utils/hash.ts", "packages/ai/src/api/openai-prompt-cache.ts"],
       "vectors": ["vectors/ai/hash.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-API-OPENAI-COMPLETIONS",
@@ -286,7 +315,8 @@
       ],
       "vectors": ["vectors/ai/openai-completions-stream.json"],
       "rust": ["crates/ovo-ai/tests/it/openai_completions_stream.rs"],
-      "classes": ["engine-error-text", "wall-clock"]
+      "classes": ["engine-error-text", "wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-API-OPENAI-RESPONSES",
@@ -305,7 +335,8 @@
         "crates/ovo-ai/tests/it/openai_responses.rs",
         "crates/ovo-ai/tests/it/openai_responses_stream.rs"
       ],
-      "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
+      "classes": ["sdk-headers", "engine-error-text", "wall-clock"],
+      "upstreamPackage": "@earendil-works/pi-ai@1.10.0"
     },
     {
       "id": "AI-MODELS-REGISTRY",

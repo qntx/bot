@@ -46,8 +46,22 @@ pub fn calculate_cost(model: &Model, usage: &mut Usage) -> UsageCost {
     // Anthropic charges 2x base input for 1h cache writes.
     let long_write = usage.cache_write1h.unwrap_or(0) as f64;
     let short_write = usage.cache_write as f64 - long_write;
+    // Image models price image tokens at `imageOutput` and the rest of
+    // output at `output`. Without the provider's split, all output counts
+    // as image tokens: the image price never undercharges.
+    let image_tokens = if model.cost.image_output.is_some() {
+        usage.image_output.unwrap_or(usage.output).min(usage.output) as f64
+    } else {
+        0.0
+    };
+    let image_rate = model.cost.image_output.unwrap_or(0.0);
     let input = (rates.input / 1_000_000.0) * usage.input as f64;
-    let output = (rates.output / 1_000_000.0) * usage.output as f64;
+    #[expect(
+        clippy::suboptimal_flops,
+        reason = "upstream operation order is preserved bit-for-bit"
+    )]
+    let output = (rates.output * (usage.output as f64 - image_tokens) + image_rate * image_tokens)
+        / 1_000_000.0;
     let cache_read = (rates.cache_read / 1_000_000.0) * usage.cache_read as f64;
     // Upstream's exact operation order is preserved bit-for-bit; fusing
     // into `mul_add` would change rounding.

@@ -11,7 +11,10 @@ import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
+import { normalizeContext } from "pi-ai-1.10.0";
+import type { Context } from "pi-ai-1.10.0";
+
+const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("pi-ai-1.10.0"))));
 type StreamFn = (
   model: unknown,
   context: unknown,
@@ -145,6 +148,41 @@ const assistantWithLevel = (level: string) => ({
   stopReason: "stop",
   timestamp: 0,
 });
+
+const assistantToolCall = (name: string) => ({
+  role: "assistant",
+  content: [{ type: "toolCall", id: "call_1", name, arguments: { path: "a.txt" } }],
+  api: "anthropic-messages",
+  provider: "anthropic",
+  model: "claude-test",
+  usage: {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  },
+  stopReason: "toolUse",
+  timestamp: 0,
+});
+const toolNameContext = (name = "read") =>
+  ctx(
+    [
+      user("read it"),
+      assistantToolCall(name),
+      {
+        role: "toolResult",
+        toolCallId: "call_1",
+        toolName: name,
+        content: [{ type: "text", text: "contents" }],
+        isError: false,
+        timestamp: 0,
+      },
+    ],
+    "system",
+    [tool(name)],
+  );
 
 const THINKING_CASES = [
   {
@@ -510,6 +548,34 @@ const CASES: RequestCase[] = [
     options: { ...BASE_OPTIONS, apiKey: "sk-ant-oat-oauth-token" },
   },
   {
+    name: "oauth-claude-code-tool-names-default",
+    model: BASE_MODEL,
+    context: toolNameContext(),
+    options: { ...BASE_OPTIONS, apiKey: "sk-ant-oat-oauth-token" },
+  },
+  {
+    name: "oauth-claude-code-tool-names-kelvin",
+    model: BASE_MODEL,
+    context: toolNameContext("\u212AillShell"),
+    options: { ...BASE_OPTIONS, apiKey: "sk-ant-oat-oauth-token" },
+  },
+  {
+    name: "oauth-claude-code-tool-names-disabled",
+    model: BASE_MODEL,
+    context: toolNameContext(),
+    options: {
+      ...BASE_OPTIONS,
+      apiKey: "sk-ant-oat-oauth-token",
+      claudeCodeToolNames: false,
+    },
+  },
+  {
+    name: "api-key-claude-code-tool-names-ignored",
+    model: BASE_MODEL,
+    context: toolNameContext(),
+    options: { ...BASE_OPTIONS, claudeCodeToolNames: true },
+  },
+  {
     name: "cache-retention-long",
     model: BASE_MODEL,
     context: ctx([user("hi")], "system"),
@@ -605,7 +671,8 @@ for (const testCase of CASES) {
       : testCase.payloadUndefined === true
         ? () => undefined
         : undefined;
-    const stream = run(testCase.model, testCase.context, {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- case contexts are handwritten Context literals
+    const stream = run(testCase.model, normalizeContext(testCase.context as Context), {
       ...testCase.options,
       fetch,
       ...(onPayload ? { onPayload } : {}),
@@ -635,7 +702,7 @@ for (const testCase of CASES) {
 const generator = {
   script: "scripts/parity/generate-anthropic.ts",
   node: process.version,
-  upstream: "@earendil-works/pi-ai@1.5.2",
+  upstream: "@earendil-works/pi-ai@1.10.0",
 };
 writeFileSync(
   join(import.meta.dirname, "../../vectors/ai/anthropic-request.json"),

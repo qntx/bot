@@ -553,6 +553,8 @@ pub(crate) fn make_stream_fn(
                     context_window: 128000,
                     max_tokens: 16384,
                     input: None,
+                    rank: None,
+                    label: None,
                 },
                 FauxModelDefinition {
                     id: "faux-2".to_owned(),
@@ -561,6 +563,8 @@ pub(crate) fn make_stream_fn(
                     context_window: 128000,
                     max_tokens: 16384,
                     input: None,
+                    rank: None,
+                    label: None,
                 },
             ],
             deferred: None,

@@ -1,6 +1,6 @@
 // Generates vectors/ai/http-*.json from the REAL upstream code:
 // - pi-ai dist functions (provider-retry, error-body, headers, node-http-proxy)
-//   via pi-internal.js
+//   via pi-internal-1.10.js
 // - @anthropic-ai/sdk 0.129.0 and openai 7.19.0 client instances (shouldRetry,
 //   retryRequest driven end-to-end with stubbed timers) — located inside bun's
 //   isolated node_modules/.bun layout because they are transitive deps.

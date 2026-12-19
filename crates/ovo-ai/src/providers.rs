@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
-use crate::api::anthropic_messages::AnthropicMessagesApi;
+use crate::api::anthropic_messages::{AnthropicMessagesApi, AnthropicMessagesSettings};
 use crate::api::openai_completions::OpenAiCompletionsApi;
 use crate::api::openai_responses::OpenAiResponsesApi;
 use crate::auth::env::{Env, env_get};
@@ -57,13 +57,27 @@ pub fn builtin_models(
 /// # Errors
 /// As [`builtin_providers`].
 pub fn anthropic(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    anthropic_with_settings(http, AnthropicMessagesSettings::default())
+}
+
+/// `anthropicProvider(settings)`: provider-wide Anthropic settings.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn anthropic_with_settings(
+    http: &Arc<HttpClient>,
+    settings: AnthropicMessagesSettings,
+) -> Result<SpecProvider, ModelsError> {
     let api_key = ApiKeyAuth::custom("Anthropic API key", Arc::new(resolve_anthropic_auth));
     provider(
         "anthropic",
         "Anthropic",
         "https://api.anthropic.com",
         api_key,
-        ApiDispatch::Single(Arc::new(AnthropicMessagesApi::new(Arc::clone(http)))),
+        ApiDispatch::Single(Arc::new(AnthropicMessagesApi::with_settings(
+            Arc::clone(http),
+            settings,
+        ))),
     )
 }
 

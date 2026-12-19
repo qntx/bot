@@ -33,44 +33,48 @@ pub(crate) fn normalize_tool_call_id(id: &str) -> String {
     out
 }
 
-/// The upstream `claudeCodeTools` canonical casing list.
-const CLAUDE_CODE_TOOLS: &[&str] = &[
-    "Read",
-    "Write",
-    "Edit",
-    "Bash",
-    "Grep",
-    "Glob",
-    "AskUserQuestion",
-    "EnterPlanMode",
-    "ExitPlanMode",
-    "KillShell",
-    "NotebookEdit",
-    "Skill",
-    "Task",
-    "TaskOutput",
-    "TodoWrite",
-    "WebFetch",
-    "WebSearch",
+/// The upstream `claudeCodeTools` canonical casing list as its
+/// lowercase lookup keys and canonical values.
+const CLAUDE_CODE_TOOLS: &[(&str, &str)] = &[
+    ("read", "Read"),
+    ("write", "Write"),
+    ("edit", "Edit"),
+    ("bash", "Bash"),
+    ("grep", "Grep"),
+    ("glob", "Glob"),
+    ("askuserquestion", "AskUserQuestion"),
+    ("enterplanmode", "EnterPlanMode"),
+    ("exitplanmode", "ExitPlanMode"),
+    ("killshell", "KillShell"),
+    ("notebookedit", "NotebookEdit"),
+    ("skill", "Skill"),
+    ("task", "Task"),
+    ("taskoutput", "TaskOutput"),
+    ("todowrite", "TodoWrite"),
+    ("webfetch", "WebFetch"),
+    ("websearch", "WebSearch"),
 ];
 
-/// `toClaudeCodeName` — canonical Claude-Code casing (OAuth only).
+/// `toClaudeCodeName` — canonical Claude-Code casing (OAuth only),
+/// matched after JavaScript's Unicode `toLowerCase`.
 #[must_use]
 pub(crate) fn to_claude_code_name(name: &str) -> String {
+    let lowercase = name.to_lowercase();
     CLAUDE_CODE_TOOLS
         .iter()
-        .find(|cc| cc.eq_ignore_ascii_case(name))
-        .map_or_else(|| name.to_owned(), |cc| (*cc).to_owned())
+        .find(|(key, _)| *key == lowercase.as_str())
+        .map_or_else(|| name.to_owned(), |(_, canonical)| (*canonical).to_owned())
 }
 
 /// `fromClaudeCodeName` — prefer the transcript-defined tool spelling.
 #[cfg(feature = "http")]
 #[must_use]
 pub(crate) fn from_claude_code_name(name: &str, tools: &[Tool]) -> String {
+    let lowercase = name.to_lowercase();
     tools
         .iter()
-        .find(|t| t.name.eq_ignore_ascii_case(name))
-        .map_or_else(|| name.to_owned(), |t| t.name.clone())
+        .find(|tool| tool.name.to_lowercase() == lowercase)
+        .map_or_else(|| name.to_owned(), |tool| tool.name.clone())
 }
 
 /// `convertImageBlock` — `{type:"image",source:{type:"base64",media_type,data}}`.
@@ -181,7 +185,7 @@ fn strict_unsupported(key: &str, value: &Value) -> bool {
 pub(crate) fn convert_tools(
     tools: &[Tool],
     compat: &super::AnthropicMessagesCompat,
-    is_oauth_token: bool,
+    claude_code_tool_names: bool,
     cache_control: Option<&Value>,
     disable_preferred_strict_tools: bool,
 ) -> Result<Vec<Value>, String> {
@@ -226,7 +230,7 @@ pub(crate) fn convert_tools(
                 legacy
             };
             let mut result = Map::new();
-            let name = if is_oauth_token {
+            let name = if claude_code_tool_names {
                 to_claude_code_name(&tool.name)
             } else {
                 tool.name.clone()
@@ -273,7 +277,7 @@ pub(crate) type ToolDefinitions<'a> = &'a dyn Fn(&[Tool]) -> Result<Vec<Value>, 
 /// Returns the error of `tool_definitions` for a native tool change.
 pub(crate) fn convert_messages(
     messages: &[Message],
-    is_oauth_token: bool,
+    claude_code_tool_names: bool,
     cache_control: Option<&Value>,
     allow_empty_signature: bool,
     managed_provider: Option<&str>,
@@ -286,7 +290,7 @@ pub(crate) fn convert_messages(
         index += 1;
         match message {
             Message::System(system) => {
-                let blocks = system_blocks(system, is_oauth_token, tool_definitions)?;
+                let blocks = system_blocks(system, claude_code_tool_names, tool_definitions)?;
                 if !blocks.is_empty() {
                     pending_system.push(json!({ "role": "system", "content": blocks }));
                 }
@@ -297,7 +301,8 @@ pub(crate) fn convert_messages(
                 }
             }
             Message::Assistant(assistant) => {
-                let blocks = assistant_blocks(assistant, is_oauth_token, allow_empty_signature);
+                let blocks =
+                    assistant_blocks(assistant, claude_code_tool_names, allow_empty_signature);
                 if blocks.is_empty() {
                     continue;
                 }
@@ -343,7 +348,7 @@ fn is_anthropic_effort(level: &str) -> bool {
 /// are native, `tool_removal` and `tool_addition` blocks.
 fn system_blocks(
     system: &crate::types::message::SystemMessage,
-    is_oauth_token: bool,
+    claude_code_tool_names: bool,
     tool_definitions: Option<ToolDefinitions<'_>>,
 ) -> Result<Vec<Value>, String> {
     let mut blocks = Vec::new();
@@ -360,7 +365,7 @@ fn system_blocks(
         if added.iter().any(|addition| addition.name == tool.name) {
             continue;
         }
-        let name = if is_oauth_token {
+        let name = if claude_code_tool_names {
             to_claude_code_name(&tool.name)
         } else {
             tool.name.clone()
@@ -402,7 +407,7 @@ fn user_param(user: &crate::types::message::UserMessage) -> Option<Value> {
 /// The content blocks of an assistant message.
 fn assistant_blocks(
     assistant: &crate::types::message::AssistantMessage,
-    is_oauth_token: bool,
+    claude_code_tool_names: bool,
     allow_empty_signature: bool,
 ) -> Vec<Value> {
     let mut blocks = Vec::new();
@@ -419,7 +424,7 @@ fn assistant_blocks(
                 }
             }
             AssistantContentBlock::ToolCall(call) => {
-                let name = if is_oauth_token {
+                let name = if claude_code_tool_names {
                     to_claude_code_name(&call.name)
                 } else {
                     call.name.clone()

@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::convert::from_claude_code_name;
-use super::{AnthropicOptions, build_request, is_oauth_token};
+use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
     PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
@@ -52,13 +52,26 @@ const ANTHROPIC_MESSAGE_EVENTS: [&str; 6] = [
 #[derive(Clone, Debug)]
 pub struct AnthropicMessagesApi {
     http: Arc<HttpClient>,
+    settings: AnthropicMessagesSettings,
 }
 
 impl AnthropicMessagesApi {
     /// An adapter sending requests through the shared `http` pool.
     #[must_use]
     pub const fn new(http: Arc<HttpClient>) -> Self {
-        Self { http }
+        Self {
+            http,
+            settings: AnthropicMessagesSettings {
+                claude_code_tool_names: None,
+            },
+        }
+    }
+
+    /// An adapter with settings applied to every request; a request's own
+    /// option wins.
+    #[must_use]
+    pub const fn with_settings(http: Arc<HttpClient>, settings: AnthropicMessagesSettings) -> Self {
+        Self { http, settings }
     }
 }
 
@@ -71,6 +84,10 @@ impl AnthropicMessagesApi {
         context: TranscriptContext,
         options: AnthropicOptions,
     ) -> AssistantStream {
+        let mut options = options;
+        if options.claude_code_tool_names.is_none() {
+            options.claude_code_tool_names = self.settings.claude_code_tool_names;
+        }
         let base = initial_message(model);
         let model = model.clone();
         let http = Arc::clone(&self.http);
@@ -188,7 +205,8 @@ async fn run(
     sender.start().await.map_err(|_| closed())?;
 
     let tools = get_current_tools(context.messages());
-    let mut state = EventState::new(model, oauth, &tools);
+    let claude_code_tool_names = oauth && options.claude_code_tool_names != Some(false);
+    let mut state = EventState::new(model, claude_code_tool_names, &tools);
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     let mut gate = Gate::default();
     loop {
@@ -356,7 +374,7 @@ enum OpenBlock {
 struct EventState<'a> {
     model: &'a Model,
     usage_model: Model,
-    oauth: bool,
+    claude_code_tool_names: bool,
     tools: &'a [Tool],
     usage: Usage,
     stop_reason: StopReason,
@@ -367,11 +385,11 @@ struct EventState<'a> {
 }
 
 impl<'a> EventState<'a> {
-    fn new(model: &'a Model, oauth: bool, tools: &'a [Tool]) -> Self {
+    fn new(model: &'a Model, claude_code_tool_names: bool, tools: &'a [Tool]) -> Self {
         Self {
             model,
             usage_model: model.clone(),
-            oauth,
+            claude_code_tool_names,
             tools,
             usage: Usage::default(),
             stop_reason: StopReason::Pending,
@@ -479,7 +497,7 @@ impl<'a> EventState<'a> {
                 let name = string_field(block, "name");
                 let call = ToolCall {
                     id: string_field(block, "id"),
-                    name: if self.oauth {
+                    name: if self.claude_code_tool_names {
                         from_claude_code_name(&name, self.tools)
                     } else {
                         name

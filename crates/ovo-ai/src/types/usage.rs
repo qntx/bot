@@ -28,6 +28,11 @@ pub struct Usage {
     /// Reasoning/thinking tokens, a subset of `output` when reported.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<u64>,
+    /// Image output tokens, when the provider reports them. A subset of
+    /// `output`, like `reasoning`; the rest of `output` is text and
+    /// reasoning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_output: Option<u64>,
 }
 
 /// Cost breakdown in USD for a usage record.

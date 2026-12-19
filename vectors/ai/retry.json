@@ -2,7 +2,7 @@
   "generator": {
     "script": "scripts/parity/generate-ai-utils.ts",
     "node": "v26.13.0",
-    "upstream": "@earendil-works/pi-ai@1.5.2"
+    "upstream": "@earendil-works/pi-ai@1.10.0"
   },
   "cases": [
     {
@@ -205,6 +205,209 @@
         "stopReason": "error",
         "timestamp": 1,
         "errorMessage": "rate😀limit"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-monthly-allowance-astral-with-429",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "429 rate limit exceeded; reached your monthly 😀allowance"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-throttling-not-at-start",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "xThrottling error: Too many tokens"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-econnreset-longer",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "read ECONNRESETX"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-econnreset-after-underscore",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "x_ECONNRESET"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-econnreset-after-dash",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "x-ECONNRESET"
+      },
+      "result": true
+    },
+    {
+      "name": "boundary-provider-unavailable-lasting",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "The provider is unavailable"
+      },
+      "result": false
+    },
+    {
+      "name": "boundary-weekly-allowance",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "You reached your weekly Gemini allowance."
       },
       "result": false
     },
@@ -992,6 +1195,615 @@
       "result": true
     },
     {
+      "name": "retryable-admission-ceiling",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "waited 73.4s in queue, reaching this model's admission ceiling of 60s; retry after the hinted delay"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-throttling-bedrock",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "Throttling error: Too many tokens, please wait before trying again."
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-rate-increased",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "Rate increased too quickly. Please slow down."
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-525-bodyless",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "525 status code (no body)"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-provider-temporarily-unavailable",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "The provider is temporarily unavailable. Retry shortly."
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-anthropic-api-error",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "{\"type\":\"error\",\"error\":{\"type\":\"api_error\",\"message\":\"Unable to complete this request right now. Please try again.\"}}"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-upstream-sse",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "upstream_error: upstream SSE stream failed"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-connection-closed",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "Connection closed."
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-bare-econnreset",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "read ECONNRESET"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-socket-code-boundary",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "connect-ECONNRESET"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-connection-reset-peer",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "connection reset by peer"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-websocket-limit",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "Responses websocket connection limit reached"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-finish-reason-error",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "provider finish_reason: error"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-mistral-error",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "provider stopped with: error"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-malformed-response",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "provider stopped with: malformed_response"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-empty-response",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "Provider returned an empty response"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-stopped-before-completing",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "Upstream error from Relace: The model stopped before completing the response."
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-ended-before-complete",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "The provider ended the response before it was complete."
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-provider-connection-reset",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "connection to the provider was reset"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-reported-failure",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "provider reported a failure while generating the response"
+      },
+      "result": true
+    },
+    {
+      "name": "retryable-repeat-request-later",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "Unable to process request. Repeat the request later."
+      },
+      "result": true
+    },
+    {
       "name": "not-retryable-quota-429",
       "kind": "isRetryableAssistantError",
       "args": {
@@ -1365,6 +2177,122 @@
         "stopReason": "error",
         "timestamp": 1,
         "errorMessage": "{\"code\":\"13080\",\"message\":\"x\"}"
+      },
+      "result": false
+    },
+    {
+      "name": "not-retryable-google-ultra-monthly",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "You reached your monthly Gemini allowance for this model."
+      },
+      "result": false
+    },
+    {
+      "name": "not-retryable-google-ultra-today",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "You reached today's Gemini limit for this model."
+      },
+      "result": false
+    },
+    {
+      "name": "not-retryable-google-ultra-hint",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "Monthly Google AI Ultra allowance reached"
+      },
+      "result": false
+    },
+    {
+      "name": "not-retryable-google-ultra-model",
+      "kind": "isRetryableAssistantError",
+      "args": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "ollama",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "timestamp": 1,
+        "errorMessage": "gemini-3-pro is not available on the Google AI Ultra plan"
       },
       "result": false
     },
