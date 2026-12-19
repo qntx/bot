@@ -68,8 +68,8 @@ import {
 // - Scripted bash cases replace upstream's process backend (`BashOperations`) with a script of output
 //   chunks and an end (exit code, null exit code, or the `aborted` / `timeout:<s>` errors); the Rust
 //   replay feeds the same script through a scripted `Executor`. Updates of scripted cases are
-//   recorded: the chunks arrive synchronously, so the 100 ms throttle emits the first chunk at once
-//   and coalesces the rest into the final update.
+//   recorded with `Date.now` frozen: the chunks arrive synchronously, so the 100 ms throttle emits
+//   the first chunk at once and coalesces the rest into the final update.
 // - Images that need decoding or re-encoding (BMP conversion, images over the size limits, corrupt
 //   bodies) record upstream's Photon results; ovo does not re-encode images (class `image-processing`).
 
@@ -522,32 +522,56 @@ type ToolDefinitionLike = {
   prepareArguments?: (args: unknown) => unknown;
 };
 
-function scriptedOperations(script: JsonObject): BashOperations {
+function forEachScriptedWrite(script: JsonObject, write: (bytes: Buffer) => void): void {
   const chunks = Array.isArray(script["chunks"]) ? script["chunks"] : [];
+  for (const chunk of chunks) {
+    if (isObject(chunk) && isObject(chunk["split"])) {
+      // `split`: the bytes of `split` cut into pieces of `size` bytes.
+      const bytes = specBytes(chunk["split"]);
+      const size = Number(chunk["size"]);
+      for (let offset = 0; offset < bytes.length; offset += size) {
+        write(bytes.subarray(offset, offset + size));
+      }
+    } else if (isObject(chunk) && isObject(chunk["each"])) {
+      // `each`: one chunk per generated line, each with its separator.
+      const spec = chunk["each"] as unknown as LinesSpec;
+      for (let index = 0; index < spec.count; index++) {
+        const n = String((spec.from ?? 1) + index).padStart(spec.pad ?? 0, "0");
+        write(Buffer.from(spec.template.replaceAll("{n}", n), "utf8"));
+      }
+    } else if (isObject(chunk)) {
+      write(specBytes(chunk));
+    }
+  }
+}
+
+function scriptedWriteCount(script: JsonObject): number {
+  let count = 0;
+  forEachScriptedWrite(script, () => {
+    count += 1;
+  });
+  return count;
+}
+
+/** Run `fn` with the wall clock frozen, restoring `Date.now` even when it fails. */
+async function withFrozenDateNow<T>(fn: () => Promise<T>): Promise<T> {
+  const realDateNow = Date.now;
+  const frozenNow = realDateNow();
+  Date.now = () => frozenNow;
+  try {
+    return await fn();
+  } finally {
+    Date.now = realDateNow;
+  }
+}
+
+function scriptedOperations(script: JsonObject): BashOperations {
   const end = isObject(script["end"]) ? script["end"] : { exitCode: 0 };
   const late = Array.isArray(script["late"]) ? script["late"] : [];
   return {
     // oxlint-disable-next-line require-await -- the scripted backend answers at once
     exec: async (_command, _cwd, { onData }) => {
-      for (const chunk of chunks) {
-        if (isObject(chunk) && isObject(chunk["split"])) {
-          // `split`: the bytes of `split` cut into pieces of `size` bytes.
-          const bytes = specBytes(chunk["split"]);
-          const size = Number(chunk["size"]);
-          for (let offset = 0; offset < bytes.length; offset += size) {
-            onData(bytes.subarray(offset, offset + size));
-          }
-        } else if (isObject(chunk) && isObject(chunk["each"])) {
-          // `each`: one chunk per generated line, each with its separator.
-          const spec = chunk["each"] as unknown as LinesSpec;
-          for (let index = 0; index < spec.count; index++) {
-            const n = String((spec.from ?? 1) + index).padStart(spec.pad ?? 0, "0");
-            onData(Buffer.from(spec.template.replaceAll("{n}", n), "utf8"));
-          }
-        } else if (isObject(chunk)) {
-          onData(specBytes(chunk));
-        }
-      }
+      forEachScriptedWrite(script, onData);
       if (late.length > 0) {
         setImmediate(() => {
           for (const chunk of late) {
@@ -651,27 +675,38 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       }
     };
     try {
-      const result = await definition.execute(
-        "call-1",
-        params as never,
-        controller.signal,
-        onUpdate,
-        contextFor(scenario, cwd, root) as never,
-      );
+      const execute = async () =>
+        definition.execute(
+          "call-1",
+          params as never,
+          controller.signal,
+          onUpdate,
+          contextFor(scenario, cwd, root) as never,
+        );
+      const result = await (scenario.script === undefined ? execute() : withFrozenDateNow(execute));
       expected["result"] = maskResult(toJson(result));
     } catch (error) {
       expected["error"] = error instanceof Error ? error.message : String(error);
     }
     if (scenario.script) {
-      // Scripted chunks arrive in one synchronous loop, so the deterministic update sequence is
-      // the initial empty update, the first chunk emitted at once (the throttle starts at
-      // `lastUpdateAt = 0`), and the final flush with the complete output. On a loaded machine the
-      // 100 ms wall-clock throttle (`renderers/bash.ts:BASH_UPDATE_THROTTLE_MS`, read in
-      // `bash.ts:scheduleOutputUpdate`) can expire mid-loop and add further synchronous snapshots;
-      // how many depends on timing alone, so they are dropped — the Rust replay under a paused
-      // clock deterministically produces exactly the sequence kept here.
-      if (updates.length > 3) {
-        updates.splice(2, updates.length - 3);
+      // `lastUpdateAt` starts at zero while the frozen clock stays at the current positive epoch
+      // time, so the first scripted write emits at once. Every later write only marks the dirty
+      // flag, and `finishOutput` flushes it once; late writes are rejected before they can update.
+      // Assert that exact upstream sequence instead of deleting timing-dependent snapshots.
+      const writeCount = scriptedWriteCount(scenario.script);
+      const expectedUpdateCount = writeCount === 0 ? 1 : writeCount === 1 ? 2 : 3;
+      if (updates.length !== expectedUpdateCount) {
+        throw new Error(
+          `${scenario.name}: scripted bash emitted ${updates.length} updates; expected ${expectedUpdateCount} for ${writeCount} writes under the frozen clock`,
+        );
+      }
+      const [initial] = updates;
+      if (
+        !isObject(initial) ||
+        !Array.isArray(initial["content"]) ||
+        initial["content"].length > 0
+      ) {
+        throw new Error(`${scenario.name}: scripted bash initial update is not the empty update`);
       }
       expected["updates"] = updates;
     }
