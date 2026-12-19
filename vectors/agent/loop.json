@@ -2,7 +2,7 @@
   "generator": {
     "script": "scripts/parity/generate-agent.ts",
     "node": "v26.13.0",
-    "upstream": "@earendil-works/pi-agent-core@1.5.2"
+    "upstream": "@earendil-works/pi-agent-core@1.10.0"
   },
   "cases": [
     {
@@ -41625,13 +41625,7 @@
               ]
             }
           }
-        ],
-        "upstream180": {
-          "answeredOnlyIn180": [
-            "tool-2",
-            "tool-3"
-          ]
-        }
+        ]
       },
       "expected": {
         "trace": [
@@ -42386,6 +42380,136 @@
           },
           {
             "event": {
+              "type": "tool_execution_start",
+              "toolCallId": "tool-2",
+              "toolName": "slow",
+              "args": {
+                "value": "second"
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "tool_execution_end",
+              "toolCallId": "tool-2",
+              "toolName": "slow",
+              "result": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Operation aborted"
+                  }
+                ],
+                "details": {}
+              },
+              "isError": true
+            }
+          },
+          {
+            "event": {
+              "type": "message_start",
+              "message": {
+                "role": "toolResult",
+                "toolCallId": "tool-2",
+                "toolName": "slow",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Operation aborted"
+                  }
+                ],
+                "details": {},
+                "isError": true,
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_end",
+              "message": {
+                "role": "toolResult",
+                "toolCallId": "tool-2",
+                "toolName": "slow",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Operation aborted"
+                  }
+                ],
+                "details": {},
+                "isError": true,
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "tool_execution_start",
+              "toolCallId": "tool-3",
+              "toolName": "slow",
+              "args": {
+                "value": "third"
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "tool_execution_end",
+              "toolCallId": "tool-3",
+              "toolName": "slow",
+              "result": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Operation aborted"
+                  }
+                ],
+                "details": {}
+              },
+              "isError": true
+            }
+          },
+          {
+            "event": {
+              "type": "message_start",
+              "message": {
+                "role": "toolResult",
+                "toolCallId": "tool-3",
+                "toolName": "slow",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Operation aborted"
+                  }
+                ],
+                "details": {},
+                "isError": true,
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_end",
+              "message": {
+                "role": "toolResult",
+                "toolCallId": "tool-3",
+                "toolName": "slow",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Operation aborted"
+                  }
+                ],
+                "details": {},
+                "isError": true,
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
               "type": "turn_end",
               "message": {
                 "role": "assistant",
@@ -42452,6 +42576,34 @@
                   "isError": true,
                   "durationMs": 0,
                   "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "tool-2",
+                  "toolName": "slow",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Operation aborted"
+                    }
+                  ],
+                  "details": {},
+                  "isError": true,
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "tool-3",
+                  "toolName": "slow",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Operation aborted"
+                    }
+                  ],
+                  "details": {},
+                  "isError": true,
+                  "timestamp": 0
                 }
               ]
             }
@@ -42475,12 +42627,16 @@
               "system",
               "user",
               "assistant",
+              "toolResult",
+              "toolResult",
               "toolResult"
             ],
             "out": [
               "system",
               "user",
               "assistant",
+              "toolResult",
+              "toolResult",
               "toolResult"
             ]
           },
@@ -42578,6 +42734,34 @@
                   "details": {},
                   "isError": true,
                   "durationMs": 0,
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "tool-2",
+                  "toolName": "slow",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Operation aborted"
+                    }
+                  ],
+                  "details": {},
+                  "isError": true,
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "tool-3",
+                  "toolName": "slow",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Operation aborted"
+                    }
+                  ],
+                  "details": {},
+                  "isError": true,
                   "timestamp": 0
                 }
               ],
@@ -42774,6 +42958,34 @@
                   "timestamp": 0
                 },
                 {
+                  "role": "toolResult",
+                  "toolCallId": "tool-2",
+                  "toolName": "slow",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Operation aborted"
+                    }
+                  ],
+                  "details": {},
+                  "isError": true,
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "tool-3",
+                  "toolName": "slow",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Operation aborted"
+                    }
+                  ],
+                  "details": {},
+                  "isError": true,
+                  "timestamp": 0
+                },
+                {
                   "role": "assistant",
                   "content": [],
                   "api": "faux",
@@ -42808,8 +43020,7 @@
       },
       "classes": [
         "wall-clock",
-        "key-order",
-        "upstream-1.8.0"
+        "key-order"
       ]
     },
     {
@@ -42914,12 +43125,7 @@
               ]
             }
           }
-        ],
-        "upstream180": {
-          "answeredOnlyIn180": [
-            "tool-3"
-          ]
-        }
+        ]
       },
       "expected": {
         "trace": [
@@ -43667,6 +43873,33 @@
           },
           {
             "event": {
+              "type": "tool_execution_start",
+              "toolCallId": "tool-3",
+              "toolName": "slow",
+              "args": {
+                "value": "third"
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "tool_execution_end",
+              "toolCallId": "tool-3",
+              "toolName": "slow",
+              "result": {
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Operation aborted"
+                  }
+                ],
+                "details": {}
+              },
+              "isError": true
+            }
+          },
+          {
+            "event": {
               "type": "tool_execution_end",
               "toolCallId": "tool-1",
               "toolName": "slow",
@@ -43745,6 +43978,44 @@
               "message": {
                 "role": "toolResult",
                 "toolCallId": "tool-2",
+                "toolName": "slow",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Operation aborted"
+                  }
+                ],
+                "details": {},
+                "isError": true,
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_start",
+              "message": {
+                "role": "toolResult",
+                "toolCallId": "tool-3",
+                "toolName": "slow",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Operation aborted"
+                  }
+                ],
+                "details": {},
+                "isError": true,
+                "timestamp": 0
+              }
+            }
+          },
+          {
+            "event": {
+              "type": "message_end",
+              "message": {
+                "role": "toolResult",
+                "toolCallId": "tool-3",
                 "toolName": "slow",
                 "content": [
                   {
@@ -43839,6 +44110,20 @@
                   "details": {},
                   "isError": true,
                   "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "tool-3",
+                  "toolName": "slow",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Operation aborted"
+                    }
+                  ],
+                  "details": {},
+                  "isError": true,
+                  "timestamp": 0
                 }
               ]
             }
@@ -43863,12 +44148,14 @@
               "user",
               "assistant",
               "toolResult",
+              "toolResult",
               "toolResult"
             ],
             "out": [
               "system",
               "user",
               "assistant",
+              "toolResult",
               "toolResult",
               "toolResult"
             ]
@@ -43971,6 +44258,20 @@
                 {
                   "role": "toolResult",
                   "toolCallId": "tool-2",
+                  "toolName": "slow",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Operation aborted"
+                    }
+                  ],
+                  "details": {},
+                  "isError": true,
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "tool-3",
                   "toolName": "slow",
                   "content": [
                     {
@@ -44189,6 +44490,20 @@
                   "timestamp": 0
                 },
                 {
+                  "role": "toolResult",
+                  "toolCallId": "tool-3",
+                  "toolName": "slow",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Operation aborted"
+                    }
+                  ],
+                  "details": {},
+                  "isError": true,
+                  "timestamp": 0
+                },
+                {
                   "role": "assistant",
                   "content": [],
                   "api": "faux",
@@ -44221,8 +44536,7 @@
       },
       "classes": [
         "wall-clock",
-        "key-order",
-        "upstream-1.8.0"
+        "key-order"
       ]
     },
     {

@@ -37,7 +37,11 @@
     "@taplo/cli": "0.7.0",
     "@types/node": "26.6.11",
     "bumpp": "12.3.0",
+    "pi-agent-core-1.10.0": "npm:@earendil-works/pi-agent-core@1.10.0",
+    "pi-ai-1.10.0": "npm:@earendil-works/pi-ai@1.10.0",
+    "pi-coding-agent-1.10.0": "npm:@earendil-works/pi-coding-agent@1.10.0",
     "pi-coding-agent-1.7.0": "npm:@earendil-works/pi-coding-agent@1.7.0",
+    "pi-schema-1.10.0": "npm:@earendil-works/pi-schema@1.10.0",
     "typescript": "7.0.2",
     "vite": "npm:@voidzero-dev/vite-plus-core@1.4.0",
     "vite-plus": "1.9.0"

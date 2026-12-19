@@ -2,7 +2,7 @@
   "generator": {
     "script": "scripts/parity/generate-search-tools.ts",
     "node": "v26.13.0",
-    "upstream": "@earendil-works/pi-coding-agent@1.7.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.10.0",
     "ripgrep": "ripgrep 16.0.0 (rev 669cb4c755)",
     "fd": "fd 10.5.2",
     "locale": "en-US"

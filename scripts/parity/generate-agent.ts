@@ -4,12 +4,7 @@
 /* oxlint-disable no-restricted-types -- JSON data and scripted "no override" entries are null */
 import { mkdirSync, writeFileSync } from "node:fs";
 
-import {
-  Agent,
-  runAgentLoop,
-  runAgentLoopContinue,
-  runToolCall,
-} from "@earendil-works/pi-agent-core";
+import { Agent, runAgentLoop, runAgentLoopContinue, runToolCall } from "pi-agent-core-1.10.0";
 import type {
   AfterToolCallResult,
   AgentContext,
@@ -27,14 +22,9 @@ import type {
   StreamFn,
   ThinkingLevel,
   ToolExecutionMode,
-} from "@earendil-works/pi-agent-core";
-import { createAssistantMessageEventStream, fauxProvider } from "@earendil-works/pi-ai";
-import type {
-  AssistantMessage,
-  AssistantMessageEventStream,
-  Message,
-  Model,
-} from "@earendil-works/pi-ai";
+} from "pi-agent-core-1.10.0";
+import { createAssistantMessageEventStream, fauxProvider } from "pi-ai-1.10.0";
+import type { AssistantMessage, AssistantMessageEventStream, Message, Model } from "pi-ai-1.10.0";
 
 // AGENT-LOOP and AGENT-STATE vectors: declarative scenarios driven through upstream's
 // `runAgentLoop`/`runAgentLoopContinue`/`runToolCall` and the `Agent` class with upstream's faux
@@ -44,7 +34,7 @@ import type {
 // (class `wall-clock`): every `timestamp` >= 1e12 (a Date.now() value) becomes 0 and every
 // `durationMs` becomes 0; scripted timestamps are small and compared exactly.
 
-declare module "@earendil-works/pi-agent-core" {
+declare module "pi-agent-core-1.10.0" {
   // oxlint-disable-next-line consistent-type-definitions -- declaration merging needs an interface
   interface CustomAgentMessages {
     notification: { role: "notification"; text: string; timestamp: number };
@@ -137,7 +127,6 @@ type LoopInput = {
   config?: LoopConfigSpec;
   hooks?: HookSpec;
   responses: ResponseSpec[];
-  upstream180?: { answeredOnlyIn180: string[] };
 };
 
 type RunToolCallInput = {
@@ -1679,7 +1668,6 @@ const loopCases: Array<[string, LoopInput]> = [
         ),
         abortedScript(),
       ],
-      upstream180: { answeredOnlyIn180: ["tool-2", "tool-3"] },
     }),
   ],
   [
@@ -1696,7 +1684,6 @@ const loopCases: Array<[string, LoopInput]> = [
         ),
         abortedScript(),
       ],
-      upstream180: { answeredOnlyIn180: ["tool-3"] },
     }),
   ],
   [
@@ -2647,11 +2634,7 @@ const agentCases: Array<[string, AgentInput]> = [
 const cases: Case[] = [];
 for (const [name, input] of loopCases) {
   const expected = await runLoopCase(input);
-  const classes = ["wall-clock", "key-order"];
-  if (input.upstream180 !== undefined) {
-    classes.push("upstream-1.8.0");
-  }
-  cases.push({ name, input, expected, classes });
+  cases.push({ name, input, expected, classes: ["wall-clock", "key-order"] });
 }
 for (const [name, input] of runToolCallCases) {
   cases.push({
@@ -2679,7 +2662,7 @@ const write = (path: string, entries: Case[]): void => {
         generator: {
           script: "scripts/parity/generate-agent.ts",
           node: process.version,
-          upstream: "@earendil-works/pi-agent-core@1.5.2",
+          upstream: "@earendil-works/pi-agent-core@1.10.0",
         },
         cases: entries,
       },

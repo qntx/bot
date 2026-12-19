@@ -20,7 +20,7 @@ import {
   isConfigValueConfigured,
   resolveConfigValue,
   ReadOnlyAuthStorage,
-} from "./pi-internal.js";
+} from "./pi-internal-1.10.js";
 
 const apiKeyCases: unknown[] = [];
 const envFixture: Record<string, string> = {
@@ -271,7 +271,7 @@ await runWriteCase(
 const generator = {
   script: "scripts/parity/generate-auth.ts",
   node: process.version,
-  upstream: "@earendil-works/pi-ai@1.5.2",
+  upstream: "@earendil-works/pi-ai@1.10.0",
 };
 for (const [file, cases] of [
   ["vectors/ai/auth-apikey.json", apiKeyCases],

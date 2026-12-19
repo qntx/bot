@@ -26,7 +26,7 @@ import {
   resolveTranscriptTools,
   toToolDeclaration,
   withoutInitialSystemMessage,
-} from "@earendil-works/pi-ai";
+} from "pi-ai-1.10.0";
 import type {
   AssistantMessage,
   Context,
@@ -39,16 +39,16 @@ import type {
   Tool,
   ToolCall,
   ToolResultMessage,
-} from "@earendil-works/pi-ai";
+} from "pi-ai-1.10.0";
 
-// Not exported from the npm package; re-exported from the pinned
-// checkout through a .js shim so typecheck never enters 3rdparty.
+// Not exported from the npm package; re-exported from the installed
+// artifact through a .js shim so typecheck never enters dist sources.
 import {
   ownedSlice,
   sanitizeSurrogates,
   splitErrorToolResultImages,
   transformMessages,
-} from "./pi-internal.js";
+} from "./pi-internal-1.10.js";
 
 type AssistantBlock = TextContent | ThinkingContent | ToolCall;
 
@@ -847,7 +847,7 @@ const maskTimestamps = (value: unknown): unknown => {
 const generator = {
   script: "scripts/parity/generate-transcript.ts",
   node: process.version,
-  upstream: "@earendil-works/pi-ai@1.5.2",
+  upstream: "@earendil-works/pi-ai@1.10.0",
 };
 for (const [file, cases] of [
   ["vectors/ai/transcript.json", transcriptCases],

@@ -1,8 +1,8 @@
 /// <reference types="node" />
 import { writeFileSync } from "node:fs";
 
-import { createAssistantMessageEventStream, parseToolCallArguments } from "@earendil-works/pi-ai";
-import type { AssistantMessage, DeferredHandle, ToolCall, Usage } from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, parseToolCallArguments } from "pi-ai-1.10.0";
+import type { AssistantMessage, DeferredHandle, ToolCall, Usage } from "pi-ai-1.10.0";
 
 // AI-STREAM-PROTOCOL vectors: sender-side op scripts replayed through
 // upstream's AssistantMessageEventStream the way adapters drive it. Records
@@ -343,7 +343,7 @@ writeFileSync(
       generator: {
         script: "scripts/parity/generate-stream.ts",
         node: process.version,
-        upstream: "@earendil-works/pi-ai@1.5.2",
+        upstream: "@earendil-works/pi-ai@1.10.0",
       },
       cases,
     },

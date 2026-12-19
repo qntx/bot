@@ -2,7 +2,7 @@
 	"generator": {
 		"script": "scripts/parity/generate-openai-completions.ts",
 		"node": "v26.13.0",
-		"upstream": "@earendil-works/pi-ai@1.5.2"
+		"upstream": "@earendil-works/pi-ai@1.10.0"
 	},
 	"cases": [
 		{
@@ -163,7 +163,7 @@
 					"content-type": "application/json",
 					"x-session-id": "session-1"
 				},
-				"body": "{\"model\":\"anthropic/claude-sonnet\",\"messages\":[{\"role\":\"developer\",\"content\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":1000,\"reasoning\":{\"effort\":\"medium\"}}"
+				"body": "{\"model\":\"anthropic/claude-sonnet\",\"messages\":[{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":1000,\"reasoning\":{\"effort\":\"medium\"}}"
 			}
 		},
 		{
@@ -217,7 +217,7 @@
 					"content-type": "application/json",
 					"x-session-id": "session-1"
 				},
-				"body": "{\"model\":\"openai/gpt-5\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":1000,\"reasoning\":{\"effort\":\"medium\"}}"
+				"body": "{\"model\":\"openai/gpt-5\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":1000,\"reasoning\":{\"effort\":\"medium\"}}"
 			}
 		},
 		{
@@ -747,7 +747,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":1000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"max_tokens\":1000,\"thinking\":{\"type\":\"enabled\"}}"
 			}
 		},
 		{
@@ -1012,7 +1012,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":1000,\"reasoning_effort\":\"medium\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":1000,\"reasoning_effort\":\"medium\"}"
 			}
 		},
 		{
@@ -1065,7 +1065,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":1000,\"reasoning_effort\":\"medium\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":1000,\"reasoning_effort\":\"medium\"}"
 			}
 		},
 		{
@@ -1178,7 +1178,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -1275,7 +1275,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -1371,7 +1371,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
 			}
 		},
 		{
@@ -1472,7 +1472,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning_effort\":\"HIGH\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning_effort\":\"HIGH\"}"
 			}
 		},
 		{
@@ -1572,7 +1572,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning_effort\":\"OFF\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning_effort\":\"OFF\"}"
 			}
 		},
 		{
@@ -1673,7 +1673,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -1773,7 +1773,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
 			}
 		},
 		{
@@ -1870,7 +1870,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"high\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"high\"}}"
 			}
 		},
 		{
@@ -1966,7 +1966,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"none\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"none\"}}"
 			}
 		},
 		{
@@ -2067,7 +2067,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"HIGH\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"HIGH\"}}"
 			}
 		},
 		{
@@ -2167,7 +2167,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"OFF\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"OFF\"}}"
 			}
 		},
 		{
@@ -2268,7 +2268,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"high\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"high\"}}"
 			}
 		},
 		{
@@ -2368,7 +2368,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
 			}
 		},
 		{
@@ -2465,7 +2465,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -2561,7 +2561,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
 			}
 		},
 		{
@@ -2662,7 +2662,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"HIGH\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"HIGH\"}"
 			}
 		},
 		{
@@ -2762,7 +2762,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
 			}
 		},
 		{
@@ -2863,7 +2863,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -2963,7 +2963,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
 			}
 		},
 		{
@@ -3060,7 +3060,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":true},\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":true},\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -3156,7 +3156,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":false}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":false}}"
 			}
 		},
 		{
@@ -3257,7 +3257,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":true},\"reasoning_effort\":\"HIGH\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":true},\"reasoning_effort\":\"HIGH\"}"
 			}
 		},
 		{
@@ -3357,7 +3357,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":false}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":false}}"
 			}
 		},
 		{
@@ -3458,7 +3458,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":true},\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":true},\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -3558,7 +3558,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":false}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"enabled\":false}}"
 			}
 		},
 		{
@@ -3655,7 +3655,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"effort\":\"high\",\"budget\":8000,\"effortWhenOn\":\"high\"},\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"effort\":\"high\",\"budget\":8000,\"effortWhenOn\":\"high\"},\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -3751,7 +3751,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false}}"
 			}
 		},
 		{
@@ -3852,7 +3852,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"effort\":\"HIGH\",\"budget\":8000,\"effortWhenOn\":\"HIGH\"},\"reasoning_effort\":\"HIGH\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"effort\":\"HIGH\",\"budget\":8000,\"effortWhenOn\":\"HIGH\"},\"reasoning_effort\":\"HIGH\"}"
 			}
 		},
 		{
@@ -3952,7 +3952,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false,\"effort\":\"OFF\"},\"reasoning_effort\":\"OFF\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false,\"effort\":\"OFF\"},\"reasoning_effort\":\"OFF\"}"
 			}
 		},
 		{
@@ -4053,7 +4053,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"budget\":8000}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"budget\":8000}}"
 			}
 		},
 		{
@@ -4153,7 +4153,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false}}"
 			}
 		},
 		{
@@ -4250,7 +4250,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false},\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false},\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -4346,7 +4346,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
 			}
 		},
 		{
@@ -4447,7 +4447,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false},\"reasoning_effort\":\"HIGH\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false},\"reasoning_effort\":\"HIGH\"}"
 			}
 		},
 		{
@@ -4547,7 +4547,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
 			}
 		},
 		{
@@ -4648,7 +4648,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}}"
 			}
 		},
 		{
@@ -4748,7 +4748,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
 			}
 		},
 		{
@@ -4845,7 +4845,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":true,\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":true,\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -4941,7 +4941,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":false}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":false}"
 			}
 		},
 		{
@@ -5042,7 +5042,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":true,\"reasoning_effort\":\"HIGH\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":true,\"reasoning_effort\":\"HIGH\"}"
 			}
 		},
 		{
@@ -5142,7 +5142,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":false}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":false}"
 			}
 		},
 		{
@@ -5243,7 +5243,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":true,\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":true,\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -5343,7 +5343,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":false}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"enable_thinking\":false}"
 			}
 		},
 		{
@@ -5440,7 +5440,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"effort\":\"high\",\"budget\":8000,\"effortWhenOn\":\"high\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"effort\":\"high\",\"budget\":8000,\"effortWhenOn\":\"high\"}}"
 			}
 		},
 		{
@@ -5536,7 +5536,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false}}"
 			}
 		},
 		{
@@ -5637,7 +5637,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"effort\":\"HIGH\",\"budget\":8000,\"effortWhenOn\":\"HIGH\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"effort\":\"HIGH\",\"budget\":8000,\"effortWhenOn\":\"HIGH\"}}"
 			}
 		},
 		{
@@ -5737,7 +5737,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false,\"effort\":\"OFF\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false,\"effort\":\"OFF\"}}"
 			}
 		},
 		{
@@ -5838,7 +5838,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"budget\":8000}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"budget\":8000}}"
 			}
 		},
 		{
@@ -5938,7 +5938,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":false}}"
 			}
 		},
 		{
@@ -6035,7 +6035,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true}}"
 			}
 		},
 		{
@@ -6131,7 +6131,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":false,\"preserve_thinking\":true}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":false,\"preserve_thinking\":true}}"
 			}
 		},
 		{
@@ -6232,7 +6232,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true}}"
 			}
 		},
 		{
@@ -6332,7 +6332,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":false,\"preserve_thinking\":true}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":false,\"preserve_thinking\":true}}"
 			}
 		},
 		{
@@ -6433,7 +6433,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":true,\"preserve_thinking\":true}}"
 			}
 		},
 		{
@@ -6533,7 +6533,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":false,\"preserve_thinking\":true}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"chat_template_kwargs\":{\"enable_thinking\":false,\"preserve_thinking\":true}}"
 			}
 		},
 		{
@@ -6630,7 +6630,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":\"high\"}"
 			}
 		},
 		{
@@ -6726,7 +6726,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":\"none\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":\"none\"}"
 			}
 		},
 		{
@@ -6827,7 +6827,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":\"HIGH\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":\"HIGH\"}"
 			}
 		},
 		{
@@ -6927,7 +6927,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":\"OFF\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":\"OFF\"}"
 			}
 		},
 		{
@@ -7028,7 +7028,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":\"high\"}"
 			}
 		},
 		{
@@ -7128,7 +7128,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
 			}
 		},
 		{
@@ -7225,7 +7225,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -7321,7 +7321,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
 			}
 		},
 		{
@@ -7422,7 +7422,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning\":{\"effort\":\"HIGH\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"HIGH\"}"
 			}
 		},
 		{
@@ -7522,7 +7522,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"reasoning_effort\":\"OFF\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"disabled\"}}"
 			}
 		},
 		{
@@ -7623,7 +7623,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000,\"thinking\":{\"type\":\"enabled\"},\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -7723,7 +7723,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":20000}"
 			}
 		},
 		{
@@ -7778,7 +7778,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"thinking\":{\"type\":\"enabled\",\"clear_thinking\":false}}"
 			}
 		},
 		{
@@ -7852,7 +7852,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"effort\":\"low\",\"budget\":2048,\"effortWhenOn\":\"low\"}}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"chat_template_args\":{\"literal\":\"x\",\"count\":2,\"flag\":false,\"nothing\":null,\"enabled\":true,\"effort\":\"low\",\"budget\":2048,\"effortWhenOn\":\"low\"}}"
 			}
 		},
 		{
@@ -7960,7 +7960,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false}"
 			}
 		},
 		{
@@ -8017,7 +8017,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"medium\",\"thinking_token_budget\":3000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"medium\",\"thinking_token_budget\":3000}"
 			}
 		},
 		{
@@ -8074,7 +8074,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"medium\",\"thinking_budget\":3000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"medium\",\"thinking_budget\":3000}"
 			}
 		},
 		{
@@ -8131,7 +8131,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"medium\",\"thinking_budget_tokens\":3000}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"medium\",\"thinking_budget_tokens\":3000}"
 			}
 		},
 		{
@@ -8185,7 +8185,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"low\",\"thinking_token_budget\":2048}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"low\",\"thinking_token_budget\":2048}"
 			}
 		},
 		{
@@ -8241,7 +8241,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_tokens\":3000,\"reasoning_effort\":\"high\",\"thinking_budget\":1976}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_tokens\":3000,\"reasoning_effort\":\"high\",\"thinking_budget\":1976}"
 			}
 		},
 		{
@@ -8295,7 +8295,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"high\"}"
 			}
 		},
 		{
@@ -8348,7 +8348,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false}"
 			}
 		},
 		{
@@ -8797,7 +8797,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"anthropic/claude-sonnet\",\"messages\":[{\"role\":\"developer\",\"content\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]},{\"role\":\"tool\",\"content\":[{\"type\":\"text\",\"text\":\"file\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tool_call_id\":\"c1\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"grep\",\"description\":\"grep tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]}},\"cache_control\":{\"type\":\"ephemeral\"}}],\"reasoning\":{\"effort\":\"none\"}}"
+				"body": "{\"model\":\"anthropic/claude-sonnet\",\"messages\":[{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"You are helpful.\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]},{\"role\":\"tool\",\"content\":[{\"type\":\"text\",\"text\":\"file\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tool_call_id\":\"c1\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]}}},{\"type\":\"function\",\"function\":{\"name\":\"grep\",\"description\":\"grep tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]}},\"cache_control\":{\"type\":\"ephemeral\"}}],\"reasoning\":{\"effort\":\"none\"}}"
 			}
 		},
 		{
@@ -8876,7 +8876,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"anthropic/claude-sonnet\",\"messages\":[{\"role\":\"developer\",\"content\":[{\"type\":\"text\",\"text\":\"sys\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}],\"stream\":true,\"prompt_cache_retention\":\"24h\",\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning\":{\"effort\":\"none\"}}"
+				"body": "{\"model\":\"anthropic/claude-sonnet\",\"messages\":[{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"sys\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]},{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"answer\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}],\"stream\":true,\"prompt_cache_retention\":\"24h\",\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning\":{\"effort\":\"none\"}}"
 			}
 		},
 		{
@@ -8992,7 +8992,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"anthropic/claude-sonnet\",\"messages\":[{\"role\":\"developer\",\"content\":[{\"type\":\"text\",\"text\":\"sys\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"first\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,aGk=\"}}]}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning\":{\"effort\":\"none\"}}"
+				"body": "{\"model\":\"anthropic/claude-sonnet\",\"messages\":[{\"role\":\"system\",\"content\":[{\"type\":\"text\",\"text\":\"sys\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"first\",\"cache_control\":{\"type\":\"ephemeral\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,aGk=\"}}]}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning\":{\"effort\":\"none\"}}"
 			}
 		},
 		{
@@ -9097,7 +9097,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"anthropic/claude-sonnet\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning\":{\"effort\":\"none\"}}"
+				"body": "{\"model\":\"anthropic/claude-sonnet\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning\":{\"effort\":\"none\"}}"
 			}
 		},
 		{
@@ -13126,7 +13126,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"high\",\"top_k\":40,\"min_p\":0.1}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"reasoning_effort\":\"high\",\"top_k\":40,\"min_p\":0.1}"
 			}
 		},
 		{
@@ -13181,7 +13181,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"top_k\":1}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"top_k\":1}"
 			}
 		},
 		{
@@ -14338,7 +14338,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"developer\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":9000,\"reasoning_effort\":\"medium\",\"thinking_budget\":2500}"
+				"body": "{\"model\":\"m\",\"messages\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":9000,\"reasoning_effort\":\"medium\",\"thinking_budget\":2500}"
 			}
 		},
 		{

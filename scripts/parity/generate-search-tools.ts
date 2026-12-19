@@ -21,7 +21,7 @@ import {
   createGrepToolDefinition,
   createLsToolDefinition,
   createPowerShellToolDefinition,
-} from "pi-coding-agent-1.7.0";
+} from "pi-coding-agent-1.10.0";
 
 import {
   FD_VERSION,
@@ -31,10 +31,8 @@ import {
 } from "./fetch-search-tools.ts";
 
 // TOOLS-GREP, TOOLS-FIND, TOOLS-LS, TOOLS-POWERSHELL vectors: upstream's real `grep`, `find`, `ls`
-// and `powershell` tools from `@earendil-works/pi-coding-agent@1.7.0` (alias `pi-coding-agent-1.7.0`;
-// 1.8.0 is younger than the 7-day dependency cooldown and 1.7.0's grep.ts, find.ts, ls.ts,
-// powershell.ts, tools-manager.ts are identical to fc505649; find.ts's minimatch differs, 11.0.3
-// against 11.0.9, and is used only on Windows, where no vector is generated).
+// and `powershell` tools from `@earendil-works/pi-coding-agent@1.10.0` (installed as alias
+// `pi-coding-agent-1.10.0` during the re-pin transition).
 //
 // grep and find run ripgrep 16.0.0 and fd 10.5.2, installed by fetch-search-tools.ts (run it first;
 // this generator refuses other versions). Upstream's tools manager looks in the agent bin directory
@@ -59,7 +57,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = Record<string, Json>;
 type Case = { name: string; input: JsonObject; expected: JsonObject; classes?: string[] };
 
-const UPSTREAM = "@earendil-works/pi-coding-agent@1.7.0";
+const UPSTREAM = "@earendil-works/pi-coding-agent@1.10.0";
 const SCRIPT = "scripts/parity/generate-search-tools.ts";
 const BASE_TMP = realpathSync(tmpdir());
 

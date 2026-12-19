@@ -32,8 +32,8 @@ import {
   truncateHead,
   truncateLine,
   truncateTail,
-} from "pi-coding-agent-1.7.0";
-import type { BashOperations } from "pi-coding-agent-1.7.0";
+} from "pi-coding-agent-1.10.0";
+import type { BashOperations } from "pi-coding-agent-1.10.0";
 
 import {
   applyEditsToNormalizedContent,
@@ -44,15 +44,12 @@ import {
   normalizeToLF,
   sliceHead,
   sliceTail,
-} from "./pi-internal.js";
+} from "./pi-internal-1.10.js";
 
 // TOOLS-* vectors: upstream's real built-in tools (`read`, `write`, `edit`, `bash`) and their pure
 // helpers (truncation, edit matching and diffs, image sniffing) from
-// `@earendil-works/pi-coding-agent@1.7.0` (alias `pi-coding-agent-1.7.0`). 1.8.0 is younger than
-// the 7-day dependency cooldown; 1.7.0's sources of every ported file are identical to fc505649
-// except `core/tools/bash.ts` and `utils/shell.ts`, which differ only in the Windows Git Bash
-// command transport through `PI_BASH_COMMAND` (fc505649, no vector observes it: generation runs on
-// Linux and macOS, where both versions use `bash -c <command>`).
+// `@earendil-works/pi-coding-agent@1.10.0` (installed as alias `pi-coding-agent-1.10.0` during the
+// re-pin transition).
 //
 // Determinism, by the least invasive means (all listed):
 // - Filesystem: one temporary root per case, written as `$ROOT` in inputs and outputs. Before every
@@ -82,7 +79,7 @@ type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = Record<string, Json>;
 type Case = { name: string; input: JsonObject; expected: JsonObject; classes?: string[] };
 
-const UPSTREAM = "@earendil-works/pi-coding-agent@1.7.0";
+const UPSTREAM = "@earendil-works/pi-coding-agent@1.10.0";
 const SCRIPT = "scripts/parity/generate-tools.ts";
 const BASE_TMP = realpathSync(tmpdir());
 

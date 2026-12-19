@@ -37,7 +37,7 @@ function isModule(value: unknown): value is Module {
   );
 }
 
-const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
+const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("pi-ai-1.10.0"))));
 const loaded: unknown = await import(
   pathToFileURL(join(piAiDir, "dist/api/constrained-sampling.js")).href
 );
@@ -181,7 +181,11 @@ for (const { name, schema, sampling } of RESOLVE) {
 }
 
 const document = {
-  generator: { script: "scripts/parity/generate-constrained-sampling.ts", node: process.version },
+  generator: {
+    script: "scripts/parity/generate-constrained-sampling.ts",
+    node: process.version,
+    upstream: "@earendil-works/pi-ai@1.10.0",
+  },
   cases,
 };
 const target = "vectors/ai/constrained-sampling.json";

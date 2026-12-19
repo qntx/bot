@@ -95,8 +95,6 @@ pub enum ThinkingFormat {
     QwenChatTemplate,
     /// Top-level string `thinking`.
     StringThinking,
-    /// `reasoning.effort` only for a mapped string effort.
-    AntLing,
     /// A value upstream does not know; only the generic branches apply.
     Other,
 }
@@ -106,7 +104,8 @@ impl ThinkingFormat {
         match value {
             "openai" => Self::Openai,
             "openrouter" => Self::Openrouter,
-            "deepseek" => Self::Deepseek,
+            // `ant-ling` is a deprecated upstream alias, normalized by `getCompat`.
+            "deepseek" | "ant-ling" => Self::Deepseek,
             "together" => Self::Together,
             "baseten" => Self::Baseten,
             "zai" => Self::Zai,
@@ -114,7 +113,6 @@ impl ThinkingFormat {
             "chat-template" => Self::ChatTemplate,
             "qwen-chat-template" => Self::QwenChatTemplate,
             "string-thinking" => Self::StringThinking,
-            "ant-ling" => Self::AntLing,
             _ => Self::Other,
         }
     }
@@ -316,16 +314,15 @@ fn detect(model: &Model) -> OpenAiCompletionsCompat {
         || nvidia
         || ant_ling
         || zai;
-    let developer_role_model =
-        openrouter && (model.id.starts_with("anthropic/") || model.id.starts_with("openai/"));
-    let thinking_format = if deepseek {
+    // The developer role is OpenAI's. Other chat templates often reject it,
+    // and every host accepts system, so only OpenAI's own API gets it.
+    let openai = provider == "openai" || url.contains("api.openai.com");
+    let thinking_format = if deepseek || ant_ling {
         ThinkingFormat::Deepseek
     } else if zai {
         ThinkingFormat::Zai
     } else if together {
         ThinkingFormat::Together
-    } else if ant_ling {
-        ThinkingFormat::AntLing
     } else if openrouter {
         ThinkingFormat::Openrouter
     } else {
@@ -333,7 +330,7 @@ fn detect(model: &Model) -> OpenAiCompletionsCompat {
     };
     OpenAiCompletionsCompat {
         supports_store: !non_standard,
-        supports_developer_role: developer_role_model || (!non_standard && !openrouter),
+        supports_developer_role: openai,
         supports_reasoning_effort: !grok
             && !zai
             && !moonshot
