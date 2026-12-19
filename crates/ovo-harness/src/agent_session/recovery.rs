@@ -1,36 +1,36 @@
 //! Post-run recovery (`agent-session.ts` recovery paths).
 //!
-//! Recovery triggers (fc505649 `agent-session.ts`):
-//! 1. Retryable provider error → `_prepareRetry` (L2095 → L3988-L4030):
-//!    `auto_retry_start`, omit the attempt (`_omitRecoveryAttempt` L1335-L1364:
+//! Recovery triggers (23b38e60 `agent-session.ts`):
+//! 1. Retryable provider error → `_prepareRetry` (L2119 → L4012-L4052):
+//!    `auto_retry_start`, omit the attempt (`_omitRecoveryAttempt` L1336-L1364:
 //!    `context_edit` null for the assistant and its tool results +
 //!    `entry_appended`), abortable backoff, `continue()`. `_isRetryableError`
-//!    L3935-L3939 (overflow is not retryable). Exhaustion: `auto_retry_end
-//!    {success:false}` L2107-L2114. Cancel: `_finishCancelledRetry`
-//!    L3972-L3982 (`Retry cancelled`), `abortRetry` L4033. Implemented by
+//!    L3959-L3963 (overflow is not retryable). Exhaustion: `auto_retry_end
+//!    {success:false}` L2129-L2137. Cancel: `_finishCancelledRetry`
+//!    L3996-L4006 (`Retry cancelled`), `abortRetry` L4057. Implemented by
 //!    `post_run_step`, `omit_recovery_attempt`, `retry_backoff`, and
 //!    `retryable_assistant`.
 //! 2. Explicit context-overflow error (`stopReason:error` +
 //!    `isContextOverflow`) whose assistant is still retained (no later
 //!    compaction, last edit not an omission) → omit + compact(overflow,
-//!    willRetry) + continue (L3216-L3262). Implemented by `recovery_decision`,
+//!    willRetry) + continue (L3240-L3286). Implemented by `recovery_decision`,
 //!    `omit_recovery_attempt`, and `check_compaction`.
 //! 3. Silent overflow (usage > contextWindow, projected, no later context
 //!    edit) on a completed response → compact(overflow, willRetry=false), no
-//!    retry (L3228-L3235). Implemented by `recovery_decision` and
+//!    retry (L3252-L3259). Implemented by `recovery_decision` and
 //!    `check_compaction`.
 //! 4. Recoverable length stop (`isRecoverableLength(message,
 //!    model.maxTokens)`, projected) → as 2. Implemented by
 //!    `recovery_decision` and `check_compaction`.
 //! 5. Second overflow/length in the same recovery → `compaction_end` with the
-//!    exact exhaustion text, no compaction (L3237-L3255).
+//!    exact exhaustion text, no compaction (L3261-L3279).
 //!    `_overflowRecoveryAttempted` resets on a user `message_start`
-//!    (L1209-L1210) and on a non-error/non-length assistant `message_end`
-//!    (L1263-L1266). Implemented by `recovery_decision` and
+//!    (L1210-L1211) and on a non-error/non-length assistant `message_end`
+//!    (L1265-L1266). Implemented by `recovery_decision` and
 //!    `check_compaction`.
 //! 6. Different model, stale (pre-compaction) assistant → no recovery
-//!    (L3180-L3193). Implemented by `decide` and `recovery_decision`.
-//! 7. Pre-prompt check: `_prepareRun` (L2033-L2039) runs
+//!    (L3204-L3217). Implemented by `decide` and `recovery_decision`.
+//! 7. Pre-prompt check: `_prepareRun` (L2057-L2063) runs
 //!    `_checkCompaction(last assistant, skipAbortedCheck=false)` before the
 //!    new user message, without continuing. Implemented by `check_compaction`.
 
@@ -54,7 +54,7 @@ use super::events::CompactionReason;
 use super::{SessionEvent, Shared, compaction, finish_post_run};
 use crate::compaction::CompactionSettings;
 
-/// `retry` settings snapshot (agent-session.ts L1293/L3989): the automatic
+/// `retry` settings snapshot (agent-session.ts L1294/L4013): the automatic
 /// retry switch, attempt cap, backoff base, and ceiling.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct RetryConfig {
@@ -893,7 +893,7 @@ mod tests {
 
     #[test]
     fn decision_explicit_overflow_omitted_by_context_edit_is_not_recovered() {
-        // Ports agent-session.ts _checkCompaction's retained-message guard (agent-session.ts L1178-L1198).
+        // Ports agent-session.ts _checkCompaction's retained-message guard (agent-session.ts L3240-L3243).
         use crate::compaction::testutil::context_edit;
         let model = test_model(200_000, 100);
         let mut overflow = assistant("", StopReason::Error, 1_000);

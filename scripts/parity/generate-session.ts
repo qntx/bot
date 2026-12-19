@@ -765,7 +765,7 @@ const fileUser = (id: string, parentId: string | null, text: string): JsonObject
 });
 
 // ---------------------------------------------------------------------------------------------
-// Scenarios. `upstream` names the upstream test (fc505649) each scenario reproduces; scenarios
+// Scenarios. `upstream` names the upstream test (23b38e60) each scenario reproduces; scenarios
 // without one are required by the work order. `deviation` marks steps where ovo deliberately differs
 // (the Rust replay asserts the documented ovo behaviour for them instead of upstream's result).
 // ---------------------------------------------------------------------------------------------

@@ -9,10 +9,13 @@ use std::sync::LazyLock;
 /// handling — what `localeCompare` performs with default arguments (no
 /// locale, no options): the root locale, full tertiary strength so case and
 /// variants are significant, and non-ignorable alternate handling so
-/// punctuation and symbols weigh in. Construction can only fail if the
-/// compiled ICU data is missing; in that case comparison falls back to byte
-/// order, which is the root collation's order for the ASCII inputs these
-/// comparisons almost always see.
+/// punctuation and symbols weigh in.
+///
+/// Construction can only fail when the compiled ICU data cannot build the
+/// collator; the fallback in that case is plain byte order. Byte order is
+/// not the collation order, not even for ASCII: byte order sorts uppercase
+/// before lowercase (`"B" < "a"`), while the root collation orders letters
+/// alphabetically regardless of case (`"a" < "B"`).
 static COLLATOR: LazyLock<Option<icu_collator::CollatorBorrowed<'static>>> = LazyLock::new(|| {
     let mut options = icu_collator::options::CollatorOptions::default();
     options.strength = Some(icu_collator::options::Strength::Tertiary);

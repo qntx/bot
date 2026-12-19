@@ -150,7 +150,7 @@ async fn prompt_to_end(session: &Arc<AgentSession>, text: &str) {
 /// parity: SESSION-FORK-CLONE
 /// Upstream `agent-session-runtime.test.ts` "keeps a custom session
 /// directory across resume, new session and fork", extended with a switch
-/// to a file outside the custom directory: fc505649 L231 carries the
+/// to a file outside the custom directory: 23b38e60 L231 carries the
 /// outgoing manager's custom session directory into every replacement.
 #[tokio::test(flavor = "current_thread")]
 async fn custom_session_directory_survives_replacements() {
@@ -277,7 +277,7 @@ async fn custom_session_directory_survives_replacements() {
 }
 
 /// Upstream `agent-session-runtime.test.ts` "clones a session continued in
-/// another cwd into that cwd" (fc505649 L339: the fork re-opens the current
+/// another cwd into that cwd" (23b38e60 L339: the fork re-opens the current
 /// file with the runtime's cwd).
 #[tokio::test(flavor = "current_thread")]
 async fn clone_follows_session_into_other_cwd() {

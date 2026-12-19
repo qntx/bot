@@ -1191,7 +1191,7 @@ impl AgentSession {
             });
         }
 
-        // agent-session.ts L2279-L2281: the skill command expands first,
+        // agent-session.ts L2303-L2305: the skill command expands first,
         // then the prompt templates; a skill read/parse failure keeps the
         // original text and surfaces as an expansion error the caller
         // prints (print mode writes it like an extension error).

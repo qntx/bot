@@ -1,4 +1,4 @@
-//! `getSessionStats` and `getContextUsage` (agent-session.ts L4400-L4495)
+//! `getSessionStats` and `getContextUsage` (agent-session.ts L4424-L4521)
 //! plus the `usage-totals.ts` accumulation rules.
 
 use std::sync::Arc;

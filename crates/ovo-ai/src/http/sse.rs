@@ -16,7 +16,7 @@ use futures::Stream;
 
 /// `MAX_SSE_LINE_BYTES`: cap on one pending SSE line's bytes.
 ///
-/// upstream ai's decoder has no cap; the value mirrors pi 1.8.0's
+/// upstream ai's decoder has no cap; the value mirrors pi 1.10.0's
 /// `DEFAULT_MAX_MESSAGE_BYTES` (packages/mcp/src/transports/transport.ts),
 /// which pi applies to SSE events of the MCP streamable-HTTP transport
 /// (`maxEventBytes`). Legitimate provider events (e.g. a Responses

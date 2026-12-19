@@ -379,7 +379,7 @@ fn default_keys(
     }
 }
 
-/// The fc505649 `KEYBINDINGS` table in upstream order.
+/// The 23b38e60 `KEYBINDINGS` table in upstream order.
 ///
 /// Windows, WSL, and macOS conditionals are selected from `platform`.
 #[must_use]
