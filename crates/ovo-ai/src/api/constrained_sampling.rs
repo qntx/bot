@@ -99,6 +99,11 @@ fn make_node_strict(
             "{key}: {value} is unsupported"
         )));
     }
+    if !node.contains_key("type") && !node.contains_key("anyOf") && !node.contains_key("enum") {
+        return Err(UnsupportedStrictSchema::new(
+            "schemas without a type are unsupported",
+        ));
+    }
     if let Some(any_of) = node.get_mut("anyOf") {
         let variants = match any_of {
             Value::Array(variants) if !variants.is_empty() => variants,

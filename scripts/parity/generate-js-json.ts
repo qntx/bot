@@ -124,7 +124,11 @@ const cases: Case[] = inputs.map(({ name, input, classes }) => {
 });
 
 const document = {
-  generator: { script: "scripts/parity/generate-js-json.ts", node: process.version },
+  generator: {
+    script: "scripts/parity/generate-js-json.ts",
+    node: process.version,
+    upstream: "@earendil-works/pi-ai@1.10.0",
+  },
   cases,
 };
 

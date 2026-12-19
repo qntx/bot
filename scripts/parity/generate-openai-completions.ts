@@ -17,7 +17,7 @@ for (const key of ["OPENAI_ORG_ID", "OPENAI_PROJECT_ID", "OPENAI_BASE_URL"]) {
   Reflect.deleteProperty(process.env, key);
 }
 
-const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
+const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("pi-ai-1.10.0"))));
 type StreamFn = (
   model: unknown,
   context: unknown,
@@ -1088,7 +1088,7 @@ for (const testCase of CASES) {
 const generator = {
   script: "scripts/parity/generate-openai-completions.ts",
   node: process.version,
-  upstream: "@earendil-works/pi-ai@1.5.2",
+  upstream: "@earendil-works/pi-ai@1.10.0",
 };
 writeFileSync(
   join(import.meta.dirname, "../../vectors/ai/openai-completions-request.json"),

@@ -2,7 +2,7 @@
   "generator": {
     "script": "scripts/parity/generate-streaming-json.ts",
     "node": "v26.13.0",
-    "upstream": "@earendil-works/pi-ai@1.5.2",
+    "upstream": "@earendil-works/pi-ai@1.10.0",
     "seed": 20260303
   },
   "cases": [

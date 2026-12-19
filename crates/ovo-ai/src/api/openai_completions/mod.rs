@@ -417,20 +417,11 @@ fn insert_thinking(
             }
             None
         }
-        // Without an effort, ant-ling falls through to the generic branch.
-        ThinkingFormat::AntLing if name.is_some() => {
-            if let Some(Mapped::Value(value)) = name.map(lookup) {
-                params.insert("reasoning".into(), json!({ "effort": value }));
-            }
-            None
-        }
-        ThinkingFormat::Openai | ThinkingFormat::AntLing | ThinkingFormat::Other => {
-            match (name, off) {
-                (Some(_), _) => paired,
-                (None, Mapped::Value(value)) if compat.supports_reasoning_effort => Some(value),
-                (None, _) => None,
-            }
-        }
+        ThinkingFormat::Openai | ThinkingFormat::Other => match (name, off) {
+            (Some(_), _) => paired,
+            (None, Mapped::Value(value)) if compat.supports_reasoning_effort => Some(value),
+            (None, _) => None,
+        },
     };
     if let Some(value) = reasoning_effort {
         params.insert("reasoning_effort".into(), Value::from(value));

@@ -17,116 +17,6 @@ use tracing as _;
 
 use crate::support::*;
 
-fn remove_180_entries(value: &Value, ids: &[String]) -> Value {
-    match value {
-        Value::Array(items) => Value::Array(
-            items
-                .iter()
-                .filter(|item| {
-                    if let Some(object) = item.as_object() {
-                        if let Some(event) = object.get("event").and_then(Value::as_object) {
-                            if event
-                                .get("toolCallId")
-                                .and_then(Value::as_str)
-                                .is_some_and(|id| ids.iter().any(|x| x == id))
-                            {
-                                return false;
-                            }
-                            if event
-                                .get("message")
-                                .and_then(Value::as_object)
-                                .and_then(|m| m.get("toolCallId"))
-                                .and_then(Value::as_str)
-                                .is_some_and(|id| ids.iter().any(|x| x == id))
-                            {
-                                return false;
-                            }
-                        }
-                        if object.get("role").and_then(Value::as_str) == Some("toolResult")
-                            && object
-                                .get("toolCallId")
-                                .and_then(Value::as_str)
-                                .is_some_and(|id| ids.iter().any(|x| x == id))
-                        {
-                            return false;
-                        }
-                    }
-                    true
-                })
-                .map(|item| remove_180_entries(item, ids))
-                .collect(),
-        ),
-        Value::Object(map) => Value::Object(
-            map.iter()
-                .map(|(key, child)| {
-                    let mut child = remove_180_entries(child, ids);
-                    if matches!(
-                        key.as_str(),
-                        "roles" | "contextRoles" | "out" | "newMessages"
-                    ) && let Some(array) = child.as_array_mut()
-                    {
-                        for _ in ids {
-                            if let Some(index) = array.iter().rposition(|role| role == "toolResult")
-                            {
-                                array.remove(index);
-                            }
-                        }
-                    }
-                    (key.clone(), child)
-                })
-                .collect(),
-        ),
-        scalar => scalar.clone(),
-    }
-}
-
-fn assert_180_behaviour(actual: &Value, ids: &[String]) -> Option<String> {
-    let trace = actual.get("trace").and_then(Value::as_array)?;
-    let events = trace
-        .iter()
-        .filter_map(|entry| entry.get("event"))
-        .collect::<Vec<_>>();
-    let starts = events
-        .iter()
-        .filter(|event| event.get("type").and_then(Value::as_str) == Some("tool_execution_start"))
-        .filter_map(|event| event.get("toolCallId").and_then(Value::as_str))
-        .collect::<Vec<_>>();
-    let expected_starts = vec!["tool-1", "tool-2", "tool-3"];
-    if starts != expected_starts {
-        return Some(format!(
-            "1.8.0 starts actual {starts:?} expected {expected_starts:?}"
-        ));
-    }
-    for id in ids {
-        let end = events.iter().find(|event| {
-            event.get("type").and_then(Value::as_str) == Some("tool_execution_end")
-                && event.get("toolCallId").and_then(Value::as_str) == Some(id)
-        });
-        let Some(end) = end else {
-            return Some(format!("1.8.0 missing tool_execution_end for {id}"));
-        };
-        let text = end
-            .pointer("/result/content/0/text")
-            .and_then(Value::as_str);
-        if end.get("isError") != Some(&Value::Bool(true)) || text != Some("Operation aborted") {
-            return Some(format!("1.8.0 wrong end for {id}: {end:?}"));
-        }
-        let result_message = events.iter().any(|event| {
-            event.get("type").and_then(Value::as_str) == Some("message_end")
-                && event.pointer("/message/role").and_then(Value::as_str) == Some("toolResult")
-                && event.pointer("/message/toolCallId").and_then(Value::as_str) == Some(id)
-                && event
-                    .pointer("/message/content/0/text")
-                    .and_then(Value::as_str)
-                    == Some("Operation aborted")
-        });
-        if !result_message {
-            return Some(format!("1.8.0 missing toolResult message for {id}"));
-        }
-    }
-    None
-}
-
 fn model_fixture(
     fixture: &FauxFixture,
 ) -> Arc<dyn Fn(&str) -> ovo_ai::types::model::Model + Send + Sync> {
@@ -299,24 +189,9 @@ async fn loop_vectors() {
             run_loop_case(case).await
         };
         let expected = case["expected"].clone();
-        let mut actual_for_compare = actual.clone();
-        let mut replay_error = None;
-        if let Some(ids_value) = case["input"].pointer("/upstream180/answeredOnlyIn180") {
-            // re-pin 1.8.0: compare strictly after removing the 1.8.0-only entries.
-            let ids = ids_value
-                .as_array()
-                .expect("1.8 ids")
-                .iter()
-                .map(|id| id.as_str().expect("id").to_owned())
-                .collect::<Vec<_>>();
-            replay_error = assert_180_behaviour(&actual, &ids);
-            actual_for_compare = remove_180_entries(&actual, &ids);
-        }
         let expected = &mask(expected);
-        let actual = &mask(actual_for_compare);
-        if let Some(error) = replay_error {
-            failures.push(format!("{}\n1.8.0 {}", case["name"], error));
-        } else if !js_value_eq(actual, expected) {
+        let actual = &mask(actual);
+        if !js_value_eq(actual, expected) {
             let mut diffs = Vec::new();
             all_diffs(actual, expected, "$", &mut diffs);
             failures.push(format!("{}\n{}", case["name"], diffs.join("\n")));

@@ -4,10 +4,10 @@
 
 import { writeFileSync } from "node:fs";
 
-import { compile } from "@earendil-works/pi-schema";
-import type { JsonSchema } from "@earendil-works/pi-schema";
+import { compile } from "pi-schema-1.10.0";
+import type { JsonSchema } from "pi-schema-1.10.0";
 
-import { formats } from "../../node_modules/@earendil-works/pi-schema/dist/formats/index.js";
+import { formats } from "../../node_modules/pi-schema-1.10.0/dist/formats/index.js";
 
 type CoerceCase = {
   name: string;
@@ -337,7 +337,7 @@ validate(
 const generator = {
   script: "scripts/parity/generate-schema.ts",
   node: process.version,
-  upstream: "@earendil-works/pi-ai@1.5.2",
+  upstream: "@earendil-works/pi-ai@1.10.0",
 };
 for (const [file, cases] of [
   ["vectors/ai/schema-coerce.json", coerceCases],

@@ -6,8 +6,8 @@ import {
   repairJson,
   StreamingJsonParser,
   ToolCallArgumentsStream,
-} from "@earendil-works/pi-ai";
-import type { JsonChange } from "@earendil-works/pi-ai";
+} from "pi-ai-1.10.0";
+import type { JsonChange } from "pi-ai-1.10.0";
 
 // Parity vectors for AI-JSON-PARTIAL: incremental parsing changes, repair,
 // and finished-argument parsing. `argumentsError` embeds the V8 message, so
@@ -284,7 +284,7 @@ const document = {
   generator: {
     script: "scripts/parity/generate-streaming-json.ts",
     node: process.version,
-    upstream: "@earendil-works/pi-ai@1.5.2",
+    upstream: "@earendil-works/pi-ai@1.10.0",
     seed: PRNG_SEED,
   },
   cases,

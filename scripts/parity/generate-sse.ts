@@ -14,7 +14,7 @@ const require_ = createRequire(import.meta.url);
 // Resolve the vendored streaming modules through the installed
 // packages (works with any package-manager layout). The SDKs are
 // deps of `@earendil-works/pi-ai`, so resolution starts there.
-const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
+const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("pi-ai-1.10.0"))));
 function sdkFile(package_: string, file: string): string {
   // The package entry (`index.js`) sits at the package root.
   const entry = require_.resolve(package_, { paths: [piAiDir] });
@@ -137,7 +137,7 @@ for (const [name, bytes, n] of inputs) {
 const generator = {
   script: "scripts/parity/generate-sse.ts",
   node: process.version,
-  upstream: "@earendil-works/pi-ai@1.5.2",
+  upstream: "@earendil-works/pi-ai@1.10.0",
 };
 writeFileSync("vectors/ai/sse.json", `${JSON.stringify({ generator, cases }, null, 2)}\n`);
 console.log(

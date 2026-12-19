@@ -1,7 +1,8 @@
 {
   "generator": {
     "script": "scripts/parity/generate-constrained-sampling.ts",
-    "node": "v26.13.0"
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-ai@1.10.0"
   },
   "cases": [
     {
@@ -95,32 +96,7 @@
           }
         }
       },
-      "result": {
-        "type": "object",
-        "properties": {
-          "a": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "b": {
-            "enum": [
-              "x",
-              null
-            ]
-          },
-          "c": {
-            "const": null
-          }
-        },
-        "required": [
-          "a",
-          "b",
-          "c"
-        ],
-        "additionalProperties": false
-      }
+      "error": "schemas without a type are unsupported"
     },
     {
       "name": "strict-nested-object",
@@ -414,7 +390,7 @@
           }
         }
       },
-      "error": "properties require type object"
+      "error": "schemas without a type are unsupported"
     },
     {
       "name": "strict-required-unknown",

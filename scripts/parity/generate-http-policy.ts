@@ -15,7 +15,7 @@ import {
   providerHeadersToRecord,
   resolveHttpProxyUrlForTarget,
   retryProviderRequest,
-} from "./pi-internal.js";
+} from "./pi-internal-1.10.js";
 
 const NOW = 1_700_000_000_000;
 const realRandom = Math.random;
@@ -351,7 +351,7 @@ globalThis.setTimeout = realSetTimeout;
 const generator = {
   script: "scripts/parity/generate-http-policy.ts",
   node: process.version,
-  upstream: "@earendil-works/pi-ai@1.5.2",
+  upstream: "@earendil-works/pi-ai@1.10.0",
 };
 for (const [file, cases] of [
   ["vectors/ai/http-retry.json", retryCases],
