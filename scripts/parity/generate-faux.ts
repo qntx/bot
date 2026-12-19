@@ -8,8 +8,8 @@ import {
   fauxThinking,
   fauxToolCall,
   normalizeContext,
-} from "@earendil-works/pi-ai";
-import type { AssistantMessage, AssistantMessageEvent, Context } from "@earendil-works/pi-ai";
+} from "pi-ai-1.10.0";
+import type { AssistantMessage, AssistantMessageEvent, Context } from "pi-ai-1.10.0";
 
 // AI-FAUX vectors: scripted messages streamed through the published faux
 // provider (`createFauxCore`) with fixed-size chunks. Each case records every
@@ -202,7 +202,11 @@ for (const testCase of CASES) {
 }
 
 const document = {
-  generator: { script: "scripts/parity/generate-faux.ts", node: process.version },
+  generator: {
+    script: "scripts/parity/generate-faux.ts",
+    node: process.version,
+    upstream: "@earendil-works/pi-ai@1.10.0",
+  },
   context: CONTEXT,
   cases: results,
 };

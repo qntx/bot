@@ -1,7 +1,8 @@
 {
   "generator": {
     "script": "scripts/parity/generate-faux.ts",
-    "node": "v26.13.0"
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-ai@1.10.0"
   },
   "context": {
     "systemPrompt": "Be brief.",

@@ -265,9 +265,17 @@ pub struct ModelCost {
     pub cache_read: f64,
     /// Cache-write cost.
     pub cache_write: f64,
+    /// Image output cost per million tokens for models that generate
+    /// images; output tokens the provider reports as image tokens are
+    /// priced at this rate instead of `output`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_output: Option<f64>,
     /// Request-wide pricing tiers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tiers: Option<Vec<ModelCostTier>>,
+    /// Unknown cost fields preserved verbatim (the upstream schema is open).
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// Prompt cache lifetimes in seconds per retention tier.
@@ -360,6 +368,15 @@ pub struct Model {
     /// Extra HTTP headers the provider requires.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headers: Option<Map<String, Value>>,
+    /// Place among similar matches in model lists and fuzzy model
+    /// lookups. Lower sorts first; unset is 0. One scale across all
+    /// providers: lookups compare it between models of different providers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<f64>,
+    /// Short note that model lists show next to the model in search, such
+    /// as "preset" or "hf cache".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Model type tag; absent means chat.
     #[serde(skip_serializing_if = "Option::is_none", rename = "type")]
     pub kind: Option<ChatType>,
@@ -434,6 +451,15 @@ pub struct ImageModel {
     /// Extra HTTP headers the provider requires.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headers: Option<Map<String, Value>>,
+    /// Place among similar matches in model lists and fuzzy model
+    /// lookups. Lower sorts first; unset is 0. One scale across all
+    /// providers: lookups compare it between models of different providers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<f64>,
+    /// Short note that model lists show next to the model in search, such
+    /// as "preset" or "hf cache".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Model type tag.
     #[serde(rename = "type")]
     pub kind: ImageModelType,
@@ -477,6 +503,15 @@ pub struct ClassifierModel {
     /// Extra HTTP headers the provider requires.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headers: Option<Map<String, Value>>,
+    /// Place among similar matches in model lists and fuzzy model
+    /// lookups. Lower sorts first; unset is 0. One scale across all
+    /// providers: lookups compare it between models of different providers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rank: Option<f64>,
+    /// Short note that model lists show next to the model in search, such
+    /// as "preset" or "hf cache".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Model type tag.
     #[serde(rename = "type")]
     pub kind: ClassifierModelType,

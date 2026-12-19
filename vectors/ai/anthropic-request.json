@@ -2,7 +2,7 @@
 	"generator": {
 		"script": "scripts/parity/generate-anthropic.ts",
 		"node": "v26.13.0",
-		"upstream": "@earendil-works/pi-ai@1.5.2"
+		"upstream": "@earendil-works/pi-ai@1.10.0"
 	},
 	"cases": [
 		{
@@ -113,7 +113,7 @@
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hello\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"you are helpful\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
 			}
 		},
 		{
@@ -800,7 +800,499 @@
 					"user-agent": "claude-cli/2.1.322",
 					"x-app": "cli"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "oauth-claude-code-tool-names-default",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read it",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "call_1",
+								"name": "read",
+								"arguments": {
+									"path": "a.txt"
+								}
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "call_1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "contents"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-ant-oat-oauth-token",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20,message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"authorization": "Bearer sk-ant-oat-oauth-token",
+					"content-type": "application/json",
+					"user-agent": "claude-cli/2.1.322",
+					"x-app": "cli"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"Read\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"Read\",\"description\":\"read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "oauth-claude-code-tool-names-kelvin",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read it",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "call_1",
+								"name": "KillShell",
+								"arguments": {
+									"path": "a.txt"
+								}
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "call_1",
+						"toolName": "KillShell",
+						"content": [
+							{
+								"type": "text",
+								"text": "contents"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "KillShell",
+						"description": "KillShell tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-ant-oat-oauth-token",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20,message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"authorization": "Bearer sk-ant-oat-oauth-token",
+					"content-type": "application/json",
+					"user-agent": "claude-cli/2.1.322",
+					"x-app": "cli"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"KillShell\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"KillShell\",\"description\":\"KillShell tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "oauth-claude-code-tool-names-disabled",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read it",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "call_1",
+								"name": "read",
+								"arguments": {
+									"path": "a.txt"
+								}
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "call_1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "contents"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-ant-oat-oauth-token",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"claudeCodeToolNames": false
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "claude-code-20250219,oauth-2025-04-20,message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"authorization": "Bearer sk-ant-oat-oauth-token",
+					"content-type": "application/json",
+					"user-agent": "claude-cli/2.1.322",
+					"x-app": "cli"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"read\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"You are Claude Code, Anthropic's official CLI for Claude.\",\"cache_control\":{\"type\":\"ephemeral\"}},{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"read\",\"description\":\"read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
+			}
+		},
+		{
+			"name": "api-key-claude-code-tool-names-ignored",
+			"model": {
+				"id": "claude-test",
+				"name": "Test",
+				"api": "anthropic-messages",
+				"provider": "anthropic",
+				"baseUrl": "https://api.anthropic.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 8192
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read it",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "call_1",
+								"name": "read",
+								"arguments": {
+									"path": "a.txt"
+								}
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "call_1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "contents"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-ant-api03-test",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"claudeCodeToolNames": true
+			},
+			"request": {
+				"url": "https://api.anthropic.com/v1/messages?beta=true",
+				"method": "POST",
+				"headers": {
+					"accept": "application/json",
+					"anthropic-beta": "message-threads-2026-08-12",
+					"anthropic-dangerous-direct-browser-access": "true",
+					"anthropic-version": "2023-06-01",
+					"content-type": "application/json",
+					"x-api-key": "sk-ant-api03-test"
+				},
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"read it\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"call_1\",\"name\":\"read\",\"input\":{\"path\":\"a.txt\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"call_1\",\"content\":\"contents\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"tools\":[{\"name\":\"read\",\"description\":\"read tool\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
 			}
 		},
 		{
@@ -857,7 +1349,7 @@
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}],\"max_tokens\":8192,\"stream\":true,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\",\"ttl\":\"1h\"}}],\"thread\":{\"type\":\"create\"}}"
 			}
 		},
 		{
@@ -913,7 +1405,7 @@
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":8192,\"stream\":true}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"system\"}]}"
 			}
 		},
 		{
@@ -986,7 +1478,7 @@
 					"content-type": "application/json",
 					"x-api-key": "sk-ant-api03-test"
 				},
-				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"temperature\":0.5,\"thread\":{\"type\":\"create\"}}"
+				"body": "{\"model\":\"claude-test\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":8192,\"stream\":true,\"system\":[{\"type\":\"text\",\"text\":\"system\",\"cache_control\":{\"type\":\"ephemeral\"}}],\"temperature\":0.5,\"tools\":[{\"name\":\"Read\",\"description\":\"read a file\",\"eager_input_streaming\":true,\"input_schema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]},\"cache_control\":{\"type\":\"ephemeral\"}}],\"thread\":{\"type\":\"create\"}}"
 			}
 		},
 		{

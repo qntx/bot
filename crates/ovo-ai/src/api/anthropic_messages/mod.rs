@@ -135,6 +135,16 @@ impl AnthropicMessagesCompat {
     }
 }
 
+/// Settings applied to every request of an Anthropic adapter instance;
+/// a request's own option wins.
+#[derive(Clone, Copy, Debug, Default)]
+#[non_exhaustive]
+pub struct AnthropicMessagesSettings {
+    /// With OAuth, send tools under Claude Code's canonical casing.
+    /// Default: true.
+    pub claude_code_tool_names: Option<bool>,
+}
+
 /// `AnthropicOptions`: the stream options plus Anthropic thinking controls.
 #[derive(Clone, Default)]
 #[non_exhaustive]
@@ -153,6 +163,9 @@ pub struct AnthropicOptions {
     pub interleaved_thinking: Option<bool>,
     /// `auto`, `any`, `none`, or `{ "type": "tool", "name": ... }`.
     pub tool_choice: Option<Value>,
+    /// With OAuth, send tools under Claude Code's canonical casing.
+    /// Default: true.
+    pub claude_code_tool_names: Option<bool>,
 }
 
 impl std::fmt::Debug for AnthropicOptions {
@@ -164,6 +177,7 @@ impl std::fmt::Debug for AnthropicOptions {
             .field("thinking_display", &self.thinking_display)
             .field("interleaved_thinking", &self.interleaved_thinking)
             .field("tool_choice", &self.tool_choice)
+            .field("claude_code_tool_names", &self.claude_code_tool_names)
             .finish_non_exhaustive()
     }
 }
@@ -405,6 +419,7 @@ pub fn build_request(
 ) -> Result<AnthropicRequest, String> {
     let base = &options.base;
     let (compat, oauth) = request_prelude(model, base);
+    let claude_code_tool_names = oauth && options.claude_code_tool_names != Some(false);
     let transcript = crate::transcript::resolve_transcript(
         context,
         Some(compat.supports_mid_convo_system_messages),
@@ -428,7 +443,7 @@ pub fn build_request(
         convert::convert_tools(
             tools,
             &compat,
-            oauth,
+            claude_code_tool_names,
             tool_cache_control,
             disable_preferred_strict_tools,
         )
@@ -454,7 +469,7 @@ pub fn build_request(
     let native: convert::ToolDefinitions<'_> = &native_definitions;
     let converted = convert::convert_messages(
         conversation,
-        oauth,
+        claude_code_tool_names,
         cache_control.as_ref(),
         compat.allow_empty_signature,
         effort_messages.then_some(model.provider.as_str()),

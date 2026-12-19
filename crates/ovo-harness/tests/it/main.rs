@@ -1270,6 +1270,8 @@ async fn request_size_overflow_compacts_images_and_retries() {
             context_window: 1_000_000,
             max_tokens: 16_384,
             input: None,
+            rank: None,
+            label: None,
         }],
         ..FauxOptions::default()
     })

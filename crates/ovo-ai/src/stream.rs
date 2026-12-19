@@ -286,6 +286,7 @@ mod tests {
                 },
                 cache_write1h: None,
                 reasoning: None,
+                image_output: None,
             },
             stop_reason: StopReason::Pending,
             timestamp: wall_ms(),

@@ -37,7 +37,7 @@ function isAllModule(value: unknown): value is { builtinProviders: () => unknown
   );
 }
 
-const all: unknown = await import(import.meta.resolve("@earendil-works/pi-ai/providers/all"));
+const all: unknown = await import(import.meta.resolve("pi-ai-1.10.0/providers/all"));
 const builtin = isAllModule(all) ? all.builtinProviders() : undefined;
 if (!isProviderList(builtin)) {
   throw new Error("providers/all dist module has no builtinProviders");
@@ -168,6 +168,17 @@ if (cases.length !== registered.size) {
 const target = "vectors/ai/providers.json";
 writeFileSync(
   join(root, target),
-  `${JSON.stringify({ generator: { script: "scripts/parity/generate-providers.ts", node: process.version }, cases }, null, 2)}\n`,
+  `${JSON.stringify(
+    {
+      generator: {
+        script: "scripts/parity/generate-providers.ts",
+        node: process.version,
+        upstream: "@earendil-works/pi-ai@1.10.0",
+      },
+      cases,
+    },
+    null,
+    2,
+  )}\n`,
 );
 console.log(`${target}: ${cases.length} providers`);

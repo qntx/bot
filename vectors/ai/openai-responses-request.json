@@ -2,7 +2,7 @@
 	"generator": {
 		"script": "scripts/parity/generate-openai-responses.ts",
 		"node": "v26.13.0",
-		"upstream": "@earendil-works/pi-ai@1.5.2"
+		"upstream": "@earendil-works/pi-ai@1.10.0"
 	},
 	"cases": [
 		{
@@ -2907,7 +2907,7 @@
 					"openai-intent": "conversation-edits",
 					"x-initiator": "agent"
 				},
-				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"look\"},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,aGk=\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
+				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"look\"},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,aGk=\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
 			}
 		},
 		{
@@ -3544,7 +3544,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"call_id\":\"call_3\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"one\"},{\"type\":\"function_call_output\",\"call_id\":\"call_2\",\"output\":\"two\"},{\"type\":\"function_call_output\",\"call_id\":\"call_3\",\"output\":\"three\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"b\"}]}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
+				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"call_id\":\"call_2\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"call_id\":\"call_3\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"one\"},{\"type\":\"function_call_output\",\"call_id\":\"call_2\",\"output\":\"two\"},{\"type\":\"function_call_output\",\"call_id\":\"call_3\",\"output\":\"three\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"b\"}]}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
 			}
 		},
 		{
@@ -3662,7 +3662,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"one\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"b\"}]}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
+				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"one\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"b\"}]}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
 			}
 		},
 		{
@@ -3775,7 +3775,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\",\"namespace\":\"ns\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"one\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
+				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"status\":\"completed\",\"namespace\":\"ns\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"one\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
 			}
 		},
 		{
@@ -3908,7 +3908,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_10elxzq1n5uf6t\",\"call_id\":\"toolu_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_evpdwv6p0anp\",\"call_id\":\"call\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"toolu_1\",\"output\":\"one\"},{\"type\":\"function_call_output\",\"call_id\":\"call\",\"output\":\"two\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
+				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_10elxzq1n5uf6t\",\"call_id\":\"toolu_1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_evpdwv6p0anp\",\"call_id\":\"call\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"toolu_1\",\"output\":\"one\"},{\"type\":\"function_call_output\",\"call_id\":\"call\",\"output\":\"two\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
 			}
 		},
 		{
@@ -4020,7 +4020,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"one\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
+				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"call_1\",\"output\":\"one\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
 			}
 		},
 		{
@@ -4196,7 +4196,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c2\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_3\",\"call_id\":\"c3\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_4\",\"call_id\":\"c4\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":[{\"type\":\"input_text\",\"text\":\"text\"},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,aGk=\"}]},{\"type\":\"function_call_output\",\"call_id\":\"c2\",\"output\":[{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,aGk=\"}]},{\"type\":\"function_call_output\",\"call_id\":\"c3\",\"output\":\"(no tool output)\"},{\"type\":\"function_call_output\",\"call_id\":\"c4\",\"output\":\"(no tool output)\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
+				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c2\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_3\",\"call_id\":\"c3\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_4\",\"call_id\":\"c4\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":[{\"type\":\"input_text\",\"text\":\"text\"},{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,aGk=\"}]},{\"type\":\"function_call_output\",\"call_id\":\"c2\",\"output\":[{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,aGk=\"}]},{\"type\":\"function_call_output\",\"call_id\":\"c3\",\"output\":\"(no tool output)\"},{\"type\":\"function_call_output\",\"call_id\":\"c4\",\"output\":\"(no tool output)\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
 			}
 		},
 		{
@@ -4334,7 +4334,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c2\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"text\\n(tool image omitted: model does not support images)\"},{\"type\":\"function_call_output\",\"call_id\":\"c2\",\"output\":\"(tool image omitted: model does not support images)\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
+				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call\",\"id\":\"fc_2\",\"call_id\":\"c2\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"text\\n(tool image omitted: model does not support images)\"},{\"type\":\"function_call_output\",\"call_id\":\"c2\",\"output\":\"(tool image omitted: model does not support images)\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"function\",\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}"
 			}
 		},
 		{
@@ -4476,7 +4476,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"custom_tool_call\",\"id\":\"ctc_1\",\"call_id\":\"c1\",\"name\":\"patch\",\"input\":\"abc\"},{\"type\":\"custom_tool_call\",\"call_id\":\"c2\",\"name\":\"patch\",\"input\":\"d\"},{\"type\":\"custom_tool_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"},{\"type\":\"custom_tool_call_output\",\"call_id\":\"c2\",\"output\":\"ok\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"custom\",\"name\":\"patch\",\"description\":\"patch tool\",\"format\":{\"type\":\"grammar\",\"syntax\":\"lark\",\"definition\":\"start: WORD\"}}]}"
+				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"system\",\"content\":\"You are helpful.\"},{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"custom_tool_call\",\"id\":\"ctc_1\",\"call_id\":\"c1\",\"name\":\"patch\",\"status\":\"completed\",\"input\":\"abc\"},{\"type\":\"custom_tool_call\",\"call_id\":\"c2\",\"name\":\"patch\",\"status\":\"completed\",\"input\":\"d\"},{\"type\":\"custom_tool_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"},{\"type\":\"custom_tool_call_output\",\"call_id\":\"c2\",\"output\":\"ok\"}],\"stream\":true,\"store\":false,\"tools\":[{\"type\":\"custom\",\"name\":\"patch\",\"description\":\"patch tool\",\"format\":{\"type\":\"grammar\",\"syntax\":\"lark\",\"definition\":\"start: WORD\"}}]}"
 			}
 		},
 		{
@@ -5546,7 +5546,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"}],\"stream\":true,\"store\":false}"
+				"body": "{\"model\":\"m\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"a\"}]},{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"c1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"}],\"stream\":true,\"store\":false}"
 			}
 		},
 		{

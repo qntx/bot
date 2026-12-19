@@ -49,11 +49,6 @@ fn anthropic_request() {
             serde_json::from_value(case["context"].clone())
                 .unwrap_or_else(|e| panic!("{name}: context: {e}"));
         let options = anthropic_options(&case["options"]);
-        // The vectors call the published adapter directly, which reads only
-        // `context.messages`; normalize the same messages.
-        let mut context = context;
-        context.system_prompt = None;
-        context.tools = None;
         let transcript = ovo_ai::transcript::normalize_context(&context);
         let built = if case["simple"].as_bool() == Some(true) {
             let simple = simple_options(&case["options"]);
@@ -167,6 +162,7 @@ fn anthropic_options(options: &Value) -> ovo_ai::api::anthropic_messages::Anthro
         value.thinking_display = options["thinkingDisplay"].as_str().map(str::to_owned);
         value.interleaved_thinking = options["interleavedThinking"].as_bool();
         value.tool_choice = options.get("toolChoice").filter(|v| !v.is_null()).cloned();
+        value.claude_code_tool_names = options["claudeCodeToolNames"].as_bool();
         value
     }
 }

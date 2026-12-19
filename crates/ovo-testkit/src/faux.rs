@@ -107,6 +107,10 @@ pub struct FauxModelDefinition {
     pub max_tokens: u64,
     /// `input` — default `["text", "image"]` upstream.
     pub input: Option<Vec<ovo_ai::types::model::ModelInputModality>>,
+    /// `rank`.
+    pub rank: Option<f64>,
+    /// `label`.
+    pub label: Option<String>,
 }
 
 /// `RegisterFauxProviderOptions.tokenSize` — chunk size bounds in
@@ -334,6 +338,7 @@ const fn default_usage() -> Usage {
         },
         cache_write1h: None,
         reasoning: None,
+        image_output: None,
     }
 }
 
@@ -558,6 +563,7 @@ pub fn with_usage_estimate<S: std::hash::BuildHasher>(
         },
         cache_write1h: None,
         reasoning: None,
+        image_output: None,
     };
     estimated
 }
@@ -1122,6 +1128,8 @@ fn default_model(api: &str, provider: &str) -> Model {
             context_window: 128_000,
             max_tokens: 16_384,
             input: None,
+            rank: None,
+            label: None,
         },
         api,
         provider,
@@ -1147,9 +1155,13 @@ fn faux_model(def: &FauxModelDefinition, api: &str, provider: &str) -> Model {
             output: 0.0,
             cache_read: 0.0,
             cache_write: 0.0,
+            image_output: None,
             tiers: None,
+            extra: Map::new(),
         },
         headers: None,
+        rank: def.rank,
+        label: def.label.clone(),
         kind: None,
         reasoning: def.reasoning,
         thinking_level_map: None,

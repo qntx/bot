@@ -10,7 +10,7 @@ import {
   isRetryableAssistantError,
   normalizeContext,
   retryDelayMs,
-} from "@earendil-works/pi-ai";
+} from "pi-ai-1.10.0";
 import type {
   AssistantMessage,
   ImageContent,
@@ -20,7 +20,7 @@ import type {
   Model,
   ModelThinkingLevel,
   Usage,
-} from "@earendil-works/pi-ai";
+} from "pi-ai-1.10.0";
 
 import {
   adjustMaxTokensForThinking,
@@ -34,7 +34,7 @@ import {
   estimateTextTokens,
   resolveSamplingParams,
   thinkingBudgetForLevel,
-} from "./pi-internal.js";
+} from "./pi-internal-1.10.js";
 
 type Case = { name: string; kind: string; args: unknown; result: unknown };
 const push = (cases: Case[], name: string, kind: string, args: unknown, result: unknown) =>
@@ -489,6 +489,36 @@ const retryable: Array<[string, string]> = [
   ["520-bodyless", "520 status code (no body)"],
   ["524-bodyless", "524 status code (no body)"],
   ["429-bare", "HTTP 429 too many requests"],
+  [
+    "admission-ceiling",
+    "waited 73.4s in queue, reaching this model's admission ceiling of 60s; retry after the hinted delay",
+  ],
+  ["throttling-bedrock", "Throttling error: Too many tokens, please wait before trying again."],
+  ["rate-increased", "Rate increased too quickly. Please slow down."],
+  ["525-bodyless", "525 status code (no body)"],
+  ["provider-temporarily-unavailable", "The provider is temporarily unavailable. Retry shortly."],
+  [
+    "anthropic-api-error",
+    '{"type":"error","error":{"type":"api_error","message":"Unable to complete this request right now. Please try again."}}',
+  ],
+  ["upstream-sse", "upstream_error: upstream SSE stream failed"],
+  ["connection-closed", "Connection closed."],
+  ["bare-econnreset", "read ECONNRESET"],
+  ["socket-code-boundary", "connect-ECONNRESET"],
+  ["connection-reset-peer", "connection reset by peer"],
+  ["websocket-limit", "Responses websocket connection limit reached"],
+  ["finish-reason-error", "provider finish_reason: error"],
+  ["mistral-error", "provider stopped with: error"],
+  ["malformed-response", "provider stopped with: malformed_response"],
+  ["empty-response", "Provider returned an empty response"],
+  [
+    "stopped-before-completing",
+    "Upstream error from Relace: The model stopped before completing the response.",
+  ],
+  ["ended-before-complete", "The provider ended the response before it was complete."],
+  ["provider-connection-reset", "connection to the provider was reset"],
+  ["reported-failure", "provider reported a failure while generating the response"],
+  ["repeat-request-later", "Unable to process request. Repeat the request later."],
 ];
 const notRetryable: Array<[string, string]> = [
   ["quota-429", "429 quota exceeded"],
@@ -513,6 +543,10 @@ const notRetryable: Array<[string, string]> = [
   ],
   ["img-bytes", "400 image exceeds 5 MB maximum: 5316784 bytes > 5242880 bytes"],
   ["zai-1308-longer", '{"code":"13080","message":"x"}'],
+  ["google-ultra-monthly", "You reached your monthly Gemini allowance for this model."],
+  ["google-ultra-today", "You reached today's Gemini limit for this model."],
+  ["google-ultra-hint", "Monthly Google AI Ultra allowance reached"],
+  ["google-ultra-model", "gemini-3-pro is not available on the Google AI Ultra plan"],
 ];
 // JS-regex boundary semantics the Rust translation must reproduce
 // byte-for-byte; the upstream classifier decides each expectation.
@@ -524,6 +558,16 @@ const boundary: Array<[string, string]> = [
   ["zai-1308-feff", '429 {"code":\uFEFF1308}'],
   ["cut-short", "Claude Code's stream from Anthropic was cut short after the reply had begun"],
   ["rate-astral-limit", "rate\uD83D\uDE00limit"],
+  [
+    "monthly-allowance-astral-with-429",
+    "429 rate limit exceeded; reached your monthly \uD83D\uDE00allowance",
+  ],
+  ["throttling-not-at-start", "xThrottling error: Too many tokens"],
+  ["econnreset-longer", "read ECONNRESETX"],
+  ["econnreset-after-underscore", "x_ECONNRESET"],
+  ["econnreset-after-dash", "x-ECONNRESET"],
+  ["provider-unavailable-lasting", "The provider is unavailable"],
+  ["weekly-allowance", "You reached your weekly Gemini allowance."],
 ];
 for (const [name, errorMessage] of boundary) {
   const msg = errMsg(errorMessage);
@@ -656,6 +700,33 @@ for (const [name, model, u] of [
     "zero-rates",
     costModel({ input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }),
     usage({ input: 999 }),
+  ],
+  [
+    "image-no-split",
+    costModel({ input: 1, output: 5, cacheRead: 0.2, cacheWrite: 1.25, imageOutput: 20 }),
+    usage({ input: 100, output: 100 }),
+  ],
+  [
+    "image-split",
+    costModel({ input: 1, output: 5, cacheRead: 0.2, cacheWrite: 1.25, imageOutput: 20 }),
+    usage({ input: 100, output: 100, imageOutput: 30 }),
+  ],
+  [
+    "image-split-clamped",
+    costModel({ input: 1, output: 5, cacheRead: 0.2, cacheWrite: 1.25, imageOutput: 20 }),
+    usage({ input: 100, output: 100, imageOutput: 150 }),
+  ],
+  [
+    "image-tiered",
+    costModel({
+      input: 1,
+      output: 5,
+      cacheRead: 0.2,
+      cacheWrite: 1.25,
+      imageOutput: 20,
+      tiers: [{ inputTokensAbove: 50, input: 2, output: 10, cacheRead: 0.5, cacheWrite: 2.5 }],
+    }),
+    usage({ input: 100, output: 100, imageOutput: 30 }),
   ],
 ] as const) {
   push(costCases, `cost-${name}`, "calculateCost", [model, u], calculateCost(model, u));
@@ -857,9 +928,9 @@ function isPromptCacheModule(value: unknown): value is PromptCacheModule {
     typeof value.clampOpenAIPromptCacheKey === "function"
   );
 }
-const hashModule: unknown = await import(import.meta.resolve("@earendil-works/pi-ai/utils/hash"));
+const hashModule: unknown = await import(import.meta.resolve("pi-ai-1.10.0/utils/hash"));
 const promptCacheModule: unknown = await import(
-  import.meta.resolve("@earendil-works/pi-ai/api/openai-prompt-cache")
+  import.meta.resolve("pi-ai-1.10.0/api/openai-prompt-cache")
 );
 if (!isHashModule(hashModule) || !isPromptCacheModule(promptCacheModule)) {
   throw new Error("hash/prompt-cache dist modules lack the expected exports");
@@ -923,7 +994,7 @@ function isOpenRouterCostModule(value: unknown): value is OpenRouterCostModule {
   );
 }
 const openRouterCostModule: unknown = await import(
-  import.meta.resolve("@earendil-works/pi-ai/utils/openrouter-cost")
+  import.meta.resolve("pi-ai-1.10.0/utils/openrouter-cost")
 );
 if (!isOpenRouterCostModule(openRouterCostModule)) {
   throw new Error("openrouter-cost dist module lacks the expected exports");
@@ -995,7 +1066,7 @@ for (const [name, provider, baseUrl] of [
 const generator = {
   script: "scripts/parity/generate-ai-utils.ts",
   node: process.version,
-  upstream: "@earendil-works/pi-ai@1.5.2",
+  upstream: "@earendil-works/pi-ai@1.10.0",
 };
 for (const [file, cases] of [
   ["vectors/ai/estimate.json", estimateCases],

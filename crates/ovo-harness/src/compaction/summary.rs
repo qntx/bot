@@ -338,6 +338,11 @@ pub fn combine_usage(first: &Usage, second: &Usage) -> Usage {
         } else {
             None
         },
+        image_output: if first.image_output.is_some() || second.image_output.is_some() {
+            Some(first.image_output.unwrap_or(0) + second.image_output.unwrap_or(0))
+        } else {
+            None
+        },
     }
 }
 
@@ -375,6 +380,7 @@ mod tests {
             },
             cache_write1h: None,
             reasoning: None,
+            image_output: None,
         }
     }
 
@@ -462,13 +468,15 @@ mod tests {
 
     #[test]
     fn combine_usage_sums_optional_splits_and_provider_cost_bit() {
-        // Ports compaction-summary-reasoning.test.ts L299-L319 and usage-totals.ts L22-L53.
+        // Ports compaction-summary-reasoning.test.ts L299-L319 and usage-totals.ts L31-L57.
         let mut first = usage(10, 3, Some(true));
         first.cache_write1h = Some(2);
         first.reasoning = Some(1);
+        first.image_output = Some(2);
         let mut second = usage(20, 4, Some(false));
         second.cache_write1h = Some(3);
         second.reasoning = Some(5);
+        second.image_output = Some(6);
         let combined = combine_usage(&first, &second);
         assert_eq!(combined.input, 30);
         assert_eq!(combined.output, 7);
@@ -477,6 +485,7 @@ mod tests {
         assert_eq!(combined.total_tokens, 15 + 26);
         assert_eq!(combined.cache_write1h, Some(5));
         assert_eq!(combined.reasoning, Some(6));
+        assert_eq!(combined.image_output, Some(8));
         assert_eq!(combined.cost.total_from_provider, Some(false));
     }
 

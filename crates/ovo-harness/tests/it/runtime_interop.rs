@@ -173,6 +173,8 @@ async fn start_fixture(root: &Path) -> FixtureRun {
             context_window: 128_000,
             max_tokens: 16_384,
             input: None,
+            rank: None,
+            label: None,
         }],
         token_size: Some(FauxTokenSize {
             min: Some(4),

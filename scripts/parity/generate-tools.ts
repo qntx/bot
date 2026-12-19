@@ -663,6 +663,16 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       expected["error"] = error instanceof Error ? error.message : String(error);
     }
     if (scenario.script) {
+      // Scripted chunks arrive in one synchronous loop, so the deterministic update sequence is
+      // the initial empty update, the first chunk emitted at once (the throttle starts at
+      // `lastUpdateAt = 0`), and the final flush with the complete output. On a loaded machine the
+      // 100 ms wall-clock throttle (`renderers/bash.ts:BASH_UPDATE_THROTTLE_MS`, read in
+      // `bash.ts:scheduleOutputUpdate`) can expire mid-loop and add further synchronous snapshots;
+      // how many depends on timing alone, so they are dropped — the Rust replay under a paused
+      // clock deterministically produces exactly the sequence kept here.
+      if (updates.length > 3) {
+        updates.splice(2, updates.length - 3);
+      }
       expected["updates"] = updates;
     }
     // Let late scripted output (and its rejection by the tool) happen before the snapshot.

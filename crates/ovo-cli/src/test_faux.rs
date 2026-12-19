@@ -234,6 +234,11 @@ pub(crate) fn register(
                         })
                         .collect()
                 }),
+            rank: model.get("rank").and_then(serde_json::Value::as_f64),
+            label: model
+                .get("label")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned),
         })
         .collect();
     let log_path = std::env::var("OVO_TEST_FAUX_LOG").ok();

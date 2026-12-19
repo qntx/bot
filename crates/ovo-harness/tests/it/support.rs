@@ -358,6 +358,11 @@ pub(super) fn faux_for(input: &Value) -> FauxProvider {
                     })
                     .collect()
             }),
+            rank: model.get("rank").and_then(Value::as_f64),
+            label: model
+                .get("label")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         })
         .collect();
     faux_provider(FauxOptions {
