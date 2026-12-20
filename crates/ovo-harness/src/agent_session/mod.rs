@@ -32,7 +32,7 @@ use ovo_ai::types::message::{AssistantMessage, SystemMessage, UserMessage};
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
-pub use queue::{ClearedQueues, QueueDisposition, QueueError, StreamingBehavior};
+pub use queue::{ClearedQueues, StreamingBehavior};
 use serde_json::{Map, Value};
 pub use stats::{ContextUsage, SessionStats, TokenTotals};
 use tokio::sync::mpsc;
@@ -679,9 +679,6 @@ pub enum PromptOutcome {
         /// Skill expansion failure, carried like the started case.
         expansion_error: Option<crate::resources::expand::ExpansionError>,
     },
-    /// An extension input handler consumed the prompt. Unreachable in ovo
-    /// until input handlers land with M5.
-    Handled,
 }
 
 impl std::fmt::Debug for PromptOutcome {
@@ -689,7 +686,6 @@ impl std::fmt::Debug for PromptOutcome {
         match self {
             Self::Started(_) => formatter.write_str("PromptOutcome::Started"),
             Self::Queued { .. } => formatter.write_str("PromptOutcome::Queued"),
-            Self::Handled => formatter.write_str("PromptOutcome::Handled"),
         }
     }
 }
@@ -1779,42 +1775,39 @@ impl AgentSession {
     /// assistant turn finishes executing its tool calls, before the next
     /// model call. Expands skill commands and prompt templates.
     ///
-    /// # Errors
-    /// Returns [`QueueError`] for extension commands once extensions land
-    /// with M5; no variant is constructible today.
+    /// Infallible today: upstream's only failure is the extension-command
+    /// rejection, and extension commands arrive with M5. The expansion
+    /// error upstream reports through `extensionRunner.emitError`
+    /// (agent-session.ts L2401-L2408) is the return value; the text enters
+    /// the queue unexpanded either way.
     pub async fn steer(
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
-    ) -> Result<QueueDisposition, QueueError> {
-        // `_throwIfExtensionCommand` never fires without extensions; input
-        // handlers are M5 surface, so expansion is the only preparation.
-        let (text, _expansion_error) =
+    ) -> Option<crate::resources::expand::ExpansionError> {
+        let (text, expansion_error) =
             crate::resources::expand::expand_skill_command(&text, &self.skills);
         let text =
             crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
         self.queue_steering(text, images).await;
-        Ok(QueueDisposition::Queued)
+        expansion_error
     }
 
     /// Queue a follow-up message (`followUp`, agent-session.ts
     /// L2464-L2474). Delivered when the agent has no more tool calls or
-    /// steering messages.
-    ///
-    /// # Errors
-    /// Returns [`QueueError`] for extension commands once extensions land
-    /// with M5; no variant is constructible today.
+    /// steering messages. Same expansion and error contract as
+    /// [`AgentSession::steer`].
     pub async fn follow_up(
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
-    ) -> Result<QueueDisposition, QueueError> {
-        let (text, _expansion_error) =
+    ) -> Option<crate::resources::expand::ExpansionError> {
+        let (text, expansion_error) =
             crate::resources::expand::expand_skill_command(&text, &self.skills);
         let text =
             crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
         self.queue_follow_up(text, images).await;
-        Ok(QueueDisposition::Queued)
+        expansion_error
     }
 
     /// `clearQueue` (agent-session.ts L2656-L2664): return the mirror

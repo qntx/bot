@@ -14,7 +14,7 @@ use ovo_config::SettingsManager;
 use ovo_harness::tools::{ToolsOption, parse_tools_option};
 use ovo_harness::{
     AgentSession, AgentSessionOptions, BashExecutionOptions, PromptOptions, PromptOutcome,
-    QueueDisposition, SessionEvent, StreamingBehavior,
+    SessionEvent, StreamingBehavior,
 };
 use ovo_session::{CreateOptions, OpenOptions, SessionStore};
 use ovo_testkit::support::vector_cases;
@@ -184,14 +184,6 @@ fn bash_result_json(result: &UserBashResult, spill_paths: &Arc<Mutex<BTreeSet<Pa
     Value::Object(object)
 }
 
-fn queue_disposition_wire(disposition: QueueDisposition) -> &'static str {
-    if matches!(disposition, QueueDisposition::Handled) {
-        "handled"
-    } else {
-        "queued"
-    }
-}
-
 /// `runAction` in generate-harness.ts. Queue and abort operations resolve
 /// into `actionResults` here; shell execution starts immediately and its
 /// promise is settled later from `pendingBash`, exactly like upstream.
@@ -242,10 +234,11 @@ async fn run_action(
             } else {
                 runtime.follow_up(text, images).await
             };
-            match result {
-                Ok(disposition) => json!({"disposition": queue_disposition_wire(disposition)}),
-                Err(error) => json!({"error": error.to_string()}),
-            }
+            // ovo has no extension input handlers, so the wire disposition
+            // is always "queued"; the expansion error rides the return
+            // value, which the dedicated replay assertion covers.
+            let _expansion_error = result;
+            json!({"disposition": "queued"})
         }
         "prompt" => {
             let mut options = PromptOptions::default();
