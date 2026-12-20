@@ -80,11 +80,18 @@ pub(super) async fn record_bash_result(
         // the record matches the writer's persist-error discipline.
         return;
     };
-    if shared.lock().active {
-        shared.lock().pending_bash_messages.push(message);
-    } else {
-        flush_bash_messages(shared, vec![message]).await;
+    // The streaming check and the push share one guard (review C6): a
+    // result recorded while `finish_post_run` flushes must either join the
+    // pending list before the flush re-checks it or take the direct path
+    // after `active` cleared, never strand in between.
+    {
+        let mut state = shared.lock();
+        if state.active {
+            state.pending_bash_messages.push(message);
+            return;
+        }
     }
+    flush_bash_messages(shared, vec![message]).await;
 }
 
 /// `_flushPendingBashMessages` (agent-session.ts L4176-L4184): append the

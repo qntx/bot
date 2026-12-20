@@ -2161,12 +2161,23 @@ async fn finish_post_run(
 ) {
     let aborted = shared.lock().abort_requested;
     // agent-session.ts L2045: the finally of `_startRun` flushes deferred
-    // bash records before the settle event closes the lifecycle.
-    bash::flush_pending_bash_messages(shared).await;
+    // bash records before the settle event closes the lifecycle. Upstream's
+    // flush and settle run with no await between them; here appends are
+    // async, so a bash result can land mid-flush. `active` clears only
+    // inside the same guard that observes the pending list empty, so a
+    // late result is either flushed by the next pass or takes the direct
+    // path in `record_bash_result` (review C6).
+    loop {
+        bash::flush_pending_bash_messages(shared).await;
+        let mut state = shared.lock();
+        if state.pending_bash_messages.is_empty() {
+            state.active = false;
+            break;
+        }
+    }
     // `_emitAgentSettled` clears `_isAgentRunActive` before notifying
     // listeners (agent-session.ts L1165-L1173). The run channel stays routed
     // until after this event so its consumer still receives `agent_settled`.
-    shared.lock().active = false;
     shared.emit(SessionEvent::AgentSettled { aborted }).await;
     {
         let mut state = shared.lock();
