@@ -2,13 +2,15 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use futures::StreamExt as _;
 use futures::future::BoxFuture;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::{ModelThinkingLevel, ThinkingLevel};
-use ovo_harness::{AgentSession, NavigateTreeOptions, SessionEvent};
+use ovo_harness::{
+    AgentSession, NavigateTreeOptions, PromptOptions, PromptOutcome, PromptRun, SessionEvent,
+};
 use ovo_testkit::faux::{
     FauxModelDefinition, FauxOptions, FauxProvider, FauxResponseStep, FauxTokenSize, faux_provider,
 };
@@ -28,6 +30,31 @@ pub(super) fn padded_root(temp: &Path) -> PathBuf {
     let root = temp.join("r".repeat(padding));
     std::fs::create_dir(&root).expect("padding dir");
     root
+}
+
+/// Drive one prompt that must start; the replay scenarios never queue or
+/// consume one.
+pub(super) async fn prompt_started(
+    session: &AgentSession,
+    text: String,
+    images: Vec<ovo_ai::types::content::ImageContent>,
+) -> Result<PromptRun, ovo_harness::PromptError> {
+    let mut options = PromptOptions::default();
+    options.images = images;
+    match session.prompt(text, options).await? {
+        PromptOutcome::Started(run) => Ok(run),
+        _ => panic!("vector scenarios never queue or handle a prompt"),
+    }
+}
+
+/// `prompt_started` unwrapped; scenarios that expect startup errors call
+/// `prompt` themselves.
+pub(super) async fn prompt_run(
+    session: &AgentSession,
+    text: String,
+    images: Vec<ovo_ai::types::content::ImageContent>,
+) -> PromptRun {
+    prompt_started(session, text, images).await.expect("prompt")
 }
 
 pub(super) struct TokioSpawn;
@@ -124,9 +151,18 @@ pub(super) fn thinking_wire(level: ModelThinkingLevel) -> String {
         .to_owned()
 }
 
+static PI_BASH_LOG_NAME: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"pi-bash-[0-9a-f]{16}\.log").expect("pi bash log pattern"));
+
+pub(super) fn normalize_root_text(text: &str, root: &str) -> String {
+    PI_BASH_LOG_NAME
+        .replace_all(&text.replace(root, "$ROOT"), "pi-bash-$$HEX.log")
+        .into_owned()
+}
+
 pub(super) fn normalize_root(value: &Value, root: &str) -> Value {
     match value {
-        Value::String(text) => Value::String(text.replace(root, "$ROOT")),
+        Value::String(text) => Value::String(normalize_root_text(text, root)),
         Value::Array(items) => Value::Array(
             items
                 .iter()
@@ -533,8 +569,8 @@ pub(super) fn perform(
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                match runtime.prompt(text, Vec::new()).await {
-                    Ok(mut run) => {
+                match runtime.prompt(text, PromptOptions::default()).await {
+                    Ok(PromptOutcome::Started(mut run)) => {
                         let abort_delay = step.get("abortRetryAfterMs").and_then(Value::as_u64);
                         let mut abort_retry_spawned = false;
                         while let Some(event) = run.next().await {
@@ -553,6 +589,7 @@ pub(super) fn perform(
                         }
                         result_object(Value::Null)
                     }
+                    Ok(_) => panic!("vector prompts without streamingBehavior never queue"),
                     Err(error) => error_object(error),
                 }
             }

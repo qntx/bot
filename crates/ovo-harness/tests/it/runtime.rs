@@ -139,10 +139,7 @@ fn open_file_entries(path: &Path) -> Vec<String> {
 }
 
 async fn prompt_to_end(session: &Arc<AgentSession>, text: &str) {
-    let mut run = session
-        .prompt(text.to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = super::support::prompt_run(session, text.to_owned(), Vec::new()).await;
     while run.next().await.is_some() {}
 }
 
@@ -373,10 +370,8 @@ async fn replacement_settles_active_response() {
 
     faux.set_responses(vec![sleep_tool_call(30)]);
     let outgoing = Arc::clone(runtime.session());
-    let mut run = outgoing
-        .prompt("start blocking tool".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run =
+        super::support::prompt_run(&outgoing, "start blocking tool".to_owned(), Vec::new()).await;
     let mut switched = false;
     while let Some(event) = run.next().await {
         if matches!(event, ovo_harness::SessionEvent::ToolExecutionStart { .. }) && !switched {
@@ -426,10 +421,8 @@ async fn dispose_during_running_tool_persists_aborted_turn() {
     let prompt = {
         let session = Arc::clone(&session);
         tokio::spawn(async move {
-            let mut run = session
-                .prompt("run tool".to_owned(), Vec::new())
-                .await
-                .expect("prompt");
+            let mut run =
+                super::support::prompt_run(&session, "run tool".to_owned(), Vec::new()).await;
             while let Some(event) = run.next().await {
                 if matches!(event, ovo_harness::SessionEvent::ToolExecutionStart { .. }) {
                     return true;
@@ -483,10 +476,8 @@ async fn in_memory_fork_during_tool_excludes_aborted_turn() {
         text_message("unused after abort"),
     ]);
     let outgoing = Arc::clone(runtime.session());
-    let mut run = outgoing
-        .prompt("start blocking tool".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run =
+        super::support::prompt_run(&outgoing, "start blocking tool".to_owned(), Vec::new()).await;
     let mut forked = None;
     while let Some(event) = run.next().await {
         if matches!(event, ovo_harness::SessionEvent::ToolExecutionStart { .. }) && forked.is_none()

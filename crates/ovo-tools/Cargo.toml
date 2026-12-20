@@ -20,12 +20,14 @@ ovo-ai                = { path = "../ovo-ai", version = "=0.10.0", default-featu
 ovo-agent             = { path = "../ovo-agent", version = "=0.10.0" }
 base64                = { workspace = true }
 bytes                 = { workspace = true }
+encoding_rs           = { workspace = true }
 futures               = { workspace = true }
 serde                 = { workspace = true }
 serde_json            = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 thiserror             = { workspace = true }
 tokio                 = { workspace = true, features = ["process", "fs", "io-util", "time", "rt", "sync", "macros", "net"] }
 tokio-util            = { workspace = true }
+regex                 = { workspace = true }
 unicode-normalization = { workspace = true }
 url                   = { workspace = true }
 uuid                  = { workspace = true }

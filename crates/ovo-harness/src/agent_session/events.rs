@@ -214,6 +214,28 @@ pub enum SessionEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// The steering/follow-up queue mirrors changed (`queue_update`,
+    /// agent-session.ts `_emitQueueUpdate`): emitted on enqueue, on
+    /// delivery-time removal, and on `clearQueue`.
+    #[serde(rename = "queue_update")]
+    QueueUpdate {
+        /// Steering queue text copies.
+        steering: Vec<String>,
+        /// Follow-up queue text copies.
+        #[serde(rename = "followUp")]
+        follow_up: Vec<String>,
+    },
+    /// One output chunk of a user shell execution
+    /// (`bash_execution_update`, agent-session.ts L4103-L4108).
+    #[serde(rename = "bash_execution_update")]
+    BashExecutionUpdate {
+        /// Execution identifier; absent in ovo, present when upstream
+        /// extensions supply one.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// Output bytes since the previous chunk, ANSI-stripped.
+        delta: String,
+    },
     /// The prompt lifecycle settled and the stream closes after this event.
     #[serde(rename = "agent_settled")]
     AgentSettled {

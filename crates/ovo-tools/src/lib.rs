@@ -9,6 +9,7 @@ use tempfile as _;
 #[cfg(test)]
 use tokio as _;
 
+mod ansi;
 mod async_file;
 mod collate;
 mod context;
@@ -27,7 +28,9 @@ mod queue;
 mod text;
 mod tools;
 mod truncate;
+mod userbash;
 
+pub use ansi::{sanitize_binary_output, split_incomplete_ansi_suffix, strip_ansi};
 pub use collate::locale_compare;
 pub use context::{ImageOptions, SessionContext, ToolContext, ToolContextError};
 pub use diff::{DiffString, generate_diff_string, generate_unified_patch};
@@ -51,3 +54,4 @@ pub use truncate::{
     DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, GREP_MAX_LINE_LENGTH, TruncatedBy, TruncationOptions,
     TruncationResult, format_size, slice_head_units, truncate_head, truncate_line, truncate_tail,
 };
+pub use userbash::{UserBashError, UserBashResult, execute_user_bash};

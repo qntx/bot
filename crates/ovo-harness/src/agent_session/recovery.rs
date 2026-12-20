@@ -303,8 +303,13 @@ pub(super) async fn post_run_loop(
     finish_post_run(&shared, sender, settled).await;
 }
 
-/// Continue the run when compaction succeeded, otherwise stop it.
-async fn compaction_continue(
+/// Continue the run when compaction succeeded; otherwise continue it when
+/// messages entered either queue after the low-level loop's final drain
+/// (`agent-session.ts` `_handlePostAgentRun`: `return ... &&
+/// this.agent.hasQueuedMessages()`). That is the `agent_end`-listener
+/// follow-up path: the loop has already ended, so the session layer starts
+/// the fresh run itself.
+async fn compaction_or_queue_continue(
     agent: &Arc<Agent>,
     shared: &Arc<Shared>,
     assistant: Option<&AssistantMessage>,
@@ -312,6 +317,12 @@ async fn compaction_continue(
     if let Some(assistant) = assistant
         && check_compaction(shared, assistant, true).await
     {
+        if shared.lock().abort_requested {
+            return None;
+        }
+        return agent.continue_run().ok();
+    }
+    if !shared.lock().abort_requested && agent.has_queued_messages() {
         return agent.continue_run().ok();
     }
     None
@@ -386,7 +397,7 @@ async fn post_run_step(
                 })
                 .await;
         }
-        return compaction_continue(agent, shared, assistant.as_ref()).await;
+        return compaction_or_queue_continue(agent, shared, assistant.as_ref()).await;
     }
 
     let (retry_attempt, error_message) = {
@@ -425,7 +436,7 @@ async fn post_run_step(
                 final_error,
             })
             .await;
-        return compaction_continue(agent, shared, assistant.as_ref()).await;
+        return compaction_or_queue_continue(agent, shared, assistant.as_ref()).await;
     }
     let delay_ms = retry_delay(retry_attempt, shared.retry);
     let cancel = Arc::new(tokio::sync::Notify::new());

@@ -256,6 +256,10 @@ fn copy_read_bytes(buffer: &[u8], count: usize) -> Bytes {
     Bytes::copy_from_slice(buffer.get(..count).unwrap_or_default())
 }
 
+/// Node child-process pipes deliver at most their 64 KiB stream buffer per
+/// `data` callback; user shell chunk events expose that granularity.
+const PIPE_READ_BYTES: usize = 64 * 1024;
+
 const fn resolved_timeout(seconds: Duration) -> Duration {
     seconds
 }
@@ -407,8 +411,8 @@ async fn run_local(
     });
     let mut stdin_done = false;
     let mut wait = Box::pin(child.wait());
-    let mut stdout_buffer = vec![0u8; 8192];
-    let mut stderr_buffer = vec![0u8; 8192];
+    let mut stdout_buffer = vec![0u8; PIPE_READ_BYTES];
+    let mut stderr_buffer = vec![0u8; PIPE_READ_BYTES];
     let mut stdout_ended = stdout.is_none();
     let mut stderr_ended = stderr.is_none();
 

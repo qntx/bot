@@ -9,7 +9,10 @@ use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::{BoxFuture, Shared as SharedFuture};
 use futures::stream::Stream;
-use ovo_agent::{AgentContext, AgentHooks, AgentLoopTurnUpdate, AgentMessage, AgentTurnContext};
+use ovo_agent::{
+    AgentContext, AgentHooks, AgentLoopTurnUpdate, AgentMessage, AgentRequestUpdate,
+    AgentTurnContext, PrepareRequestContext,
+};
 use ovo_ai::options::SimpleStreamOptions;
 use ovo_ai::retry::RetryCallbacks;
 use ovo_ai::types::content::StopReason;
@@ -463,7 +466,40 @@ async fn projected_turn_update(
     update
 }
 
+fn request_messages_with_normalized(
+    messages: &[AgentMessage],
+    pairs: &[(AgentMessage, AgentMessage)],
+) -> Option<Vec<AgentMessage>> {
+    let mut replaced = false;
+    let messages = messages
+        .iter()
+        .map(|message| {
+            if let Some((_, normalized)) = pairs.iter().find(|(original, _)| original == message) {
+                replaced = true;
+                normalized.clone()
+            } else {
+                message.clone()
+            }
+        })
+        .collect::<Vec<_>>();
+    replaced.then_some(messages)
+}
+
 impl AgentHooks for Hooks {
+    fn prepare_request<'a>(
+        &'a self,
+        request: PrepareRequestContext<'a>,
+        _signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<AgentRequestUpdate>> {
+        Box::pin(async move {
+            let pairs = self.shared.lock().normalized_messages.clone();
+            let messages = request_messages_with_normalized(&request.context.messages, &pairs)?;
+            let mut update = AgentRequestUpdate::new();
+            update.context = Some(AgentContext::new(messages, request.context.tools.clone()));
+            Some(update)
+        })
+    }
+
     fn convert_to_llm<'a>(
         &'a self,
         messages: &'a [AgentMessage],

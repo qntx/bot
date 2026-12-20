@@ -227,14 +227,42 @@ type Abort =
   | { on: "tool_execution_start"; delayMs: number }
   | { on: "compaction_start"; delayMs: number };
 type Image = { type: "image"; data: string; mimeType: string };
+/** One queued or executed operation fired from the event listener exactly once. */
+type ActionOp =
+  | { type: "steer"; text: string; images?: Image[] }
+  | { type: "followUp"; text: string; images?: Image[] }
+  | { type: "clearQueue" }
+  | { type: "prompt"; text: string; streamingBehavior?: "steer" | "followUp" }
+  | { type: "executeBash"; command: string; excludeFromContext?: boolean }
+  | { type: "abortBash" }
+  | { type: "setSteeringMode"; mode: "all" | "one-at-a-time" }
+  | { type: "setFollowUpMode"; mode: "all" | "one-at-a-time" };
+type Action = {
+  on: "text_delta" | "tool_execution_start" | "agent_end";
+  op: ActionOp;
+  /** Real delay after the triggering event, for bash timing steps. */
+  delayMs?: number;
+};
 type Prompt = {
   /** The prompt text; absent for a manual `compact` step. */
   text?: string;
   images?: Image[];
+  /** `streamingBehavior` of the prompt call, for queue-into-run prompts. */
+  streamingBehavior?: "steer" | "followUp";
   /** Run `session.compact(customInstructions)` instead of a prompt. */
   compact?: { customInstructions?: string };
   responses: JsonObject[];
   abort?: Abort;
+  /** Queue and bash operations fired from the event listener, each exactly once. */
+  actions?: Action[];
+  /** Operations run in order after the run settles, each awaited (the idle execution path). */
+  afterIdle?: ActionOp[];
+  /**
+   * Do not record `bash_execution_update` for this step. Pipe chunk segmentation of very large
+   * output is kernel/reader scheduling, not upstream behavior portable enough to byte-freeze; small
+   * chunk-boundary scenarios keep the events.
+   */
+  omitBashChunkEvents?: true;
   /** Clock offset from T0 (ms) while this step runs; scripted responses carry it as timestamp. */
   at?: number;
 };
@@ -675,6 +703,615 @@ function scenarios(): Scenario[] {
       noAuth: true,
       phases: [{ create: { model: "faux-1" }, prompts: [{ text: "Hello?", responses: [] }] }],
     },
+    // RUNTIME-QUEUE: steering and follow-up queue semantics. The delivery positions are proven
+    // by the request contexts (a steered text sits at the end of the next call's messages) and by
+    // the queue_update events (enqueue, delivery-time removal, and the empty arrays after clearQueue).
+    {
+      name: "queue-steer-mid-stream",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow tool.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("Tool done, steering noted.")]),
+              ],
+              actions: [
+                { on: "tool_execution_start", op: { type: "steer", text: "steering note" } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-follow-up",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "First question.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("first answer")]),
+                reply([text("follow-up answer")]),
+              ],
+              actions: [
+                {
+                  on: "tool_execution_start",
+                  op: { type: "followUp", text: "follow-up question" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-idle-before-prompt",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "First question.",
+              responses: [reply([text("first answer")])],
+              afterIdle: [
+                { type: "steer", text: "steer queued while idle" },
+                { type: "followUp", text: "follow-up queued while idle" },
+              ],
+            },
+            {
+              text: "Second question.",
+              responses: [reply([text("steer delivered")]), reply([text("follow-up delivered")])],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-batch-all",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow tool.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("both notes")]),
+              ],
+              actions: [
+                { on: "tool_execution_start", op: { type: "steer", text: "first note" } },
+                { on: "tool_execution_start", op: { type: "setSteeringMode", mode: "all" } },
+                { on: "tool_execution_start", op: { type: "steer", text: "second note" } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-one-at-a-time",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      settings: { steeringMode: "one-at-a-time" },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow tool.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("after first note")]),
+                reply([text("after second note")]),
+              ],
+              actions: [
+                { on: "tool_execution_start", op: { type: "steer", text: "first note" } },
+                { on: "tool_execution_start", op: { type: "steer", text: "second note" } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-followup-batch-all",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow tool.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("original turn complete")]),
+                reply([text("batched follow-ups")]),
+              ],
+              actions: [
+                { on: "tool_execution_start", op: { type: "followUp", text: "first follow-up" } },
+                { on: "tool_execution_start", op: { type: "setFollowUpMode", mode: "all" } },
+                { on: "tool_execution_start", op: { type: "followUp", text: "second follow-up" } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-followup-one-at-a-time",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      settings: { followUpMode: "one-at-a-time" },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow tool.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("original turn complete")]),
+                reply([text("after first follow-up")]),
+                reply([text("after second follow-up")]),
+              ],
+              actions: [
+                { on: "tool_execution_start", op: { type: "followUp", text: "first follow-up" } },
+                { on: "tool_execution_start", op: { type: "followUp", text: "second follow-up" } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-prompt-streaming-behavior",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow tool.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("queued prompt answered")]),
+              ],
+              actions: [
+                {
+                  on: "tool_execution_start",
+                  op: { type: "prompt", text: "queued through prompt", streamingBehavior: "steer" },
+                },
+                {
+                  on: "tool_execution_start",
+                  op: { type: "prompt", text: "rejected prompt" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-clear",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow tool.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("no notes arrive")]),
+              ],
+              actions: [
+                { on: "tool_execution_start", op: { type: "steer", text: "first note" } },
+                { on: "tool_execution_start", op: { type: "steer", text: "second note" } },
+                { on: "tool_execution_start", op: { type: "clearQueue" } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-steer-images",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      models: [{ id: "faux-1", input: ["text", "image"] }],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow tool.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("image noted")]),
+              ],
+              actions: [
+                {
+                  on: "tool_execution_start",
+                  op: {
+                    type: "steer",
+                    text: "image note",
+                    images: [
+                      { type: "image", mimeType: "image/png", data: PNG_1X1 },
+                      // Photon cannot decode this body either, so upstream and ovo both omit it;
+                      // the appended hint proves delivery-time normalization substituted the message.
+                      { type: "image", mimeType: "image/png", data: "corrupt" },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-steer-images-auto-resize-off",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      settings: { images: { autoResize: false } },
+      models: [{ id: "faux-1", input: ["text", "image"] }],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow tool.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("image passed through")]),
+              ],
+              actions: [
+                {
+                  on: "tool_execution_start",
+                  op: {
+                    type: "steer",
+                    text: "image note",
+                    images: [
+                      { type: "image", mimeType: "image/png", data: PNG_1X1 },
+                      // With auto-resize disabled upstream never decodes supported MIME bodies:
+                      // even this corrupt payload is normalized to base64 and delivered inline.
+                      { type: "image", mimeType: "image/png", data: "corrupt" },
+                      { type: "image", mimeType: "image/png", data: "AA==AA" },
+                      { type: "image", mimeType: "image/png", data: "-_" },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-followup-at-agent-end",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Only question.",
+              responses: [reply([text("only answer")]), reply([text("late follow-up answer")])],
+              actions: [{ on: "agent_end", op: { type: "followUp", text: "too late follow-up" } }],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "queue-slash-text-without-extensions",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-queue.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Run the slow tool.",
+              responses: [
+                toolUse(call("bash", { command: "sleep 0.3; echo tool-done" }, "call-slow")),
+                reply([text("slash text delivered")]),
+              ],
+              actions: [
+                { on: "tool_execution_start", op: { type: "steer", text: "/not-a-command here" } },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    // RUNTIME-BASH: user shell execution. Idle executions record straight into the session;
+    // executions finishing mid-stream defer to the agent_end flush, which the session line order
+    // proves. Wall-clock-sensitive output (sleep pacing) never enters the vectors because every
+    // command's bytes are deterministic.
+    {
+      name: "bash-basic",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-bash-persistence.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Hi.",
+              responses: [reply([text("hello")])],
+              afterIdle: [{ type: "executeBash", command: "echo bash-basic-output" }],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-exit-stderr",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-bash-persistence.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Hi.",
+              responses: [reply([text("hello")])],
+              afterIdle: [
+                {
+                  type: "executeBash",
+                  command: "printf 'stdout-part\n'; sleep 0.1; printf 'stderr-part\n' >&2; exit 7",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-streaming-defer",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-bash-persistence.test.ts"],
+      tokensPerSecond: 20,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Write slowly.",
+              responses: [reply([text("one two three four five six seven eight nine ten")])],
+              actions: [
+                {
+                  on: "text_delta",
+                  op: { type: "executeBash", command: "echo deferred-bash" },
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-abort",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-bash-persistence.test.ts"],
+      tokensPerSecond: 20,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Write slowly.",
+              responses: [reply([text("one two three four five six seven eight nine ten")])],
+              actions: [
+                {
+                  on: "text_delta",
+                  op: { type: "executeBash", command: "echo aborted-output; sleep 30" },
+                },
+                { on: "text_delta", op: { type: "abortBash" }, delayMs: 400 },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-late-output",
+      upstreamTests: ["packages/coding-agent/test/suite/regressions/5208-late-bash-output.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Hi.",
+              responses: [reply([text("hello")])],
+              afterIdle: [
+                {
+                  type: "executeBash",
+                  command: "echo before-shell-exit; (sleep 0.5; echo late-output) & exit 0",
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-ansi",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-bash-persistence.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Hi.",
+              responses: [reply([text("hello")])],
+              afterIdle: [
+                {
+                  type: "executeBash",
+                  command: String.raw`printf '\x1b[31mERROR: file.py:1\x1b[0'; sleep 0.1; printf 'm\n'`,
+                },
+                {
+                  type: "executeBash",
+                  command: String.raw`printf 'before\x1b'; sleep 0.1; printf '[32mafter\n'`,
+                },
+                {
+                  type: "executeBash",
+                  command: String.raw`printf 'a\x1b]0;window '; sleep 0.1; printf 'title\x1b'; sleep 0.1; printf '%s\n' '\b'`,
+                },
+                {
+                  type: "executeBash",
+                  command: String.raw`printf 'a\x1b]0;first\nsecond'; sleep 0.1; printf '\x07rest\n'`,
+                },
+                {
+                  type: "executeBash",
+                  command: String.raw`printf 'x\x1b\\123\n'`,
+                },
+                {
+                  type: "executeBash",
+                  command: String.raw`printf 'ok'; sleep 0.1; printf '\xc3'`,
+                },
+                {
+                  type: "executeBash",
+                  command: String.raw`printf '\xe0'; sleep 0.1; printf '\x80'; sleep 0.1; printf 'end\n'`,
+                },
+                {
+                  type: "executeBash",
+                  command: `printf '\\x1b]${"x".repeat(300)}'; sleep 0.2; printf 'done\\n'`,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-truncation",
+      upstreamTests: [
+        "packages/coding-agent/test/suite/regressions/5303-bash-output-truncation.test.ts",
+      ],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Hi.",
+              responses: [reply([text("hello")])],
+              afterIdle: [{ type: "executeBash", command: "seq 1 20000" }],
+              omitBashChunkEvents: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-truncation-spill-error",
+      upstreamTests: ["packages/coding-agent/test/suite/agent-session-bash-persistence.test.ts"],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Hi.",
+              responses: [reply([text("hello")])],
+              afterIdle: [
+                {
+                  type: "executeBash",
+                  command:
+                    "chmod 555 ../tmp; seq 1 20000; status=$?; chmod 755 ../tmp; exit $status",
+                },
+              ],
+              omitBashChunkEvents: true,
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-exclude-from-context",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Hi.",
+              responses: [reply([text("hello")])],
+              afterIdle: [
+                {
+                  type: "executeBash",
+                  command: "echo hidden-from-model",
+                  excludeFromContext: true,
+                },
+              ],
+            },
+            {
+              text: "Second question.",
+              responses: [reply([text("second answer")])],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-agent-bin-path",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Hi.",
+              responses: [reply([text("hello")])],
+              afterIdle: [
+                {
+                  type: "executeBash",
+                  command:
+                    "mkdir -p ../agent/bin && { echo '#!/bin/sh'; echo 'echo agent-bin-ran'; } > ../agent/bin/ovo-vector-bin && chmod +x ../agent/bin/ovo-vector-bin",
+                },
+                { type: "executeBash", command: "ovo-vector-bin" },
+              ],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-shell-path",
+      upstreamTests: [],
+      settings: { shellPath: "/bin/sh" },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Hi.",
+              responses: [reply([text("hello")])],
+              afterIdle: [{ type: "executeBash", command: "echo $0" }],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "bash-prefix",
+      upstreamTests: [],
+      settings: { shellCommandPrefix: "echo prefix-ran" },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Hi.",
+              responses: [reply([text("hello")])],
+              afterIdle: [{ type: "executeBash", command: "echo command-ran" }],
+              omitBashChunkEvents: true,
+            },
+          ],
+        },
+      ],
+    },
   ];
 }
 
@@ -732,7 +1369,7 @@ function seedAssistant(
   now = T0 + ms;
   const total = options.totalTokens ?? 100;
   const output = options.output ?? 0;
-  // oxlint-disable-next-line no-unsafe-type-assertion -- authored in the AssistantMessage shape
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- authored in the AssistantMessage shape
   return manager.appendMessage({
     role: "assistant",
     content,
@@ -1517,7 +2154,10 @@ function encodedRoot(root: string): string {
  */
 function normalize(value: Json, root: string): Json {
   if (typeof value === "string") {
-    return value.replaceAll(root, "$ROOT").replaceAll(encodedRoot(root), "$ENCODED_ROOT");
+    return value
+      .replaceAll(root, "$ROOT")
+      .replaceAll(encodedRoot(root), "$ENCODED_ROOT")
+      .replaceAll(/pi-bash-[0-9a-f]{16}\.log/g, "pi-bash-$HEX.log");
   }
   if (Array.isArray(value)) {
     return value.map((item) => normalize(item, root));
@@ -1632,7 +2272,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   // Keys stay present with `undefined` values exactly as the upstream runtime
   // objects carry them; `exactOptionalPropertyTypes` cannot express that, and
   // the facade types the fields by the config's own indexed types.
-  // oxlint-disable-next-line no-unsafe-type-assertion -- upstream registration objects satisfy the config shape at runtime
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- upstream registration objects satisfy the config shape at runtime
   const providerConfig = {
     baseUrl: registration.models[0]?.baseUrl,
     ...(scenario.noAuth === true ? {} : { apiKey: "faux-key" }),
@@ -1769,13 +2409,128 @@ async function runScenario(scenario: Scenario): Promise<Case> {
           setTimeout(() => void session.abort(), prompt.abort.delayMs);
         }
       });
+      // Queue and bash actions: each fires exactly once, on its triggering event or immediately,
+      // and its settled result is recorded in declaration order. Bash executions are awaited after
+      // the run settles; everything else settles synchronously with its call.
+      const actionResults: Array<Json | undefined> = (prompt.actions ?? []).map(() => undefined);
+      const pendingBash: Array<{ index: number; promise: Promise<unknown> }> = [];
+      const fired = new Set<number>();
+      const runAction = async (index: number, action: Action): Promise<void> => {
+        const { op } = action;
+        try {
+          switch (op.type) {
+            case "steer":
+              actionResults[index] = toJson({
+                disposition: await session.steer(op.text, op.images),
+              });
+              break;
+            case "followUp":
+              actionResults[index] = toJson({
+                disposition: await session.followUp(op.text, op.images),
+              });
+              break;
+            case "clearQueue":
+              actionResults[index] = toJson({ cleared: session.clearQueue() });
+              break;
+            case "prompt": {
+              let promptError: string | null = null;
+              try {
+                await session.prompt(
+                  op.text,
+                  op.streamingBehavior === undefined
+                    ? undefined
+                    : { streamingBehavior: op.streamingBehavior },
+                );
+              } catch (error_: unknown) {
+                promptError = error_ instanceof Error ? error_.message : String(error_);
+              }
+              actionResults[index] = toJson({ error: promptError });
+              break;
+            }
+            case "executeBash": {
+              const promise = session.executeBash(
+                op.command,
+                undefined,
+                op.excludeFromContext === undefined
+                  ? undefined
+                  : { excludeFromContext: op.excludeFromContext },
+              );
+              pendingBash.push({ index, promise });
+              break;
+            }
+            case "abortBash":
+              session.abortBash();
+              actionResults[index] = toJson({ aborted: true });
+              break;
+            case "setSteeringMode":
+              session.setSteeringMode(op.mode);
+              actionResults[index] = toJson({ steeringMode: session.steeringMode });
+              break;
+            case "setFollowUpMode":
+              session.setFollowUpMode(op.mode);
+              actionResults[index] = toJson({ followUpMode: session.followUpMode });
+              break;
+          }
+        } catch (error_: unknown) {
+          actionResults[index] = toJson({
+            error: error_ instanceof Error ? error_.message : String(error_),
+          });
+        }
+      };
+      const settlePendingBash = async (pending: {
+        index: number;
+        promise: Promise<unknown>;
+      }): Promise<void> => {
+        if (actionResults[pending.index] !== undefined) {
+          return;
+        }
+        try {
+          actionResults[pending.index] = toJson({ result: await pending.promise });
+        } catch (error_: unknown) {
+          actionResults[pending.index] = toJson({
+            error: error_ instanceof Error ? error_.message : String(error_),
+          });
+        }
+      };
+      let actionChain: Promise<void> = Promise.resolve();
+      const fireAction = (index: number, action: Action): void => {
+        if (fired.has(index)) {
+          return;
+        }
+        fired.add(index);
+        const runActionStep = async (): Promise<void> => {
+          if (action.delayMs !== undefined) {
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, action.delayMs);
+            });
+          }
+          await runAction(index, action);
+        };
+        // oxlint-disable-next-line promise/prefer-await-to-then -- the synchronous event listener must append to the ordered action chain
+        actionChain = actionChain.then(runActionStep);
+      };
+      const actionListener = session.subscribe((event) => {
+        for (const [index, action] of (prompt.actions ?? []).entries()) {
+          const hit =
+            (action.on === "text_delta" &&
+              event.type === "message_update" &&
+              event.assistantMessageEvent.type === "text_delta") ||
+            (action.on === "tool_execution_start" && event.type === "tool_execution_start") ||
+            (action.on === "agent_end" && event.type === "agent_end");
+          if (hit) {
+            fireAction(index, action);
+          }
+        }
+      });
       let error: string | null = null;
       if (prompt.compact === undefined) {
         try {
-          await session.prompt(
-            prompt.text ?? "",
-            prompt.images === undefined ? undefined : { images: prompt.images },
-          );
+          await session.prompt(prompt.text ?? "", {
+            ...(prompt.images === undefined ? {} : { images: prompt.images }),
+            ...(prompt.streamingBehavior === undefined
+              ? {}
+              : { streamingBehavior: prompt.streamingBehavior }),
+          });
         } catch (error_: unknown) {
           error = error_ instanceof Error ? error_.message : String(error_);
         }
@@ -1784,11 +2539,39 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       }
       const compacted = compaction === undefined ? undefined : await compaction;
       await session.waitForIdle();
+      await actionChain;
+      for (const pending of pendingBash.splice(0)) {
+        await settlePendingBash(pending);
+      }
+      for (const op of prompt.afterIdle ?? []) {
+        const index = actionResults.length;
+        actionResults.push(undefined);
+        await runAction(index, { on: "agent_end", op });
+        // Idle steps are sequential orchestration: settle one shell execution
+        // before starting the next so chunk boundaries cannot interleave.
+        for (const pending of pendingBash.splice(0)) {
+          await settlePendingBash(pending);
+        }
+      }
+      await actionChain;
+      // Delayed actions that never saw their event still fire nowhere; a scenario that ends with
+      // unfired actions is a generator authoring bug.
+      const unfired = (prompt.actions ?? []).filter((_, index) => !fired.has(index)).length;
+      actionListener();
       abortListener();
       prompts.push({
         ...(compacted === undefined ? {} : { compact: compacted }),
+        ...(prompt.actions === undefined && prompt.afterIdle === undefined
+          ? {}
+          : {
+              actionResults: actionResults.map((result) => result ?? null),
+              unfiredActions: unfired,
+            }),
         requests,
         events: events.flatMap((event) => {
+          if (prompt.omitBashChunkEvents === true && event.type === "bash_execution_update") {
+            return [];
+          }
           const recorded = recordEvent(event);
           return recorded === undefined ? [] : [recorded];
         }),
@@ -1825,6 +2608,15 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   for (const name of readdirSync(cwd).toSorted()) {
     workFiles[name] = readFileSync(join(cwd, name), "utf8");
   }
+  const tmpDir = join(root, "tmp");
+  const spillFiles: JsonObject = {};
+  for (const name of readdirSync(tmpDir).toSorted()) {
+    if (name.startsWith("pi-bash-") && name.endsWith(".log")) {
+      // Exactly one spill file per scenario is ever written; a second one would overwrite the
+      // key, which the vector diff would surface as a missing file.
+      spillFiles["pi-bash-$HEX.log"] = readFileSync(join(tmpDir, name), "utf8");
+    }
+  }
   removeRoot(root);
   const input: JsonObject = {
     upstreamTests: scenario.upstreamTests,
@@ -1843,7 +2635,16 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   return {
     name: scenario.name,
     input,
-    expected: asJsonObject(normalize({ phases, workFiles }, root)),
+    expected: asJsonObject(
+      normalize(
+        {
+          phases,
+          workFiles,
+          ...(Object.keys(spillFiles).length === 0 ? {} : { spillFiles }),
+        },
+        root,
+      ),
+    ),
     classes: ["wall-clock"],
   };
 }
@@ -2719,7 +3520,7 @@ function asJson(value: unknown): Json {
     Array.isArray(value) ||
     (typeof value === "object" && value !== null)
   ) {
-    // oxlint-disable-next-line no-unsafe-type-assertion -- checked by the shape test above
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- checked by the shape test above
     return value as Json;
   }
   throw new Error("generator: not a JSON value");
