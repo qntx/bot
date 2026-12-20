@@ -238,7 +238,7 @@ type ActionOp =
   | { type: "setSteeringMode"; mode: "all" | "one-at-a-time" }
   | { type: "setFollowUpMode"; mode: "all" | "one-at-a-time" };
 type Action = {
-  on: "text_delta" | "tool_execution_start" | "agent_end";
+  on: "text_delta" | "tool_execution_start" | "agent_end" | "bash_execution_update";
   op: ActionOp;
   /** Real delay after the triggering event, for bash timing steps. */
   delayMs?: number;
@@ -1109,7 +1109,7 @@ function scenarios(): Scenario[] {
                   on: "text_delta",
                   op: { type: "executeBash", command: "echo aborted-output; sleep 30" },
                 },
-                { on: "text_delta", op: { type: "abortBash" }, delayMs: 400 },
+                { on: "bash_execution_update", op: { type: "abortBash" } },
               ],
             },
           ],
@@ -2516,7 +2516,8 @@ async function runScenario(scenario: Scenario): Promise<Case> {
               event.type === "message_update" &&
               event.assistantMessageEvent.type === "text_delta") ||
             (action.on === "tool_execution_start" && event.type === "tool_execution_start") ||
-            (action.on === "agent_end" && event.type === "agent_end");
+            (action.on === "agent_end" && event.type === "agent_end") ||
+            (action.on === "bash_execution_update" && event.type === "bash_execution_update");
           if (hit) {
             fireAction(index, action);
           }
@@ -4080,17 +4081,86 @@ const writeVectors = (path: string, entries: Case[]): void => {
   console.log(`${path}: ${entries.length} cases`);
 };
 
+// pi-ai's uuidv7 sequence is process-wide and cannot be reset, so session ids of one in-process
+// file used to shift with every case inserted into an earlier file (review C4). Each written file
+// gets its own id sequence instead: every uuidv7-shaped string is rewritten to the file-local
+// ordinal of its first appearance, consistently across file names, session lines, request options
+// and seeds. The replay feeds the recorded ids back, so any well-formed shape replays.
+const UUIDV7 = /[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}/g;
+
+function renumberSessionIds(entries: Case[]): Case[] {
+  const ids = new Map<string, string>();
+  const scan = (value: Json): void => {
+    if (typeof value === "string") {
+      for (const match of value.matchAll(UUIDV7)) {
+        if (!ids.has(match[0])) {
+          ids.set(match[0], `00000000-0000-7000-8000-${hex(ids.size + 1, 12)}`);
+        }
+      }
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        scan(item);
+      }
+    } else if (isObject(value)) {
+      for (const [key, item] of Object.entries(value)) {
+        scan(key);
+        scan(item);
+      }
+    }
+  };
+  const rewriteString = (value: string): string => {
+    let out = value;
+    for (const [original, replacement] of ids) {
+      if (out.includes(original)) {
+        out = out.replaceAll(original, replacement);
+      }
+    }
+    return out;
+  };
+  const rewrite = (value: Json): Json => {
+    if (typeof value === "string") {
+      return rewriteString(value);
+    }
+    if (Array.isArray(value)) {
+      return value.map(rewrite);
+    }
+    if (isObject(value)) {
+      return rewriteObject(value);
+    }
+    return value;
+  };
+  const rewriteObject = (value: JsonObject): JsonObject => {
+    const out: JsonObject = {};
+    for (const [key, item] of Object.entries(value)) {
+      out[rewriteString(key)] = rewrite(item);
+    }
+    return out;
+  };
+  for (const entry of entries) {
+    scan(entry.input);
+    scan(entry.expected);
+  }
+  if (ids.size === 0) {
+    return entries;
+  }
+  return entries.map((entry) => ({
+    ...entry,
+    input: rewriteObject(entry.input),
+    expected: rewriteObject(entry.expected),
+  }));
+}
+
 const sessionCases: Case[] = [];
 for (const scenario of scenarios()) {
   sessionCases.push(await runScenario(scenario));
 }
 writeVectors("vectors/harness/args.json", argsCases());
-writeVectors("vectors/harness/session.json", sessionCases);
+writeVectors("vectors/harness/session.json", renumberSessionIds(sessionCases));
 const compactionCases: Case[] = [];
 for (const scenario of compactionScenarios()) {
   compactionCases.push(await runScenario(scenario));
 }
-writeVectors("vectors/harness/compaction-session.json", compactionCases);
+writeVectors("vectors/harness/compaction-session.json", renumberSessionIds(compactionCases));
 const printCases: Case[] = [];
 for (const scenario of cliScenarios()) {
   printCases.push(await runCliScenario(scenario));

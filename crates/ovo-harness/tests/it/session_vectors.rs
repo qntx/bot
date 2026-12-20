@@ -296,6 +296,7 @@ fn action_event_matches(on: &str, event: &SessionEvent) -> bool {
         ),
         "tool_execution_start" => matches!(event, SessionEvent::ToolExecutionStart { .. }),
         "agent_end" => matches!(event, SessionEvent::AgentEnd { .. }),
+        "bash_execution_update" => matches!(event, SessionEvent::BashExecutionUpdate { .. }),
         _ => false,
     }
 }
