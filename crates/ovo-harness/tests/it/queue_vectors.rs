@@ -2,12 +2,8 @@
 
 use ovo_testkit::support::vector_cases;
 
-/// Action-driven queue cases need real time: upstream's `tokensPerSecond`
-/// pacing intentionally interleaves subscription actions with streamed output,
-/// so paused Tokio time cannot replay them.
-///
 /// parity: RUNTIME-QUEUE
-#[tokio::test(flavor = "current_thread")]
+#[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn harness_queue_vectors() {
     for case in vector_cases("vectors/harness/session.json") {
         if case
