@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 use ovo_ai::text::{js_len, js_trim};
 use regex::Regex;
 
+use super::source_info::{SourceInfo, SourceScope};
+
 /// Max name length per the Agent Skills spec.
 pub const MAX_NAME_LENGTH: usize = 64;
 
@@ -27,6 +29,10 @@ pub struct Skill {
     pub base_dir: PathBuf,
     /// Hidden from the model: invocable only via `/skill:name` commands.
     pub disable_model_invocation: bool,
+    /// Provenance of the skill file (`createSkillSourceInfo`, skills.ts
+    /// L136-L165): `local`/top-level with the scope of the walk that
+    /// loaded it and the skill root as the base directory.
+    pub source_info: SourceInfo,
 }
 
 impl Skill {
@@ -38,6 +44,7 @@ impl Skill {
         file_path: PathBuf,
         base_dir: PathBuf,
         disable_model_invocation: bool,
+        source_info: SourceInfo,
     ) -> Self {
         Self {
             name,
@@ -45,6 +52,7 @@ impl Skill {
             file_path,
             base_dir,
             disable_model_invocation,
+            source_info,
         }
     }
 }
@@ -315,7 +323,7 @@ struct SkillFile {
 /// `loadSkillFromFile`: frontmatter reads, validation warnings in upstream
 /// order, the parent-directory name fallback, and the drop rules for
 /// missing descriptions and non-declared markdown.
-fn load_skill_file(file_path: &Path) -> SkillFile {
+fn load_skill_file(file_path: &Path, scope: SourceScope) -> SkillFile {
     let mut diagnostics = Vec::new();
     let is_declared = file_path.file_name().is_some_and(|name| name == "SKILL.md");
     let raw = match read_resource(file_path) {
@@ -383,6 +391,7 @@ fn load_skill_file(file_path: &Path) -> SkillFile {
     let base_dir = file_path
         .parent()
         .map_or_else(|| file_path.to_path_buf(), Path::to_path_buf);
+    let source_info = SourceInfo::local(file_path, scope, Some(&base_dir));
     SkillFile {
         skill: Some(Skill::new(
             name,
@@ -390,6 +399,7 @@ fn load_skill_file(file_path: &Path) -> SkillFile {
             file_path.to_path_buf(),
             base_dir,
             parsed.is_true("disable-model-invocation"),
+            source_info,
         )),
         diagnostics,
     }
@@ -421,6 +431,7 @@ fn load_skills_from_dir_internal(
     include_root_files: bool,
     root: &Path,
     state: &mut WalkState,
+    scope: SourceScope,
 ) -> SkillsLoad {
     let mut result = SkillsLoad::default();
     if !dir.try_exists().unwrap_or(false) {
@@ -448,7 +459,7 @@ fn load_skills_from_dir_internal(
         if !is_file || ignores(&state.patterns, root, &rel_path) {
             continue;
         }
-        let loaded = load_skill_file(&full_path);
+        let loaded = load_skill_file(&full_path, scope);
         if let Some(skill) = loaded.skill {
             result.skills.push(skill);
         }
@@ -473,7 +484,7 @@ fn load_skills_from_dir_internal(
             continue;
         }
         if is_directory {
-            let nested = load_skills_from_dir_internal(&full_path, false, root, state);
+            let nested = load_skills_from_dir_internal(&full_path, false, root, state, scope);
             result.skills.extend(nested.skills);
             result.diagnostics.extend(nested.diagnostics);
             continue;
@@ -481,7 +492,7 @@ fn load_skills_from_dir_internal(
         if !is_file || !include_root_files || !name.ends_with(".md") {
             continue;
         }
-        let loaded = load_skill_file(&full_path);
+        let loaded = load_skill_file(&full_path, scope);
         if let Some(skill) = loaded.skill {
             result.skills.push(skill);
         }
@@ -545,12 +556,24 @@ pub fn load_skills(options: &LoadSkillsOptions<'_>) -> SkillsLoad {
             visited: HashSet::new(),
         };
         let user_dir = resolved_agent.join("skills");
-        let user = load_skills_from_dir_internal(&user_dir, true, &user_dir, &mut state);
+        let user = load_skills_from_dir_internal(
+            &user_dir,
+            true,
+            &user_dir,
+            &mut state,
+            SourceScope::User,
+        );
         collected.add(user);
         let project_dir = resolved_cwd
             .join(ovo_config::CONFIG_DIR_NAME)
             .join("skills");
-        let project = load_skills_from_dir_internal(&project_dir, true, &project_dir, &mut state);
+        let project = load_skills_from_dir_internal(
+            &project_dir,
+            true,
+            &project_dir,
+            &mut state,
+            SourceScope::Project,
+        );
         collected.add(project);
     }
     for raw_path in options.skill_paths {
@@ -574,10 +597,16 @@ pub fn load_skills(options: &LoadSkillsOptions<'_>) -> SkillsLoad {
                 patterns: Vec::new(),
                 visited: HashSet::new(),
             };
-            let result = load_skills_from_dir_internal(&resolved, true, &resolved, &mut state);
+            let result = load_skills_from_dir_internal(
+                &resolved,
+                true,
+                &resolved,
+                &mut state,
+                SourceScope::Temporary,
+            );
             collected.add(result);
         } else if metadata.is_file() && resolved.to_string_lossy().ends_with(".md") {
-            let loaded = load_skill_file(&resolved);
+            let loaded = load_skill_file(&resolved, SourceScope::Temporary);
             if let Some(skill) = loaded.skill {
                 collected.add(SkillsLoad {
                     skills: vec![skill],

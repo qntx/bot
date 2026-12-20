@@ -58,6 +58,11 @@ async fn steer_carries_skill_expansion_error() {
             missing.clone(),
             temp.path().to_path_buf(),
             false,
+            ovo_harness::resources::source_info::SourceInfo::local(
+                &missing,
+                ovo_harness::resources::source_info::SourceScope::Temporary,
+                None,
+            ),
         ));
     let runtime = AgentSession::new(options, session).await.expect("runtime");
 

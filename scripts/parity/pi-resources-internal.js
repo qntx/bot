@@ -8,3 +8,4 @@ export {
   substituteArgs,
 } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/prompt-templates.js";
 export { buildSystemPromptSections } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/system-prompt.js";
+export { BUILTIN_SLASH_COMMANDS } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/slash-commands.js";

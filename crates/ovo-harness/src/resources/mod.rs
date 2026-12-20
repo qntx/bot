@@ -11,6 +11,8 @@ pub mod expand;
 pub mod frontmatter;
 pub(crate) mod patterns;
 pub mod skills;
+pub mod slash;
+pub mod source_info;
 pub mod templates;
 
 use context::ContextFile;
@@ -232,6 +234,10 @@ struct Weighted {
     path: PathBuf,
     enabled: bool,
     rank: u8,
+    /// The resolution root of an auto-discovered entry — the metadata
+    /// `baseDir`. `None` for settings entries, whose metadata carries no
+    /// `baseDir` upstream.
+    meta_base: Option<PathBuf>,
 }
 
 struct WeightedPaths {
@@ -248,19 +254,20 @@ impl WeightedPaths {
     }
 
     /// `addResource`: first insertion of a path string wins.
-    fn add(&mut self, path: PathBuf, enabled: bool, rank: u8) {
+    fn add(&mut self, path: PathBuf, enabled: bool, rank: u8, meta_base: Option<PathBuf>) {
         if self.seen.insert(path.clone()) {
             self.entries.push(Weighted {
                 path,
                 enabled,
                 rank,
+                meta_base,
             });
         }
     }
 
     /// `toResolvedPaths`: stable precedence sort, realpath dedupe, then
     /// only the enabled paths in order.
-    fn finish(self) -> Vec<PathBuf> {
+    fn finish(self) -> Vec<Weighted> {
         let mut entries = self.entries;
         entries.sort_by_key(|entry| entry.rank);
         let mut seen_keys = std::collections::HashSet::new();
@@ -270,10 +277,39 @@ impl WeightedPaths {
                 continue;
             }
             if seen_keys.insert(resource_path_key(&entry.path)) {
-                out.push(entry.path);
+                out.push(entry);
             }
         }
         out
+    }
+}
+
+/// The provenance metadata the resolution attaches to one resource file,
+/// before the loader-level fallback applies (the `PathMetadata` record
+/// of package-manager.ts, reduced to the file-backed shapes ovo loads).
+#[derive(Clone)]
+pub(crate) struct ResourceMeta {
+    pub(crate) source: &'static str,
+    pub(crate) scope: source_info::SourceScope,
+    pub(crate) base_dir: Option<PathBuf>,
+}
+
+impl Weighted {
+    /// `resourcePrecedenceRank` inverted: the rank implies the metadata
+    /// pair (`local` settings entries, `auto` auto-discovery; scope by
+    /// owning settings file or location).
+    fn meta(&self) -> ResourceMeta {
+        let (source, scope) = match self.rank {
+            RANK_PROJECT_LOCAL => ("local", source_info::SourceScope::Project),
+            RANK_PROJECT_AUTO => ("auto", source_info::SourceScope::Project),
+            RANK_USER_LOCAL => ("local", source_info::SourceScope::User),
+            _ => ("auto", source_info::SourceScope::User),
+        };
+        ResourceMeta {
+            source,
+            scope,
+            base_dir: self.meta_base.clone(),
+        }
     }
 }
 
@@ -303,7 +339,7 @@ fn resolve_local_entries(
     let all_files = collect::collect_files_from_paths(&resolved_plain, skills);
     let enabled = patterns::apply_patterns(&all_files, &patterns, base_dir);
     for file in all_files {
-        target.add(file.clone(), enabled.contains(&file), rank);
+        target.add(file.clone(), enabled.contains(&file), rank, None);
     }
 }
 
@@ -328,7 +364,7 @@ fn resolve_kind(
     skills: bool,
     project_entries: &[String],
     global_entries: &[String],
-) -> Vec<PathBuf> {
+) -> Vec<Weighted> {
     let cwd = &options.cwd;
     let project_base = cwd.join(ovo_config::CONFIG_DIR_NAME);
     let global_base = options.agent_dir.clone();
@@ -356,7 +392,7 @@ fn resolve_kind(
     let mut add_auto = |collected: Vec<PathBuf>, rank: u8, overrides: &[String], base: &Path| {
         for path in collected {
             let enabled = patterns::is_enabled_by_overrides(&path, overrides, base);
-            target.add(path, enabled, rank);
+            target.add(path, enabled, rank, Some(base.to_path_buf()));
         }
     };
     if skills {
@@ -432,24 +468,46 @@ fn map_skill_path(path: PathBuf) -> PathBuf {
 
 /// `mergePaths`: first occurrence by realpath key wins; CLI inputs trim
 /// and resolve against the working directory.
-fn merge_paths(
-    primary: Vec<PathBuf>,
+fn merge_resources(
+    primary: Vec<(PathBuf, Option<ResourceMeta>)>,
     additional: &[String],
     cwd: &Path,
     home: &Path,
-) -> Vec<PathBuf> {
+) -> Vec<(PathBuf, Option<ResourceMeta>)> {
     let mut merged = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let additional: Vec<PathBuf> = additional
+    let additional = additional
         .iter()
-        .map(|entry| resolve(entry.trim(), cwd, home))
-        .collect();
-    for path in primary.into_iter().chain(additional) {
-        if seen.insert(resource_path_key(&path)) {
-            merged.push(path);
+        .map(|entry| (resolve(entry.trim(), cwd, home), None));
+    for pair in primary.into_iter().chain(additional) {
+        if seen.insert(resource_path_key(&pair.0)) {
+            merged.push(pair);
         }
     }
     merged
+}
+
+/// `updateSkillsFromPaths`/`updatePromptsFromPaths` metadata precedence,
+/// reduced: the resolution metadata of an exact file path overrides the
+/// loader-level provenance (package-manager.ts `metadataByPath` wins over
+/// the loader's own record; the `getDefaultSourceInfoForPath` fallback is
+/// the loader-level record ovo already assigns).
+fn override_source_info(info: &mut source_info::SourceInfo, meta: &ResourceMeta) {
+    info.source = String::from(meta.source);
+    info.scope = meta.scope;
+    info.base_dir = meta
+        .base_dir
+        .as_ref()
+        .map(|dir| dir.to_string_lossy().into_owned());
+}
+
+fn metadata_lookup(
+    entries: &[(PathBuf, Option<ResourceMeta>)],
+) -> std::collections::HashMap<&PathBuf, &ResourceMeta> {
+    entries
+        .iter()
+        .filter_map(|(path, meta)| meta.as_ref().map(|meta| (path, meta)))
+        .collect()
 }
 
 /// `resolvePromptInput`: an existing path yields its BOM-stripped
@@ -523,6 +581,98 @@ fn dedupe_prompts(
     (templates_out, diagnostics)
 }
 
+/// The skills half of the orchestration: resolution, `--skill` merge,
+/// loading, and the resolution-metadata override of the provenance
+/// records.
+fn load_skills_resolved(options: &ResourceOptions) -> skills::SkillsLoad {
+    let enabled: Vec<(PathBuf, Option<ResourceMeta>)> = if options.no_skills {
+        Vec::new()
+    } else {
+        resolve_kind(
+            options,
+            true,
+            &options.project_skills,
+            &options.global_skills,
+        )
+        .into_iter()
+        .map(|entry| {
+            let meta = entry.meta();
+            (map_skill_path(entry.path), Some(meta))
+        })
+        .collect()
+    };
+    let entries = merge_resources(enabled, &options.skill_paths, &options.cwd, &options.home);
+    let mut load = if options.no_skills && entries.is_empty() {
+        skills::SkillsLoad::default()
+    } else {
+        skills::load_skills(&skills::LoadSkillsOptions::new(
+            &options.cwd,
+            &options.agent_dir,
+            &entries
+                .iter()
+                .map(|(path, _)| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            false,
+            &options.home,
+        ))
+    };
+    let lookup = metadata_lookup(&entries);
+    for skill in &mut load.skills {
+        if let Some(meta) = lookup.get(&skill.file_path) {
+            override_source_info(&mut skill.source_info, meta);
+        }
+    }
+    load
+}
+
+/// The prompt-template half of the orchestration, mirroring
+/// [`load_skills_resolved`].
+fn load_prompts_resolved(options: &ResourceOptions) -> templates::TemplatesLoad {
+    let enabled: Vec<(PathBuf, Option<ResourceMeta>)> = if options.no_prompt_templates {
+        Vec::new()
+    } else {
+        resolve_kind(
+            options,
+            false,
+            &options.project_prompts,
+            &options.global_prompts,
+        )
+        .into_iter()
+        .map(|entry| {
+            let meta = entry.meta();
+            (entry.path, Some(meta))
+        })
+        .collect()
+    };
+    let entries = merge_resources(
+        enabled,
+        &options.prompt_template_paths,
+        &options.cwd,
+        &options.home,
+    );
+    let mut load = if options.no_prompt_templates && entries.is_empty() {
+        templates::TemplatesLoad::default()
+    } else {
+        templates::load_prompt_templates(&templates::LoadTemplatesOptions::new(
+            &options.cwd,
+            &options.agent_dir,
+            &entries
+                .iter()
+                .map(|(path, _)| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            false,
+            &options.home,
+        ))
+    };
+    let lookup = metadata_lookup(&entries);
+    for template in &mut load.templates {
+        if let Some(meta) = lookup.get(&template.file_path) {
+            override_source_info(&mut template.source_info, meta);
+        }
+    }
+    load
+}
+
 /// `DefaultResourceLoader.reload` limited to context files, system
 /// prompts, skills, and prompt templates.
 #[must_use]
@@ -557,70 +707,9 @@ pub fn load_resources(options: &ResourceOptions) -> Resources {
         .collect();
     let append_system_prompt = append_parts.join("\n\n");
 
-    let enabled_skills = if options.no_skills {
-        Vec::new()
-    } else {
-        resolve_kind(
-            options,
-            true,
-            &options.project_skills,
-            &options.global_skills,
-        )
-        .into_iter()
-        .map(map_skill_path)
-        .collect()
-    };
-    let skill_paths = merge_paths(
-        enabled_skills,
-        &options.skill_paths,
-        &options.cwd,
-        &options.home,
-    );
-    let skills_load = if options.no_skills && skill_paths.is_empty() {
-        skills::SkillsLoad::default()
-    } else {
-        skills::load_skills(&skills::LoadSkillsOptions::new(
-            &options.cwd,
-            &options.agent_dir,
-            &skill_paths
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect::<Vec<_>>(),
-            false,
-            &options.home,
-        ))
-    };
+    let skills_load = load_skills_resolved(options);
 
-    let enabled_prompts = if options.no_prompt_templates {
-        Vec::new()
-    } else {
-        resolve_kind(
-            options,
-            false,
-            &options.project_prompts,
-            &options.global_prompts,
-        )
-    };
-    let prompt_paths = merge_paths(
-        enabled_prompts,
-        &options.prompt_template_paths,
-        &options.cwd,
-        &options.home,
-    );
-    let prompts_load = if options.no_prompt_templates && prompt_paths.is_empty() {
-        templates::TemplatesLoad::default()
-    } else {
-        templates::load_prompt_templates(&templates::LoadTemplatesOptions::new(
-            &options.cwd,
-            &options.agent_dir,
-            &prompt_paths
-                .iter()
-                .map(|path| path.to_string_lossy().into_owned())
-                .collect::<Vec<_>>(),
-            false,
-            &options.home,
-        ))
-    };
+    let prompts_load = load_prompts_resolved(options);
     let (templates_out, prompt_diagnostics) = dedupe_prompts(prompts_load);
 
     Resources {

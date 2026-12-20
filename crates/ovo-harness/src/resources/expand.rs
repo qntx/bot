@@ -81,16 +81,23 @@ pub fn expand_skill_command(text: &str, skills: &[Skill]) -> (String, Option<Exp
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::resources::MAX_RESOURCE_BYTES;
 
-    fn skill(file_path: PathBuf) -> Skill {
+    fn skill(file_path: &Path) -> Skill {
         Skill::new(
             String::from("demo"),
             String::from("Demo."),
-            file_path,
+            file_path.to_path_buf(),
             PathBuf::from("/tmp"),
             false,
+            crate::resources::source_info::SourceInfo::local(
+                file_path,
+                crate::resources::source_info::SourceScope::Temporary,
+                None,
+            ),
         )
     }
 
@@ -100,7 +107,7 @@ mod tests {
         let file = root.path().join("SKILL.md");
         let created = std::fs::File::create(&file).expect("create");
         created.set_len(MAX_RESOURCE_BYTES + 1).expect("set_len");
-        let (text, error) = expand_skill_command("/skill:demo", &[skill(file.clone())]);
+        let (text, error) = expand_skill_command("/skill:demo", &[skill(&file)]);
         assert_eq!(text, "/skill:demo");
         let error = error.expect("expansion error");
         assert_eq!(error.skill_file, file);
@@ -123,7 +130,7 @@ mod tests {
         assert!(status.success());
         let file = root.path().join("SKILL.md");
         std::os::unix::fs::symlink(&fifo, &file).expect("symlink");
-        let (text, error) = expand_skill_command("/skill:demo", &[skill(file)]);
+        let (text, error) = expand_skill_command("/skill:demo", &[skill(&file)]);
         assert_eq!(text, "/skill:demo");
         assert_eq!(
             error.expect("expansion error").message,

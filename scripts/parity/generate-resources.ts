@@ -1,6 +1,7 @@
 /// <reference types="node" />
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */
 /* oxlint-disable no-template-curly-in-string -- prompt templates use ${N:-default} placeholders */
+import { spawn } from "node:child_process";
 import fs, {
   mkdirSync,
   mkdtempSync,
@@ -12,6 +13,7 @@ import fs, {
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   formatSkillsForPrompt,
@@ -21,6 +23,7 @@ import {
 import type { Skill } from "@earendil-works/pi-coding-agent";
 
 import {
+  BUILTIN_SLASH_COMMANDS,
   buildSystemPromptSections,
   expandPromptTemplate,
   loadPromptTemplates,
@@ -481,6 +484,251 @@ function systemPromptCases(): Case[] {
   }));
 }
 
+// -----------------------------------------------------------------------------------------
+// RES-SLASH-COMMANDS: the catalog snapshot and the RPC `get_commands` assembly, the latter
+// captured end to end from upstream's real binary in `--mode rpc`.
+// -----------------------------------------------------------------------------------------
+
+// Upstream's CLI entry and the preload that makes resource discovery deterministic (sorted
+// directory listings): same-rank entries of the assembly iterate file-system order otherwise.
+const CODING_AGENT_ENTRY = fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent"));
+const CLI = join(dirname(CODING_AGENT_ENTRY), "cli.js");
+const PRELOAD = fileURLToPath(new URL("harness-preload.js", import.meta.url));
+
+type SlashFixture = {
+  name: string;
+  tree: Tree;
+  trusted: boolean;
+  cliSkills?: string[];
+  cliPrompts?: string[];
+  settings?: {
+    global?: { skills?: string[]; prompts?: string[] };
+    project?: { skills?: string[]; prompts?: string[] };
+  };
+};
+
+/** One `--mode rpc --no-extensions` run answering `get_commands`; the response normalized. */
+async function rpcGetCommands(root: string, argv: string[]): Promise<Json> {
+  return new Promise((resolve, reject) => {
+    const env: Record<string, string> = {
+      PATH: process.env["PATH"] ?? "",
+      HOME: join(root, "home"),
+      TMPDIR: join(root, "tmp"),
+      TZ: "UTC",
+      PI_CODING_AGENT_DIR: join(root, "agent"),
+      PI_PACKAGE_DIR: PACKAGE_DIR,
+      PI_OFFLINE: "1",
+      HARNESS_SORTED_READDIR: "1",
+    };
+    const child = spawn(
+      process.execPath,
+      ["--import", PRELOAD, CLI, "--mode", "rpc", "--no-extensions", ...argv],
+      { cwd: join(root, "work"), env, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+      stderr += chunk;
+    });
+    let buffer = "";
+    let settled = false;
+    const finish = (error: Error | null, commands?: Json) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(timer);
+      child.kill();
+      if (error === null) {
+        resolve(commands ?? null);
+      } else {
+        reject(error);
+      }
+    };
+    child.stdout.setEncoding("utf8").on("data", (chunk: string) => {
+      buffer += chunk;
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) {
+          continue;
+        }
+        // oxlint-disable-next-line no-unsafe-type-assertion -- trust boundary: the RPC wire is plain JSON data
+        const message = JSON.parse(line) as {
+          type?: string;
+          success?: boolean;
+          data?: { commands?: Json };
+        };
+        if (message.type === "response") {
+          if (message.success !== true) {
+            finish(new Error(`get_commands failed: ${line}`));
+            return;
+          }
+          finish(null, message.data?.commands ?? null);
+          return;
+        }
+      }
+    });
+    child.on("exit", (code) => {
+      finish(new Error(`pi exited ${String(code)} before answering: ${stderr.slice(0, 400)}`));
+    });
+    const timer = setTimeout(() => {
+      finish(new Error(`get_commands timed out: ${stderr.slice(0, 400)}`));
+    }, 30_000);
+    child.stdin.write(`${JSON.stringify({ id: "1", type: "get_commands" })}\n`);
+  });
+}
+
+const skillMd = (name: string, description: string): string =>
+  `---\nname: ${name}\ndescription: ${description}\n---\nBody of ${name}.\n`;
+const promptMd = (description: string): string => `---\ndescription: ${description}\n---\nBody.\n`;
+
+function slashFixtures(): SlashFixture[] {
+  const settingsFiles = {
+    "elsewhere/gskill.md": skillMd("gskill", "Global settings skill."),
+    "elsewhere/gprompt.md": promptMd("Global settings prompt."),
+    "elsewhere/setskill.md": skillMd("setskill", "Project settings skill."),
+    "elsewhere/setprompt.md": promptMd("Project settings prompt."),
+  };
+  return [
+    {
+      name: "empty",
+      tree: {},
+      trusted: true,
+    },
+    {
+      name: "mixed",
+      tree: {
+        files: {
+          "agent/skills/userskill/SKILL.md": skillMd("userskill", "User skill."),
+          "agent/prompts/userprompt.md": promptMd("User prompt."),
+          "work/.pi/skills/projskill/SKILL.md": skillMd("projskill", "Project skill."),
+          "work/.pi/prompts/projprompt.md": promptMd("Project prompt."),
+          "cli/cliskill.md": skillMd("cliskill", "CLI skill."),
+          "cli/cliprompt.md": promptMd("CLI prompt."),
+          ...settingsFiles,
+        },
+      },
+      trusted: true,
+      cliSkills: ["$ROOT/cli/cliskill.md"],
+      cliPrompts: ["$ROOT/cli/cliprompt.md"],
+      settings: {
+        global: { skills: ["$ROOT/elsewhere/gskill.md"], prompts: ["$ROOT/elsewhere/gprompt.md"] },
+        project: {
+          skills: ["$ROOT/elsewhere/setskill.md"],
+          prompts: ["$ROOT/elsewhere/setprompt.md"],
+        },
+      },
+    },
+    {
+      name: "untrusted",
+      tree: {
+        files: {
+          "agent/skills/userskill/SKILL.md": skillMd("userskill", "User skill."),
+          "work/.pi/skills/projskill/SKILL.md": skillMd("projskill", "Project skill."),
+          "work/.pi/prompts/projprompt.md": promptMd("Project prompt."),
+        },
+      },
+      trusted: false,
+      settings: {
+        project: {
+          skills: ["$ROOT/elsewhere/setskill.md"],
+          prompts: ["$ROOT/elsewhere/setprompt.md"],
+        },
+      },
+    },
+    {
+      name: "agents-dirs",
+      tree: {
+        files: {
+          "home/.agents/skills/usskill/SKILL.md": skillMd("usskill", "User agents skill."),
+          ".agents/skills/paskill/SKILL.md": skillMd("paskill", "Project agents skill."),
+        },
+      },
+      trusted: true,
+    },
+  ];
+}
+
+async function slashCases(): Promise<Case[]> {
+  const catalog: Case = {
+    name: "slash-commands/catalog",
+    input: {},
+    expected: asJsonObject(toJson({ commands: BUILTIN_SLASH_COMMANDS })),
+    classes: [],
+  };
+  const casesOut: Case[] = [catalog];
+  for (const fixture of slashFixtures()) {
+    const root = makeRoot(fixture.tree);
+    try {
+      const settings = fixture.settings ?? {};
+      const globalSettings: Record<string, Json> = {};
+      if (settings.global?.skills !== undefined) {
+        globalSettings["skills"] = toJson(settings.global.skills);
+      }
+      if (settings.global?.prompts !== undefined) {
+        globalSettings["prompts"] = toJson(settings.global.prompts);
+      }
+      const projectSettings: Record<string, Json> = {};
+      if (settings.project?.skills !== undefined) {
+        projectSettings["skills"] = toJson(settings.project.skills);
+      }
+      if (settings.project?.prompts !== undefined) {
+        projectSettings["prompts"] = toJson(settings.project.prompts);
+      }
+      const materialize = (value: string): string => value.replaceAll("$ROOT", root);
+      if (Object.keys(globalSettings).length > 0) {
+        writeFileSync(
+          join(root, "agent", "settings.json"),
+          JSON.stringify(globalSettings, materializeReplacer(root), 2),
+        );
+      }
+      mkdirSync(join(root, "work", ".pi"), { recursive: true });
+      if (Object.keys(projectSettings).length > 0) {
+        writeFileSync(
+          join(root, "work", ".pi", "settings.json"),
+          JSON.stringify(projectSettings, materializeReplacer(root), 2),
+        );
+      }
+      if (fixture.trusted) {
+        writeFileSync(
+          join(root, "agent", "trust.json"),
+          `${JSON.stringify({ [join(root, "work")]: true }, null, 2)}\n`,
+        );
+      }
+      const argv = [
+        ...(fixture.cliSkills ?? []).flatMap((path) => ["--skill", materialize(path)]),
+        ...(fixture.cliPrompts ?? []).flatMap((path) => ["--prompt-template", materialize(path)]),
+      ];
+      // oxlint-disable-next-line no-await-in-loop -- one upstream binary at a time: parallel runs share nothing but the machine, and serial capture keeps the failure output attributable
+      const commands = await rpcGetCommands(root, argv);
+      casesOut.push({
+        name: `slash-commands/${fixture.name}`,
+        input: asJsonObject(
+          toJson({
+            files: fixture.tree.files ?? {},
+            links: fixture.tree.links ?? {},
+            trusted: fixture.trusted,
+            cliSkills: fixture.cliSkills ?? [],
+            cliPrompts: fixture.cliPrompts ?? [],
+            settings: settings ?? {},
+          }),
+        ),
+        expected: asJsonObject(normalize(toJson({ commands }), root)),
+        classes: [],
+      });
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }
+  return casesOut;
+}
+
+/** JSON.stringify replacer materializing `$ROOT` inside settings entry strings. */
+function materializeReplacer(root: string) {
+  return (_key: string, value: unknown): unknown =>
+    typeof value === "string" ? value.replaceAll("$ROOT", root) : value;
+}
+
 const cases = [
   ...frontmatterCases(),
   ...commandArgsCases(),
@@ -489,6 +737,7 @@ const cases = [
   ...skillCases(),
   ...templateCases(),
   ...systemPromptCases(),
+  ...(await slashCases()),
 ];
 const path = "vectors/harness/resources.json";
 writeFileSync(

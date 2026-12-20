@@ -7,6 +7,8 @@ use std::sync::LazyLock;
 use ovo_ai::text::is_js_whitespace;
 use regex::Regex;
 
+use super::source_info::{SourceInfo, SourceScope, explicit_base_dir, is_under_path};
+
 /// A prompt template: a markdown file's body plus its frontmatter reads.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
@@ -22,6 +24,11 @@ pub struct PromptTemplate {
     pub content: String,
     /// The file the template loaded from.
     pub file_path: PathBuf,
+    /// Provenance of the template file (the `getSourceInfo` path analysis
+    /// of loadPromptTemplates): `local`/top-level, scope by the prompts
+    /// root the path sits under, base directory the owning root or the
+    /// file's parent for paths outside both.
+    pub source_info: SourceInfo,
 }
 
 impl PromptTemplate {
@@ -33,6 +40,7 @@ impl PromptTemplate {
         argument_hint: Option<String>,
         content: String,
         file_path: PathBuf,
+        source_info: SourceInfo,
     ) -> Self {
         Self {
             name,
@@ -40,6 +48,7 @@ impl PromptTemplate {
             argument_hint,
             content,
             file_path,
+            source_info,
         }
     }
 }
@@ -253,7 +262,7 @@ struct TemplateFile {
 /// `loadTemplateFromFile`: the name is the basename minus the final `.md`;
 /// the description is the frontmatter string when non-empty, else the
 /// first non-empty body line sliced to 60 UTF-16 units plus `...`.
-fn load_template_file(file_path: &Path) -> TemplateFile {
+fn load_template_file(file_path: &Path, roots: &TemplateRoots<'_>) -> TemplateFile {
     let mut diagnostics = Vec::new();
     let raw = match read_resource(file_path) {
         Ok(raw) => raw,
@@ -309,15 +318,42 @@ fn load_template_file(file_path: &Path) -> TemplateFile {
             argument_hint,
             parsed.body,
             file_path.to_path_buf(),
+            template_source_info(file_path, roots),
         )),
         diagnostics,
     }
 }
 
+/// The user and project prompts roots the `getSourceInfo` path analysis
+/// resolves against (prompt-templates.ts L262-L289).
+struct TemplateRoots<'a> {
+    global_prompts: &'a Path,
+    project_prompts: &'a Path,
+}
+
+/// `getSourceInfo` (prompt-templates.ts L268-L289): the prompts-root
+/// path analysis — under the user root scope `user` with the root as the
+/// base directory, under the project root scope `project` likewise, and
+/// everything else scope `temporary` with the file's parent (or itself
+/// when a directory, which no template path ever is).
+fn template_source_info(file_path: &Path, roots: &TemplateRoots<'_>) -> SourceInfo {
+    if is_under_path(file_path, roots.global_prompts) {
+        return SourceInfo::local(file_path, SourceScope::User, Some(roots.global_prompts));
+    }
+    if is_under_path(file_path, roots.project_prompts) {
+        return SourceInfo::local(file_path, SourceScope::Project, Some(roots.project_prompts));
+    }
+    SourceInfo::local(
+        file_path,
+        SourceScope::Temporary,
+        Some(&explicit_base_dir(file_path)),
+    )
+}
+
 /// `loadTemplatesFromDir`: direct `.md` children only, symlinks followed,
 /// broken symlinks skipped, entries sorted by file name (stated deviation
 /// from upstream's `readdirSync` order).
-fn load_templates_from_dir(dir: &Path) -> TemplatesLoad {
+fn load_templates_from_dir(dir: &Path, roots: &TemplateRoots<'_>) -> TemplatesLoad {
     let mut result = TemplatesLoad::default();
     if !dir.try_exists().unwrap_or(false) {
         return result;
@@ -340,7 +376,7 @@ fn load_templates_from_dir(dir: &Path) -> TemplatesLoad {
         if !is_file || !name.to_string_lossy().ends_with(".md") {
             continue;
         }
-        let loaded = load_template_file(&entry.path());
+        let loaded = load_template_file(&entry.path(), roots);
         if let Some(template) = loaded.template {
             result.templates.push(template);
         }
@@ -354,15 +390,22 @@ fn load_templates_from_dir(dir: &Path) -> TemplatesLoad {
 #[must_use]
 pub fn load_prompt_templates(options: &LoadTemplatesOptions<'_>) -> TemplatesLoad {
     let resolved_cwd = resolve(&options.cwd.to_string_lossy(), options.cwd, options.home);
+    let roots = TemplateRoots {
+        global_prompts: &options.agent_dir.join("prompts"),
+        project_prompts: &resolved_cwd
+            .join(ovo_config::CONFIG_DIR_NAME)
+            .join("prompts"),
+    };
     let mut result = TemplatesLoad::default();
     if options.include_defaults {
-        let global = load_templates_from_dir(&options.agent_dir.join("prompts"));
+        let global = load_templates_from_dir(&options.agent_dir.join("prompts"), &roots);
         result.templates.extend(global.templates);
         result.diagnostics.extend(global.diagnostics);
         let project = load_templates_from_dir(
             &resolved_cwd
                 .join(ovo_config::CONFIG_DIR_NAME)
                 .join("prompts"),
+            &roots,
         );
         result.templates.extend(project.templates);
         result.diagnostics.extend(project.diagnostics);
@@ -376,11 +419,11 @@ pub fn load_prompt_templates(options: &LoadTemplatesOptions<'_>) -> TemplatesLoa
             continue;
         };
         if metadata.is_dir() {
-            let loaded = load_templates_from_dir(&resolved);
+            let loaded = load_templates_from_dir(&resolved, &roots);
             result.templates.extend(loaded.templates);
             result.diagnostics.extend(loaded.diagnostics);
         } else if metadata.is_file() && resolved.to_string_lossy().ends_with(".md") {
-            let loaded = load_template_file(&resolved);
+            let loaded = load_template_file(&resolved, &roots);
             if let Some(template) = loaded.template {
                 result.templates.push(template);
             }

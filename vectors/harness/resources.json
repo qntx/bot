@@ -1735,6 +1735,378 @@
         "cwd": "<cwd>\nC:/w/x\n</cwd>"
       },
       "classes": []
+    },
+    {
+      "name": "slash-commands/catalog",
+      "input": {},
+      "expected": {
+        "commands": [
+          {
+            "name": "settings",
+            "description": "Open settings menu"
+          },
+          {
+            "name": "model",
+            "description": "Select model (opens selector UI)",
+            "argumentHint": "<provider/model>"
+          },
+          {
+            "name": "tree",
+            "description": "Navigate session tree (switch branches)"
+          },
+          {
+            "name": "thinking",
+            "description": "Set thinking level",
+            "argumentHint": "<level>"
+          },
+          {
+            "name": "scoped-models",
+            "description": "Enable/disable models for Ctrl+P cycling"
+          },
+          {
+            "name": "export",
+            "description": "Export session (HTML default, or specify path: .html/.jsonl)"
+          },
+          {
+            "name": "import",
+            "description": "Import a JSONL session, preserving its ID and working directory"
+          },
+          {
+            "name": "share",
+            "description": "Share session via a Radius artifact or a GitHub gist"
+          },
+          {
+            "name": "bug",
+            "description": "Report a bug to the Pi developers",
+            "argumentHint": "<description>"
+          },
+          {
+            "name": "copy",
+            "description": "Copy last agent message to clipboard"
+          },
+          {
+            "name": "name",
+            "description": "Set session display name"
+          },
+          {
+            "name": "session",
+            "description": "Show session info and stats"
+          },
+          {
+            "name": "changelog",
+            "description": "Show changelog entries"
+          },
+          {
+            "name": "hotkeys",
+            "description": "Show all keyboard shortcuts"
+          },
+          {
+            "name": "fork",
+            "description": "Create a new fork from a previous user message"
+          },
+          {
+            "name": "clone",
+            "description": "Duplicate the current session at the current position"
+          },
+          {
+            "name": "trust",
+            "description": "Save project trust decision for future sessions"
+          },
+          {
+            "name": "login",
+            "description": "Configure provider authentication",
+            "argumentHint": "<provider>"
+          },
+          {
+            "name": "logout",
+            "description": "Remove provider authentication"
+          },
+          {
+            "name": "new",
+            "description": "Start a new session"
+          },
+          {
+            "name": "compact",
+            "description": "Manually compact the session context"
+          },
+          {
+            "name": "resume",
+            "description": "Resume another session"
+          },
+          {
+            "name": "reload",
+            "description": "Reload keybindings, extensions, skills, prompts, themes, and context files"
+          },
+          {
+            "name": "quit",
+            "description": "Quit pi"
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "slash-commands/empty",
+      "input": {
+        "files": {},
+        "links": {},
+        "trusted": true,
+        "cliSkills": [],
+        "cliPrompts": [],
+        "settings": {}
+      },
+      "expected": {
+        "commands": []
+      },
+      "classes": []
+    },
+    {
+      "name": "slash-commands/mixed",
+      "input": {
+        "files": {
+          "agent/skills/userskill/SKILL.md": "---\nname: userskill\ndescription: User skill.\n---\nBody of userskill.\n",
+          "agent/prompts/userprompt.md": "---\ndescription: User prompt.\n---\nBody.\n",
+          "work/.pi/skills/projskill/SKILL.md": "---\nname: projskill\ndescription: Project skill.\n---\nBody of projskill.\n",
+          "work/.pi/prompts/projprompt.md": "---\ndescription: Project prompt.\n---\nBody.\n",
+          "cli/cliskill.md": "---\nname: cliskill\ndescription: CLI skill.\n---\nBody of cliskill.\n",
+          "cli/cliprompt.md": "---\ndescription: CLI prompt.\n---\nBody.\n",
+          "elsewhere/gskill.md": "---\nname: gskill\ndescription: Global settings skill.\n---\nBody of gskill.\n",
+          "elsewhere/gprompt.md": "---\ndescription: Global settings prompt.\n---\nBody.\n",
+          "elsewhere/setskill.md": "---\nname: setskill\ndescription: Project settings skill.\n---\nBody of setskill.\n",
+          "elsewhere/setprompt.md": "---\ndescription: Project settings prompt.\n---\nBody.\n"
+        },
+        "links": {},
+        "trusted": true,
+        "cliSkills": [
+          "$ROOT/cli/cliskill.md"
+        ],
+        "cliPrompts": [
+          "$ROOT/cli/cliprompt.md"
+        ],
+        "settings": {
+          "global": {
+            "skills": [
+              "$ROOT/elsewhere/gskill.md"
+            ],
+            "prompts": [
+              "$ROOT/elsewhere/gprompt.md"
+            ]
+          },
+          "project": {
+            "skills": [
+              "$ROOT/elsewhere/setskill.md"
+            ],
+            "prompts": [
+              "$ROOT/elsewhere/setprompt.md"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "commands": [
+          {
+            "name": "setprompt",
+            "description": "Project settings prompt.",
+            "source": "prompt",
+            "sourceInfo": {
+              "path": "$ROOT/elsewhere/setprompt.md",
+              "source": "local",
+              "scope": "project",
+              "origin": "top-level"
+            }
+          },
+          {
+            "name": "projprompt",
+            "description": "Project prompt.",
+            "source": "prompt",
+            "sourceInfo": {
+              "path": "$ROOT/work/.pi/prompts/projprompt.md",
+              "source": "auto",
+              "scope": "project",
+              "origin": "top-level",
+              "baseDir": "$ROOT/work/.pi"
+            }
+          },
+          {
+            "name": "gprompt",
+            "description": "Global settings prompt.",
+            "source": "prompt",
+            "sourceInfo": {
+              "path": "$ROOT/elsewhere/gprompt.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          },
+          {
+            "name": "userprompt",
+            "description": "User prompt.",
+            "source": "prompt",
+            "sourceInfo": {
+              "path": "$ROOT/agent/prompts/userprompt.md",
+              "source": "auto",
+              "scope": "user",
+              "origin": "top-level",
+              "baseDir": "$ROOT/agent"
+            }
+          },
+          {
+            "name": "cliprompt",
+            "description": "CLI prompt.",
+            "source": "prompt",
+            "sourceInfo": {
+              "path": "$ROOT/cli/cliprompt.md",
+              "source": "local",
+              "scope": "temporary",
+              "origin": "top-level",
+              "baseDir": "$ROOT/cli"
+            }
+          },
+          {
+            "name": "skill:setskill",
+            "description": "Project settings skill.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/elsewhere/setskill.md",
+              "source": "local",
+              "scope": "project",
+              "origin": "top-level"
+            }
+          },
+          {
+            "name": "skill:projskill",
+            "description": "Project skill.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/work/.pi/skills/projskill/SKILL.md",
+              "source": "auto",
+              "scope": "project",
+              "origin": "top-level",
+              "baseDir": "$ROOT/work/.pi"
+            }
+          },
+          {
+            "name": "skill:gskill",
+            "description": "Global settings skill.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/elsewhere/gskill.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          },
+          {
+            "name": "skill:userskill",
+            "description": "User skill.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/agent/skills/userskill/SKILL.md",
+              "source": "auto",
+              "scope": "user",
+              "origin": "top-level",
+              "baseDir": "$ROOT/agent"
+            }
+          },
+          {
+            "name": "skill:cliskill",
+            "description": "CLI skill.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/cli/cliskill.md",
+              "source": "local",
+              "scope": "temporary",
+              "origin": "top-level",
+              "baseDir": "$ROOT/cli"
+            }
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "slash-commands/untrusted",
+      "input": {
+        "files": {
+          "agent/skills/userskill/SKILL.md": "---\nname: userskill\ndescription: User skill.\n---\nBody of userskill.\n",
+          "work/.pi/skills/projskill/SKILL.md": "---\nname: projskill\ndescription: Project skill.\n---\nBody of projskill.\n",
+          "work/.pi/prompts/projprompt.md": "---\ndescription: Project prompt.\n---\nBody.\n"
+        },
+        "links": {},
+        "trusted": false,
+        "cliSkills": [],
+        "cliPrompts": [],
+        "settings": {
+          "project": {
+            "skills": [
+              "$ROOT/elsewhere/setskill.md"
+            ],
+            "prompts": [
+              "$ROOT/elsewhere/setprompt.md"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "commands": [
+          {
+            "name": "skill:userskill",
+            "description": "User skill.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/agent/skills/userskill/SKILL.md",
+              "source": "auto",
+              "scope": "user",
+              "origin": "top-level",
+              "baseDir": "$ROOT/agent"
+            }
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "slash-commands/agents-dirs",
+      "input": {
+        "files": {
+          "home/.agents/skills/usskill/SKILL.md": "---\nname: usskill\ndescription: User agents skill.\n---\nBody of usskill.\n",
+          ".agents/skills/paskill/SKILL.md": "---\nname: paskill\ndescription: Project agents skill.\n---\nBody of paskill.\n"
+        },
+        "links": {},
+        "trusted": true,
+        "cliSkills": [],
+        "cliPrompts": [],
+        "settings": {}
+      },
+      "expected": {
+        "commands": [
+          {
+            "name": "skill:paskill",
+            "description": "Project agents skill.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/.agents/skills/paskill/SKILL.md",
+              "source": "auto",
+              "scope": "project",
+              "origin": "top-level",
+              "baseDir": "$ROOT/.agents"
+            }
+          },
+          {
+            "name": "skill:usskill",
+            "description": "User agents skill.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/home/.agents/skills/usskill/SKILL.md",
+              "source": "auto",
+              "scope": "user",
+              "origin": "top-level",
+              "baseDir": "$ROOT/home/.agents"
+            }
+          }
+        ]
+      },
+      "classes": []
     }
   ]
 }
