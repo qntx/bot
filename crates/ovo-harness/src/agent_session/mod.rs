@@ -1,7 +1,9 @@
 //! Print-mode session runtime (`sdk.ts` + `AgentSession`).
 
+pub mod bash;
 pub mod compaction;
 pub mod events;
+pub mod queue;
 mod recovery;
 pub mod stats;
 pub mod tree;
@@ -11,6 +13,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::task::{Context as TaskContext, Poll};
 
+pub use bash::BashExecutionOptions;
 pub use compaction::{CompactError, CompactionRun};
 pub use events::SessionEvent;
 use futures::FutureExt;
@@ -29,9 +32,11 @@ use ovo_ai::types::message::{AssistantMessage, SystemMessage, UserMessage};
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
+pub use queue::{ClearedQueues, StreamingBehavior};
 use serde_json::{Map, Value};
 pub use stats::{ContextUsage, SessionStats, TokenTotals};
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 pub use tree::{
     ForkMessage, NavigateTreeError, NavigateTreeOptions, NavigationRun, TreeNavigation,
 };
@@ -72,6 +77,15 @@ pub struct AgentSessionOptions {
     /// Home directory for `shellPath` tilde expansion (environment, not a
     /// setting).
     pub home: PathBuf,
+    /// Shell-owned temporary directory for output spill files. `None` uses
+    /// the process temporary directory, upstream's `os.tmpdir()` behavior;
+    /// tests inject the scenario-local directory instead of mutating the
+    /// process-wide `TMPDIR` environment.
+    pub shell_temp_dir: Option<PathBuf>,
+    /// Managed agent-binary directory prepended to shell `PATH`
+    /// (`getShellEnv`'s `getBinDir()`). Hosts pass `<agent dir>/bin`; `None`
+    /// leaves `PATH` unchanged for embedded use without managed tools.
+    pub shell_bin_dir: Option<PathBuf>,
     /// Tool process executor.
     pub executor: Arc<dyn Executor>,
     /// Async task spawner.
@@ -133,6 +147,8 @@ impl AgentSessionOptions {
             scoped_models: Vec::new(),
             settings,
             home: PathBuf::new(),
+            shell_temp_dir: None,
+            shell_bin_dir: None,
             executor,
             spawner,
             sources,
@@ -238,8 +254,8 @@ pub(crate) struct MutableState {
     persist_error: Option<crate::writer::WriteError>,
     overflow_recovery_attempted: bool,
     run_last_assistant: Option<AssistantMessage>,
-    compaction_token: Option<tokio_util::sync::CancellationToken>,
-    branch_summary_token: Option<tokio_util::sync::CancellationToken>,
+    compaction_token: Option<CancellationToken>,
+    branch_summary_token: Option<CancellationToken>,
     prompt_preflight: u32,
     manual_compaction_active: bool,
     manual_compaction_sender: Option<mpsc::Sender<SessionEvent>>,
@@ -247,6 +263,27 @@ pub(crate) struct MutableState {
     navigation_sender: Option<mpsc::Sender<SessionEvent>>,
     navigation_settled: Option<Settled>,
     subscribers: Vec<mpsc::Sender<SessionEvent>>,
+    /// Steering mirror texts (`_steeringMessages`), in queue order.
+    steering_messages: Vec<String>,
+    /// Follow-up mirror texts (`_followUpMessages`), in queue order.
+    follow_up_messages: Vec<String>,
+    /// Queued user messages carrying images, normalized at delivery
+    /// (`_queuedMessagesWithImages`).
+    queued_image_messages: Vec<AgentMessage>,
+    /// `(original, normalized)` pairs substituted at `message_end` after
+    /// the delivery-time image normalization of `message_start`. Request
+    /// preparation uses them to rewrite the loop-local context; upstream's
+    /// object mutation reaches that context directly. They are cleared when
+    /// the run ends.
+    normalized_messages: Vec<(AgentMessage, AgentMessage)>,
+    /// Deferred bash records (`_pendingBashMessages`).
+    pending_bash_messages: Vec<AgentMessage>,
+    /// Cancellation of each running user shell execution
+    /// (`_bashAbortControllers`), keyed by a sequence number because
+    /// tokens carry no identity.
+    bash_tokens: Vec<(u64, CancellationToken)>,
+    /// Next bash execution token id.
+    bash_token_seq: u64,
 }
 
 /// Completion of one post-run loop; every waiter is woken.
@@ -306,6 +343,8 @@ pub(crate) struct Shared {
     summarization_retry: ovo_ai::retry::RetryPolicy,
     branch_summary_reserve_tokens: u64,
     compaction: crate::compaction::CompactionOptions,
+    /// The session's image auto-resize setting (`settingsManager.getImageAutoResize()`).
+    image_auto_resize: bool,
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
     base_stream_options: Mutex<Option<SimpleStreamOptions>>,
@@ -343,6 +382,23 @@ impl Shared {
         self.lock().subscribers.retain(|sender| !sender.is_closed());
     }
 
+    /// `_emitQueueUpdate` (agent-session.ts L1133-L1140): copies of both
+    /// mirror arrays.
+    async fn emit_queue_update(&self) {
+        let (steering, follow_up) = {
+            let state = self.lock();
+            (
+                state.steering_messages.clone(),
+                state.follow_up_messages.clone(),
+            )
+        };
+        self.emit(SessionEvent::QueueUpdate {
+            steering,
+            follow_up,
+        })
+        .await;
+    }
+
     async fn append(
         &self,
         entry: NewEntry,
@@ -367,6 +423,43 @@ struct Listener {
     shared: Arc<Shared>,
 }
 
+fn transcript_with_replacement(
+    messages: &[AgentMessage],
+    original: &AgentMessage,
+    normalized: &AgentMessage,
+) -> Vec<AgentMessage> {
+    messages
+        .iter()
+        .map(|existing| {
+            if existing == original {
+                normalized.clone()
+            } else {
+                existing.clone()
+            }
+        })
+        .collect()
+}
+
+fn substitute_normalized_messages(
+    pairs: &[(AgentMessage, AgentMessage)],
+    messages: &[AgentMessage],
+) -> Vec<AgentMessage> {
+    let mut substituted = messages.to_vec();
+    for (original, normalized) in pairs {
+        substituted = transcript_with_replacement(&substituted, original, normalized);
+    }
+    substituted
+}
+
+fn substitute_event_message(event: &mut SessionEvent, replacement: &AgentMessage) {
+    match event {
+        SessionEvent::MessageStart { message } | SessionEvent::MessageEnd { message } => {
+            *message = replacement.clone();
+        }
+        _ => {}
+    }
+}
+
 impl Listener {
     fn complete_retry(&self, assistant: &AssistantMessage) -> Option<u32> {
         let mut state = self.shared.lock();
@@ -382,22 +475,134 @@ impl Listener {
         retry_success
     }
 
+    fn replace_in_agent_transcript(&self, original: &AgentMessage, normalized: &AgentMessage) {
+        let agent = self
+            .shared
+            .agent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(agent) = agent {
+            let messages =
+                transcript_with_replacement(&agent.state().messages, original, normalized);
+            agent.replace_messages(messages);
+        }
+    }
+
+    /// Delivery-time queue bookkeeping (agent-session.ts L1205-L1235):
+    /// remove the mirror text before `message_start` is emitted downstream,
+    /// then normalize queued images with the current model. Returns the
+    /// message downstream events and persistence must use when it differs
+    /// from the delivered one.
+    async fn delivery_time_user_message(&self, message: &AgentMessage) -> Option<AgentMessage> {
+        let AgentMessage::User(user) = message else {
+            return None;
+        };
+        let message_text = user_content_text(user);
+        let removed = {
+            let mut state = self.shared.lock();
+            if let Some(index) = state
+                .steering_messages
+                .iter()
+                .position(|t| *t == message_text)
+            {
+                state.steering_messages.remove(index);
+                true
+            } else if let Some(index) = state
+                .follow_up_messages
+                .iter()
+                .position(|t| *t == message_text)
+            {
+                state.follow_up_messages.remove(index);
+                true
+            } else {
+                false
+            }
+        };
+        if removed {
+            self.shared.emit_queue_update().await;
+        }
+
+        // Normalize queued images at delivery (#11738), before events and
+        // persistence see the message. The tracked copy matches by value.
+        let tracked = {
+            let mut state = self.shared.lock();
+            state
+                .queued_image_messages
+                .iter()
+                .position(|tracked| tracked == message)
+                .map(|index| state.queued_image_messages.remove(index))
+        };
+        let _tracked = tracked?;
+        let normalized = normalize_queued_message_images(
+            message,
+            self.shared
+                .current_model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref(),
+            self.shared.image_auto_resize,
+        );
+        if normalized == *message {
+            return None;
+        }
+        // The agent transcript copy is the object upstream mutates in
+        // place. A steering/follow-up message is not in that transcript at
+        // `message_start` yet (the core pushes it at `message_end`), so the
+        // end event below performs the effective replacement; this covers a
+        // message that was already present through another path.
+        self.replace_in_agent_transcript(message, &normalized);
+        self.shared
+            .lock()
+            .normalized_messages
+            .push((message.clone(), normalized.clone()));
+        Some(normalized)
+    }
+
     async fn handle_event(&self, event: &AgentEvent) {
-        if matches!(event, AgentEvent::MessageStart { message } if matches!(message, AgentMessage::User(_)))
+        let mut substituted = if let AgentEvent::MessageStart { message } = event
+            && matches!(message, AgentMessage::User(_))
         {
             self.shared.lock().overflow_recovery_attempted = false;
+            self.delivery_time_user_message(message).await
+        } else {
+            None
+        };
+        // `message_end` of a normalized delivery persists the normalized
+        // copy, as upstream's in-place mutation does.
+        if let AgentEvent::MessageEnd { message } = event {
+            let pair = {
+                let state = self.shared.lock();
+                state
+                    .normalized_messages
+                    .iter()
+                    .find(|(original, _)| original == message)
+                    .cloned()
+            };
+            if let Some((original, normalized)) = pair {
+                // The core reducer has just pushed the original event
+                // message. Upstream's in-place `message_start` mutation is
+                // therefore visible to the next request; replace it here.
+                self.replace_in_agent_transcript(&original, &normalized);
+                substituted = Some(normalized);
+            }
         }
         if let AgentEvent::AgentEnd { messages } = event {
-            let (attempt, aborted) = {
-                let state = self.shared.lock();
-                (state.retry_attempt, state.abort_requested)
+            let (attempt, aborted, pairs) = {
+                let mut state = self.shared.lock();
+                (
+                    state.retry_attempt,
+                    state.abort_requested,
+                    std::mem::take(&mut state.normalized_messages),
+                )
             };
+            let messages = substitute_normalized_messages(&pairs, messages);
             // The retry predicate needs the model context window. The
             // current agent message metadata is enough for ordinary
             // provider errors; when the model differs the post-run loop
             // remains authoritative.
             let will_retry = recovery::retryable_assistant(
-                messages,
+                &messages,
                 self.shared.context_window,
                 attempt,
                 aborted,
@@ -409,13 +614,17 @@ impl Listener {
                     will_retry,
                 })
                 .await;
-        } else if let Some(forwarded) = SessionEvent::from_agent(event) {
+        } else if let Some(mut forwarded) = SessionEvent::from_agent(event) {
+            if let Some(message) = &substituted {
+                substitute_event_message(&mut forwarded, message);
+            }
             self.shared.emit(forwarded).await;
         }
 
         let AgentEvent::MessageEnd { message } = event else {
             return;
         };
+        let message = substituted.as_ref().unwrap_or(message);
         if matches!(message, AgentMessage::Assistant(assistant) if !matches!(assistant.stop_reason, StopReason::Error | StopReason::Length))
         {
             self.shared.lock().overflow_recovery_attempted = false;
@@ -440,6 +649,44 @@ impl Listener {
 impl AgentListener for Listener {
     fn on_event<'a>(&'a self, event: &'a AgentEvent) -> BoxFuture<'a, ()> {
         Box::pin(self.handle_event(event))
+    }
+}
+
+/// Inputs of one `prompt` call beyond the text (upstream `PromptOptions`,
+/// agent-session.ts L2229-L2234).
+///
+/// Templates always expand: the upstream `expandPromptTemplates` opt-out only
+/// serves `sendUserMessage`, which is M5 surface.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct PromptOptions {
+    /// Image attachments.
+    pub images: Vec<ovo_ai::types::content::ImageContent>,
+    /// Where the prompt goes when a run is active; without it a mid-run
+    /// prompt fails with the upstream already-processing error.
+    pub streaming_behavior: Option<StreamingBehavior>,
+}
+
+/// What became of one `prompt` call (the upstream preflight disposition,
+/// agent-session.ts L2224-L2353).
+#[must_use]
+pub enum PromptOutcome {
+    /// A run started; drive its events to completion.
+    Started(PromptRun),
+    /// The message entered the active run's queue; there is no stream, so
+    /// upstream's `prompt()` resolves immediately here too.
+    Queued {
+        /// Skill expansion failure, carried like the started case.
+        expansion_error: Option<crate::resources::expand::ExpansionError>,
+    },
+}
+
+impl std::fmt::Debug for PromptOutcome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Started(_) => formatter.write_str("PromptOutcome::Started"),
+            Self::Queued { .. } => formatter.write_str("PromptOutcome::Queued"),
+        }
     }
 }
 
@@ -477,6 +724,13 @@ pub struct AgentSession {
     spawner: Arc<dyn Spawn>,
     sources: Arc<dyn Sources>,
     package_dir: PathBuf,
+    cwd: PathBuf,
+    home: PathBuf,
+    settings: Mutex<ovo_config::SettingsManager>,
+    executor: Arc<dyn Executor>,
+    shell_temp_dir: PathBuf,
+    shell_bin_dir: Option<PathBuf>,
+    shell_env_base: ovo_tools::EnvBase,
     registry: Arc<ToolRegistry>,
     exclude_tools: Vec<String>,
     active_tools: Arc<Mutex<Vec<String>>>,
@@ -535,8 +789,8 @@ fn decode_base64_lenient(data: &str) -> Vec<u8> {
             b'A'..=b'Z' => Some(byte - b'A'),
             b'a'..=b'z' => Some(byte - b'a' + 26),
             b'0'..=b'9' => Some(byte - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
             _ => None,
         }
     }
@@ -544,6 +798,9 @@ fn decode_base64_lenient(data: &str) -> Vec<u8> {
     let mut bits = 0_u32;
     let mut count = 0_u32;
     for byte in data.bytes() {
+        if byte == b'=' {
+            break;
+        }
         let Some(value) = value(byte) else {
             continue;
         };
@@ -560,6 +817,7 @@ fn decode_base64_lenient(data: &str) -> Vec<u8> {
 fn normalize_prompt_images(
     images: Vec<ovo_ai::types::content::ImageContent>,
     model: &Model,
+    auto_resize: bool,
 ) -> (Vec<ovo_ai::types::content::ImageContent>, Vec<String>) {
     let resize = model
         .input_limits
@@ -569,7 +827,7 @@ fn normalize_prompt_images(
     let mut hints = Vec::new();
     for image in images {
         let bytes = decode_base64_lenient(&image.data);
-        match ovo_tools::process_image(&bytes, &image.mime_type, true, resize) {
+        match ovo_tools::process_image(&bytes, &image.mime_type, auto_resize, resize) {
             ovo_tools::ProcessedImage::Pass { data, mime_type } => {
                 normalized.push(ovo_ai::types::content::ImageContent { data, mime_type });
             }
@@ -578,6 +836,88 @@ fn normalize_prompt_images(
         }
     }
     (normalized, hints)
+}
+
+/// `contentText(message.content, "")` over the typed user content: text
+/// blocks concatenated without a separator.
+fn user_content_text(message: &UserMessage) -> String {
+    match &message.content {
+        TextOrBlocksWithImages::Text(text) => text.clone(),
+        TextOrBlocksWithImages::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|block| match block {
+                UserContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            })
+            .collect(),
+        _ => String::new(),
+    }
+}
+
+/// `_normalizeQueuedMessageImages` (agent-session.ts L2504-L2516): replace
+/// the queued message's images with normalized ones and append failure
+/// hints to its first text block. String content or a non-text first block
+/// passes through, as upstream's early returns do.
+fn normalize_queued_message_images(
+    message: &AgentMessage,
+    model: Option<&Model>,
+    auto_resize: bool,
+) -> AgentMessage {
+    let AgentMessage::User(user) = message else {
+        return message.clone();
+    };
+    let TextOrBlocksWithImages::Blocks(blocks) = &user.content else {
+        return message.clone();
+    };
+    // Upstream reads only text and image blocks; future block kinds pass
+    // through the filters untouched.
+    let Some((first, rest)) = blocks.split_first() else {
+        return message.clone();
+    };
+    let UserContentBlock::Text(first_text) = first else {
+        return message.clone();
+    };
+    let images = rest
+        .iter()
+        .filter_map(|block| match block {
+            UserContentBlock::Image(image) => Some(image.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let resize = model
+        .and_then(|model| model.input_limits)
+        .and_then(|limits| limits.images)
+        .and_then(|image_limits| image_limits.resize);
+    let mut normalized_images = Vec::new();
+    let mut hints = Vec::new();
+    for image in images {
+        let bytes = decode_base64_lenient(&image.data);
+        match ovo_tools::process_image(&bytes, &image.mime_type, auto_resize, resize) {
+            ovo_tools::ProcessedImage::Pass { data, mime_type } => {
+                normalized_images.push(ovo_ai::types::content::ImageContent { data, mime_type });
+            }
+            ovo_tools::ProcessedImage::Failed { message: hint } => hints.push(hint),
+            _ => {}
+        }
+    }
+    let text = if hints.is_empty() {
+        first_text.text.clone()
+    } else {
+        format!("{}\n\n{}", first_text.text, hints.join("\n"))
+    };
+    let mut content = vec![UserContentBlock::Text(TextContent {
+        text,
+        text_signature: first_text.text_signature.clone(),
+    })];
+    content.extend(rest.iter().filter_map(|block| match block {
+        UserContentBlock::Image(_) => None,
+        _ => Some(block.clone()),
+    }));
+    content.extend(normalized_images.into_iter().map(UserContentBlock::Image));
+    AgentMessage::User(UserMessage {
+        content: TextOrBlocksWithImages::Blocks(content),
+        timestamp: user.timestamp,
+    })
 }
 
 /// Snapshot of a session read before the manager moves into the writer
@@ -615,6 +955,17 @@ impl SessionSnapshot {
             has_existing,
             has_thinking_entry,
         }
+    }
+}
+
+/// Agent queue mode back to the settings value; future modes upstream does
+/// not know yet map onto the default like the forward conversion treats
+/// unknown settings values.
+const fn settings_queue_mode(mode: QueueMode) -> ovo_config::settings::SteeringMode {
+    if matches!(mode, QueueMode::All) {
+        ovo_config::settings::SteeringMode::All
+    } else {
+        ovo_config::settings::SteeringMode::OneAtATime
     }
 }
 
@@ -741,14 +1092,30 @@ fn resolve_thinking_level(
 fn build_tool_loadout(
     options: &AgentSessionOptions,
     snapshot: &SessionSnapshot,
-) -> Result<(Arc<ToolRegistry>, ActiveTools, Vec<String>), CreateError> {
+) -> Result<
+    (
+        Arc<ToolRegistry>,
+        ActiveTools,
+        Vec<String>,
+        ShellEnvironment,
+    ),
+    CreateError,
+> {
     let mut tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
+    if let Some(temp_dir) = &options.shell_temp_dir {
+        tool_context = tool_context.with_temp_dir(temp_dir.clone());
+    }
+    if let Some(bin_dir) = &options.shell_bin_dir {
+        tool_context = tool_context.with_bin_dir(Some(bin_dir.clone()));
+    }
     tool_context.images.auto_resize = options.settings.image_auto_resize();
     let mut bash_options = ovo_tools::BashOptions::default();
     bash_options.command_prefix = options.settings.shell_command_prefix();
+    // JavaScript's `if (customShellPath)` treats the empty string as absent.
     bash_options.shell_path = options
         .settings
         .shell_path(&options.home)
+        .filter(|path| !path.is_empty())
         .map(PathBuf::from);
     let registry = Arc::new(ToolRegistry::new(&tool_context, bash_options));
     let selected =
@@ -773,7 +1140,21 @@ fn build_tool_loadout(
         .iter()
         .map(|tool| tool.tool().name.clone())
         .collect::<Vec<_>>();
-    Ok((registry, active_tools_vec, active_names))
+    let shell_environment = ShellEnvironment {
+        temp_dir: tool_context.temp_dir.clone(),
+        bin_dir: tool_context.bin_dir.clone(),
+        env_base: tool_context.env_base,
+    };
+    Ok((registry, active_tools_vec, active_names, shell_environment))
+}
+
+/// Shell execution environment pieces shared by the bash tool and user
+/// shell executions, captured from the tool context at construction.
+#[derive(Clone, Debug)]
+struct ShellEnvironment {
+    temp_dir: PathBuf,
+    bin_dir: Option<PathBuf>,
+    env_base: ovo_tools::EnvBase,
 }
 
 /// Append the initial model-change and thinking-level entries, mirroring
@@ -963,7 +1344,8 @@ impl AgentSession {
         let (model, fallback, scoped_thinking) = resolve_initial_model(&options, &snapshot).await?;
         let thinking = resolve_thinking_level(&options, &snapshot, model.as_ref(), scoped_thinking);
 
-        let (registry, active_tools_vec, active_names) = build_tool_loadout(&options, &snapshot)?;
+        let (registry, active_tools_vec, active_names, shell_environment) =
+            build_tool_loadout(&options, &snapshot)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
 
         let shared = Arc::new(Shared {
@@ -995,6 +1377,7 @@ impl AgentSession {
                 options.settings.branch_summary_settings().reserve_tokens,
             ),
             compaction: compaction_options_from_settings(&options, model.as_ref()),
+            image_auto_resize: options.settings.image_auto_resize(),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
@@ -1020,6 +1403,13 @@ impl AgentSession {
             spawner: options.spawner,
             sources: options.sources,
             package_dir: options.package_dir,
+            cwd: options.cwd.clone(),
+            home: options.home.clone(),
+            settings: Mutex::new(options.settings),
+            executor: Arc::clone(&options.executor),
+            shell_temp_dir: shell_environment.temp_dir,
+            shell_bin_dir: shell_environment.bin_dir,
+            shell_env_base: shell_environment.env_base,
             active_tools: Arc::new(Mutex::new(prompt_options.selected_tools.clone())),
             system_base: Mutex::new(prompt_options),
             session_id: snapshot.session_id,
@@ -1151,7 +1541,9 @@ impl AgentSession {
             .await;
     }
 
-    /// Start one prompt and return its back-pressured event stream.
+    /// Start one prompt, or queue it into the active run when
+    /// `options.streaming_behavior` says where it goes (agent-session.ts
+    /// `prompt`, L2224-L2353).
     ///
     /// # Errors
     /// Returns upstream's validation errors for missing model/auth, an active
@@ -1159,8 +1551,8 @@ impl AgentSession {
     pub async fn prompt(
         &self,
         text: String,
-        images: Vec<ovo_ai::types::content::ImageContent>,
-    ) -> Result<PromptRun, PromptError> {
+        options: PromptOptions,
+    ) -> Result<PromptOutcome, PromptError> {
         if let Some(error) = &self.shared.lock().persist_error {
             return Err(PromptError::Persist(error.clone()));
         }
@@ -1171,9 +1563,31 @@ impl AgentSession {
             }
         }
         let mut preflight = PromptPreflight::start(&self.shared);
+
+        // `_preparePrompt` runs before the streaming check (agent-session.ts
+        // L2313-L2319): input handlers are extension surface, so only the
+        // skill command and template expansions happen here. A skill
+        // read/parse failure keeps the original text and surfaces as an
+        // expansion error the caller prints (print mode writes it like an
+        // extension error).
+        let PromptOptions {
+            images,
+            streaming_behavior,
+        } = options;
+        let (text, expansion_error) =
+            crate::resources::expand::expand_skill_command(&text, &self.skills);
+        let text =
+            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+
         if self.shared.lock().active {
-            return Err(PromptError::AlreadyRunning);
+            // Upstream decrements `_promptPreflightCount` in the `finally`
+            // after `_queuePrompt` returns, so tree navigation remains
+            // blocked while this queue operation emits its update.
+            return self
+                .queue_prompt(text, images, streaming_behavior, expansion_error)
+                .await;
         }
+
         let Some(model) = self.model() else {
             return Err(PromptError::NoModel {
                 package_dir: self.package_dir.clone(),
@@ -1191,14 +1605,15 @@ impl AgentSession {
             });
         }
 
-        // agent-session.ts L2303-L2305: the skill command expands first,
-        // then the prompt templates; a skill read/parse failure keeps the
-        // original text and surfaces as an expansion error the caller
-        // prints (print mode writes it like an extension error).
-        let (text, expansion_error) =
-            crate::resources::expand::expand_skill_command(&text, &self.skills);
-        let text =
-            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+        preflight.finish();
+
+        // The double-check (agent-session.ts L2340-L2347, #12186): the auth
+        // probe awaited, so a prior run may have started meanwhile.
+        if self.shared.lock().active {
+            return self
+                .queue_prompt(text, images, streaming_behavior, expansion_error)
+                .await;
+        }
 
         // Upstream activates the run before `_prepareRun`, so overflow and
         // threshold compaction events emitted during pre-prompt preparation
@@ -1215,8 +1630,6 @@ impl AgentSession {
             state.settled = Some(settled);
             state.active_sender = Some(sender.clone());
         }
-        preflight.finish();
-
         if let Some(assistant) = compaction::run_last_assistant(&self.shared) {
             let _ = recovery::check_compaction(&self.shared, &assistant, false).await;
         }
@@ -1226,7 +1639,8 @@ impl AgentSession {
         if let Some(system) = self.system_patch(now) {
             starting.push(system);
         }
-        let (images, hints) = normalize_prompt_images(images, &model);
+        let (images, hints) =
+            normalize_prompt_images(images, &model, self.shared.image_auto_resize);
         let text = if hints.is_empty() {
             text
         } else {
@@ -1243,7 +1657,11 @@ impl AgentSession {
         }));
 
         self.record_thinking_selection().await;
+        // agent-session.ts L2019: bash output recorded while idle or while
+        // an earlier run streamed lands ahead of this run's messages.
+        bash::flush_pending_bash_messages(&self.shared).await;
         let Ok(handle) = self.agent.prompt(starting) else {
+            bash::flush_pending_bash_messages(&self.shared).await;
             let mut state = self.shared.lock();
             state.active = false;
             state.active_sender = None;
@@ -1266,10 +1684,338 @@ impl AgentSession {
             )
             .await;
         }));
-        Ok(PromptRun {
+        Ok(PromptOutcome::Started(PromptRun {
             receiver,
             expansion_error,
+        }))
+    }
+
+    /// `_queuePrompt` (agent-session.ts L2349-L2367): queue an expanded
+    /// prompt into the active run by its streaming behavior.
+    async fn queue_prompt(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+        streaming_behavior: Option<StreamingBehavior>,
+        expansion_error: Option<crate::resources::expand::ExpansionError>,
+    ) -> Result<PromptOutcome, PromptError> {
+        match streaming_behavior {
+            None => Err(PromptError::AlreadyRunning),
+            Some(StreamingBehavior::Steer) => {
+                self.queue_steering(text, images).await;
+                Ok(PromptOutcome::Queued { expansion_error })
+            }
+            Some(StreamingBehavior::FollowUp) => {
+                self.queue_follow_up(text, images).await;
+                Ok(PromptOutcome::Queued { expansion_error })
+            }
+        }
+    }
+
+    /// `_queueSteer` (agent-session.ts L2477-L2488): mirror the text, emit
+    /// the update, and enqueue the user message.
+    async fn queue_steering(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+    ) {
+        {
+            let mut state = self.shared.lock();
+            state.steering_messages.push(text.clone());
+        }
+        self.shared.emit_queue_update().await;
+        let message = self.queued_user_message(text, images);
+        self.agent.steer(message);
+    }
+
+    /// `_queueFollowUp` (agent-session.ts L2494-L2502).
+    async fn queue_follow_up(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+    ) {
+        {
+            let mut state = self.shared.lock();
+            state.follow_up_messages.push(text.clone());
+        }
+        self.shared.emit_queue_update().await;
+        let message = self.queued_user_message(text, images);
+        self.agent.follow_up(message);
+    }
+
+    /// Build the queued user message: text block first, raw images after;
+    /// image-carrying messages are tracked for delivery-time normalization
+    /// (agent-session.ts `_queuedMessagesWithImages`).
+    fn queued_user_message(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+    ) -> AgentMessage {
+        let mut content = vec![UserContentBlock::Text(TextContent {
+            text,
+            text_signature: None,
+        })];
+        let has_images = !images.is_empty();
+        content.extend(images.into_iter().map(UserContentBlock::Image));
+        let message = AgentMessage::User(UserMessage {
+            content: TextOrBlocksWithImages::Blocks(content),
+            timestamp: self.sources.now_ms(),
+        });
+        if has_images {
+            self.shared
+                .lock()
+                .queued_image_messages
+                .push(message.clone());
+        }
+        message
+    }
+
+    /// Queue a steering message while the agent is running
+    /// (`steer`, agent-session.ts L2450-L2462). Delivered after the current
+    /// assistant turn finishes executing its tool calls, before the next
+    /// model call. Expands skill commands and prompt templates.
+    ///
+    /// Infallible today: upstream's only failure is the extension-command
+    /// rejection, and extension commands arrive with M5. The expansion
+    /// error upstream reports through `extensionRunner.emitError`
+    /// (agent-session.ts L2401-L2408) is the return value; the text enters
+    /// the queue unexpanded either way.
+    pub async fn steer(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+    ) -> Option<crate::resources::expand::ExpansionError> {
+        let (text, expansion_error) =
+            crate::resources::expand::expand_skill_command(&text, &self.skills);
+        let text =
+            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+        self.queue_steering(text, images).await;
+        expansion_error
+    }
+
+    /// Queue a follow-up message (`followUp`, agent-session.ts
+    /// L2464-L2474). Delivered when the agent has no more tool calls or
+    /// steering messages. Same expansion and error contract as
+    /// [`AgentSession::steer`].
+    pub async fn follow_up(
+        &self,
+        text: String,
+        images: Vec<ovo_ai::types::content::ImageContent>,
+    ) -> Option<crate::resources::expand::ExpansionError> {
+        let (text, expansion_error) =
+            crate::resources::expand::expand_skill_command(&text, &self.skills);
+        let text =
+            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+        self.queue_follow_up(text, images).await;
+        expansion_error
+    }
+
+    /// `clearQueue` (agent-session.ts L2656-L2664): return the mirror
+    /// copies, clear both mirrors and both agent queues, and emit the
+    /// update.
+    pub async fn clear_queue(&self) -> ClearedQueues {
+        let cleared = {
+            let mut state = self.shared.lock();
+            ClearedQueues {
+                steering: std::mem::take(&mut state.steering_messages),
+                follow_up: std::mem::take(&mut state.follow_up_messages),
+            }
+        };
+        self.agent.clear_all_queues();
+        self.shared.emit_queue_update().await;
+        cleared
+    }
+
+    /// Number of queued messages across both queues
+    /// (`pendingMessageCount`).
+    #[must_use]
+    pub fn pending_message_count(&self) -> usize {
+        let state = self.shared.lock();
+        state.steering_messages.len() + state.follow_up_messages.len()
+    }
+
+    /// Queued steering texts in order (`getSteeringMessages`).
+    #[must_use]
+    pub fn steering_messages(&self) -> Vec<String> {
+        self.shared.lock().steering_messages.clone()
+    }
+
+    /// Queued follow-up texts in order (`getFollowUpMessages`).
+    #[must_use]
+    pub fn follow_up_messages(&self) -> Vec<String> {
+        self.shared.lock().follow_up_messages.clone()
+    }
+
+    /// Current steering queue mode (`steeringMode`).
+    #[must_use]
+    pub fn steering_mode(&self) -> QueueMode {
+        self.agent.steering_mode()
+    }
+
+    /// Current follow-up queue mode (`followUpMode`).
+    #[must_use]
+    pub fn follow_up_mode(&self) -> QueueMode {
+        self.agent.follow_up_mode()
+    }
+
+    /// `setSteeringMode` (agent-session.ts L2942-L2946): apply to the agent
+    /// and save to settings. Upstream's setter is fire-and-forget `void`,
+    /// so a write failure is dropped here as there.
+    pub fn set_steering_mode(&self, mode: QueueMode) {
+        self.agent.set_steering_mode(mode);
+        let mut settings = self
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(settings.set_steering_mode(settings_queue_mode(mode)));
+    }
+
+    /// `setFollowUpMode` (agent-session.ts L2952-L2956).
+    pub fn set_follow_up_mode(&self, mode: QueueMode) {
+        self.agent.set_follow_up_mode(mode);
+        let mut settings = self
+            .settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        drop(settings.set_follow_up_mode(settings_queue_mode(mode)));
+    }
+
+    /// Execute one user shell command (`executeBash`, agent-session.ts
+    /// L4091-L4125): stream sanitized chunks as `bash_execution_update`
+    /// events and record the result as a `bashExecution` message.
+    ///
+    /// # Errors
+    /// Returns the execution failure when the command could not run;
+    /// cancellation is a result, not an error.
+    pub async fn execute_bash(
+        &self,
+        command: String,
+        options: BashExecutionOptions,
+    ) -> Result<ovo_tools::UserBashResult, ovo_tools::UserBashError> {
+        self.execute_bash_with_callback(command, options, |_| {})
+            .await
+    }
+
+    /// `executeBash` with its streaming output callback. The callback runs
+    /// before the corresponding `bash_execution_update` event, as upstream's
+    /// `onChunk?.(delta); this._emit(...)` sequence does.
+    ///
+    /// # Errors
+    /// Returns the execution failure when the command could not run;
+    /// cancellation is a result, not an error.
+    pub async fn execute_bash_with_callback<OnChunk>(
+        &self,
+        command: String,
+        options: BashExecutionOptions,
+        mut on_chunk: OnChunk,
+    ) -> Result<ovo_tools::UserBashResult, ovo_tools::UserBashError>
+    where
+        OnChunk: FnMut(&str),
+    {
+        let token = CancellationToken::new();
+        let token_id = {
+            let mut state = self.shared.lock();
+            state.bash_token_seq += 1;
+            let id = state.bash_token_seq;
+            state.bash_tokens.push((id, token.clone()));
+            id
+        };
+
+        // The prefix and shell path read at call time (agent-session.ts
+        // L4101-L4104); the recorded command is the unresolved one.
+        let (prefix, shell_path) = {
+            let settings = self
+                .settings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (
+                settings.shell_command_prefix(),
+                settings
+                    .shell_path(&self.home)
+                    .filter(|path| !path.is_empty())
+                    .map(PathBuf::from),
+            )
+        };
+        // JavaScript's `if (shellCommandPrefix)` treats the empty string as absent.
+        let resolved = prefix
+            .filter(|prefix| !prefix.is_empty())
+            .map_or_else(|| command.clone(), |prefix| format!("{prefix}\n{command}"));
+        let request = bash::bash_request(
+            resolved,
+            shell_path,
+            self.cwd.clone(),
+            self.bash_exec_env(),
+            self.shell_temp_dir.clone(),
+            token.clone(),
+        );
+        let shared = Arc::clone(&self.shared);
+        let id = options.id.clone();
+        let result = ovo_tools::execute_user_bash(self.executor.as_ref(), request, move |chunk| {
+            on_chunk(&chunk);
+            let shared = Arc::clone(&shared);
+            let id = id.clone();
+            async move {
+                bash::emit_chunk(&shared, id, chunk).await;
+            }
         })
+        .await;
+        if let Ok(result) = &result {
+            bash::record_bash_result(&self.shared, &command, result, options.exclude_from_context)
+                .await;
+        }
+        // Upstream removes the controller in `finally`, after the recording
+        // path above has run.
+        self.shared
+            .lock()
+            .bash_tokens
+            .retain(|(running, _)| *running != token_id);
+        result
+    }
+
+    /// Record one externally produced shell result (`recordBashResult`,
+    /// agent-session.ts L4129-L4153). Active runs defer it to the next
+    /// flush; idle sessions append it and refresh the model context. The
+    /// original command text is recorded, not a prefix-resolved one.
+    pub async fn record_bash_result(
+        &self,
+        command: &str,
+        result: &ovo_tools::UserBashResult,
+        exclude_from_context: Option<bool>,
+    ) {
+        bash::record_bash_result(&self.shared, command, result, exclude_from_context).await;
+    }
+
+    /// Environment for user shell executions: the plain shell environment
+    /// (upstream `executeBashWithOperations` passes no `env`, so
+    /// `createLocalShellOperations` falls back to `getShellEnv` — process
+    /// environment with the agent binary directory prepended, and no PI_*
+    /// manipulation; that is bash-tool surface only).
+    fn bash_exec_env(&self) -> ovo_tools::ExecEnv {
+        let mut environment = ovo_tools::ExecEnv::default();
+        environment.base = self.shell_env_base.clone();
+        environment.path_prepend.clone_from(&self.shell_bin_dir);
+        environment
+    }
+
+    /// Cancel every running user shell execution (`abortBash`).
+    pub fn abort_bash(&self) {
+        let tokens = self.shared.lock().bash_tokens.clone();
+        for (_, token) in tokens {
+            token.cancel();
+        }
+    }
+
+    /// Whether a user shell execution is running (`isBashRunning`).
+    #[must_use]
+    pub fn is_bash_running(&self) -> bool {
+        !self.shared.lock().bash_tokens.is_empty()
+    }
+
+    /// Whether deferred bash records wait for the next flush
+    /// (`hasPendingBashMessages`).
+    #[must_use]
+    pub fn has_pending_bash_messages(&self) -> bool {
+        !self.shared.lock().pending_bash_messages.is_empty()
     }
 
     /// Compact the session manually. Any active run is aborted first; the
@@ -1414,10 +2160,36 @@ async fn finish_post_run(
     settled: oneshot::Sender<()>,
 ) {
     let aborted = shared.lock().abort_requested;
+    // agent-session.ts L2045: the finally of `_startRun` flushes deferred
+    // bash records before the settle event closes the lifecycle. Upstream's
+    // flush and settle run with no await between them; here appends are
+    // async, so a bash result can land mid-flush. `active` clears only
+    // inside the same guard that observes the pending list empty, so a
+    // late result is either flushed by the next pass or takes the direct
+    // path in `record_bash_result` (review C6).
+    loop {
+        bash::flush_pending_bash_messages(shared).await;
+        let drained = {
+            let mut state = shared.lock();
+            if state.pending_bash_messages.is_empty() {
+                state.active = false;
+                drop(state);
+                true
+            } else {
+                drop(state);
+                false
+            }
+        };
+        if drained {
+            break;
+        }
+    }
+    // `_emitAgentSettled` clears `_isAgentRunActive` before notifying
+    // listeners (agent-session.ts L1165-L1173). The run channel stays routed
+    // until after this event so its consumer still receives `agent_settled`.
     shared.emit(SessionEvent::AgentSettled { aborted }).await;
     {
         let mut state = shared.lock();
-        state.active = false;
         state.active_sender = None;
         state.abort_requested = false;
     }
@@ -1429,4 +2201,27 @@ async fn finish_post_run(
     )]
     let _ = settled.send(());
     drop(sender);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_base64_lenient;
+
+    #[test]
+    fn lenient_base64_matches_node_buffer_semantics() {
+        assert_eq!(
+            decode_base64_lenient("corrupt"),
+            vec![0x72, 0x8a, 0xeb, 0xba, 0x9b]
+        );
+        assert_eq!(
+            decode_base64_lenient("c o r r u p t"),
+            vec![0x72, 0x8a, 0xeb, 0xba, 0x9b]
+        );
+        assert_eq!(decode_base64_lenient("AA==AA"), vec![0x00]);
+        assert_eq!(decode_base64_lenient("=AQID"), Vec::<u8>::new());
+        assert_eq!(decode_base64_lenient("-_"), vec![0xfb]);
+        assert_eq!(decode_base64_lenient("AA-AA"), vec![0x00, 0x0f, 0x80]);
+        assert_eq!(decode_base64_lenient("AQIDB"), vec![0x01, 0x02, 0x03]);
+        assert_eq!(decode_base64_lenient("A!A"), vec![0x00]);
+    }
 }

@@ -1,5 +1,6 @@
 //! JavaScript string operations not already provided by `ovo_ai::text`.
 
+use encoding_rs::{CoderResult, UTF_8};
 use ovo_ai::text::js_len;
 
 /// The byte offset of a UTF-16 code-unit offset, or `None` when it falls
@@ -85,92 +86,73 @@ pub(crate) fn push_format(output: &mut String, arguments: std::fmt::Arguments<'_
     }
 }
 
-/// Streaming WHATWG UTF-8 decoder with `ignoreBOM: true` semantics.
+/// Streaming WHATWG UTF-8 decoder.
+///
+/// The default preserves an initial byte order mark, matching
+/// `new TextDecoder("utf-8", { ignoreBOM: true })`;
+/// [`Utf8StreamDecoder::stripping_bom`] matches `new TextDecoder()`.
 #[derive(Debug)]
 pub(crate) struct Utf8StreamDecoder {
-    pending: Vec<u8>,
-    strip_first_bom: bool,
-    at_start: bool,
+    decoder: encoding_rs::Decoder,
+    strip_bom: bool,
 }
 
 impl Default for Utf8StreamDecoder {
     fn default() -> Self {
         Self {
-            pending: Vec::new(),
-            strip_first_bom: false,
-            at_start: true,
+            decoder: utf8_decoder(false),
+            strip_bom: false,
         }
     }
 }
 
 impl Utf8StreamDecoder {
-    /// Decode one chunk, retaining an incomplete trailing sequence.
-    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
-        self.pending.extend_from_slice(bytes);
-        let complete = complete_utf8_prefix_len(&self.pending);
-        let ready = self.pending.drain(..complete).collect::<Vec<_>>();
-        let mut text = String::from_utf8_lossy(&ready).into_owned();
-        if self.at_start && !text.is_empty() {
-            self.at_start = false;
-            if self.strip_first_bom && text.starts_with('\u{feff}') {
-                text.remove(0);
-            }
-        }
-        text
-    }
-
     /// Decode with `TextDecoder()` semantics: an initial UTF-8 BOM is an
     /// encoding marker and is removed.
-    pub(crate) const fn stripping_bom() -> Self {
+    pub(crate) fn stripping_bom() -> Self {
         Self {
-            pending: Vec::new(),
-            strip_first_bom: true,
-            at_start: true,
+            decoder: utf8_decoder(true),
+            strip_bom: true,
         }
     }
 
-    /// Finish the stream, replacing incomplete trailing input by U+FFFD.
+    /// Decode one chunk with `stream: true`, retaining an incomplete trailing
+    /// sequence and replacing malformed input exactly as WHATWG UTF-8 does.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> String {
+        self.decode(bytes, false)
+    }
+
+    /// Finish the stream, replacing incomplete trailing input by U+FFFD. Like
+    /// a reused JavaScript `TextDecoder`, later chunks start a fresh stream.
     pub(crate) fn finish(&mut self) -> String {
-        let bytes = std::mem::take(&mut self.pending);
-        let mut text = String::from_utf8_lossy(&bytes).into_owned();
-        if self.at_start && !text.is_empty() {
-            self.at_start = false;
-            if self.strip_first_bom && text.starts_with('\u{feff}') {
-                text.remove(0);
+        let text = self.decode(&[], true);
+        self.decoder = utf8_decoder(self.strip_bom);
+        text
+    }
+
+    fn decode(&mut self, mut bytes: &[u8], last: bool) -> String {
+        let mut output = String::new();
+        loop {
+            let additional = self
+                .decoder
+                .max_utf8_buffer_length(bytes.len())
+                .unwrap_or_else(|| bytes.len().saturating_mul(3).saturating_add(4));
+            output.reserve(additional.max(4));
+            let (result, read, _) = self.decoder.decode_to_string(bytes, &mut output, last);
+            bytes = bytes.get(read..).unwrap_or_default();
+            if result == CoderResult::InputEmpty {
+                break;
             }
         }
-        text
+        output
     }
 }
 
-#[expect(
-    clippy::match_same_arms,
-    reason = "the UTF-8 width arms intentionally share a body because only the width value differs upstream"
-)]
-fn complete_utf8_prefix_len(bytes: &[u8]) -> usize {
-    let mut end = bytes.len();
-    let mut continuation = 0usize;
-    for (index, byte) in bytes.iter().enumerate().rev().take(4) {
-        if byte & 0xc0 != 0x80 {
-            let needed = match byte {
-                0x00..=0x7f => 0,
-                0xc0..=0xdf => 1,
-                0xe0..=0xef => 2,
-                0xf0..=0xf7 => 3,
-                _ => 0,
-            };
-            let following = bytes.len() - index - 1;
-            if needed > following {
-                end = index;
-                continuation = needed - following;
-            }
-            break;
-        }
-    }
-    if continuation > 0 && end == bytes.len() {
-        bytes.len()
+fn utf8_decoder(strip_bom: bool) -> encoding_rs::Decoder {
+    if strip_bom {
+        UTF_8.new_decoder_with_bom_removal()
     } else {
-        end
+        UTF_8.new_decoder_without_bom_handling()
     }
 }
 
@@ -195,5 +177,73 @@ mod tests {
         assert_eq!(utf16_to_byte_offset(text, 2), None);
         assert_eq!(utf16_index_of(text, "b", 0), Some(3));
         assert_eq!(utf16_slice(text, 0, 3), "a😀");
+    }
+
+    #[test]
+    fn utf8_decoder_replaces_malformed_input_like_text_decoder() {
+        let cases: &[(&[u8], &str)] = &[
+            (&[0xc0, 0xaf], "\u{fffd}\u{fffd}"),
+            (&[0xe0, 0x80, 0x80], "\u{fffd}\u{fffd}\u{fffd}"),
+            (&[0xe2, 0x28, 0xa1], "\u{fffd}(\u{fffd}"),
+            (&[0xed, 0xa0, 0x80], "\u{fffd}\u{fffd}\u{fffd}"),
+            (&[0x80, 0x80], "\u{fffd}\u{fffd}"),
+            (
+                &[0xf4, 0x90, 0x80, 0x80],
+                "\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+            ),
+            (&[0xe0, 0xa0, 0x80], "\u{800}"),
+        ];
+        for (bytes, expected) in cases {
+            let mut decoder = Utf8StreamDecoder::default();
+            assert_eq!(decoder.push(bytes), *expected);
+            assert_eq!(decoder.finish(), "");
+        }
+    }
+
+    #[test]
+    fn utf8_decoder_tracks_malformed_sequences_across_chunks() {
+        let mut valid_split = Utf8StreamDecoder::default();
+        assert_eq!(valid_split.push(&[0xf0, 0x9f]), "");
+        assert_eq!(valid_split.push(&[0x98, 0x80]), "😀");
+        assert_eq!(valid_split.finish(), "");
+
+        let mut overlong_split = Utf8StreamDecoder::default();
+        assert_eq!(overlong_split.push(&[0xe0]), "");
+        assert_eq!(overlong_split.push(&[0x80]), "\u{fffd}\u{fffd}");
+        assert_eq!(overlong_split.finish(), "");
+
+        let mut invalid_middle = Utf8StreamDecoder::default();
+        assert_eq!(invalid_middle.push(&[0xe2]), "");
+        assert_eq!(invalid_middle.push(&[0x28]), "\u{fffd}(");
+        assert_eq!(invalid_middle.finish(), "");
+
+        let mut surrogate_split = Utf8StreamDecoder::default();
+        assert_eq!(surrogate_split.push(&[0xed]), "");
+        assert_eq!(surrogate_split.push(&[0xa0]), "\u{fffd}\u{fffd}");
+        assert_eq!(surrogate_split.push(&[0x80]), "\u{fffd}");
+        assert_eq!(surrogate_split.finish(), "");
+    }
+
+    #[test]
+    fn utf8_decoder_flushes_incomplete_input_only_at_finish() {
+        let mut decoder = Utf8StreamDecoder::default();
+        assert_eq!(decoder.push(&[0xe2, 0x82]), "");
+        assert_eq!(decoder.finish(), "\u{fffd}");
+        assert_eq!(decoder.finish(), "");
+    }
+
+    #[test]
+    fn utf8_decoder_bom_modes_match_text_decoder_options() {
+        let mut stripping = Utf8StreamDecoder::stripping_bom();
+        assert_eq!(stripping.push(&[0xef]), "");
+        assert_eq!(stripping.push(&[0xbb]), "");
+        assert_eq!(stripping.push(&[0xbf, 0x61]), "a");
+        assert_eq!(stripping.finish(), "");
+
+        let mut preserving = Utf8StreamDecoder::default();
+        assert_eq!(preserving.push(&[0xef]), "");
+        assert_eq!(preserving.push(&[0xbb]), "");
+        assert_eq!(preserving.push(&[0xbf, 0x61]), "\u{feff}a");
+        assert_eq!(preserving.finish(), "");
     }
 }

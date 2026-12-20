@@ -599,11 +599,10 @@ async fn run_print(
         if signal_code.load(Ordering::SeqCst) != 0 {
             break;
         }
-        match session
-            .prompt(text, prompt_images.unwrap_or_default())
-            .await
-        {
-            Ok(mut run) => {
+        let mut options = ovo_harness::PromptOptions::default();
+        options.images = prompt_images.unwrap_or_default();
+        match session.prompt(text, options).await {
+            Ok(ovo_harness::PromptOutcome::Started(mut run)) => {
                 // print-mode.ts onError: a skill expansion failure writes
                 // like an extension error before the run's output.
                 if let Some(error) = &run.expansion_error {
@@ -614,6 +613,10 @@ async fn run_print(
                     ));
                 }
                 while run.next().await.is_some() {}
+            }
+            Ok(_) => {
+                // Print mode drains every run to its settle event before
+                // the next prompt, so queueing and handling never happen.
             }
             Err(error) => {
                 prompt_error = Some(match &error {
@@ -1088,6 +1091,7 @@ impl CliSessionFactory {
                 scoped_models,
                 runtime_credentials: &runtime_credentials,
                 resources: &resources,
+                agent: &self.agent,
             },
         )
         .await?;
@@ -1116,6 +1120,7 @@ struct RuntimeParts<'a> {
     scoped_models: Vec<ovo_harness::model::ScopedModel>,
     runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
     resources: &'a ovo_harness::resources::Resources,
+    agent: &'a ovo_config::AgentDir,
 }
 
 async fn build_session(
@@ -1133,6 +1138,7 @@ async fn build_session(
         scoped_models,
         runtime_credentials,
         resources,
+        agent,
     } = parts;
     let tools = parse_tools_option(args.tools.clone(), args.no_tools)
         .map_err(|e| fatal(format!("--tools: {e}")))?;
@@ -1153,6 +1159,7 @@ async fn build_session(
     options.exclude_tools = args.exclude_tools.clone().unwrap_or_default();
     options.scoped_models = scoped_models;
     options.home = home_dir();
+    options.shell_bin_dir = Some(agent.path().join("bin"));
 
     // `--api-key` becomes a non-persistent runtime override on the resolved
     // model's provider, exactly where main.ts L907-L915 sets it.

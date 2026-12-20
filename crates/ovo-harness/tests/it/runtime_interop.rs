@@ -122,10 +122,7 @@ fn response_json(text: &str) -> Value {
 }
 
 async fn prompt_to_end(session: &Arc<AgentSession>, text: &str) {
-    let mut run = session
-        .prompt(text.to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = super::support::prompt_run(session, text.to_owned(), Vec::new()).await;
     while run.next().await.is_some() {}
 }
 

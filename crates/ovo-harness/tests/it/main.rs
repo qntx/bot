@@ -11,7 +11,6 @@
     clippy::unwrap_in_result,
     clippy::cast_possible_truncation,
     clippy::cast_possible_wrap,
-    clippy::useless_let_if_seq,
     clippy::needless_pass_by_value,
     clippy::missing_const_for_fn,
     clippy::or_fun_call,
@@ -27,9 +26,11 @@
     reason = "the replay prints the per-case byte-check table for the report"
 )]
 
+mod bash_vectors;
 mod compaction_properties;
 mod compaction_vectors;
 mod lifecycle_vectors;
+mod queue_vectors;
 mod resources_trust;
 mod resources_vectors;
 mod runtime;
@@ -137,10 +138,7 @@ async fn runtime_plain_answer_persists_and_settles() {
     faux.set_responses(vec![text_message("hello")]);
     let runtime = runtime(temp.path(), &faux).await;
     assert_eq!(runtime.model().expect("model").id, "faux-1");
-    let mut run = runtime
-        .prompt("say hello".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "say hello".to_owned(), Vec::new()).await;
     let mut kinds = Vec::new();
     while let Some(event) = run.next().await {
         kinds.push(match event {
@@ -207,10 +205,8 @@ async fn runtime_real_tools_complete_multi_turn() {
         text_message("done"),
     ]);
     let runtime = runtime(temp.path(), &faux).await;
-    let mut run = runtime
-        .prompt("read then edit input.txt".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run =
+        support::prompt_run(&runtime, "read then edit input.txt".to_owned(), Vec::new()).await;
     let events = collect(&mut run).await;
     assert!(events.iter().any(|event| matches!(
         event,
@@ -247,10 +243,7 @@ async fn runtime_retries_retryable_error_and_omits_failed_attempt() {
         text_message("recovered"),
     ]);
     let runtime = runtime(temp.path(), &faux).await;
-    let mut run = runtime
-        .prompt("retry".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "retry".to_owned(), Vec::new()).await;
     let events = collect(&mut run).await;
     assert!(events.iter().any(|event| matches!(
         event,
@@ -293,10 +286,7 @@ async fn runtime_resume_does_not_duplicate_model_or_system_entries() {
         .expect("session");
     let first = runtime_for(temp.path(), &faux, session, first_sources).await;
     let file = first.session_file().expect("session file");
-    let mut run = first
-        .prompt("one".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&first, "one".to_owned(), Vec::new()).await;
     collect(&mut run).await;
     first.close().await;
 
@@ -307,10 +297,7 @@ async fn runtime_resume_does_not_duplicate_model_or_system_entries() {
         .expect("reopen");
     let second = runtime_for(temp.path(), &faux, reopened, second_sources).await;
     assert!(second.model_fallback_message().is_none());
-    let mut run = second
-        .prompt("two".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&second, "two".to_owned(), Vec::new()).await;
     collect(&mut run).await;
     second.close().await;
 
@@ -355,10 +342,7 @@ async fn runtime_abort_mid_tool_settles_aborted() {
         ),
     ))]);
     let runtime = Arc::new(runtime(temp.path(), &faux).await);
-    let mut run = runtime
-        .prompt("run sleep".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "run sleep".to_owned(), Vec::new()).await;
     let mut abort = None;
     while let Some(event) = run.next().await {
         if matches!(event, SessionEvent::ToolExecutionStart { .. }) && abort.is_none() {
@@ -395,10 +379,7 @@ async fn two_concurrent_aborts_both_return() {
         ),
     ))]);
     let runtime = Arc::new(runtime(temp.path(), &faux).await);
-    let mut run = runtime
-        .prompt("run sleep".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "run sleep".to_owned(), Vec::new()).await;
     let mut tool_started = false;
     while let Some(event) = run.next().await {
         if matches!(event, SessionEvent::ToolExecutionStart { .. }) {
@@ -464,13 +445,13 @@ async fn prompt_while_active_is_already_running() {
     ))]);
     let runtime = runtime(temp.path(), &faux).await;
     let _run = runtime
-        .prompt("first".to_owned(), Vec::new())
+        .prompt("first".to_owned(), ovo_harness::PromptOptions::default())
         .await
         .expect("first prompt starts");
     // Yield so the spawned run marks itself active before the second prompt.
     tokio::task::yield_now().await;
     let error = runtime
-        .prompt("second".to_owned(), Vec::new())
+        .prompt("second".to_owned(), ovo_harness::PromptOptions::default())
         .await
         .expect_err("second prompt is rejected");
     assert_eq!(
@@ -508,7 +489,7 @@ async fn prompt_without_any_model_is_no_model() {
         "fallback: {fallback}"
     );
     let error = runtime
-        .prompt("hi".to_owned(), Vec::new())
+        .prompt("hi".to_owned(), ovo_harness::PromptOptions::default())
         .await
         .expect_err("no model selected");
     assert!(
@@ -592,10 +573,7 @@ async fn abort_during_retry_backoff_cancels_the_retry() {
         text_message("retried"),
     ]);
     let runtime = runtime(temp.path(), &faux).await;
-    let mut run = runtime
-        .prompt("try".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "try".to_owned(), Vec::new()).await;
 
     // Drive events; abort the moment the backoff starts.
     let mut events: Vec<SessionEvent> = Vec::new();
@@ -683,10 +661,7 @@ async fn tools_allow_selects_exact_tools_and_prompt_rules() {
     let runtime = AgentSession::new(options, session).await.expect("runtime");
     assert_eq!(runtime.active_tool_names(), vec!["read", "grep", "ls"]);
 
-    let mut run = runtime
-        .prompt("hi".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "hi".to_owned(), Vec::new()).await;
     drop(collect(&mut run).await);
 
     let lines = session_lines(temp.path());
@@ -769,10 +744,7 @@ async fn stream_options_carry_thinking_budgets_and_idle_timeout() {
         temp.path().to_path_buf(),
     );
     let runtime = AgentSession::new(options, session).await.expect("runtime");
-    let mut run = runtime
-        .prompt("hi".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "hi".to_owned(), Vec::new()).await;
     drop(collect(&mut run).await);
     let seen = captured.lock().expect("captured").clone().expect("request");
     assert_eq!(
@@ -848,10 +820,7 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
         temp.path().to_path_buf(),
     );
     let runtime = AgentSession::new(options, session).await.expect("runtime");
-    let mut run = runtime
-        .prompt("hi".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "hi".to_owned(), Vec::new()).await;
     drop(collect(&mut run).await);
     let timeouts = captured.lock().expect("captured").clone();
     assert_eq!(
@@ -902,10 +871,7 @@ async fn stream_options_timeout_precedence_and_zero_ceiling() {
     let runtime2 = AgentSession::new(options2, session2)
         .await
         .expect("runtime");
-    let mut run2 = runtime2
-        .prompt("hi".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run2 = support::prompt_run(&runtime2, "hi".to_owned(), Vec::new()).await;
     drop(collect(&mut run2).await);
     let timeouts2 = captured2.lock().expect("captured").clone();
     assert_eq!(
@@ -949,10 +915,13 @@ async fn queue_modes_and_auto_resize_construct_end_to_end() {
         temp.path().to_path_buf(),
     );
     let runtime = AgentSession::new(options, session).await.expect("runtime");
-    let mut run = runtime
-        .prompt("hi".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    assert_eq!(runtime.steering_mode(), ovo_agent::QueueMode::All);
+    assert_eq!(runtime.follow_up_mode(), ovo_agent::QueueMode::All);
+    runtime.set_steering_mode(ovo_agent::QueueMode::OneAtATime);
+    runtime.set_follow_up_mode(ovo_agent::QueueMode::OneAtATime);
+    assert_eq!(runtime.steering_mode(), ovo_agent::QueueMode::OneAtATime);
+    assert_eq!(runtime.follow_up_mode(), ovo_agent::QueueMode::OneAtATime);
+    let mut run = support::prompt_run(&runtime, "hi".to_owned(), Vec::new()).await;
     let events = collect(&mut run).await;
     assert!(
         events
@@ -1128,10 +1097,7 @@ async fn threshold_compaction_then_next_request_carries_summary() {
         ),
     ]);
     let runtime = compacting_runtime(temp.path(), &faux).await;
-    let mut first = runtime
-        .prompt("new question".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut first = support::prompt_run(&runtime, "new question".to_owned(), Vec::new()).await;
     let events = collect(&mut first).await;
     assert!(
         events.iter().any(|event| matches!(
@@ -1146,10 +1112,7 @@ async fn threshold_compaction_then_next_request_carries_summary() {
         "events missing successful threshold compaction: {events:?}"
     );
 
-    let mut second = runtime
-        .prompt("next question".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut second = support::prompt_run(&runtime, "next question".to_owned(), Vec::new()).await;
     drop(collect(&mut second).await);
     {
         let requests = records.lock().expect("records");
@@ -1190,10 +1153,7 @@ async fn overflow_recovery_compacts_and_retries_once() {
         ))),
     ]);
     let runtime = compacting_runtime(temp.path(), &faux).await;
-    let mut run = runtime
-        .prompt("overflow please".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "overflow please".to_owned(), Vec::new()).await;
     let events = collect(&mut run).await;
     assert!(events.iter().any(|event| matches!(event, SessionEvent::EntryAppended { entry } if entry.get("type").and_then(serde_json::Value::as_str) == Some("context_edit"))));
     assert!(
@@ -1237,10 +1197,7 @@ async fn overflow_recovery_exhausted_has_exact_message() {
         })),
     ]);
     let runtime = compacting_runtime(temp.path(), &faux).await;
-    let mut run = runtime
-        .prompt("overflow please".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "overflow please".to_owned(), Vec::new()).await;
     let events = collect(&mut run).await;
     assert!(events.iter().any(|event| matches!(
         event,
@@ -1393,13 +1350,12 @@ async fn request_size_overflow_compacts_images_and_retries() {
         .expect("seed recent assistant");
 
     let runtime = runtime_for(temp.path(), &faux, session, sources).await;
-    let mut run = runtime
-        .prompt(
-            "Continue the task using the recent notes.".to_owned(),
-            Vec::new(),
-        )
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(
+        &runtime,
+        "Continue the task using the recent notes.".to_owned(),
+        Vec::new(),
+    )
+    .await;
     let events = collect(&mut run).await;
     let starts = events
         .iter()
@@ -1474,10 +1430,7 @@ async fn length_recovery_and_exhaustion_messages_are_exact() {
             final_step,
         ]);
         let runtime = compacting_runtime(temp.path(), &faux).await;
-        let mut run = runtime
-            .prompt("length please".to_owned(), Vec::new())
-            .await
-            .expect("prompt");
+        let mut run = support::prompt_run(&runtime, "length please".to_owned(), Vec::new()).await;
         let events = collect(&mut run).await;
         if final_is_error {
             assert!(events.iter().any(|event| matches!(
@@ -1515,10 +1468,7 @@ async fn threshold_summarization_error_has_auto_compaction_prefix() {
         FauxResponseStep::Message(Box::new(error_message("summary backend exploded"))),
     ]);
     let runtime = compacting_runtime(temp.path(), &faux).await;
-    let mut run = runtime
-        .prompt("threshold please".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut run = support::prompt_run(&runtime, "threshold please".to_owned(), Vec::new()).await;
     let events = collect(&mut run).await;
     assert!(events.iter().any(|event| matches!(
         event,
@@ -1597,7 +1547,9 @@ async fn prompt_during_manual_compaction_is_rejected_and_abort_cancels() {
     let mut compaction = runtime.compact(None).await;
     entered.notified().await;
     assert!(matches!(
-        runtime.prompt("blocked".to_owned(), Vec::new()).await,
+        runtime
+            .prompt("blocked".to_owned(), ovo_harness::PromptOptions::default())
+            .await,
         Err(ovo_harness::PromptError::Compacting)
     ));
     runtime.abort().await;
@@ -1696,10 +1648,7 @@ async fn compact_during_active_run_aborts_it_before_compacting() {
         ))),
     ]);
     let runtime = compacting_runtime(temp.path(), &faux).await;
-    let mut active = runtime
-        .prompt("active".to_owned(), Vec::new())
-        .await
-        .expect("prompt");
+    let mut active = support::prompt_run(&runtime, "active".to_owned(), Vec::new()).await;
     entered.notified().await;
     let mut compaction = runtime.compact(None).await;
     let active_events = collect(&mut active).await;

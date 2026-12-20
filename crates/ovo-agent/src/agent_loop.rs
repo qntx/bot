@@ -1,14 +1,14 @@
 //! The low-level tool-calling agent loop.
 //!
 //! Rendezvous between the loop future and [`AgentEventStream`]:
-//! `Emitter::emit` completes only after `poll_next` has handed that event to
-//! the consumer, and the loop future is polled only from `poll_next`, so the
-//! loop never runs past an event the consumer has not taken. This is
-//! upstream's `await emit(event)` on awaited listeners, and it is what makes
-//! hook calls and steering/follow-up polling happen in upstream's order
-//! relative to the events. The channel is unbounded only nominally: each
-//! emitting task has at most one event in flight because it waits for that
-//! event to be taken.
+//! `Emitter::emit` completes only after the consumer takes that event, and
+//! the loop future is polled only from the stream, so the loop never runs
+//! ahead of its consumer. `Agent` holds the rendezvous across its awaited
+//! listener before acknowledging the event, which is upstream's
+//! `await emit(event)` listener ordering for hook calls and
+//! steering/follow-up polling. The channel is unbounded only nominally:
+//! each emitting task has at most one event in flight because it waits for
+//! that event to be acknowledged.
 
 use std::fmt;
 use std::pin::Pin;
@@ -92,13 +92,33 @@ impl fmt::Debug for AgentEventStream {
 fn receive_rendezvous(
     receiver: &mut mpsc::UnboundedReceiver<EventRendezvous>,
     cx: &mut TaskContext<'_>,
-) -> Poll<Option<AgentEvent>> {
-    Pin::new(receiver).poll_next(cx).map(|item| {
-        item.map(|(event, taken)| {
-            taken.send(()).unwrap_or(());
-            event
-        })
-    })
+) -> Poll<Option<EventRendezvous>> {
+    Pin::new(receiver).poll_next(cx)
+}
+
+impl AgentEventStream {
+    fn poll_rendezvous(&mut self, cx: &mut TaskContext<'_>) -> Poll<Option<EventRendezvous>> {
+        if let Poll::Ready(item) = receive_rendezvous(&mut self.receiver, cx) {
+            return Poll::Ready(item);
+        }
+        if !self.driver_done {
+            if self.driver.as_mut().poll(cx) == Poll::Ready(()) {
+                self.driver_done = true;
+            }
+            if let Poll::Ready(item) = receive_rendezvous(&mut self.receiver, cx) {
+                return Poll::Ready(item);
+            }
+        }
+        Poll::Pending
+    }
+
+    /// Receive one event together with the loop rendezvous. `Agent` uses
+    /// this internally so the loop resumes only after its awaited listener
+    /// has finished the event; public stream consumers keep the immediate
+    /// acknowledgement below.
+    pub(crate) async fn next_rendezvous(&mut self) -> Option<EventRendezvous> {
+        std::future::poll_fn(|cx| self.poll_rendezvous(cx)).await
+    }
 }
 
 impl Stream for AgentEventStream {
@@ -106,18 +126,12 @@ impl Stream for AgentEventStream {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-        if let Poll::Ready(item) = receive_rendezvous(&mut this.receiver, cx) {
-            return Poll::Ready(item);
-        }
-        if !this.driver_done {
-            if this.driver.as_mut().poll(cx) == Poll::Ready(()) {
-                this.driver_done = true;
-            }
-            if let Poll::Ready(item) = receive_rendezvous(&mut this.receiver, cx) {
-                return Poll::Ready(item);
-            }
-        }
-        Poll::Pending
+        this.poll_rendezvous(cx).map(|item| {
+            item.map(|(event, taken)| {
+                taken.send(()).unwrap_or(());
+                event
+            })
+        })
     }
 }
 

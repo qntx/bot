@@ -37,9 +37,10 @@ pub mod writer;
 
 pub use agent_session::events::SessionEvent;
 pub use agent_session::{
-    AgentSession, AgentSessionOptions, CompactError, CompactionRun, ContextUsage, CreateError,
-    ForkMessage, NavigateTreeError, NavigateTreeOptions, NavigationRun, PromptError, PromptRun,
-    SessionStats, TokenTotals, TreeNavigation,
+    AgentSession, AgentSessionOptions, BashExecutionOptions, ClearedQueues, CompactError,
+    CompactionRun, ContextUsage, CreateError, ForkMessage, NavigateTreeError, NavigateTreeOptions,
+    NavigationRun, PromptError, PromptOptions, PromptOutcome, PromptRun, SessionStats,
+    StreamingBehavior, TokenTotals, TreeNavigation,
 };
 pub use runtime::{
     AgentSessionRuntime, CreatedSession, FactoryError, ForkPosition, RuntimeError, SessionFactory,

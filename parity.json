@@ -739,6 +739,33 @@
       "classes": ["wall-clock", "key-order"]
     },
     {
+      "id": "RUNTIME-QUEUE",
+      "upstream": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/utils/image-process.ts",
+        "packages/agent/src/agent.ts"
+      ],
+      "vectors": ["vectors/harness/session.json"],
+      "rust": ["crates/ovo-harness/tests/it/queue_vectors.rs"],
+      "classes": ["wall-clock", "key-order"]
+    },
+    {
+      "id": "RUNTIME-BASH",
+      "upstream": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/bash-executor.ts",
+        "packages/coding-agent/src/core/tools/bash.ts",
+        "packages/coding-agent/src/core/tools/truncate.ts",
+        "packages/coding-agent/src/core/messages.ts",
+        "packages/coding-agent/src/utils/ansi.ts",
+        "packages/coding-agent/src/utils/shell.ts",
+        "packages/coding-agent/src/utils/output-files.ts"
+      ],
+      "vectors": ["vectors/harness/session.json"],
+      "rust": ["crates/ovo-harness/tests/it/bash_vectors.rs"],
+      "classes": ["wall-clock", "key-order"]
+    },
+    {
       "id": "COMPACT-BRANCH-SUMMARY",
       "upstream": [
         "packages/coding-agent/src/core/compaction/branch-summarization.ts",
@@ -1481,7 +1508,8 @@
     ],
     "packages/coding-agent/test/agent-session-compaction.test.ts": ["HARNESS-COMPACTION-SESSION"],
     "packages/coding-agent/test/agent-session-auto-compaction-queue.test.ts": [
-      "HARNESS-COMPACTION-SESSION"
+      "HARNESS-COMPACTION-SESSION",
+      "RUNTIME-QUEUE"
     ],
     "packages/coding-agent/test/suite/agent-session-compaction.test.ts": [
       "HARNESS-COMPACTION-SESSION"
@@ -1590,7 +1618,8 @@
     ],
     "packages/coding-agent/test/suite/regressions/5208-late-bash-output.test.ts": ["TOOLS-BASH"],
     "packages/coding-agent/test/suite/regressions/5303-bash-output-truncation.test.ts": [
-      "TOOLS-EXEC"
+      "TOOLS-EXEC",
+      "RUNTIME-BASH"
     ],
     "packages/coding-agent/test/suite/regressions/6596-taskkill-enoent.test.ts": ["TOOLS-EXEC"],
     "packages/coding-agent/test/grep-operations.test.ts": {
@@ -1635,6 +1664,9 @@
       "HARNESS-SESSION",
       "RUNTIME-RECOVERY"
     ],
+    "packages/coding-agent/test/suite/agent-session-queue.test.ts": ["RUNTIME-QUEUE"],
+    "packages/coding-agent/test/suite/agent-session-bash-persistence.test.ts": ["RUNTIME-BASH"],
+    "packages/coding-agent/test/ansi-utils.test.ts": ["RUNTIME-BASH"],
     "packages/coding-agent/test/auth-storage.test.ts": ["CONFIG-AUTH"],
     "packages/coding-agent/test/trust-manager.test.ts": ["CONFIG-TRUST"],
     "packages/coding-agent/test/project-trust-saved-decision.test.ts": ["CONFIG-TRUST"],

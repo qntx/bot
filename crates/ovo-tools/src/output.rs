@@ -25,7 +25,7 @@ pub(crate) struct OutputFileStream {
 }
 
 impl OutputFileStream {
-    async fn create(dir: &Path, prefix: &str) -> Self {
+    pub(crate) async fn create(dir: &Path, prefix: &str) -> Self {
         let random = uuid::Uuid::new_v4().simple().to_string();
         let path = dir
             .join(format!("{prefix}-{}", &random[..16]))
@@ -60,7 +60,7 @@ impl OutputFileStream {
         }
     }
 
-    async fn write(&mut self, data: &[u8]) {
+    pub(crate) async fn write(&mut self, data: &[u8]) {
         if !matches!(self.result, OutputFileResult::Saved { .. }) {
             return;
         }
@@ -78,7 +78,7 @@ impl OutputFileStream {
         }
     }
 
-    async fn close(mut self) -> OutputFileResult {
+    pub(crate) async fn close(mut self) -> OutputFileResult {
         if let Some(mut file) = self.file.take()
             && let Err(error) = file.flush().await
             && matches!(self.result, OutputFileResult::Saved { .. })

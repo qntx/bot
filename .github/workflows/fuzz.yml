@@ -61,6 +61,7 @@ jobs:
             agent_json,
             session_import,
             session_load,
+            tools_ansi,
             tools_edit,
             tools_truncate,
             tools_path,

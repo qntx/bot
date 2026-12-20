@@ -18,7 +18,6 @@ use std::task::{Context as TaskContext, Poll};
 use futures::FutureExt;
 use futures::channel::oneshot;
 use futures::future::{AbortHandle, AbortRegistration, Abortable, BoxFuture, Shared};
-use futures::stream::StreamExt;
 use ovo_ai::options::SimpleStreamOptions;
 use ovo_ai::transcript::{
     create_initial_system_message, get_current_system_message, get_current_system_prompt,
@@ -997,12 +996,13 @@ impl Agent {
         let listener = self.listener.clone();
         let driver = async move {
             let mut stream = stream;
-            while let Some(event) = stream.next().await {
+            while let Some((event, taken)) = stream.next_rendezvous().await {
                 reduce_event(&driver_inner, &event);
                 if let Some(listener) = &listener {
                     listener.on_event(&event).await;
                 }
                 fanout(&subscribers, &event);
+                taken.send(()).unwrap_or(());
             }
         };
         let task = Abortable::new(Box::pin(driver), prepared.registration);

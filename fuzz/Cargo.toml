@@ -71,6 +71,12 @@ test = false
 doc  = false
 
 [[bin]]
+name = "tools_ansi"
+path = "fuzz_targets/tools_ansi.rs"
+test = false
+doc  = false
+
+[[bin]]
 name = "tools_truncate"
 path = "fuzz_targets/tools_truncate.rs"
 test = false
