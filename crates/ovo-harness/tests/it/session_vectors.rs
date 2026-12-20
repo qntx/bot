@@ -229,15 +229,14 @@ async fn run_action(
                 .unwrap_or_default()
                 .to_owned();
             let images = vector_images(operation_object.get("images"));
-            let result = if operation == "steer" {
-                runtime.steer(text, images).await
-            } else {
-                runtime.follow_up(text, images).await
-            };
             // ovo has no extension input handlers, so the wire disposition
             // is always "queued"; the expansion error rides the return
             // value, which the dedicated replay assertion covers.
-            let _expansion_error = result;
+            if operation == "steer" {
+                runtime.steer(text, images).await;
+            } else {
+                runtime.follow_up(text, images).await;
+            }
             json!({"disposition": "queued"})
         }
         "prompt" => {

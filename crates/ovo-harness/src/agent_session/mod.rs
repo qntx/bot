@@ -2169,9 +2169,18 @@ async fn finish_post_run(
     // path in `record_bash_result` (review C6).
     loop {
         bash::flush_pending_bash_messages(shared).await;
-        let mut state = shared.lock();
-        if state.pending_bash_messages.is_empty() {
-            state.active = false;
+        let drained = {
+            let mut state = shared.lock();
+            if state.pending_bash_messages.is_empty() {
+                state.active = false;
+                drop(state);
+                true
+            } else {
+                drop(state);
+                false
+            }
+        };
+        if drained {
             break;
         }
     }

@@ -50,13 +50,15 @@ async fn steer_carries_skill_expansion_error() {
     );
     // The skill file does not exist, so re-reading it fails the expansion.
     let missing = temp.path().join("missing-SKILL.md");
-    options.skills.push(ovo_harness::resources::skills::Skill::new(
-        String::from("demo"),
-        String::from("Demo."),
-        missing.clone(),
-        temp.path().to_path_buf(),
-        false,
-    ));
+    options
+        .skills
+        .push(ovo_harness::resources::skills::Skill::new(
+            String::from("demo"),
+            String::from("Demo."),
+            missing.clone(),
+            temp.path().to_path_buf(),
+            false,
+        ));
     let runtime = AgentSession::new(options, session).await.expect("runtime");
 
     // Idle, the queued text still lands in the mirror unchanged, and the
@@ -66,13 +68,19 @@ async fn steer_carries_skill_expansion_error() {
         .await
         .expect("expansion error");
     assert_eq!(error.skill_file, missing);
-    assert_eq!(runtime.steering_messages(), vec![String::from("/skill:demo args")]);
+    assert_eq!(
+        runtime.steering_messages(),
+        vec![String::from("/skill:demo args")]
+    );
     let error = runtime
         .follow_up(String::from("/skill:demo"), Vec::new())
         .await
         .expect("expansion error");
     assert_eq!(error.skill_file, missing);
-    assert_eq!(runtime.follow_up_messages(), vec![String::from("/skill:demo")]);
+    assert_eq!(
+        runtime.follow_up_messages(),
+        vec![String::from("/skill:demo")]
+    );
 
     // An unknown skill passes through without an error, like upstream.
     let none = runtime

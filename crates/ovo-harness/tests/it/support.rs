@@ -43,7 +43,7 @@ pub(super) async fn prompt_started(
     options.images = images;
     match session.prompt(text, options).await? {
         PromptOutcome::Started(run) => Ok(run),
-        _ => panic!("vector scenarios never queue or handle a prompt"),
+        PromptOutcome::Queued { .. } => panic!("vector scenarios never queue a prompt"),
     }
 }
 

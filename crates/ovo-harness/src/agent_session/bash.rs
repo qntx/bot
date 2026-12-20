@@ -88,8 +88,10 @@ pub(super) async fn record_bash_result(
         let mut state = shared.lock();
         if state.active {
             state.pending_bash_messages.push(message);
+            drop(state);
             return;
         }
+        drop(state);
     }
     flush_bash_messages(shared, vec![message]).await;
 }
