@@ -235,13 +235,15 @@ async fn run_action(
             // extensionRunner.emitError, which the vector format does not
             // record; the dedicated queue_vectors assertion covers it.
             // ovo has no extension input handlers, so the wire disposition
-            // is always "queued"; the expansion error rides the return
-            // value, which the dedicated replay assertion covers.
-            if operation == "steer" {
-                runtime.steer(text, images).await;
+            // is always "queued". The expansion error is deliberately
+            // dropped here: upstream steer/followUp report it only through
+            // extensionRunner.emitError, which the vector format does not
+            // record; the dedicated queue_vectors assertion covers it.
+            let _ = if operation == "steer" {
+                runtime.steer(text, images).await
             } else {
-                runtime.follow_up(text, images).await;
-            }
+                runtime.follow_up(text, images).await
+            };
             json!({"disposition": "queued"})
         }
         "prompt" => {

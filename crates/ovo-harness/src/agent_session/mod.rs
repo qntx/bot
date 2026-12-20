@@ -1780,6 +1780,11 @@ impl AgentSession {
     /// error upstream reports through `extensionRunner.emitError`
     /// (agent-session.ts L2401-L2408) is the return value; the text enters
     /// the queue unexpanded either way.
+    ///
+    /// The returned expansion error is the only report of the failure —
+    /// RPC turns it into an `extension_error` record — so it must not be
+    /// dropped silently.
+    #[must_use]
     pub async fn steer(
         &self,
         text: String,
@@ -1797,6 +1802,7 @@ impl AgentSession {
     /// L2464-L2474). Delivered when the agent has no more tool calls or
     /// steering messages. Same expansion and error contract as
     /// [`AgentSession::steer`].
+    #[must_use]
     pub async fn follow_up(
         &self,
         text: String,
