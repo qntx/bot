@@ -1286,10 +1286,12 @@ version = "0.10.0"
 dependencies = [
  "base64 0.22.1",
  "bytes",
+ "encoding_rs",
  "futures",
  "icu_collator",
  "ovo-agent",
  "ovo-ai",
+ "regex",
  "rustix",
  "serde",
  "serde_json",
