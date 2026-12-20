@@ -5,6 +5,7 @@ pub mod compaction;
 pub mod events;
 pub mod queue;
 mod recovery;
+mod reload;
 pub mod stats;
 pub mod tree;
 
@@ -33,6 +34,7 @@ use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
 pub use queue::{ClearedQueues, StreamingBehavior};
+pub use reload::ReloadError;
 use serde_json::{Map, Value};
 pub use stats::{ContextUsage, SessionStats, TokenTotals};
 use tokio::sync::mpsc;
@@ -108,6 +110,10 @@ pub struct AgentSessionOptions {
     pub skills: Vec<crate::resources::skills::Skill>,
     /// Loaded prompt templates for `/template` expansion.
     pub prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
+    /// The resource-loading inputs `reload` re-resolves (agent-session.ts
+    /// `_resourceLoader`): the construction-time template whose
+    /// settings-derived entries refresh from the reloaded manager.
+    pub resource_options: crate::resources::ResourceOptions,
 }
 
 impl std::fmt::Debug for AgentSessionOptions {
@@ -159,6 +165,12 @@ impl AgentSessionOptions {
             append_system_prompt: String::new(),
             skills: Vec::new(),
             prompt_templates: Vec::new(),
+            resource_options: crate::resources::ResourceOptions::new(
+                &PathBuf::new(),
+                &PathBuf::new(),
+                &PathBuf::new(),
+                false,
+            ),
         }
     }
 }
@@ -735,8 +747,10 @@ pub struct AgentSession {
     exclude_tools: Vec<String>,
     active_tools: Arc<Mutex<Vec<String>>>,
     system_base: Mutex<SystemPromptOptions>,
-    skills: Vec<crate::resources::skills::Skill>,
-    prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
+    skills: Mutex<Vec<crate::resources::skills::Skill>>,
+    prompt_templates: Mutex<Vec<crate::resources::templates::PromptTemplate>>,
+    resource_options: crate::resources::ResourceOptions,
+    tools_option: ToolsOption,
     session_id: String,
     session_file: Option<PathBuf>,
     model_fallback_message: Option<String>,
@@ -1101,23 +1115,15 @@ fn build_tool_loadout(
     ),
     CreateError,
 > {
-    let mut tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
-    if let Some(temp_dir) = &options.shell_temp_dir {
-        tool_context = tool_context.with_temp_dir(temp_dir.clone());
-    }
-    if let Some(bin_dir) = &options.shell_bin_dir {
-        tool_context = tool_context.with_bin_dir(Some(bin_dir.clone()));
-    }
-    tool_context.images.auto_resize = options.settings.image_auto_resize();
-    let mut bash_options = ovo_tools::BashOptions::default();
-    bash_options.command_prefix = options.settings.shell_command_prefix();
-    // JavaScript's `if (customShellPath)` treats the empty string as absent.
-    bash_options.shell_path = options
-        .settings
-        .shell_path(&options.home)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
-    let registry = Arc::new(ToolRegistry::new(&tool_context, bash_options));
+    let (registry, shell_environment) = create_tool_registry(
+        &options.cwd,
+        &options.executor,
+        options.shell_temp_dir.as_ref(),
+        options.shell_bin_dir.as_ref(),
+        &options.settings,
+        &options.home,
+    )
+    .map_err(CreateError::ToolContext)?;
     let selected =
         selected_tool_names(&options.tools, options.settings.default_tools().as_deref())?;
     let (current, requested) = if uses_default_tools(&options.tools) && snapshot.has_existing {
@@ -1140,12 +1146,43 @@ fn build_tool_loadout(
         .iter()
         .map(|tool| tool.tool().name.clone())
         .collect::<Vec<_>>();
+    Ok((registry, active_tools_vec, active_names, shell_environment))
+}
+
+/// The registry half of tool construction (`_buildRuntime`'s
+/// `createAllToolDefinitions`): a fresh registry over the current
+/// settings' shell and image values, plus the shell environment the
+/// context carries.
+fn create_tool_registry(
+    cwd: &std::path::Path,
+    executor: &Arc<dyn Executor>,
+    shell_temp_dir: Option<&PathBuf>,
+    shell_bin_dir: Option<&PathBuf>,
+    settings: &ovo_config::SettingsManager,
+    home: &std::path::Path,
+) -> Result<(Arc<ToolRegistry>, ShellEnvironment), ovo_tools::ToolContextError> {
+    let mut tool_context = ToolContext::new(cwd.to_path_buf(), Arc::clone(executor))?;
+    if let Some(temp_dir) = shell_temp_dir {
+        tool_context = tool_context.with_temp_dir(temp_dir.clone());
+    }
+    if let Some(bin_dir) = shell_bin_dir {
+        tool_context = tool_context.with_bin_dir(Some(bin_dir.clone()));
+    }
+    tool_context.images.auto_resize = settings.image_auto_resize();
+    let mut bash_options = ovo_tools::BashOptions::default();
+    bash_options.command_prefix = settings.shell_command_prefix();
+    // JavaScript's `if (customShellPath)` treats the empty string as absent.
+    bash_options.shell_path = settings
+        .shell_path(home)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let registry = Arc::new(ToolRegistry::new(&tool_context, bash_options));
     let shell_environment = ShellEnvironment {
         temp_dir: tool_context.temp_dir.clone(),
         bin_dir: tool_context.bin_dir.clone(),
         env_base: tool_context.env_base,
     };
-    Ok((registry, active_tools_vec, active_names, shell_environment))
+    Ok((registry, shell_environment))
 }
 
 /// Shell execution environment pieces shared by the bash tool and user
@@ -1397,8 +1434,10 @@ impl AgentSession {
             shared,
             registry,
             exclude_tools: options.exclude_tools.clone(),
-            skills: options.skills.clone(),
-            prompt_templates: options.prompt_templates.clone(),
+            skills: Mutex::new(options.skills.clone()),
+            prompt_templates: Mutex::new(options.prompt_templates.clone()),
+            resource_options: options.resource_options.clone(),
+            tools_option: options.tools.clone(),
             models: options.models,
             spawner: options.spawner,
             sources: options.sources,
@@ -1471,6 +1510,27 @@ impl AgentSession {
     #[must_use]
     pub fn model_fallback_message(&self) -> Option<String> {
         self.model_fallback_message.clone()
+    }
+
+    /// `/skill:…` and `/template` expansion over the currently loaded
+    /// resources, in upstream order.
+    fn expand_command_text(
+        &self,
+        text: &str,
+    ) -> (String, Option<crate::resources::expand::ExpansionError>) {
+        let skills = self
+            .skills
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (text, error) = crate::resources::expand::expand_skill_command(text, &skills);
+        drop(skills);
+        let templates = self
+            .prompt_templates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let text = crate::resources::templates::expand_prompt_template(&text, &templates);
+        drop(templates);
+        (text, error)
     }
 
     fn prompt_options(&self) -> SystemPromptOptions {
@@ -1574,10 +1634,7 @@ impl AgentSession {
             images,
             streaming_behavior,
         } = options;
-        let (text, expansion_error) =
-            crate::resources::expand::expand_skill_command(&text, &self.skills);
-        let text =
-            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+        let (text, expansion_error) = self.expand_command_text(&text);
 
         if self.shared.lock().active {
             // Upstream decrements `_promptPreflightCount` in the `finally`
@@ -1790,10 +1847,7 @@ impl AgentSession {
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
-        let (text, expansion_error) =
-            crate::resources::expand::expand_skill_command(&text, &self.skills);
-        let text =
-            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+        let (text, expansion_error) = self.expand_command_text(&text);
         self.queue_steering(text, images).await;
         expansion_error
     }
@@ -1808,10 +1862,7 @@ impl AgentSession {
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
-        let (text, expansion_error) =
-            crate::resources::expand::expand_skill_command(&text, &self.skills);
-        let text =
-            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+        let (text, expansion_error) = self.expand_command_text(&text);
         self.queue_follow_up(text, images).await;
         expansion_error
     }

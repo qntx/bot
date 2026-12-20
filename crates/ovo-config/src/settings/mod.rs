@@ -748,6 +748,13 @@ pub(crate) fn object<'a>(
     document.get(key).and_then(Value::as_object)
 }
 
+/// The string entries of a settings array key (`skills`/`prompts`):
+/// non-strings drop out like upstream's typed settings validation.
+#[must_use]
+pub fn string_array_entries(document: &Map<String, Value>, key: &str) -> Vec<String> {
+    strings(document.get(key)).unwrap_or_default()
+}
+
 pub(crate) fn strings(value: Option<&Value>) -> Option<Vec<String>> {
     value.and_then(Value::as_array).map(|items| {
         items

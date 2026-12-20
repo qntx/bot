@@ -177,10 +177,28 @@ const compatPath = compatExport?.import ?? compatExport?.default;
 if (compatPath === undefined) {
   throw new Error("generator: pi-ai has no ./compat export");
 }
+type FauxCore = {
+  api: NonNullable<ProviderConfigInput["api"]>;
+  provider: string;
+  models: Array<ChatModelConfig & { provider: string; baseUrl: string }>;
+  stream: unknown;
+  streamSimple: unknown;
+  setResponses: (responses: unknown[]) => void;
+  getPendingResponseCount: () => number;
+};
 type FauxModule = {
   registerFauxProvider: (
     options: JsonObject & { api?: string; provider?: string },
   ) => FauxRegistration;
+  createFauxCore: (options: JsonObject & { api?: string; provider?: string }) => FauxCore;
+  registerApiProvider: (
+    provider: {
+      api: NonNullable<ProviderConfigInput["api"]>;
+      stream: unknown;
+      streamSimple: unknown;
+    },
+    sourceId: string,
+  ) => void;
   fauxAssistantMessage: (content: Json, options: JsonObject) => JsonObject;
   fauxText: (text: string) => Json;
   fauxThinking: (text: string) => Json;
@@ -236,9 +254,17 @@ type ActionOp =
   | { type: "executeBash"; command: string; excludeFromContext?: boolean }
   | { type: "abortBash" }
   | { type: "setSteeringMode"; mode: "all" | "one-at-a-time" }
-  | { type: "setFollowUpMode"; mode: "all" | "one-at-a-time" };
+  | { type: "setFollowUpMode"; mode: "all" | "one-at-a-time" }
+  | { type: "reload" }
+  | { type: "write"; path: string; content: string }
+  | { type: "remove"; path: string };
 type Action = {
-  on: "text_delta" | "tool_execution_start" | "agent_end" | "bash_execution_update";
+  on:
+    | "text_delta"
+    | "tool_execution_start"
+    | "agent_end"
+    | "bash_execution_update"
+    | "compaction_start";
   op: ActionOp;
 };
 type Prompt = {
@@ -275,6 +301,19 @@ type Scenario = {
   tokensPerSecond?: number;
   /** In-memory settings (`SettingsManager.inMemory`), e.g. `{ compaction: {...} }`. */
   settings?: JsonObject;
+  /**
+   * File-backed settings: written as the agent/project settings.json before session creation and
+   * loaded through `SettingsManager.create`, so `reload` picks up external writes. Mutually
+   * exclusive with `settings`.
+   */
+  settingsFiles?: { agent?: JsonObject; project?: JsonObject };
+  /**
+   * Enable skills, prompt templates and context files in the resource loader (all disabled by
+   * default).
+   */
+  resources?: true;
+  /** Files written into the agent directory before the first phase, keys relative to it. */
+  agentFiles?: Record<string, string>;
   /**
    * Entries written with upstream's SessionManager before the first phase, which then opens the
    * file; the resulting lines are recorded in the case input.
@@ -2243,7 +2282,12 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   process.env["TMPDIR"] = join(root, "tmp");
   process.env["PI_CODING_AGENT_DIR"] = agentDir;
   for (const [name, content] of Object.entries(scenario.files ?? {})) {
+    mkdirSync(dirname(join(cwd, name)), { recursive: true });
     writeFileSync(join(cwd, name), content);
+  }
+  for (const [name, content] of Object.entries(scenario.agentFiles ?? {})) {
+    mkdirSync(dirname(join(agentDir, name)), { recursive: true });
+    writeFileSync(join(agentDir, name), content);
   }
   if (scenario.noAuth !== true) {
     writeFileSync(
@@ -2253,7 +2297,11 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   }
 
   const models = scenario.models ?? [{ id: "faux-1" }];
-  const registration = faux.registerFauxProvider({
+  // `createFauxCore` over `registerFauxProvider`: the same registration
+  // (`registerApiProvider` is exactly what registerFauxProvider does
+  // internally), but the core stays reachable so the reload scenarios can
+  // re-register it after upstream's `resetApiProviders` clears the registry.
+  const registration = faux.createFauxCore({
     api: "faux-harness",
     provider: "faux",
     models: toJson(models),
@@ -2262,6 +2310,17 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       ? {}
       : { tokensPerSecond: scenario.tokensPerSecond }),
   });
+  const registerFauxApi = (): void => {
+    faux.registerApiProvider(
+      {
+        api: registration.api,
+        stream: registration.stream,
+        streamSimple: registration.streamSimple,
+      },
+      "faux-harness-generator",
+    );
+  };
+  registerFauxApi();
   const modelRuntime = await ModelRuntime.create({
     authPath: join(agentDir, "auth.json"),
     modelsPath: null,
@@ -2309,17 +2368,35 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       lines: parseJsonLines(readFileSync(sessionFile, "utf8")),
     };
   }
+  if (scenario.settingsFiles !== undefined) {
+    if (scenario.settingsFiles.agent !== undefined) {
+      writeFileSync(
+        join(agentDir, "settings.json"),
+        `${JSON.stringify(scenario.settingsFiles.agent, null, 2)}\n`,
+      );
+    }
+    if (scenario.settingsFiles.project !== undefined) {
+      mkdirSync(join(cwd, ".pi"), { recursive: true });
+      writeFileSync(
+        join(cwd, ".pi", "settings.json"),
+        `${JSON.stringify(scenario.settingsFiles.project, null, 2)}\n`,
+      );
+    }
+  }
   for (const phase of scenario.phases) {
-    const settingsManager = SettingsManager.inMemory(scenario.settings ?? {});
+    const settingsManager =
+      scenario.settingsFiles === undefined
+        ? SettingsManager.inMemory(scenario.settings ?? {})
+        : SettingsManager.create(cwd, agentDir);
     const resourceLoader = new DefaultResourceLoader({
       cwd,
       agentDir,
       settingsManager,
       noExtensions: true,
-      noSkills: true,
-      noPromptTemplates: true,
+      noSkills: scenario.resources !== true,
+      noPromptTemplates: scenario.resources !== true,
       noThemes: true,
-      noContextFiles: true,
+      noContextFiles: scenario.resources !== true,
     });
     await resourceLoader.reload();
     const sessionManager =
@@ -2468,6 +2545,39 @@ async function runScenario(scenario: Scenario): Promise<Case> {
               session.setFollowUpMode(op.mode);
               actionResults[index] = toJson({ followUpMode: session.followUpMode });
               break;
+            case "reload": {
+              let reloadError: string | null = null;
+              try {
+                await session.reload();
+                // `resetApiProviders` clears the runtime-registered faux api;
+                // the same core re-registers, exactly as upstream's tests
+                // re-register after a reload.
+                registerFauxApi();
+              } catch (error_: unknown) {
+                reloadError = error_ instanceof Error ? error_.message : String(error_);
+              }
+              actionResults[index] = toJson({
+                error: reloadError,
+                state: {
+                  steeringMode: session.steeringMode,
+                  followUpMode: session.followUpMode,
+                  activeTools: session.getActiveToolNames(),
+                  systemPrompt: session.systemPrompt,
+                },
+              });
+              break;
+            }
+            case "write": {
+              const target = join(root, op.path);
+              mkdirSync(dirname(target), { recursive: true });
+              writeFileSync(target, op.content.replaceAll("$ROOT", root));
+              actionResults[index] = toJson({ written: op.path });
+              break;
+            }
+            case "remove":
+              rmSync(join(root, op.path), { force: true });
+              actionResults[index] = toJson({ removed: op.path });
+              break;
           }
         } catch (error_: unknown) {
           actionResults[index] = toJson({
@@ -2510,7 +2620,8 @@ async function runScenario(scenario: Scenario): Promise<Case> {
               event.assistantMessageEvent.type === "text_delta") ||
             (action.on === "tool_execution_start" && event.type === "tool_execution_start") ||
             (action.on === "agent_end" && event.type === "agent_end") ||
-            (action.on === "bash_execution_update" && event.type === "bash_execution_update");
+            (action.on === "bash_execution_update" && event.type === "bash_execution_update") ||
+            (action.on === "compaction_start" && event.type === "compaction_start");
           if (hit) {
             fireAction(index, action);
           }
@@ -2597,10 +2708,13 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       sessionLines: written === null ? null : parseJsonLines(written),
     });
   }
-  registration.unregister();
   const workFiles: JsonObject = {};
   for (const name of readdirSync(cwd).toSorted()) {
-    workFiles[name] = readFileSync(join(cwd, name), "utf8");
+    // Directories (a project `.pi` of the reload scenarios) are not files;
+    // nested mutations are observable through the reload state snapshots.
+    if (statSync(join(cwd, name)).isFile()) {
+      workFiles[name] = readFileSync(join(cwd, name), "utf8");
+    }
   }
   const tmpDir = join(root, "tmp");
   const spillFiles: JsonObject = {};
@@ -2623,6 +2737,9 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       : { tokensPerSecond: scenario.tokensPerSecond }),
     files: toJson(scenario.files ?? {}),
     ...(scenario.settings === undefined ? {} : { settings: scenario.settings }),
+    ...(scenario.settingsFiles === undefined ? {} : { settingsFiles: scenario.settingsFiles }),
+    ...(scenario.resources === undefined ? {} : { resources: scenario.resources }),
+    ...(scenario.agentFiles === undefined ? {} : { agentFiles: scenario.agentFiles }),
     ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
     phases: toJson(scenario.phases),
   };
@@ -4143,6 +4260,125 @@ function renumberSessionIds(entries: Case[]): Case[] {
   }));
 }
 
+function reloadScenarios(): Scenario[] {
+  const settingsV1 = `${JSON.stringify(
+    {
+      steeringMode: "all",
+      followUpMode: "all",
+      defaultTools: ["read", "bash", "edit", "write", "grep"],
+    },
+    null,
+    2,
+  )}\n`;
+  const settingsV2 = `${JSON.stringify({ defaultTools: ["read", "bash", "edit", "write"] }, null, 2)}\n`;
+  return [
+    {
+      // agent-session.ts L3907-L3949: settings reload syncs the queue modes and
+      // newly added default tools activate, removed ones stay active.
+      name: "reload-settings",
+      upstreamTests: ["packages/coding-agent/test/agent-session-dynamic-tools.test.ts"],
+      settingsFiles: {},
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Before reload.",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: settingsV1 },
+                { type: "reload" },
+              ],
+            },
+            {
+              text: "After first reload.",
+              responses: [reply([text("Two.")])],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: settingsV2 },
+                { type: "reload" },
+              ],
+            },
+            { text: "After second reload.", responses: [reply([text("Three.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // The validation errors are verbatim upstream: streaming first, then
+      // compacting; a failed reload leaves the session state untouched.
+      name: "reload-errors",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Stream a little.",
+              responses: [reply([text("Streaming text.")])],
+              actions: [{ on: "text_delta", op: { type: "reload" } }],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "reload-errors-compacting",
+      upstreamTests: [],
+      settings: { compaction: { keepRecentTokens: 1 } },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1, 50),
+            {
+              compact: {},
+              at: 2000,
+              responses: [summaryAt(2000, "## Goal\nReload during compaction")],
+              actions: [{ on: "compaction_start", op: { type: "reload" } }],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      // resourceLoader.reload(): mutated context files and skills rebuild the
+      // system prompt; the post-reload prompt proves the runtime still streams.
+      name: "reload-resources",
+      upstreamTests: [],
+      resources: true,
+      files: {
+        "AGENTS.md": "baseline context file\n",
+      },
+      agentFiles: {
+        "skills/reload-skill/SKILL.md":
+          "---\nname: reload-skill\ndescription: Skill present at creation.\n---\n\nBaseline skill body.\n",
+      },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Before reload.",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                { type: "write", path: "work/AGENTS.md", content: "mutated context file\n" },
+                {
+                  type: "write",
+                  path: "agent/skills/added-skill/SKILL.md",
+                  content:
+                    "---\nname: added-skill\ndescription: Skill added before the reload.\n---\n\nAdded skill body.\n",
+                },
+                { type: "reload" },
+              ],
+            },
+            { text: "After reload.", responses: [reply([text("Two.")])] },
+          ],
+        },
+      ],
+    },
+  ];
+}
+
 const sessionCases: Case[] = [];
 for (const scenario of scenarios()) {
   sessionCases.push(await runScenario(scenario));
@@ -4154,6 +4390,11 @@ for (const scenario of compactionScenarios()) {
   compactionCases.push(await runScenario(scenario));
 }
 writeVectors("vectors/harness/compaction-session.json", renumberSessionIds(compactionCases));
+const reloadCases: Case[] = [];
+for (const scenario of reloadScenarios()) {
+  reloadCases.push(await runScenario(scenario));
+}
+writeVectors("vectors/harness/reload.json", renumberSessionIds(reloadCases));
 const printCases: Case[] = [];
 for (const scenario of cliScenarios()) {
   printCases.push(await runCliScenario(scenario));

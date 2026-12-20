@@ -669,23 +669,6 @@ pub(crate) fn project_trust(
     }
 }
 
-/// The string entries of a settings array key (`skills`/`prompts`):
-/// non-strings drop out like upstream's typed settings validation.
-fn settings_entries(
-    document: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-) -> Vec<String> {
-    document
-        .get(key)
-        .and_then(serde_json::Value::as_array)
-        .map_or_else(Vec::new, |entries| {
-            entries
-                .iter()
-                .filter_map(|entry| entry.as_str().map(str::to_owned))
-                .collect()
-        })
-}
-
 /// `collectSettingsDiagnostics` (settings-diagnostics.ts): the store's own
 /// Display already carries upstream's text.
 fn settings_diagnostics(
@@ -1026,10 +1009,14 @@ impl CliSessionFactory {
             &home_dir(),
             session_trusted,
         );
-        resource_options.global_skills = settings_entries(settings.global_settings(), "skills");
-        resource_options.project_skills = settings_entries(settings.project_settings(), "skills");
-        resource_options.global_prompts = settings_entries(settings.global_settings(), "prompts");
-        resource_options.project_prompts = settings_entries(settings.project_settings(), "prompts");
+        resource_options.global_skills =
+            ovo_config::settings::string_array_entries(settings.global_settings(), "skills");
+        resource_options.project_skills =
+            ovo_config::settings::string_array_entries(settings.project_settings(), "skills");
+        resource_options.global_prompts =
+            ovo_config::settings::string_array_entries(settings.global_settings(), "prompts");
+        resource_options.project_prompts =
+            ovo_config::settings::string_array_entries(settings.project_settings(), "prompts");
         resource_options.no_context_files = args.no_context_files;
         resource_options
             .system_prompt
@@ -1091,6 +1078,7 @@ impl CliSessionFactory {
                 scoped_models,
                 runtime_credentials: &runtime_credentials,
                 resources: &resources,
+                resource_options: &resource_options,
                 agent: &self.agent,
             },
         )
@@ -1120,6 +1108,7 @@ struct RuntimeParts<'a> {
     scoped_models: Vec<ovo_harness::model::ScopedModel>,
     runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
     resources: &'a ovo_harness::resources::Resources,
+    resource_options: &'a ovo_harness::resources::ResourceOptions,
     agent: &'a ovo_config::AgentDir,
 }
 
@@ -1138,6 +1127,7 @@ async fn build_session(
         scoped_models,
         runtime_credentials,
         resources,
+        resource_options,
         agent,
     } = parts;
     let tools = parse_tools_option(args.tools.clone(), args.no_tools)
@@ -1172,6 +1162,7 @@ async fn build_session(
             .await;
     }
 
+    options.resource_options = resource_options.clone();
     options.context_files.clone_from(&resources.context_files);
     options.custom_prompt.clone_from(&resources.custom_prompt);
     options

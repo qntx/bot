@@ -149,7 +149,7 @@ impl ResourceDiagnosticKind {
     clippy::struct_excessive_bools,
     reason = "the shape mirrors upstream's CLI flags one to one"
 )]
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ResourceOptions {
     /// The working directory.

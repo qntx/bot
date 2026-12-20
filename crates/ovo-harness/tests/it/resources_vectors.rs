@@ -29,6 +29,8 @@ use ovo_harness::system_prompt::{SystemPromptOptions, build_system_prompt_sectio
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::Value;
 
+use super::support::pi_to_ovo;
+
 fn assert_json_eq(name: &str, actual: &Value, expected: &Value) {
     assert!(
         js_value_eq(actual, expected),
@@ -147,22 +149,6 @@ fn materialise_tree(tree: &Value) -> tempfile::TempDir {
 
 /// `$ROOT` and the `.pi` project directory substituted into an expected
 /// JSON value, so upstream paths read as ovo's `.ovo` paths.
-/// The upstream project configuration directory reads as ovo's, whether
-/// a path continues below it or ends at it.
-fn pi_to_ovo(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(index) = rest.find("/.pi") {
-        let after = &rest[index + 4..];
-        let boundary = after.is_empty() || after.starts_with('/');
-        out.push_str(&rest[..index]);
-        out.push_str(if boundary { "/.ovo" } else { "/.pi" });
-        rest = after;
-    }
-    out.push_str(rest);
-    out
-}
-
 fn substitute_expected(value: &Value, root: &str) -> Value {
     match value {
         Value::String(text) => Value::String(pi_to_ovo(&text.replace("$ROOT", root))),

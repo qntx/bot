@@ -23,7 +23,7 @@ use serde_json::{Map, Value, json};
 
 use super::support::{
     TokioSpawn, VectorSources, align_duration_presence, assert_json_equal, faux_for,
-    has_masked_field, mask_wall_clock, normalize_root, normalize_root_text, padded_root,
+    has_masked_field, mask_wall_clock, normalize_root, normalize_root_text, padded_root, pi_to_ovo,
     record_event, request_recorder, session_lines, sorted_session_files, strings, thinking,
     thinking_wire,
 };
@@ -95,6 +95,7 @@ async fn collect_compaction_run(
     mut run: ovo_harness::CompactionRun,
     runtime: Arc<AgentSession>,
     abort_delay: Option<u64>,
+    action_driver: &mut Option<ActionDriver>,
 ) -> (Vec<Value>, Value) {
     let mut events = Vec::new();
     let mut abort_spawned = false;
@@ -109,6 +110,9 @@ async fn collect_compaction_run(
                 tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
                 runtime.abort().await;
             });
+        }
+        if let Some(driver) = action_driver {
+            driver.handle_event(&event).await;
         }
         if let Some(recorded) = record_event(&event) {
             events.push(recorded);
@@ -192,6 +196,7 @@ async fn run_action(
     action: Value,
     results: Arc<Mutex<Vec<Value>>>,
     pending_bash: Arc<Mutex<Vec<Option<BashTask>>>>,
+    root: &Path,
 ) {
     let index = action
         .get("i")
@@ -286,6 +291,50 @@ async fn run_action(
             runtime.set_follow_up_mode(vector_queue_mode(operation_object.get("mode")));
             json!({ "followUpMode": queue_mode_wire(runtime.follow_up_mode()) })
         }
+        "reload" => {
+            let error = match runtime.reload().await {
+                Ok(()) => Value::Null,
+                Err(error) => json!(error.to_string()),
+            };
+            json!({
+                "error": error,
+                "state": {
+                    "steeringMode": queue_mode_wire(runtime.steering_mode()),
+                    "followUpMode": queue_mode_wire(runtime.follow_up_mode()),
+                    "activeTools": runtime.active_tool_names(),
+                    "systemPrompt": runtime.system_prompt(),
+                },
+            })
+        }
+        "write" => {
+            let path = operation_object
+                .get("path")
+                .and_then(Value::as_str)
+                .expect("write path");
+            let root_text = root.to_string_lossy().into_owned();
+            let content = operation_object
+                .get("content")
+                .and_then(Value::as_str)
+                .expect("write content")
+                .replace("$ROOT", &root_text);
+            let target = root.join(pi_to_ovo(path));
+            std::fs::create_dir_all(target.parent().expect("write parent")).expect("write mkdir");
+            std::fs::write(target, content).expect("write file");
+            json!({ "written": path })
+        }
+        "remove" => {
+            let path = operation_object
+                .get("path")
+                .and_then(Value::as_str)
+                .expect("remove path");
+            let target = root.join(pi_to_ovo(path));
+            match std::fs::remove_file(&target) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("remove {}: {error}", target.display()),
+            }
+            json!({ "removed": path })
+        }
         _ => json!({"error": format!("unknown action op {operation}")}),
     };
     results.lock().expect("action results")[index] = outcome;
@@ -303,6 +352,7 @@ fn action_event_matches(on: &str, event: &SessionEvent) -> bool {
         "tool_execution_start" => matches!(event, SessionEvent::ToolExecutionStart { .. }),
         "agent_end" => matches!(event, SessionEvent::AgentEnd { .. }),
         "bash_execution_update" => matches!(event, SessionEvent::BashExecutionUpdate { .. }),
+        "compaction_start" => matches!(event, SessionEvent::CompactionStart { .. }),
         _ => false,
     }
 }
@@ -317,6 +367,7 @@ struct ActionDriver {
     results: Arc<Mutex<Vec<Value>>>,
     pending_bash: Arc<Mutex<Vec<Option<BashTask>>>>,
     spill_paths: Arc<Mutex<BTreeSet<PathBuf>>>,
+    root: PathBuf,
 }
 
 impl ActionDriver {
@@ -325,6 +376,7 @@ impl ActionDriver {
         actions: Vec<Value>,
         result_count: usize,
         spill_paths: Arc<Mutex<BTreeSet<PathBuf>>>,
+        root: PathBuf,
     ) -> Self {
         let action_count = actions.len();
         Self {
@@ -336,6 +388,7 @@ impl ActionDriver {
                 std::iter::repeat_with(|| None).take(result_count).collect(),
             )),
             spill_paths,
+            root,
         }
     }
 
@@ -366,6 +419,7 @@ impl ActionDriver {
                 action,
                 Arc::clone(&self.results),
                 Arc::clone(&self.pending_bash),
+                &self.root,
             )
             .await;
         }
@@ -408,6 +462,7 @@ impl ActionDriver {
                 action,
                 Arc::clone(&self.results),
                 Arc::clone(&self.pending_bash),
+                &self.root,
             )
             .await;
             // Idle operations are sequential in the generator; without
@@ -481,7 +536,7 @@ async fn handle_prompt_event(
             let runtime = Arc::clone(runtime);
             *compaction_task = Some(tokio::spawn(async move {
                 let run = runtime.compact(None).await;
-                collect_compaction_run(run, Arc::clone(&runtime), None).await
+                collect_compaction_run(run, Arc::clone(&runtime), None, &mut None).await
             }));
         } else {
             let runtime = Arc::clone(runtime);
@@ -567,7 +622,24 @@ pub(super) async fn run_case(case: &Value) -> usize {
         .and_then(Value::as_object)
         .expect("files")
     {
-        std::fs::write(work.join(file), content.as_str().expect("file text")).expect("write input");
+        let target = work.join(pi_to_ovo(file));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).expect("input parent");
+        }
+        std::fs::write(target, content.as_str().expect("file text")).expect("write input");
+    }
+    for (file, content) in input
+        .get("agentFiles")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default()
+    {
+        let target = agent.join(pi_to_ovo(&file));
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).expect("agent file parent");
+        }
+        std::fs::write(target, content.as_str().expect("agent file text"))
+            .expect("write agent input");
     }
     if let Some(seed) = input.get("seed") {
         let file = seed.get("file").and_then(Value::as_str).expect("seed file");
@@ -705,15 +777,39 @@ pub(super) async fn run_case(case: &Value) -> usize {
                 })
                 .expect("create session")
         };
-        let settings_document = input
-            .get("settings")
-            .and_then(Value::as_object)
-            .cloned()
-            .unwrap_or_default();
+        let settings_manager = input.get("settingsFiles").map_or_else(
+            || {
+                let settings_document = input
+                    .get("settings")
+                    .and_then(Value::as_object)
+                    .cloned()
+                    .unwrap_or_default();
+                SettingsManager::in_memory(settings_document)
+            },
+            |settings_files| {
+                // File-backed settings of the reload scenarios: upstream writes
+                // the project document at `.pi/settings.json`, ovo reads `.ovo`.
+                if let Some(agent_document) = settings_files.get("agent") {
+                    let json =
+                        ovo_ai::json::to_string(agent_document).expect("agent settings json");
+                    std::fs::write(agent.join("settings.json"), format!("{json}\n"))
+                        .expect("write agent settings");
+                }
+                if let Some(project_document) = settings_files.get("project") {
+                    let project_dir = work.join(".ovo");
+                    std::fs::create_dir_all(&project_dir).expect("project settings dir");
+                    let json =
+                        ovo_ai::json::to_string(project_document).expect("project settings json");
+                    std::fs::write(project_dir.join("settings.json"), format!("{json}\n"))
+                        .expect("write project settings");
+                }
+                SettingsManager::load(&ovo_config::AgentDir::new(agent.clone()), &work, true)
+            },
+        );
         let mut options = AgentSessionOptions::new(
             work.clone(),
             Arc::clone(&models),
-            SettingsManager::in_memory(settings_document),
+            settings_manager,
             Arc::new(LocalExecutor::new()),
             Arc::new(TokioSpawn),
             sources.clone(),
@@ -727,6 +823,22 @@ pub(super) async fn run_case(case: &Value) -> usize {
         options.shell_temp_dir = Some(tmp.clone());
         options.shell_bin_dir = Some(agent.join("bin"));
         options.home = home.clone();
+        if input.get("resources").and_then(Value::as_bool) == Some(true) {
+            // The reload-resources scenario loads skills, prompt templates
+            // and context files off the real tree; the reload then re-reads
+            // them through the retained options.
+            let resource_options =
+                ovo_harness::resources::ResourceOptions::new(&work, &agent, &home, true);
+            let resources = ovo_harness::resources::load_resources(&resource_options);
+            options.resource_options = resource_options;
+            options.context_files.clone_from(&resources.context_files);
+            options.custom_prompt.clone_from(&resources.custom_prompt);
+            options
+                .append_system_prompt
+                .clone_from(&resources.append_system_prompt);
+            options.skills.clone_from(&resources.skills);
+            options.prompt_templates.clone_from(&resources.templates);
+        }
         if let Some(model_id) = create.get("model").and_then(Value::as_str) {
             options.model = Some(
                 faux.models()
@@ -767,7 +879,28 @@ pub(super) async fn run_case(case: &Value) -> usize {
             let mut error = None;
             let mut events = Vec::new();
             let mut compact = None;
-            let mut action_driver = None;
+            let actions = prompt_input
+                .get("actions")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let after_idle = prompt_input
+                .get("afterIdle")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let has_action_replay =
+                prompt_input.get("actions").is_some() || prompt_input.get("afterIdle").is_some();
+            let mut action_driver = has_action_replay.then(|| {
+                let action_count = actions.len();
+                ActionDriver::new(
+                    Arc::clone(&runtime),
+                    actions,
+                    action_count,
+                    Arc::clone(&spill_paths),
+                    root.clone(),
+                )
+            });
             if let Some(compact_input) = prompt_input.get("compact") {
                 let run = runtime
                     .compact(
@@ -783,36 +916,24 @@ pub(super) async fn run_case(case: &Value) -> usize {
                         abort.get("on").and_then(Value::as_str) == Some("compaction_start")
                     })
                     .and_then(|abort| abort.get("delayMs").and_then(Value::as_u64));
-                let (compact_events, outcome) =
-                    collect_compaction_run(run, Arc::clone(&runtime), abort_delay).await;
+                let (compact_events, outcome) = collect_compaction_run(
+                    run,
+                    Arc::clone(&runtime),
+                    abort_delay,
+                    &mut action_driver,
+                )
+                .await;
                 events.extend(compact_events);
                 compact = Some(outcome);
+                if let Some(driver) = &mut action_driver {
+                    driver.resolve_pending_bash().await;
+                    driver.run_after_idle(&after_idle).await;
+                }
             } else {
                 // The upstream vector records the session subscription, not a
                 // prompt-private copy. That subscription is also the only channel
                 // still alive for bash executions started after the run settles.
                 let mut subscription = runtime.subscribe();
-                let actions = prompt_input
-                    .get("actions")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let after_idle = prompt_input
-                    .get("afterIdle")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default();
-                let has_action_replay = prompt_input.get("actions").is_some()
-                    || prompt_input.get("afterIdle").is_some();
-                action_driver = has_action_replay.then(|| {
-                    let action_count = actions.len();
-                    ActionDriver::new(
-                        Arc::clone(&runtime),
-                        actions,
-                        action_count,
-                        Arc::clone(&spill_paths),
-                    )
-                });
                 let mut prompt_options = PromptOptions::default();
                 prompt_options.images = vector_images(prompt_input.get("images"));
                 prompt_options.streaming_behavior =
@@ -1104,5 +1225,13 @@ async fn harness_compaction_session_vectors_realtime_aborts() {
         if has_abort(&case) {
             run_case(&case).await;
         }
+    }
+}
+
+/// parity: RES-RELOAD
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn harness_reload_vectors() {
+    for case in vector_cases("vectors/harness/reload.json") {
+        run_case(&case).await;
     }
 }
