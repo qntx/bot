@@ -230,6 +230,11 @@ async fn run_action(
                 .to_owned();
             let images = vector_images(operation_object.get("images"));
             // ovo has no extension input handlers, so the wire disposition
+            // is always "queued". The expansion error is deliberately
+            // dropped here: upstream steer/followUp report it only through
+            // extensionRunner.emitError, which the vector format does not
+            // record; the dedicated queue_vectors assertion covers it.
+            // ovo has no extension input handlers, so the wire disposition
             // is always "queued"; the expansion error rides the return
             // value, which the dedicated replay assertion covers.
             if operation == "steer" {
@@ -310,7 +315,6 @@ struct ActionDriver {
     results: Arc<Mutex<Vec<Value>>>,
     pending_bash: Arc<Mutex<Vec<Option<BashTask>>>>,
     spill_paths: Arc<Mutex<BTreeSet<PathBuf>>>,
-    tail: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl ActionDriver {
@@ -330,7 +334,6 @@ impl ActionDriver {
                 std::iter::repeat_with(|| None).take(result_count).collect(),
             )),
             spill_paths,
-            tail: None,
         }
     }
 
@@ -352,45 +355,17 @@ impl ActionDriver {
             self.fired[index] = true;
             let mut action = self.actions[index].clone();
             action["i"] = json!(index);
-            if action.get("delayMs").is_some() {
-                self.fire(index);
-            } else {
-                // Upstream's promise microtask runs before the next faux
-                // stream event. Spawning here would let the runtime emit
-                // text_end/message_end first on Tokio, so immediate actions
-                // execute in the listener turn itself.
-                run_action(
-                    Arc::clone(&self.runtime),
-                    action,
-                    Arc::clone(&self.results),
-                    Arc::clone(&self.pending_bash),
-                )
-                .await;
-            }
-        }
-    }
-
-    fn fire(&mut self, index: usize) {
-        let previous = self.tail.take();
-        let runtime = Arc::clone(&self.runtime);
-        let mut action = self.actions[index].clone();
-        action["i"] = json!(index);
-        let results = Arc::clone(&self.results);
-        let pending_bash = Arc::clone(&self.pending_bash);
-        self.tail = Some(tokio::spawn(async move {
-            if let Some(previous) = previous {
-                previous.await.expect("prior action");
-            }
-            if let Some(delay) = action.get("delayMs").and_then(Value::as_u64) {
-                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
-            }
-            run_action(runtime, action, results, pending_bash).await;
-        }));
-    }
-
-    async fn finish_action_chain(&mut self) {
-        if let Some(tail) = self.tail.take() {
-            tail.await.expect("action chain");
+            // Upstream's promise microtask runs before the next faux
+            // stream event. Spawning here would let the runtime emit
+            // text_end/message_end first on Tokio, so actions execute in
+            // the listener turn itself.
+            run_action(
+                Arc::clone(&self.runtime),
+                action,
+                Arc::clone(&self.results),
+                Arc::clone(&self.pending_bash),
+            )
+            .await;
         }
     }
 
@@ -889,9 +864,6 @@ pub(super) async fn run_case(case: &Value) -> usize {
                         )
                         .await;
                         if action_driver.is_some() {
-                            if let Some(driver) = &mut action_driver {
-                                driver.finish_action_chain().await;
-                            }
                             drain_prompt_events(
                                 &mut subscription,
                                 &runtime,
@@ -917,19 +889,6 @@ pub(super) async fn run_case(case: &Value) -> usize {
                             .await;
                             if let Some(driver) = &mut action_driver {
                                 driver.run_after_idle(&after_idle).await;
-                            }
-                            drain_prompt_events(
-                                &mut subscription,
-                                &runtime,
-                                &prompt_input,
-                                &mut abort_spawned,
-                                &mut compaction_task,
-                                &mut action_driver,
-                                &mut events,
-                            )
-                            .await;
-                            if let Some(driver) = &mut action_driver {
-                                driver.finish_action_chain().await;
                             }
                             drain_prompt_events(
                                 &mut subscription,

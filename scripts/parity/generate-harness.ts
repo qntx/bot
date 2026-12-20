@@ -240,8 +240,6 @@ type ActionOp =
 type Action = {
   on: "text_delta" | "tool_execution_start" | "agent_end" | "bash_execution_update";
   op: ActionOp;
-  /** Real delay after the triggering event, for bash timing steps. */
-  delayMs?: number;
 };
 type Prompt = {
   /** The prompt text; absent for a manual `compact` step. */
@@ -2499,11 +2497,6 @@ async function runScenario(scenario: Scenario): Promise<Case> {
         }
         fired.add(index);
         const runActionStep = async (): Promise<void> => {
-          if (action.delayMs !== undefined) {
-            await new Promise<void>((resolve) => {
-              setTimeout(resolve, action.delayMs);
-            });
-          }
           await runAction(index, action);
         };
         // oxlint-disable-next-line promise/prefer-await-to-then -- the synchronous event listener must append to the ordered action chain
