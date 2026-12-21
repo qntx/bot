@@ -1,11 +1,13 @@
 //! The `google-generative-ai` adapter (upstream `api/google-generative-ai.ts`).
 //!
-//! [`build_request`] ports `buildParams` and `createClient`: pi's
+//! [`build_request`](crate::api::google_generative_ai::build_request) ports
+//! `buildParams` and `createClient`: pi's
 //! `GenerateContentParameters` (what `onPayload` sees) plus url and headers.
 //! The `@google/genai` SDK transformation that turns the params into the
 //! wire body lives in [`crate::api::google_shared::wire`] and applies after
 //! any `onPayload` replacement, exactly like the SDK applies it to the
-//! hook's output. The streaming side is [`GoogleGenerativeAiApi`].
+//! hook's output. The streaming side lives in the `stream` module
+//! (feature `http`).
 
 use serde_json::{Map, Value};
 

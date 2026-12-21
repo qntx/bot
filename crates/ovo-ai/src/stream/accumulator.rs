@@ -12,7 +12,7 @@
 //! placeholder because the wire event carries no call fields; the channel's
 //! internal `ToolcallStart` item puts id/name/initial arguments on the block
 //! before the event is yielded (the argument parser stays empty — the
-//! arguments arrive as delta text, see [`FoldToolCall`]). On a provider `replace` restart the accumulator's parser
+//! arguments arrive as delta text, see `FoldToolCall`). On a provider `replace` restart the accumulator's parser
 //! is reset through an internal patch as well, but a fold that only replays
 //! `toolcall_delta` events sees the transient pre-`toolcall_end` state, same
 //! as upstream's wire clients.
