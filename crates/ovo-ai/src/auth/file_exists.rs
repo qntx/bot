@@ -66,9 +66,10 @@ pub struct ProcessFileExists;
 impl FileExists for ProcessFileExists {
     fn file_exists(&self, path: &str) -> bool {
         let resolved = if path.starts_with('~') {
-            std::env::home_dir().map_or_else(|| path.to_owned(), |home| {
-                expand_tilde(path, &home.to_string_lossy())
-            })
+            std::env::home_dir().map_or_else(
+                || path.to_owned(),
+                |home| expand_tilde(path, &home.to_string_lossy()),
+            )
         } else {
             path.to_owned()
         };

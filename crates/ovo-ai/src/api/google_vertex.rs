@@ -300,9 +300,7 @@ pub fn vertex_url_base(
         base.push('/');
         base.push_str(version);
     }
-    if prepend
-        && let (Some(project), Some(location)) = (project, location)
-    {
+    if prepend && let (Some(project), Some(location)) = (project, location) {
         base.push_str("/projects/");
         base.push_str(project);
         base.push_str("/locations/");
@@ -472,8 +470,7 @@ mod stream {
             let fallback = base.clone();
             AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
                 let signal = options.base.signal.clone().unwrap_or_default();
-                let outcome =
-                    run(&http, &tokens, &model, &context, &options, &mut sender).await;
+                let outcome = run(&http, &tokens, &model, &context, &options, &mut sender).await;
                 finish(sender, outcome, signal.is_cancelled()).await;
             })
             .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
@@ -532,10 +529,7 @@ mod stream {
         let bearer = if key.is_some() {
             None
         } else {
-            Some(
-                crate::auth::gcp::access_token(http, tokens, &scoped, &signal)
-                    .await?,
-            )
+            Some(crate::auth::gcp::access_token(http, tokens, &scoped, &signal).await?)
         };
         let normalized = crate::transcript::collapse_system_messages(context);
         let request = build_request(model, &normalized, &scoped, bearer.as_deref())?;

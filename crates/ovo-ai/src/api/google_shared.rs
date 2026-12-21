@@ -111,10 +111,7 @@ pub fn gemini_major_version(model_id: &str) -> Option<u64> {
         let rest = &lower[position..];
         if let Some(suffix) = rest.strip_prefix("gemini-") {
             let suffix = suffix.strip_prefix("live-").unwrap_or(suffix);
-            let digits: String = suffix
-                .chars()
-                .take_while(char::is_ascii_digit)
-                .collect();
+            let digits: String = suffix.chars().take_while(char::is_ascii_digit).collect();
             if digits.is_empty() {
                 position += 1;
                 continue;
@@ -169,16 +166,19 @@ fn gemma4(id: &str) -> bool {
     for start in 0..bytes.len() {
         let Some(rest) = id.get(start..) else { break };
         if let Some(rest) = rest.strip_prefix("gemma")
-            && rest.strip_prefix('-').unwrap_or(rest).starts_with('4') {
-                return true;
-            }
+            && rest.strip_prefix('-').unwrap_or(rest).starts_with('4')
+        {
+            return true;
+        }
     }
     false
 }
 
 /// `toGoogleThinkingLevel`.
 #[must_use]
-pub const fn to_google_thinking_level(level: ResolvedGoogleThinkingLevel) -> GoogleApiThinkingLevel {
+pub const fn to_google_thinking_level(
+    level: ResolvedGoogleThinkingLevel,
+) -> GoogleApiThinkingLevel {
     match level {
         ThinkingLevel::Minimal => GoogleApiThinkingLevel::Minimal,
         ThinkingLevel::Low => GoogleApiThinkingLevel::Low,
@@ -249,10 +249,8 @@ pub fn disabled_google_thinking_config(model: &Model) -> Map<String, Value> {
         config.insert("thinkingBudget".into(), Value::from(0));
         return config;
     }
-    let fallback = crate::cost::clamp_thinking_level(
-        model,
-        crate::types::model::ModelThinkingLevel::Off,
-    );
+    let fallback =
+        crate::cost::clamp_thinking_level(model, crate::types::model::ModelThinkingLevel::Off);
     let Some(level) = fallback.thinking() else {
         config.insert("thinkingBudget".into(), Value::from(0));
         return config;
@@ -344,10 +342,7 @@ fn convert_assistant_block(
                 return None;
             }
             let mut part = Map::new();
-            part.insert(
-                "text".into(),
-                Value::from(sanitize_surrogates(&text.text)),
-            );
+            part.insert("text".into(), Value::from(sanitize_surrogates(&text.text)));
             if let Some(signature) = signature {
                 part.insert("thoughtSignature".into(), Value::from(signature));
             }
@@ -360,8 +355,7 @@ fn convert_assistant_block(
                 }
                 return Some(json!({ "text": sanitize_surrogates(&thinking.thinking) }));
             }
-            let signature =
-                resolve_thought_signature(same, thinking.thinking_signature.as_deref());
+            let signature = resolve_thought_signature(same, thinking.thinking_signature.as_deref());
             if js_trim(&thinking.thinking).is_empty() && signature.is_none() {
                 return None;
             }
@@ -402,22 +396,23 @@ pub fn convert_messages(model: &Model, context: &TranscriptContext) -> Vec<Value
     let conversation = without_initial_system_message(collapsed.messages());
     let mut contents: Vec<Value> = Vec::new();
     let requires_id = requires_tool_call_id(&model.id);
-    let normalize = move |id: &str, _model: &Model, _assistant: &crate::types::message::AssistantMessage| {
-        if !requires_id {
-            return id.to_owned();
-        }
-        let replaced: String = id
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                    c
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        crate::text::owned_slice(&replaced, 0, 64)
-    };
+    let normalize =
+        move |id: &str, _model: &Model, _assistant: &crate::types::message::AssistantMessage| {
+            if !requires_id {
+                return id.to_owned();
+            }
+            let replaced: String = id
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            crate::text::owned_slice(&replaced, 0, 64)
+        };
     let transformed = crate::transform::transform_messages(conversation, model, Some(&normalize));
 
     for msg in &transformed {
@@ -433,9 +428,9 @@ pub fn convert_messages(model: &Model, context: &TranscriptContext) -> Vec<Value
                     let mut parts = Vec::new();
                     for item in blocks {
                         match item {
-                            UserContentBlock::Text(text) => parts.push(
-                                json!({ "text": sanitize_surrogates(&text.text) }),
-                            ),
+                            UserContentBlock::Text(text) => parts.push(json!({
+                                "text": sanitize_surrogates(&text.text)
+                            })),
                             UserContentBlock::Image(image) => parts.push(json!({
                                 "inlineData": {
                                     "mimeType": image.mime_type,
@@ -484,7 +479,9 @@ fn is_function_response_turn(last: &Value) -> bool {
             .get("parts")
             .and_then(Value::as_array)
             .is_some_and(|parts| {
-                parts.iter().any(|part| part.get("functionResponse").is_some())
+                parts
+                    .iter()
+                    .any(|part| part.get("functionResponse").is_some())
             })
 }
 
@@ -533,17 +530,12 @@ fn push_tool_result(
     };
     let image_parts: Vec<Value> = images
         .iter()
-        .map(|image| {
-            json!({ "inlineData": { "mimeType": image.mime_type, "data": image.data } })
-        })
+        .map(|image| json!({ "inlineData": { "mimeType": image.mime_type, "data": image.data } }))
         .collect();
     let mut function_response = Map::new();
     function_response.insert("name".into(), Value::from(result.tool_name.clone()));
     let key = if result.is_error { "error" } else { "output" };
-    function_response.insert(
-        "response".into(),
-        json!({ key: response_value }),
-    );
+    function_response.insert("response".into(), json!({ key: response_value }));
     if has_images && multimodal {
         function_response.insert("parts".into(), Value::from(image_parts.clone()));
     }
@@ -665,7 +657,10 @@ pub fn rewrite_const_as_enum(schema: &Value, is_name_map: bool) -> Value {
             if !is_name_map
                 && result.contains_key("const")
                 && !result.contains_key("enum")
-                && matches!(result.get("const"), Some(Value::String(_) | Value::Number(_)))
+                && matches!(
+                    result.get("const"),
+                    Some(Value::String(_) | Value::Number(_))
+                )
             {
                 let Some(value) = result.shift_remove("const") else {
                     return Value::Object(result);
@@ -714,7 +709,9 @@ pub fn convert_tools(
         }
         declarations.push(Value::Object(declaration));
     }
-    Ok(Some(Value::from(vec![json!({ "functionDeclarations": declarations })])))
+    Ok(Some(Value::from(vec![
+        json!({ "functionDeclarations": declarations }),
+    ])))
 }
 
 /// `supportsGoogleStrictToolSampling`.
@@ -808,9 +805,7 @@ pub fn format_google_prompt_block_error(provider_name: &str, feedback: &Value) -
 ///
 /// # Errors
 /// Upstream throws on an unhandled reason; the caller records the message.
-pub fn map_stop_reason(
-    reason: &str,
-) -> Result<crate::types::content::StopReason, String> {
+pub fn map_stop_reason(reason: &str) -> Result<crate::types::content::StopReason, String> {
     use crate::types::content::StopReason;
     match reason {
         "STOP" => Ok(StopReason::Stop),
@@ -871,8 +866,7 @@ pub fn build_params(
     } else {
         resolve_google_function_calling_mode(&current_tools, tool_choice, supports_strict_mode)?
     };
-    let system_instruction = initial_system
-        .map_or_default(crate::text::get_system_message_text);
+    let system_instruction = initial_system.map_or_default(crate::text::get_system_message_text);
 
     let mut config = Map::new();
     for (key, value) in generation {
@@ -928,96 +922,6 @@ pub fn build_params(
     params.insert("contents".into(), Value::from(contents));
     params.insert("config".into(), Value::Object(config));
     Ok(params)
-}
-
-
-/// The `@google/genai` response-side conversion
-/// (`generateContentResponseFromMldev`/`generateContentResponseFromVertex`
-/// with `candidateFromMldev`): the chunk object is rebuilt in the
-/// converter's key order and unknown keys are dropped. `content` (and
-/// vertex candidates wholesale) pass through by identity; mldev
-/// `citationMetadata` renames `citationSources` to `citations`.
-pub(crate) fn convert_response(chunk: &Value, variant: wire::Variant) -> Value {
-    use serde_json::Map;
-    let Some(object) = chunk.as_object() else {
-        return chunk.clone();
-    };
-    let mut out = Map::new();
-    if let Some(value) = object.get("sdkHttpResponse") {
-        out.insert("sdkHttpResponse".into(), value.clone());
-    }
-    if let Some(candidates) = object.get("candidates") {
-        let converted = match (variant, candidates) {
-            (wire::Variant::Mldev, Value::Array(items)) => Value::Array(
-                items.iter().map(convert_candidate_mldev).collect(),
-            ),
-            _ => candidates.clone(),
-        };
-        out.insert("candidates".into(), converted);
-    }
-    let tail: &[&str] = match variant {
-        wire::Variant::Mldev => &[
-            "modelVersion",
-            "promptFeedback",
-            "responseId",
-            "usageMetadata",
-            "modelStatus",
-        ],
-        wire::Variant::Vertex => &[
-            "createTime",
-            "modelVersion",
-            "promptFeedback",
-            "responseId",
-            "usageMetadata",
-        ],
-    };
-    for key in tail {
-        if let Some(value) = object.get(*key) {
-            out.insert((*key).into(), value.clone());
-        }
-    }
-    Value::Object(out)
-}
-
-/// `candidateFromMldev`: fixed key order, unknown keys dropped, `content`
-/// by identity, `citationMetadata` with `citationSources` renamed to
-/// `citations`.
-fn convert_candidate_mldev(candidate: &Value) -> Value {
-    use serde_json::Map;
-    let Some(object) = candidate.as_object() else {
-        return candidate.clone();
-    };
-    let mut out = Map::new();
-    if let Some(content) = object.get("content") {
-        out.insert("content".into(), content.clone());
-    }
-    if let Some(citations) = object.get("citationMetadata") {
-        let renamed = citations
-            .as_object()
-            .and_then(|meta| meta.get("citationSources"))
-            .map_or(Value::Object(Map::new()), |sources| {
-                let mut citation = Map::new();
-                citation.insert("citations".into(), sources.clone());
-                Value::Object(citation)
-            });
-        out.insert("citationMetadata".into(), renamed);
-    }
-    for key in [
-        "tokenCount",
-        "finishReason",
-        "groundingMetadata",
-        "avgLogprobs",
-        "index",
-        "logprobsResult",
-        "safetyRatings",
-        "urlContextMetadata",
-        "continuationToken",
-    ] {
-        if let Some(value) = object.get(key) {
-            out.insert(key.into(), value.clone());
-        }
-    }
-    Value::Object(out)
 }
 
 /// pi's `GoogleOptions.thinking` — what `streamSimple` resolves.
@@ -1339,9 +1243,13 @@ pub mod wire {
             // Variant-specific forbidden fields error even on `undefined`;
             // our values cannot be `undefined`, presence is the check.
             match (key, variant) {
-                ("routingConfig" | "modelSelectionConfig" | "audioTimestamp" | "modelArmorConfig", Variant::Mldev)
-                    if map.contains_key(key) =>
-                {
+                (
+                    "routingConfig"
+                    | "modelSelectionConfig"
+                    | "audioTimestamp"
+                    | "modelArmorConfig",
+                    Variant::Mldev,
+                ) if map.contains_key(key) => {
                     return Err(mldev_only(key));
                 }
                 ("store", Variant::Vertex) if map.contains_key(key) => {
@@ -1388,7 +1296,10 @@ pub mod wire {
             body.insert("generationConfig".into(), Value::Object(generation));
         }
         let bytes = crate::json::to_vec(&Value::Object(body)).map_err(|error| error.to_string())?;
-        Ok(Transformed { model_path, body: bytes })
+        Ok(Transformed {
+            model_path,
+            body: bytes,
+        })
     }
 }
 
@@ -1400,25 +1311,115 @@ pub mod wire {
 pub(crate) mod stream {
     use std::sync::Arc;
 
+    use bytes::Buf as _;
     use bytes::Bytes;
     use futures::StreamExt;
     use serde_json::Value;
     use tokio_util::sync::CancellationToken;
 
-    use super::{format_google_prompt_block_error, map_stop_reason, retain_thought_signature};
+    use super::{
+        format_google_prompt_block_error, map_stop_reason, retain_thought_signature, wire,
+    };
     use crate::api::stream_support::{
         closed, header_pairs, notify_response, on_provider_stream_event, request_policy,
     };
     use crate::cost::calculate_cost;
     use crate::http::client::HttpClient;
     use crate::http::retry::jitter;
-    use bytes::Buf as _;
-
     use crate::options::StreamOptions;
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
     use crate::types::model::Model;
     use crate::types::usage::Usage;
+
+    /// The `@google/genai` response-side conversion
+    /// (`generateContentResponseFromMldev`/`generateContentResponseFromVertex`
+    /// with `candidateFromMldev`): the chunk object is rebuilt in the
+    /// converter's key order and unknown keys are dropped. `content` (and
+    /// vertex candidates wholesale) pass through by identity; mldev
+    /// `citationMetadata` renames `citationSources` to `citations`.
+    fn convert_response(chunk: &Value, variant: wire::Variant) -> Value {
+        use serde_json::Map;
+        let Some(object) = chunk.as_object() else {
+            return chunk.clone();
+        };
+        let mut out = Map::new();
+        if let Some(value) = object.get("sdkHttpResponse") {
+            out.insert("sdkHttpResponse".into(), value.clone());
+        }
+        if let Some(candidates) = object.get("candidates") {
+            let converted = match (variant, candidates) {
+                (wire::Variant::Mldev, Value::Array(items)) => {
+                    Value::Array(items.iter().map(convert_candidate_mldev).collect())
+                }
+                _ => candidates.clone(),
+            };
+            out.insert("candidates".into(), converted);
+        }
+        let tail: &[&str] = match variant {
+            wire::Variant::Mldev => &[
+                "modelVersion",
+                "promptFeedback",
+                "responseId",
+                "usageMetadata",
+                "modelStatus",
+            ],
+            wire::Variant::Vertex => &[
+                "createTime",
+                "modelVersion",
+                "promptFeedback",
+                "responseId",
+                "usageMetadata",
+            ],
+        };
+        for key in tail {
+            if let Some(value) = object.get(*key) {
+                out.insert((*key).into(), value.clone());
+            }
+        }
+        Value::Object(out)
+    }
+
+    /// `candidateFromMldev`: fixed key order, unknown keys dropped, `content`
+    /// by identity, `citationMetadata` with `citationSources` renamed to
+    /// `citations`.
+    fn convert_candidate_mldev(candidate: &Value) -> Value {
+        use serde_json::Map;
+        let Some(object) = candidate.as_object() else {
+            return candidate.clone();
+        };
+        let mut out = Map::new();
+        if let Some(content) = object.get("content") {
+            out.insert("content".into(), content.clone());
+        }
+        if let Some(citations) = object.get("citationMetadata") {
+            let renamed = citations
+                .as_object()
+                .and_then(|meta| meta.get("citationSources"))
+                .map_or(Value::Object(Map::new()), |sources| {
+                    let mut citation = Map::new();
+                    citation.insert("citations".into(), sources.clone());
+                    Value::Object(citation)
+                });
+            out.insert("citationMetadata".into(), renamed);
+        }
+        for key in [
+            "tokenCount",
+            "finishReason",
+            "groundingMetadata",
+            "avgLogprobs",
+            "index",
+            "logprobsResult",
+            "safetyRatings",
+            "urlContextMetadata",
+            "continuationToken",
+        ] {
+            if let Some(value) = object.get(key) {
+                out.insert(key.into(), value.clone());
+            }
+        }
+        Value::Object(out)
+    }
 
     /// One prepared request: URL, headers and body bytes.
     pub(crate) struct PreparedRequest<'a> {
@@ -1434,7 +1435,7 @@ pub(crate) mod stream {
         pub model: &'a Model,
         pub base: &'a StreamOptions,
         pub label: &'static str,
-        pub variant: super::wire::Variant,
+        pub variant: wire::Variant,
     }
 
     /// Send the prepared request and process the SSE events; the error
@@ -1544,7 +1545,11 @@ pub(crate) mod stream {
     /// list order): `(index, delimiter length)`.
     fn first_record_delimiter(buffer: &[u8]) -> Option<(usize, usize)> {
         let mut best: Option<(usize, usize)> = None;
-        for delimiter in [b"\n\n".as_slice(), b"\r\r".as_slice(), b"\r\n\r\n".as_slice()] {
+        for delimiter in [
+            b"\n\n".as_slice(),
+            b"\r\r".as_slice(),
+            b"\r\n\r\n".as_slice(),
+        ] {
             let index = buffer
                 .windows(delimiter.len())
                 .position(|window| window == delimiter);
@@ -1563,7 +1568,7 @@ pub(crate) mod stream {
     /// provider event and the fold see it.
     async fn process_segment(
         segment: &[u8],
-        variant: super::wire::Variant,
+        variant: wire::Variant,
         sdk_http_response: &Value,
         base: &StreamOptions,
         model: &Model,
@@ -1590,7 +1595,7 @@ pub(crate) mod stream {
                 return Err(format!("got status: {status}. {reserialized}"));
             }
         }
-        let mut converted = super::convert_response(&parsed, variant);
+        let mut converted = convert_response(&parsed, variant);
         if let Some(object) = converted.as_object_mut() {
             object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
         }
@@ -1620,10 +1625,7 @@ pub(crate) mod stream {
         let mut synthetic = serde_json::Map::new();
         let mut inner = serde_json::Map::new();
         inner.insert("message".into(), Value::from(body));
-        inner.insert(
-            "code".into(),
-            error.status.map_or(Value::Null, Value::from),
-        );
+        inner.insert("code".into(), error.status.map_or(Value::Null, Value::from));
         // `response.statusText` — reqwest drops the reason phrase; empty
         // (HTTP/2 has none either, the common case upstream).
         inner.insert("status".into(), Value::from(""));
@@ -1793,10 +1795,8 @@ pub(crate) mod stream {
                     }
                     Some(OpenBlock::Text(index, block)) => {
                         block.text.push_str(text);
-                        block.text_signature = retain_thought_signature(
-                            block.text_signature.as_deref(),
-                            signature,
-                        );
+                        block.text_signature =
+                            retain_thought_signature(block.text_signature.as_deref(), signature);
                         let index = *index;
                         sender.text_delta(index, text).await.map_err(|_| closed())?;
                     }
@@ -1848,9 +1848,8 @@ pub(crate) mod stream {
                     arguments_error: None,
                 };
                 self.saw_tool_call = true;
-                let delta =
-                    crate::json::to_string(&Value::Object(tool_call.arguments.clone()))
-                        .unwrap_or_default();
+                let delta = crate::json::to_string(&Value::Object(tool_call.arguments.clone()))
+                    .unwrap_or_default();
                 let index = sender
                     .toolcall_start(tool_call)
                     .await

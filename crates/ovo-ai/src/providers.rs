@@ -213,10 +213,7 @@ pub fn google_vertex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError
 /// The credential env value exactly as upstream's `??` sees it: an
 /// empty string is present, not absent — the ambient env is not
 /// consulted then, and the value fails the final truthiness check.
-fn vertex_credential_env(
-    credential: Option<&ApiKeyCredential>,
-    name: &str,
-) -> Option<String> {
+fn vertex_credential_env(credential: Option<&ApiKeyCredential>, name: &str) -> Option<String> {
     credential
         .and_then(|credential| credential.env.as_ref())
         .and_then(|env| env.get(name))
@@ -252,13 +249,11 @@ fn resolve_vertex_auth(
                     ..ModelAuth::default()
                 },
                 env: None,
-                source: Some(String::from(
-                    if from_stored {
-                        "stored credential"
-                    } else {
-                        "GOOGLE_CLOUD_API_KEY"
-                    },
-                )),
+                source: Some(String::from(if from_stored {
+                    "stored credential"
+                } else {
+                    "GOOGLE_CLOUD_API_KEY"
+                })),
             }));
         }
         let adc_path = vertex_credential_env(credential, "GOOGLE_APPLICATION_CREDENTIALS")
@@ -280,13 +275,11 @@ fn resolve_vertex_auth(
             return Ok(Some(AuthResult {
                 auth: ModelAuth::default(),
                 env: credential.and_then(|credential| credential.env.clone()),
-                source: Some(String::from(
-                    if credential.is_some() {
-                        "stored credential"
-                    } else {
-                        "gcloud application default credentials"
-                    },
-                )),
+                source: Some(String::from(if credential.is_some() {
+                    "stored credential"
+                } else {
+                    "gcloud application default credentials"
+                })),
             }));
         }
         Ok(None)

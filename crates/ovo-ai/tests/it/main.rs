@@ -23,18 +23,15 @@
 
 mod ai_utils;
 mod anthropic;
-mod google;
 #[cfg(feature = "http")]
 mod anthropic_stream;
-#[cfg(feature = "http")]
-mod google_stream;
-mod vertex;
-#[cfg(feature = "http")]
-mod vertex_stream;
 mod auth;
 mod catalog;
 mod constrained_sampling;
 mod construct;
+mod google;
+#[cfg(feature = "http")]
+mod google_stream;
 mod http_client;
 mod http_policy;
 mod http_sse;
@@ -55,3 +52,6 @@ mod stream_forward;
 mod streaming_json;
 mod transcript;
 mod types;
+mod vertex;
+#[cfg(feature = "http")]
+mod vertex_stream;

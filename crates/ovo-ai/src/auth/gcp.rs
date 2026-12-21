@@ -92,7 +92,12 @@ pub fn parse_credentials(json: &Value) -> Result<GcpCredentials, String> {
 /// when a subject is set, since `JSON.stringify` drops undefined).
 /// `now` is injectable so vectors freeze the bytes.
 #[must_use]
-pub fn jwt_payload(iss: &str, scope: &str, now_secs: i64, sub: Option<&str>) -> serde_json::Map<String, Value> {
+pub fn jwt_payload(
+    iss: &str,
+    scope: &str,
+    now_secs: i64,
+    sub: Option<&str>,
+) -> serde_json::Map<String, Value> {
     let mut payload = serde_json::Map::new();
     payload.insert("iss".into(), Value::from(iss));
     payload.insert("scope".into(), Value::from(scope));
@@ -263,7 +268,7 @@ pub mod acquire {
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        CachedToken, GcpCredentials, GOOGLE_TOKEN_URL, TokenCache, VERTEX_SCOPE, jws_sign,
+        CachedToken, GOOGLE_TOKEN_URL, GcpCredentials, TokenCache, VERTEX_SCOPE, jws_sign,
         jwt_bearer_form, parse_credentials, refresh_token_form,
     };
     use crate::http::client::HttpClient;
@@ -305,8 +310,12 @@ pub mod acquire {
     /// The credential file path resolution: `GOOGLE_APPLICATION_CREDENTIALS`
     /// (option env first, then process env), then the well-known path.
     #[must_use]
-    pub fn resolve_credentials_path(env: Option<&serde_json::Map<String, Value>>) -> Option<String> {
-        if let Some(path) = crate::api::google_vertex::env_value("GOOGLE_APPLICATION_CREDENTIALS", env) {
+    pub fn resolve_credentials_path(
+        env: Option<&serde_json::Map<String, Value>>,
+    ) -> Option<String> {
+        if let Some(path) =
+            crate::api::google_vertex::env_value("GOOGLE_APPLICATION_CREDENTIALS", env)
+        {
             return Some(expand_tilde(&path));
         }
         well_known_adc_path()
@@ -327,11 +336,19 @@ pub mod acquire {
         let path = resolve_credentials_path(options.env.as_ref()).ok_or_else(|| {
             String::from("Could not determine the Google application default credentials path")
         })?;
-        let bytes = std::fs::read(&path)
-            .map_err(|error| format!("Could not read the Google credentials file {path}: {error}"))?;
+        let read_path = path.clone();
+        // Blocking file read inside `spawn_blocking` — the census rule's
+        // sanctioned shape for file I/O in async contexts.
+        let bytes = tokio::task::spawn_blocking(move || std::fs::read(&read_path))
+            .await
+            .map_err(|error| format!("Could not read the Google credentials file {path}: {error}"))?
+            .map_err(|error| {
+                format!("Could not read the Google credentials file {path}: {error}")
+            })?;
         let text = String::from_utf8_lossy(&bytes);
-        let json: Value = crate::json::from_str(&text)
-            .map_err(|error| format!("Could not parse the Google credentials file {path}: {error}"))?;
+        let json: Value = crate::json::from_str(&text).map_err(|error| {
+            format!("Could not parse the Google credentials file {path}: {error}")
+        })?;
         let credentials = parse_credentials(&json)?;
         access_token_for(http, cache, &credentials, signal).await
     }
@@ -348,10 +365,20 @@ pub mod acquire {
         signal: &CancellationToken,
     ) -> Result<String, String> {
         let cache_key = match credentials {
-            GcpCredentials::ServiceAccount { client_email, private_key } => {
-                format!("sa:{client_email}:{VERTEX_SCOPE}:{}", key_fingerprint(private_key))
+            GcpCredentials::ServiceAccount {
+                client_email,
+                private_key,
+            } => {
+                format!(
+                    "sa:{client_email}:{VERTEX_SCOPE}:{}",
+                    key_fingerprint(private_key)
+                )
             }
-            GcpCredentials::AuthorizedUser { client_id, refresh_token, .. } => {
+            GcpCredentials::AuthorizedUser {
+                client_id,
+                refresh_token,
+                ..
+            } => {
                 format!("au:{client_id}:{refresh_token}")
             }
         };
@@ -364,13 +391,8 @@ pub mod acquire {
                 client_email,
                 private_key,
             } => {
-                let assertion = jws_sign(
-                    client_email,
-                    VERTEX_SCOPE,
-                    private_key,
-                    now_ms / 1000,
-                    None,
-                )?;
+                let assertion =
+                    jws_sign(client_email, VERTEX_SCOPE, private_key, now_ms / 1000, None)?;
                 (jwt_bearer_form(&assertion), cache_key)
             }
             GcpCredentials::AuthorizedUser {
@@ -382,10 +404,8 @@ pub mod acquire {
                 cache_key,
             ),
         };
-        let headers: Vec<(&str, &str)> = vec![(
-            "content-type",
-            "application/x-www-form-urlencoded",
-        )];
+        let headers: Vec<(&str, &str)> =
+            vec![("content-type", "application/x-www-form-urlencoded")];
         let response = http
             .post_json(
                 GOOGLE_TOKEN_URL,
@@ -397,9 +417,10 @@ pub mod acquire {
             )
             .await
             .map_err(|error| format!("Could not fetch the Google access token: {error}"))?;
-        let bytes = response.bytes().await.map_err(|error| {
-            format!("Could not read the Google token response: {error}")
-        })?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| format!("Could not read the Google token response: {error}"))?;
         let text = String::from_utf8_lossy(&bytes);
         let data: Value = crate::json::from_str(&text)
             .map_err(|error| format!("Could not parse the Google token response: {error}"))?;

@@ -98,16 +98,22 @@ async fn serve(case: &Value) -> MockServer {
     let server = MockServer::start().await;
     let response = case["status"].as_u64().map_or_else(
         || {
-            ResponseTemplate::new(200)
-                .set_body_raw(case["sse"].as_str().unwrap_or_default(), "text/event-stream")
+            ResponseTemplate::new(200).set_body_raw(
+                case["sse"].as_str().unwrap_or_default(),
+                "text/event-stream",
+            )
         },
         |status| {
-            ResponseTemplate::new(u16::try_from(status).unwrap_or(500))
-                .set_body_raw(case["body"].as_str().unwrap_or_default(), "application/json")
+            ResponseTemplate::new(u16::try_from(status).unwrap_or(500)).set_body_raw(
+                case["body"].as_str().unwrap_or_default(),
+                "application/json",
+            )
         },
     );
     Mock::given(method("POST"))
-        .and(path("/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent"))
+        .and(path(
+            "/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent",
+        ))
         .and(query_param("alt", "sse"))
         .respond_with(response)
         .mount(&server)
@@ -178,8 +184,7 @@ async fn vertex_stream_replays_upstream_events() {
         };
         let mut google_options = ovo_ai::api::google_vertex::GoogleVertexOptions::default();
         google_options.base = options;
-        let mut stream =
-            api.stream_with(&model, normalize_context(&case_context), google_options);
+        let mut stream = api.stream_with(&model, normalize_context(&case_context), google_options);
         let mut events = Vec::new();
         while let Some(event) = stream.next().await {
             events.push(recorded(&event, stream.partial()));

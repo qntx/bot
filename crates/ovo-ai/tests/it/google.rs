@@ -10,7 +10,10 @@ use serde_json::Value;
 /// Apply the case's `payloadPatch` to pi's params the way the generator's
 /// `onPayload` does: delete keys, then assign the set keys (existing keys
 /// keep their position, new keys append — `Object.assign` order).
-fn patched_params(case: &Value, params: &serde_json::Map<String, Value>) -> serde_json::Map<String, Value> {
+fn patched_params(
+    case: &Value,
+    params: &serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
     let mut params = params.clone();
     if case["payloadUndefined"].as_bool() == Some(true) {
         return params;

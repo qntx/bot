@@ -45,8 +45,7 @@ fn vertex_options(options: &Value) -> ovo_ai::api::google_vertex::GoogleVertexOp
 
 fn parse_model(case: &Value) -> ovo_ai::types::model::Model {
     let name = case["name"].as_str().unwrap_or("?");
-    serde_json::from_value(case["model"].clone())
-        .unwrap_or_else(|e| panic!("{name}: model: {e}"))
+    serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("{name}: model: {e}"))
 }
 
 /// parity: AI-API-VERTEX
@@ -216,11 +215,7 @@ fn vertex_auth_vectors() {
                 );
                 assert_eq!(
                     form,
-                    format!(
-                        "{}{}",
-                        case["bodyPrefix"].as_str().unwrap_or_default(),
-                        jwt
-                    ),
+                    format!("{}{}", case["bodyPrefix"].as_str().unwrap_or_default(), jwt),
                     "{name}: form body — the assertion is already urlsafe"
                 );
             }

@@ -10,8 +10,8 @@
 use serde_json::{Map, Value};
 
 use super::google_shared::{
-    GoogleThinking, build_params, get_google_budget,
-    resolve_google_thinking_level, to_google_thinking_level, uses_google_thinking_level, wire,
+    GoogleThinking, build_params, get_google_budget, resolve_google_thinking_level,
+    to_google_thinking_level, uses_google_thinking_level, wire,
 };
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::transcript::TranscriptContext;
