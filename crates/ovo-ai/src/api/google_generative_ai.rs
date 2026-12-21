@@ -326,6 +326,7 @@ mod stream {
             &request.headers,
             body,
             "Google",
+            crate::api::google_shared::wire::Variant::Mldev,
             &signal,
             sender,
         )

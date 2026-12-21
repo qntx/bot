@@ -23,8 +23,11 @@
 
 mod ai_utils;
 mod anthropic;
+mod google;
 #[cfg(feature = "http")]
 mod anthropic_stream;
+#[cfg(feature = "http")]
+mod google_stream;
 mod auth;
 mod catalog;
 mod constrained_sampling;

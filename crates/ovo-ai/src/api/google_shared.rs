@@ -905,6 +905,96 @@ pub fn build_params(
     Ok(params)
 }
 
+
+/// The `@google/genai` response-side conversion
+/// (`generateContentResponseFromMldev`/`generateContentResponseFromVertex`
+/// with `candidateFromMldev`): the chunk object is rebuilt in the
+/// converter's key order and unknown keys are dropped. `content` (and
+/// vertex candidates wholesale) pass through by identity; mldev
+/// `citationMetadata` renames `citationSources` to `citations`.
+pub(crate) fn convert_response(chunk: &Value, variant: wire::Variant) -> Value {
+    use serde_json::Map;
+    let Some(object) = chunk.as_object() else {
+        return chunk.clone();
+    };
+    let mut out = Map::new();
+    if let Some(value) = object.get("sdkHttpResponse") {
+        out.insert("sdkHttpResponse".into(), value.clone());
+    }
+    if let Some(candidates) = object.get("candidates") {
+        let converted = match (variant, candidates) {
+            (wire::Variant::Mldev, Value::Array(items)) => Value::Array(
+                items.iter().map(convert_candidate_mldev).collect(),
+            ),
+            _ => candidates.clone(),
+        };
+        out.insert("candidates".into(), converted);
+    }
+    let tail: &[&str] = match variant {
+        wire::Variant::Mldev => &[
+            "modelVersion",
+            "promptFeedback",
+            "responseId",
+            "usageMetadata",
+            "modelStatus",
+        ],
+        wire::Variant::Vertex => &[
+            "createTime",
+            "modelVersion",
+            "promptFeedback",
+            "responseId",
+            "usageMetadata",
+        ],
+    };
+    for key in tail {
+        if let Some(value) = object.get(*key) {
+            out.insert((*key).into(), value.clone());
+        }
+    }
+    Value::Object(out)
+}
+
+/// `candidateFromMldev`: fixed key order, unknown keys dropped, `content`
+/// by identity, `citationMetadata` with `citationSources` renamed to
+/// `citations`.
+fn convert_candidate_mldev(candidate: &Value) -> Value {
+    use serde_json::Map;
+    let Some(object) = candidate.as_object() else {
+        return candidate.clone();
+    };
+    let mut out = Map::new();
+    if let Some(content) = object.get("content") {
+        out.insert("content".into(), content.clone());
+    }
+    if let Some(citations) = object.get("citationMetadata") {
+        let renamed = citations
+            .as_object()
+            .and_then(|meta| meta.get("citationSources"))
+            .map_or(Value::Object(Map::new()), |sources| {
+                let mut citation = Map::new();
+                citation.insert("citations".into(), sources.clone());
+                Value::Object(citation)
+            });
+        out.insert("citationMetadata".into(), renamed);
+    }
+    for key in [
+        "tokenCount",
+        "finishReason",
+        "groundingMetadata",
+        "avgLogprobs",
+        "index",
+        "logprobsResult",
+        "safetyRatings",
+        "urlContextMetadata",
+        "continuationToken",
+    ] {
+        if let Some(value) = object.get(key) {
+            out.insert(key.into(), value.clone());
+        }
+    }
+    Value::Object(out)
+}
+
 /// pi's `GoogleOptions.thinking` — what `streamSimple` resolves.
 #[derive(Clone, Copy, Debug)]
 pub struct GoogleThinking {
@@ -1286,7 +1376,6 @@ pub(crate) mod stream {
     use crate::cost::calculate_cost;
     use crate::http::client::HttpClient;
     use crate::http::retry::jitter;
-    use crate::http::sse::{EndOfStream, SseEventStream};
     use crate::options::StreamOptions;
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
@@ -1304,6 +1393,7 @@ pub(crate) mod stream {
         headers: &serde_json::Map<String, Value>,
         body: Vec<u8>,
         label: &'static str,
+        variant: super::wire::Variant,
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<DoneReason, String> {
@@ -1319,9 +1409,9 @@ pub(crate) mod stream {
             .await;
         let response = match sent {
             Ok(response) => response,
-            Err(_) if signal.is_cancelled() => return Err(String::from("Request was aborted")),
+            Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
             Err(crate::http::client::SendError::Aborted) => {
-                return Err(String::from("Request was aborted"));
+                return Err(String::from("Request aborted"));
             }
             Err(crate::http::client::SendError::Provider(error)) => {
                 return Err(sdk_error_message(&error));
@@ -1331,21 +1421,62 @@ pub(crate) mod stream {
         notify_response(base, &response, model).await;
         sender.start().await.map_err(|_| closed())?;
 
+        // The SDK attaches the response headers to every chunk it yields
+        // (`sdkHttpResponse` in `generateContentStreamInternal`): a plain
+        // object of the lowercase names in server order, multiples
+        // combined comma-space like fetch's `Headers`.
+        let mut header_map = serde_json::Map::new();
+        for (name, value) in response.headers() {
+            let text = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            match header_map.get_mut(name.as_str()) {
+                Some(Value::String(existing)) => {
+                    existing.push_str(", ");
+                    existing.push_str(&text);
+                }
+                _ => {
+                    header_map.insert(name.as_str().to_owned(), Value::from(text));
+                }
+            }
+        }
+        let mut sdk_http_response = serde_json::Map::new();
+        sdk_http_response.insert("headers".into(), Value::Object(header_map));
+        let sdk_http_response = Value::Object(sdk_http_response);
+
         let mut state = StreamState::new(label);
-        let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
+        // The SDK's own segmentation (`processStreamResponse`): records end
+        // at the earliest of `\n\n`/`\r\r`/`\r\n\r\n` — ASCII bytes,
+        // so scanning raw bytes is safe for split multibyte sequences —
+        // non-`data:` segments drop, and EOF with a non-blank remainder is
+        // the "Incomplete JSON segment" error.
+        let mut buffer = bytes::BytesMut::new();
+        let mut bytes_stream = response.bytes_stream();
         loop {
             let next = tokio::select! {
                 biased;
                 () = signal.cancelled() => return Err(String::from("Request was aborted")),
-                next = events.next() => next,
+                next = bytes_stream.next() => next,
             };
             let Some(next) = next else { break };
-            let sse = next.map_err(|error| error.to_string())?;
-            let chunk: Value = crate::json::from_str(&sse.data).map_err(|error| {
-                format!("Could not parse {label} SSE event: {error}; data={}", sse.data)
-            })?;
-            on_provider_stream_event(base, &chunk, model).await;
-            state.apply(&chunk, model, sender).await?;
+            let incoming = next.map_err(|error| error.to_string())?;
+            buffer.extend_from_slice(&incoming);
+            while let Some((index, length)) = first_record_delimiter(&buffer) {
+                let segment = buffer.split_to(index);
+                use bytes::Buf as _;
+                buffer.advance(length);
+                process_segment(
+                    &segment,
+                    variant,
+                    &sdk_http_response,
+                    base,
+                    model,
+                    &mut state,
+                    sender,
+                )
+                .await?;
+            }
+        }
+        if buffer.iter().any(|byte| !byte.is_ascii_whitespace()) {
+            return Err(String::from("Incomplete JSON segment at the end"));
         }
         if signal.is_cancelled() {
             return Err(String::from("Request was aborted"));
@@ -1353,24 +1484,108 @@ pub(crate) mod stream {
         state.finish(sender).await
     }
 
-    /// `throwErrorIfNotOK` — the SDK's `ApiError` message carries the body;
-    /// `formatProviderError(normalizeProviderError(error))` reduces it.
-    fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
-        match (error.status, error.body.as_deref()) {
-            (Some(status), Some(body)) if !body.is_empty() => format!("{status}: {body}"),
-            (Some(status), _) => format!("{status} status code (no body)"),
-            _ => error.message.clone(),
+    /// The earliest record delimiter of the SDK's segmentation
+    /// (`['\n\n', '\r\r', '\r\n\r\n']` — lowest index wins, ties in
+    /// list order): `(index, delimiter length)`.
+    fn first_record_delimiter(buffer: &[u8]) -> Option<(usize, usize)> {
+        let mut best: Option<(usize, usize)> = None;
+        for delimiter in [b"\n\n".as_slice(), b"\r\r".as_slice(), b"\r\n\r\n".as_slice()] {
+            let index = buffer
+                .windows(delimiter.len())
+                .position(|window| window == delimiter);
+            if let Some(index) = index
+                && best.is_none_or(|(at, _)| index < at)
+            {
+                best = Some((index, delimiter.len()));
+            }
         }
+        best
+    }
+
+    /// One complete segment of the SDK's stream: non-`data:` segments drop;
+    /// error chunks surface through `throwIfStreamErrorChunk`; the parsed
+    /// chunk is converted and enriched with `sdkHttpResponse` before the
+    /// provider event and the fold see it.
+    async fn process_segment(
+        segment: &[u8],
+        variant: super::wire::Variant,
+        sdk_http_response: &Value,
+        base: &StreamOptions,
+        model: &Model,
+        state: &mut StreamState,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), String> {
+        let text = String::from_utf8_lossy(segment);
+        let trimmed = text.trim();
+        if !trimmed.starts_with("data:") {
+            return Ok(());
+        }
+        let data = trimmed[5..].trim();
+        let parsed: Value = crate::json::from_str(data).map_err(|error| error.to_string())?;
+        if let Some(error_object) = parsed.get("error").and_then(Value::as_object) {
+            let code = error_object.get("code").and_then(Value::as_i64);
+            if let Some(code) = code
+                && (400..600).contains(&code)
+            {
+                let status = error_object
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("undefined");
+                let reserialized = crate::json::to_string(&parsed).unwrap_or_default();
+                return Err(format!("got status: {status}. {reserialized}"));
+            }
+        }
+        let mut converted = super::convert_response(&parsed, variant);
+        if let Some(object) = converted.as_object_mut() {
+            object.insert("sdkHttpResponse".into(), sdk_http_response.clone());
+        }
+        on_provider_stream_event(base, &converted, model).await;
+        state.apply(&converted, model, sender).await
+    }
+
+    /// `throwErrorIfNotOK` + `formatProviderError(normalizeProviderError(...))`.
+    /// The SDK throws `ApiError` whose message is `JSON.stringify(errorBody)`
+    /// — the re-serialized JSON body, or a synthetic object when the body is
+    /// not JSON — and carries no separate `body` field, so normalization
+    /// surfaces the message unchanged. A JSON parse failure inside
+    /// `throwErrorIfNotOK` replaces the error entirely (the parse error's
+    /// text, an `engine-error-text` difference at replay).
+    fn sdk_error_message(error: &crate::http::client::HttpError) -> String {
+        let body = error.body.as_deref().unwrap_or_default();
+        let json_content = error
+            .content_type
+            .as_deref()
+            .is_some_and(|content_type| content_type.contains("application/json"));
+        if json_content {
+            return match crate::json::from_str::<Value>(body) {
+                Ok(parsed) => crate::json::to_string(&parsed).unwrap_or_default(),
+                Err(parse_error) => parse_error.to_string(),
+            };
+        }
+        let mut synthetic = serde_json::Map::new();
+        let mut inner = serde_json::Map::new();
+        inner.insert("message".into(), Value::from(body));
+        inner.insert(
+            "code".into(),
+            error.status.map_or(Value::Null, |status| Value::from(status)),
+        );
+        // `response.statusText` — reqwest drops the reason phrase; empty
+        // (HTTP/2 has none either, the common case upstream).
+        inner.insert("status".into(), Value::from(""));
+        synthetic.insert("error".into(), Value::Object(inner));
+        crate::json::to_string(&Value::Object(synthetic)).unwrap_or_default()
     }
 
     /// The fold state upstream keeps on `output` plus the open block.
     struct StreamState {
         current: Option<OpenBlock>,
         tool_counter: u64,
+        tool_ids: Vec<String>,
         saw_tool_call: bool,
         stop_reason: StopReason,
         raw_stop_reason: Option<String>,
         prompt_block_error: Option<String>,
+        response_id_seen: bool,
         chunks: u64,
         label: &'static str,
     }
@@ -1385,10 +1600,12 @@ pub(crate) mod stream {
             Self {
                 current: None,
                 tool_counter: 0,
+                tool_ids: Vec::new(),
                 saw_tool_call: false,
                 stop_reason: StopReason::Pending,
                 raw_stop_reason: None,
                 prompt_block_error: None,
+                response_id_seen: false,
                 chunks: 0,
                 label,
             }
@@ -1409,9 +1626,11 @@ pub(crate) mod stream {
                     Some(format_google_prompt_block_error(self.label, feedback));
             }
             // `output.responseId ||= chunk.responseId` — first non-empty.
-            if let Some(id) = chunk.get("responseId").and_then(Value::as_str)
+            if !self.response_id_seen
+                && let Some(id) = chunk.get("responseId").and_then(Value::as_str)
                 && !id.is_empty()
             {
+                self.response_id_seen = true;
                 sender
                     .metadata(Metadata::ResponseId(id.to_owned()))
                     .await
@@ -1532,18 +1751,27 @@ pub(crate) mod stream {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
-                // The id is the provider's unless missing; upstream also
-                // dedupes against earlier ids, which the per-instance
-                // counter makes impossible for generated ids.
-                self.tool_counter += 1;
-                let id = match call.get("id").and_then(Value::as_str) {
-                    Some(id) if !id.is_empty() => id.to_owned(),
-                    _ => format!(
+                // The id is the provider's unless missing or a duplicate
+                // of an earlier one (`needsNewId`); generated ids embed the
+                // wall clock and the counter. Upstream's counter is
+                // module-level; here it is per instance — the ids are
+                // opaque unique strings either way (design §9).
+                let provided = call.get("id").and_then(Value::as_str);
+                let needs_new = match provided {
+                    Some(id) if !id.is_empty() => self.tool_ids.iter().any(|seen| seen == id),
+                    _ => true,
+                };
+                let id = if needs_new {
+                    self.tool_counter += 1;
+                    format!(
                         "{name}_{}_{}",
                         crate::stream::accumulator::wall_ms(),
                         self.tool_counter
-                    ),
+                    )
+                } else {
+                    provided.unwrap_or_default().to_owned()
                 };
+                self.tool_ids.push(id.clone());
                 let arguments = call
                     .get("args")
                     .and_then(Value::as_object)

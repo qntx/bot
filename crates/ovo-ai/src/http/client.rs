@@ -84,6 +84,9 @@ pub struct HttpError {
     pub status: Option<u16>,
     /// The raw response body, for SDK-family specific error rendering.
     pub body: Option<String>,
+    /// The response's `content-type` — SDK error rendering branches on it
+    /// (`@google/genai`'s `throwErrorIfNotOK`).
+    pub content_type: Option<String>,
 }
 
 impl std::fmt::Display for HttpError {
@@ -470,9 +473,15 @@ async fn finish_error(response: Option<reqwest::Response>) -> HttpError {
             message: String::from("request failed"),
             status: None,
             body: None,
+            content_type: None,
         };
     };
     let status = response.status().as_u16();
+    let content_type = response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned);
     let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES).await;
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
@@ -480,5 +489,6 @@ async fn finish_error(response: Option<reqwest::Response>) -> HttpError {
         message: format_provider_error(&normalized, None),
         status: Some(status),
         body: Some(body),
+        content_type,
     }
 }

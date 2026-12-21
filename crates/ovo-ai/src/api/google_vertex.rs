@@ -543,6 +543,7 @@ mod stream {
             &request.headers,
             body,
             "Google Vertex",
+            crate::api::google_shared::wire::Variant::Vertex,
             &signal,
             sender,
         )
