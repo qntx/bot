@@ -1,0 +1,554 @@
+//! The `google-vertex` adapter (upstream `api/google-vertex.ts`).
+//!
+//! Like [`crate::api::google_generative_ai`] but for Vertex AI: either a
+//! Vertex API key (the global express endpoint, no project path) or
+//! Application Default Credentials (project/location in the URL, an OAuth
+//! bearer token from [`crate::auth::gcp`]).
+
+use serde_json::{Map, Value};
+
+use super::google_shared::{
+    GoogleThinking, build_params, get_google_budget, resolve_google_thinking_level,
+    to_google_thinking_level, uses_google_thinking_level, wire,
+};
+use crate::options::{SimpleStreamOptions, StreamOptions};
+use crate::transcript::TranscriptContext;
+use crate::types::model::Model;
+
+/// The api identifier this adapter serves.
+pub const API: &str = "google-vertex";
+
+/// pi passes `apiVersion: "v1"` (`API_VERSION`).
+pub const API_VERSION: &str = "v1";
+
+/// The credential marker the login flow stores: it never counts as a key
+/// (`GCP_VERTEX_CREDENTIALS_MARKER`).
+pub const GCP_VERTEX_CREDENTIALS_MARKER: &str = "gcp-vertex-credentials";
+
+/// `GoogleVertexOptions` — `StreamOptions` plus the vertex-specific fields.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct GoogleVertexOptions {
+    /// The underlying `StreamOptions`.
+    pub base: StreamOptions,
+    /// `toolChoice`.
+    pub tool_choice: Option<String>,
+    /// `thinking` — `streamSimple` resolves it; `stream` callers set it.
+    pub thinking: Option<GoogleThinking>,
+    /// `project` — wins over the env vars.
+    pub project: Option<String>,
+    /// `location` — wins over the env var.
+    pub location: Option<String>,
+    /// `env` — provider env overrides consulted before the process env.
+    pub env: Option<Map<String, Value>>,
+}
+
+impl std::fmt::Debug for GoogleVertexOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleVertexOptions")
+            .field("base", &self.base)
+            .field("tool_choice", &self.tool_choice)
+            .field("project", &self.project)
+            .field("location", &self.location)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GoogleVertexOptions {
+    /// `streamSimple`'s option resolution, identical in shape to the
+    /// Gemini Developer API adapter's.
+    #[must_use]
+    pub fn from_simple(
+        model: &Model,
+        context: &TranscriptContext,
+        options: &SimpleStreamOptions,
+    ) -> Self {
+        let base = crate::options::build_base_options(model, context, Some(options), None);
+        let tool_choice = options.tool_choice.as_ref().map(|choice| {
+            match choice {
+                crate::types::tool::ToolChoice::Auto => "auto",
+                crate::types::tool::ToolChoice::None => "none",
+            }
+            .to_owned()
+        });
+        let disabled = || GoogleThinking {
+            enabled: false,
+            budget_tokens: None,
+            level: None,
+        };
+        let Some(reasoning) = options.reasoning else {
+            return Self {
+                base,
+                tool_choice,
+                thinking: Some(disabled()),
+                ..Self::default()
+            };
+        };
+        let clamped = crate::cost::clamp_thinking_level(model, reasoning.into());
+        let Some(level) = clamped.thinking() else {
+            return Self {
+                base,
+                tool_choice,
+                thinking: Some(disabled()),
+                ..Self::default()
+            };
+        };
+        let resolved = resolve_google_thinking_level(model, level);
+        let thinking = match resolved {
+            Ok(resolved) if uses_google_thinking_level(model) => GoogleThinking {
+                enabled: true,
+                budget_tokens: None,
+                level: Some(to_google_thinking_level(resolved)),
+            },
+            Ok(resolved) => GoogleThinking {
+                enabled: true,
+                budget_tokens: Some(get_google_budget(
+                    model,
+                    resolved,
+                    options.thinking_budgets.as_ref(),
+                )),
+                level: None,
+            },
+            Err(_) => GoogleThinking {
+                enabled: true,
+                budget_tokens: None,
+                level: None,
+            },
+        };
+        Self {
+            base,
+            tool_choice,
+            thinking: Some(thinking),
+            ..Self::default()
+        }
+    }
+}
+
+/// `resolveApiKey` — trimmed; empty, the credentials marker and
+/// `<placeholder>` shaped keys all mean "no key".
+#[must_use]
+pub fn resolve_api_key(options: &GoogleVertexOptions) -> Option<String> {
+    let key = options
+        .base
+        .api_key
+        .as_ref()
+        .map_or_default(secrecy::ExposeSecret::expose_secret)
+        .trim();
+    if key.is_empty() || key == GCP_VERTEX_CREDENTIALS_MARKER || is_placeholder(key) {
+        return None;
+    }
+    Some(key.to_owned())
+}
+
+/// `isPlaceholderApiKey` — `/^<[^>]+>$/`.
+fn is_placeholder(key: &str) -> bool {
+    key.len() >= 3
+        && key.starts_with('<')
+        && key.ends_with('>')
+        && !key[1..key.len() - 1].contains('>')
+}
+
+/// `getProviderEnvValue` — the option env first, then the process env.
+#[must_use]
+pub fn env_value(name: &str, env: Option<&Map<String, Value>>) -> Option<String> {
+    if let Some(value) = env
+        .and_then(|env| env.get(name))
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(value.to_owned());
+    }
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// `resolveProject` — option, then `GOOGLE_CLOUD_PROJECT`, then
+/// `GCLOUD_PROJECT`.
+///
+/// # Errors
+/// Upstream's error when no project resolves.
+pub fn resolve_project(options: &GoogleVertexOptions) -> Result<String, String> {
+    let project = options
+        .project
+        .clone()
+        .filter(|project| !project.is_empty())
+        .or_else(|| env_value("GOOGLE_CLOUD_PROJECT", options.env.as_ref()))
+        .or_else(|| env_value("GCLOUD_PROJECT", options.env.as_ref()));
+    project.ok_or_else(|| {
+        String::from(
+            "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options.",
+        )
+    })
+}
+
+/// `resolveLocation` — option, then `GOOGLE_CLOUD_LOCATION`.
+///
+/// # Errors
+/// Upstream's error when no location resolves.
+pub fn resolve_location(options: &GoogleVertexOptions) -> Result<String, String> {
+    let location = options
+        .location
+        .clone()
+        .filter(|location| !location.is_empty())
+        .or_else(|| env_value("GOOGLE_CLOUD_LOCATION", options.env.as_ref()));
+    location.ok_or_else(|| {
+        String::from(
+            "Vertex AI requires a location. Set GOOGLE_CLOUD_LOCATION or pass location in options.",
+        )
+    })
+}
+
+/// `resolveCustomBaseUrl` — a custom base URL exists unless the trimmed
+/// value is empty or still carries the `{location}` template.
+#[must_use]
+pub fn resolve_custom_base_url(base_url: &str) -> Option<String> {
+    let trimmed = base_url.trim();
+    if trimmed.is_empty() || trimmed.contains("{location}") {
+        return None;
+    }
+    Some(trimmed.to_owned())
+}
+
+/// `baseUrlIncludesApiVersion` — any path segment matching
+/// `^v\d+(?:beta\d*)?$`.
+#[must_use]
+pub fn base_url_includes_api_version(base_url: &str) -> bool {
+    let re = regex::Regex::new(r"^v\d+(?:beta\d*)?$").expect("static regex");
+    if let Ok(url) = url::Url::parse(base_url) {
+        return url.path_segments().is_some_and(|mut segments| {
+            segments.any(|segment| re.is_match(segment))
+        });
+    }
+    regex::Regex::new(r"(?:^|/)v\d+(?:beta\d*)?(?:/|$)")
+        .expect("static regex")
+        .is_match(base_url)
+}
+
+/// The two URL shapes, byte-frozen from the SDK:
+///
+/// - ADC: `<host>/<version>/projects/<project>/locations/<location>/<modelPath>`
+/// - API key or custom-COLLECTION: `<base>/<version>/<modelPath>`
+///
+/// where `<version>` is empty when the custom base already carries one
+/// (`apiVersion: ""`). The full url appends `:streamGenerateContent?alt=sse`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VertexUrl {
+    /// The url up to (excluding) `<modelPath>:streamGenerateContent`.
+    pub url_base: String,
+}
+
+/// The host the SDK picks for `location` when no custom base applies.
+#[must_use]
+pub fn vertex_host(location: &str) -> String {
+    if location == "global" {
+        String::from("https://aiplatform.googleapis.com")
+    } else if location == "us" || location == "eu" {
+        format!("https://aiplatform.{location}.rep.googleapis.com")
+    } else {
+        format!("https://{location}-aiplatform.googleapis.com")
+    }
+}
+
+/// Build the vertex url base. `auth_is_key` selects the API-key shape (no
+/// project path — `createClientWithApiKey` never passes project/location
+/// to the SDK, so the project prefix never applies to key auth).
+#[must_use]
+pub fn vertex_url_base(
+    model: &Model,
+    auth_is_key: bool,
+    project: Option<&str>,
+    location: Option<&str>,
+) -> String {
+    let custom = resolve_custom_base_url(&model.base_url);
+    let (host, version, prepend) = match &custom {
+        Some(base) => {
+            let version = if base_url_includes_api_version(base) {
+                ""
+            } else {
+                API_VERSION
+            };
+            // pi always sets `baseUrlResourceScope: COLLECTION` for a
+            // custom base, so the project path never prepends.
+            (base.trim_end_matches('/').to_owned(), version, false)
+        }
+        None if auth_is_key => (
+            String::from("https://aiplatform.googleapis.com"),
+            API_VERSION,
+            false,
+        ),
+        None => {
+            let location = location.unwrap_or("global");
+            let host = vertex_host(location);
+            (host, API_VERSION, project.is_some() && !auth_is_key)
+        }
+    };
+    let mut base = host;
+    if !version.is_empty() {
+        base.push('/');
+        base.push_str(version);
+    }
+    if prepend
+        && let (Some(project), Some(location)) = (project, location)
+    {
+        base.push_str("/projects/");
+        base.push_str(project);
+        base.push_str("/locations/");
+        base.push_str(location);
+    }
+    base
+}
+
+/// One request to `streamGenerateContent`, ready to send.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VertexRequest {
+    /// The url without the model path.
+    pub url_base: String,
+    /// Request headers after pi's merge plus the SDK's additions.
+    pub headers: Map<String, Value>,
+    /// pi's `GenerateContentParameters` — `onPayload` sees and may replace
+    /// these before the SDK transformation.
+    pub params: Map<String, Value>,
+}
+
+/// `buildParams` + the client's url/headers for Vertex.
+///
+/// `bearer` is the ADC access token when the request uses ADC auth; key
+/// auth carries the key in `x-goog-api-key` instead.
+///
+/// # Errors
+/// Upstream's errors: an aborted signal, a strict-sampling failure, an
+/// unsupported thinking-level mapping surfaced during tool conversion.
+pub fn build_request(
+    model: &Model,
+    context: &TranscriptContext,
+    options: &GoogleVertexOptions,
+    bearer: Option<&str>,
+) -> Result<VertexRequest, String> {
+    let params = build_params(
+        model,
+        context,
+        &options.base,
+        options.tool_choice.as_deref(),
+        options.thinking.as_ref(),
+    )?;
+    let api_key = resolve_api_key(options);
+    let url_base = vertex_url_base(
+        model,
+        api_key.is_some(),
+        options.project.as_deref(),
+        options.location.as_deref(),
+    );
+    let headers = request_headers(model, &options.base, api_key.as_deref(), bearer);
+    Ok(VertexRequest {
+        url_base,
+        headers,
+        params,
+    })
+}
+
+/// pi's merged headers plus the SDK's: `content-type` and the auth —
+/// `x-goog-api-key` for key auth, `Authorization: Bearer` for ADC.
+fn request_headers(
+    model: &Model,
+    base: &StreamOptions,
+    api_key: Option<&str>,
+    bearer: Option<&str>,
+) -> Map<String, Value> {
+    let target = crate::identity::ClientIdentityTarget {
+        provider: model.provider.as_str().to_owned(),
+        base_url: model.base_url.clone(),
+    };
+    let mut identity = Map::new();
+    for (name, value) in crate::identity::get_identity_headers(
+        &target,
+        base.identity.as_ref(),
+        crate::identity::OVO_PRODUCT,
+        crate::identity::OVO_VERSION,
+    ) {
+        identity.insert(name, Value::from(value));
+    }
+    let mut merged = crate::http::headers::provider_headers_to_record(&[
+        Some(&identity),
+        model.headers.as_ref(),
+        base.headers.as_ref(),
+    ])
+    .unwrap_or_default();
+    merged.insert("content-type".into(), Value::from("application/json"));
+    if let Some(key) = api_key {
+        let key_present = merged
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("x-goog-api-key"));
+        if !key.is_empty() && !key_present {
+            merged.insert("x-goog-api-key".into(), Value::from(key));
+        }
+    } else if let Some(token) = bearer {
+        let auth_present = merged
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("authorization"));
+        if !auth_present {
+            merged.insert(
+                "authorization".into(),
+                Value::from(format!("Bearer {token}")),
+            );
+        }
+    }
+    merged
+}
+
+/// The wire transformation is the shared vertex-variant one.
+///
+/// # Errors
+/// The SDK transformation's errors.
+pub fn wire_request(url_base: &str, params: &Value) -> Result<(String, Vec<u8>), String> {
+    let transformed = wire::transform(params, wire::Variant::Vertex)?;
+    let url = format!(
+        "{}/{}:streamGenerateContent?alt=sse",
+        url_base.trim_end_matches('/'),
+        transformed.model_path
+    );
+    Ok((url, transformed.body))
+}
+
+#[cfg(feature = "http")]
+mod stream {
+    use std::sync::Arc;
+
+    use serde_json::Value;
+
+    use super::{
+        GoogleVertexOptions, build_request, resolve_api_key, resolve_location, resolve_project,
+        wire_request,
+    };
+    use crate::api::stream_support::{STREAM_CAPACITY, finish, initial_message};
+    use crate::http::client::HttpClient;
+    use crate::options::{SimpleStreamOptions, StreamOptions};
+    use crate::provider::ChatApi;
+    use crate::stream::AssistantStream;
+    use crate::transcript::TranscriptContext;
+    use crate::types::model::Model;
+
+    /// The `google-vertex` chat API.
+    #[derive(Clone, Debug)]
+    pub struct GoogleVertexApi {
+        http: Arc<HttpClient>,
+        tokens: Arc<crate::auth::gcp::TokenCache>,
+    }
+
+    impl GoogleVertexApi {
+        /// An adapter sending requests through the shared `http` pool.
+        #[must_use]
+        pub fn new(http: Arc<HttpClient>) -> Self {
+            Self {
+                http,
+                tokens: Arc::new(crate::auth::gcp::TokenCache::new()),
+            }
+        }
+
+        /// `stream` with the vertex-specific options.
+        #[must_use]
+        pub fn stream_with(
+            &self,
+            model: &Model,
+            context: TranscriptContext,
+            options: GoogleVertexOptions,
+        ) -> AssistantStream {
+            let base = initial_message(model);
+            let model = model.clone();
+            let http = Arc::clone(&self.http);
+            let tokens = Arc::clone(&self.tokens);
+            let fallback = base.clone();
+            AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
+                let signal = options.base.signal.clone().unwrap_or_default();
+                let outcome =
+                    run(&http, &tokens, &model, &context, &options, &mut sender).await;
+                finish(sender, outcome, signal.is_cancelled()).await;
+            })
+            .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
+        }
+    }
+
+    impl ChatApi for GoogleVertexApi {
+        fn stream(
+            &self,
+            model: &Model,
+            context: TranscriptContext,
+            options: StreamOptions,
+        ) -> AssistantStream {
+            let options = GoogleVertexOptions {
+                base: options,
+                ..GoogleVertexOptions::default()
+            };
+            self.stream_with(model, context, options)
+        }
+
+        /// `streamSimple`: the simple reasoning level clamped to the model.
+        fn stream_simple(
+            &self,
+            model: &Model,
+            context: TranscriptContext,
+            options: SimpleStreamOptions,
+        ) -> AssistantStream {
+            let options = GoogleVertexOptions::from_simple(model, &context, &options);
+            self.stream_with(model, context, options)
+        }
+    }
+
+    /// Resolve auth, build the request, hand it to the shared fold.
+    async fn run(
+        http: &Arc<HttpClient>,
+        tokens: &Arc<crate::auth::gcp::TokenCache>,
+        model: &Model,
+        context: &TranscriptContext,
+        options: &GoogleVertexOptions,
+        sender: &mut crate::stream::AssistantStreamSender,
+    ) -> Result<crate::stream::DoneReason, String> {
+        let base = &options.base;
+        let signal = base.signal.clone().unwrap_or_default();
+        let key = resolve_api_key(options);
+        // ADC auth needs project/location up front — upstream's errors
+        // surface before any request is built.
+        let mut scoped = options.clone();
+        if key.is_none() {
+            if scoped.project.is_none() {
+                scoped.project = Some(resolve_project(options)?);
+            }
+            if scoped.location.is_none() {
+                scoped.location = Some(resolve_location(options)?);
+            }
+        }
+        let bearer = if key.is_some() {
+            None
+        } else {
+            Some(
+                crate::auth::gcp::access_token(http, tokens, &scoped, &signal)
+                    .await
+                    .map_err(|error| error)?,
+            )
+        };
+        let normalized = crate::transcript::collapse_system_messages(context);
+        let request = build_request(model, &normalized, &scoped, bearer.as_deref())?;
+        // `onPayload` at upstream's call site: the hook's replacement
+        // becomes the params whole.
+        let mut params = Value::Object(request.params.clone());
+        if let Some(hook) = &base.on_payload
+            && let Some(next) = hook(&params, model).await
+        {
+            params = next;
+        }
+        let (url, body) = wire_request(&request.url_base, &params)?;
+        crate::api::google_shared::stream::send_and_fold(
+            http,
+            model,
+            base,
+            &url,
+            &request.headers,
+            body,
+            "Google Vertex",
+            &signal,
+            sender,
+        )
+        .await
+    }
+}
+
+#[cfg(feature = "http")]
+pub use stream::GoogleVertexApi;

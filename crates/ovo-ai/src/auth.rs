@@ -9,6 +9,8 @@
 
 pub mod config_value;
 pub mod env;
+/// Vertex token acquisition (design §4.4).
+pub mod gcp;
 #[cfg(feature = "runtime")]
 pub mod resolve;
 #[cfg(feature = "runtime")]

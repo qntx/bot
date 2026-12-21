@@ -24,6 +24,7 @@ reqwest             = { workspace = true, optional = true }
 futures             = { workspace = true, optional = true }
 regex.workspace     = true
 secrecy.workspace   = true
+jsonwebtoken        = { version = "12.0.0", default-features = false, features = ["aws_lc_rs", "use_pem"], optional = true }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { workspace = true, features = ["process"], optional = true }
@@ -45,7 +46,7 @@ workspace = true
 [features]
 default = ["runtime", "http", "host"]
 runtime = ["dep:tokio", "dep:tokio-util", "dep:futures", "dep:bytes", "dep:url"]
-http    = ["runtime", "dep:reqwest"]
+http    = ["runtime", "dep:reqwest", "dep:jsonwebtoken"]
 host    = ["runtime", "tokio/process", "dep:rustix"]
 
 [[test]]
