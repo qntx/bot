@@ -312,7 +312,7 @@
 				"maxRetries": 0,
 				"thinking": {
 					"enabled": true,
-					"level": "high"
+					"level": "HIGH"
 				}
 			},
 			"request": {
@@ -322,7 +322,7 @@
 					"content-type": "application/json",
 					"x-goog-api-key": "google-test-key"
 				},
-				"body": "{\"contents\":[{\"parts\":[{\"text\":\"think\"}],\"role\":\"user\"}],\"generationConfig\":{\"thinkingConfig\":{\"includeThoughts\":true}}}"
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"think\"}],\"role\":\"user\"}],\"generationConfig\":{\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"HIGH\"}}}"
 			}
 		},
 		{

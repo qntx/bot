@@ -1,0 +1,572 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-vertex.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-ai@1.10.0"
+  },
+  "serviceAccount": {
+    "type": "service_account",
+    "project_id": "probe-project",
+    "client_email": "probe@probe-project.iam.gserviceaccount.com",
+    "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCrxKTVZb09UzCP\n1v6mwk6GPaf/RXmNTTN0luFzAuOPDrYKG8/DoNDBipCdGiFTXzTTt+QuFqkv7Xea\ngdUsdk47dZc0DRnMiYovaTTDCOVZRzR2PJPuZi5eb7HE3N1+gQkkFKQ00Fm/pTqd\nSjGMz5DqpxLcljdtgtDkFuS0IWJardOu2a7uhy1+4SSfKE5SGd1W8BjvvgOGlm8d\nf8IR++pC+pyMp0l4lFmqUWyXBFSw9jFKa7gkuuYHu/690zethv/kn8oqeYlRXBL9\nAcb0z76WxG1KBoaeWxv+jVwQsVF3Dz/+kINXa7ZWNtVtuap1c3hHegOR877THo88\ny5d4hNWvAgMBAAECggEAANWzUWAts8MYPNK4KRpPpGJfUyPEy/WAlwP2s4bjkTnq\nk5EACPzalt40BrduSwfu60p8/uZYSyXVy3fvD8jBZ5OSOQwJQI+4jrNtsLb12mG4\ntQxlUabIeegEDqdeIjPBVh4NkD4k+YP1jXcjV4JYu3M1acIHIe6dUkZ0NRXmcvdc\nQcvvpVkWdafR1jkW8HtGCbVn9No58VXKhpCfj1+gaw5ewlC/GBjijYADP4aFt3HA\ncPRrnDlHU0GomHgQU/xDR0XpKy0wTAoYCWofmvXtuNwQ5sginA0m6aKmI1S9yyHi\nLgMf4SOc/Rt+ldZG/VFwInU/U9fxMu5C/pSh8o+83QKBgQDeiqlEUMjlpWnVIWGW\nGjsHIB9P7MpjsYM676E5NpW9zjQw54jht5uCfYWIeJSkYQXrLtgwoXHWkUn94wvP\nwuj31REF4b12Ocms3MYIrO17UQAK04mQn5Z2U8Z1U2rgmN2kmmLZqL4AcXuLmzA1\nQcw0mYrob2iYrCotYZc4yTjZvQKBgQDFl8bEaOiiE+qoRfk5+DOeXdfi7RperYCg\nzbMH2tjgwU2aHUcReXQZLSVPywdn//054p661pCObgTPUgKlXXuoyRNvapuLEm9f\nsGGBIHjSg2z3SD3z1fe3HnhQc2zr8iVMtLZj8cyNhxsvCBkR3BnW2jxwqcL6DA9e\nXbb1oxdl2wKBgAWPBx1auznpQNR/CfX638CUz9NqQb/tvi5pr+hC8ciU7v7NucCR\nmoPO6Nf40xWsCr7OI75LOhG2/VcnJbNh1fniy5MPCXF7jgsQVK4Ay8nJwyuCDyya\nn+KCwzFJDSFhECA9bvyq11wheYmKLdEWvKgPscWOitlNa5xIlMNpW08tAoGAJs5L\nHDHaVlKBCHFNpCPpx1V427ljL2r10x7y5T0G0QVFv1m2pmjq8zLZnBUsrDErQ14N\nfHY9R6u1yB28JUv5yElNRtlyGNsTAoD6dUiyUe27zcjjWesQzmbujCZPIvuYdbsc\nAv7vBHCfVxpJCifm7zpHGn1MrJ0Hu6m+D/nq03cCgYBAfL2qbR3PUGMJobxuWV5Y\nh975tgUDODCOL/1J2ITgFbTuu4MZjoV9+f4EeZdog6L0yXRPZ5xODWn96cjMSIlv\nMTMQ+aQ2beKlaSdADWYnD8XQ3LfcNlCE5T9eREhqcu2h31L1l/PETnQDbxGYyLdS\nKWZypIY+fi7STtbWNSJE7A==\n-----END PRIVATE KEY-----\n"
+  },
+  "requests": [
+    {
+      "name": "api-key-basic",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://{location}-aiplatform.googleapis.com",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello",
+            "timestamp": 0
+          }
+        ],
+        "tools": []
+      },
+      "options": {
+        "apiKey": "vertex-test-key",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0
+      },
+      "request": {
+        "url": "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+      }
+    },
+    {
+      "name": "api-key-thinking-level",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://{location}-aiplatform.googleapis.com",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "think",
+            "timestamp": 0
+          }
+        ],
+        "tools": []
+      },
+      "options": {
+        "apiKey": "vertex-test-key",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0,
+        "thinking": {
+          "enabled": true,
+          "level": "HIGH"
+        }
+      },
+      "request": {
+        "url": "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"think\"}],\"role\":\"user\"}],\"generationConfig\":{\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"HIGH\"}}}"
+      }
+    },
+    {
+      "name": "api-key-tools",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://{location}-aiplatform.googleapis.com",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "systemPrompt": "system",
+        "messages": [
+          {
+            "role": "user",
+            "content": "read",
+            "timestamp": 0
+          }
+        ],
+        "tools": [
+          {
+            "name": "read",
+            "description": "read tool",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ]
+            }
+          }
+        ]
+      },
+      "options": {
+        "apiKey": "vertex-test-key",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0
+      },
+      "request": {
+        "url": "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"read\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"system\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read\",\"description\":\"read tool\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}]}],\"generationConfig\":{}}"
+      }
+    },
+    {
+      "name": "api-key-custom-base-with-version",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://proxy.example.com/v1",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello",
+            "timestamp": 0
+          }
+        ],
+        "tools": []
+      },
+      "options": {
+        "apiKey": "vertex-test-key",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0
+      },
+      "request": {
+        "url": "https://proxy.example.com/v1/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+      }
+    },
+    {
+      "name": "api-key-custom-base-without-version",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://proxy.example.com",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello",
+            "timestamp": 0
+          }
+        ],
+        "tools": []
+      },
+      "options": {
+        "apiKey": "vertex-test-key",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0
+      },
+      "request": {
+        "url": "https://proxy.example.com/v1/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+      }
+    },
+    {
+      "name": "api-key-custom-base-v1beta1",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://proxy.example.com/google/v1beta1",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello",
+            "timestamp": 0
+          }
+        ],
+        "tools": []
+      },
+      "options": {
+        "apiKey": "vertex-test-key",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0
+      },
+      "request": {
+        "url": "https://proxy.example.com/google/v1beta1/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+      }
+    },
+    {
+      "name": "placeholder-key-falls-to-adc-error",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://{location}-aiplatform.googleapis.com",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello",
+            "timestamp": 0
+          }
+        ],
+        "tools": []
+      },
+      "options": {
+        "apiKey": "<google-vertex-key>",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0
+      },
+      "request": {
+        "error": "ENOENT: no such file or directory, open '/Users/xu/Desktop/qntx/lane-work/ovoai/bot/undefined'"
+      }
+    },
+    {
+      "name": "marker-key-falls-to-adc-error",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://{location}-aiplatform.googleapis.com",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello",
+            "timestamp": 0
+          }
+        ],
+        "tools": []
+      },
+      "options": {
+        "apiKey": "gcp-vertex-credentials",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0
+      },
+      "request": {
+        "error": "ENOENT: no such file or directory, open '/Users/xu/Desktop/qntx/lane-work/ovoai/bot/undefined'"
+      }
+    },
+    {
+      "name": "whitespace-key-falls-to-adc-error",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://{location}-aiplatform.googleapis.com",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello",
+            "timestamp": 0
+          }
+        ],
+        "tools": []
+      },
+      "options": {
+        "apiKey": "   ",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0
+      },
+      "request": {
+        "error": "ENOENT: no such file or directory, open '/Users/xu/Desktop/qntx/lane-work/ovoai/bot/undefined'"
+      }
+    }
+  ],
+  "sdkUrls": [
+    {
+      "name": "adc-regional",
+      "location": "us-central1",
+      "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
+      "request": {
+        "url": "https://us-central1-aiplatform.googleapis.com/v1/projects/probe-project/locations/us-central1/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "google-genai-sdk/3.6.1 gl-node/v26.13.0",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}]}"
+      }
+    },
+    {
+      "name": "adc-multi-regional-us",
+      "location": "us",
+      "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
+      "request": {
+        "url": "https://aiplatform.us.rep.googleapis.com/v1/projects/probe-project/locations/us/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "google-genai-sdk/3.6.1 gl-node/v26.13.0",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}]}"
+      }
+    },
+    {
+      "name": "adc-multi-regional-eu",
+      "location": "eu",
+      "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
+      "request": {
+        "url": "https://aiplatform.eu.rep.googleapis.com/v1/projects/probe-project/locations/eu/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "google-genai-sdk/3.6.1 gl-node/v26.13.0",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}]}"
+      }
+    },
+    {
+      "name": "adc-global-location",
+      "location": "global",
+      "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
+      "request": {
+        "url": "https://aiplatform.googleapis.com/v1/projects/probe-project/locations/global/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "google-genai-sdk/3.6.1 gl-node/v26.13.0",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}]}"
+      }
+    }
+  ],
+  "auth": [
+    {
+      "name": "service-account-jwt-bearer",
+      "grantType": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+      "url": "https://oauth2.googleapis.com/token",
+      "method": "POST",
+      "bodyPrefix": "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=",
+      "bodyStartsWithPrefix": true,
+      "assertion": {
+        "headerJson": "{\"alg\":\"RS256\"}",
+        "payloadJson": {
+          "iss": "probe@probe-project.iam.gserviceaccount.com",
+          "scope": "https://www.googleapis.com/auth/cloud-platform",
+          "aud": "https://oauth2.googleapis.com/token",
+          "exp": "<exp>",
+          "iat": "<iat>"
+        },
+        "signatureChars": 342
+      },
+      "referenceAssertion": {
+        "iat": 1700000000,
+        "headerJson": "{\"alg\":\"RS256\"}",
+        "payloadJson": "{\"iss\":\"probe@probe-project.iam.gserviceaccount.com\",\"scope\":\"https://www.googleapis.com/auth/cloud-platform\",\"aud\":\"https://oauth2.googleapis.com/token\",\"exp\":1700003600,\"iat\":1700000000}",
+        "jwt": "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJwcm9iZUBwcm9iZS1wcm9qZWN0LmlhbS5nc2VydmljZWFjY291bnQuY29tIiwic2NvcGUiOiJodHRwczovL3d3dy5nb29nbGVhcGlzLmNvbS9hdXRoL2Nsb3VkLXBsYXRmb3JtIiwiYXVkIjoiaHR0cHM6Ly9vYXV0aDIuZ29vZ2xlYXBpcy5jb20vdG9rZW4iLCJleHAiOjE3MDAwMDM2MDAsImlhdCI6MTcwMDAwMDAwMH0.CtxLFNWjpOSSIMYXxmsgukY1dPQsVBXYSS_MCxczZcOjU4TEzsAll7MDQCPW1t1z90Wga-Llf36MXggQwh_p5mktFU9mVFDKlgt9walYaiMsfMotmd-1aI8v0OLkcejdHDvJcIWFA553uYUuG-hdT8k4h6VBshKGi-NxMMsIXpcpmDGgeNIUFOJERLpP4qtvTVNxlO_l3T1dG9JOCqIXKBviMVEKXVe3E4X52De0SUjIUxP9F41Yh2YrZQSvoKWePl7E1Dy50FV0YLu_EGjud2BIbJra4VE_S0XIyUM4C9T7L5vaaJPXE0HrUqq7XOWSKq9kN1KH8GNM7jLIo1RhpQ"
+      }
+    },
+    {
+      "name": "authorized-user-refresh",
+      "url": "https://oauth2.googleapis.com/token",
+      "method": "POST",
+      "body": "refresh_token=probe-refresh-token&client_id=probe-client-id.apps.googleusercontent.com&client_secret=probe-client-secret&grant_type=refresh_token"
+    }
+  ]
+}

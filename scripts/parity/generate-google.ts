@@ -189,7 +189,7 @@ const CASES: TestCase[] = [
     name: "thinking-level",
     model: LEVEL_MODEL,
     context: ctx([user("think")]),
-    options: { ...BASE_OPTIONS, thinking: { enabled: true, level: "high" } },
+    options: { ...BASE_OPTIONS, thinking: { enabled: true, level: "HIGH" } },
   },
   {
     name: "thinking-disabled-level-model",
