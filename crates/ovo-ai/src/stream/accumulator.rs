@@ -44,7 +44,7 @@ impl FoldToolCall {
     /// at push time (google pushes one `JSON.stringify(arguments)` delta) —
     /// so the concatenated delta text alone is the argument document. The
     /// initial arguments still show in `partial()` through the block.
-    fn new(call: &ToolCall) -> Self {
+    const fn new(call: &ToolCall) -> Self {
         let _ = call;
         Self {
             stream: ToolCallArgumentsStream::new(),

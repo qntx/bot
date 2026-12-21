@@ -320,13 +320,17 @@ mod stream {
         let (url, body) = wire_request(&request.url_base, &params)?;
         crate::api::google_shared::stream::send_and_fold(
             http,
-            model,
-            base,
-            &url,
-            &request.headers,
-            body,
-            "Google",
-            crate::api::google_shared::wire::Variant::Mldev,
+            crate::api::google_shared::stream::PreparedRequest {
+                url: &url,
+                headers: &request.headers,
+                body,
+            },
+            crate::api::google_shared::stream::FoldInput {
+                model,
+                base,
+                label: "Google",
+                variant: crate::api::google_shared::wire::Variant::Mldev,
+            },
             &signal,
             sender,
         )

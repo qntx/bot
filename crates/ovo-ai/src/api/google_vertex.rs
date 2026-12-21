@@ -209,18 +209,32 @@ pub fn resolve_custom_base_url(base_url: &str) -> Option<String> {
 }
 
 /// `baseUrlIncludesApiVersion` — any path segment matching
-/// `^v\d+(?:beta\d*)?$`.
+/// `^v\d+(?:beta\d*)?$`. Slashes split both shapes upstream accepts, so
+/// a segment-wise scan covers parseable and unparseable bases alike.
 #[must_use]
 pub fn base_url_includes_api_version(base_url: &str) -> bool {
-    let re = regex::Regex::new(r"^v\d+(?:beta\d*)?$").expect("static regex");
-    if let Ok(url) = url::Url::parse(base_url) {
-        return url.path_segments().is_some_and(|mut segments| {
-            segments.any(|segment| re.is_match(segment))
-        });
+    base_url.split('/').any(is_api_version_segment)
+}
+
+/// One segment against `^v\d+(?:beta\d*)?$` — `v`, digits, optional
+/// `beta` plus digits.
+fn is_api_version_segment(segment: &str) -> bool {
+    let Some(rest) = segment.strip_prefix('v') else {
+        return false;
+    };
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    if digits == 0 {
+        return false;
     }
-    regex::Regex::new(r"(?:^|/)v\d+(?:beta\d*)?(?:/|$)")
-        .expect("static regex")
-        .is_match(base_url)
+    let tail = &rest[digits..];
+    if tail.is_empty() {
+        return true;
+    }
+    let Some(beta_digits) = tail.strip_prefix("beta") else {
+        return false;
+    };
+    // `\d*` — zero digits after `beta` still matches (`v3beta`).
+    beta_digits.chars().all(|c| c.is_ascii_digit())
 }
 
 /// The two URL shapes, byte-frozen from the SDK:
@@ -520,8 +534,7 @@ mod stream {
         } else {
             Some(
                 crate::auth::gcp::access_token(http, tokens, &scoped, &signal)
-                    .await
-                    .map_err(|error| error)?,
+                    .await?,
             )
         };
         let normalized = crate::transcript::collapse_system_messages(context);
@@ -537,13 +550,17 @@ mod stream {
         let (url, body) = wire_request(&request.url_base, &params)?;
         crate::api::google_shared::stream::send_and_fold(
             http,
-            model,
-            base,
-            &url,
-            &request.headers,
-            body,
-            "Google Vertex",
-            crate::api::google_shared::wire::Variant::Vertex,
+            crate::api::google_shared::stream::PreparedRequest {
+                url: &url,
+                headers: &request.headers,
+                body,
+            },
+            crate::api::google_shared::stream::FoldInput {
+                model,
+                base,
+                label: "Google Vertex",
+                variant: crate::api::google_shared::wire::Variant::Vertex,
+            },
             &signal,
             sender,
         )

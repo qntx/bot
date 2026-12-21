@@ -1,13 +1,13 @@
 //! Shared helpers of the `google-generative-ai` and `google-vertex`
-//! adapters (upstream `api/google-shared.ts`), plus the `@google/genai`
-//! SDK's wire transformation (`generateContentParametersToMldev` /
-//! `generateContentParametersToVertex` and their config/part converters)
-//! that turns pi's `GenerateContentParameters` into the exact request body
-//! bytes.
+//! adapters (upstream `api/google-shared.ts`).
 //!
-//! The SDK layer is ported as [`wire`]: pi's `onPayload` replacement is
-//! fed through the same converter the SDK would apply, so byte parity
-//! holds for hook output too.
+//! Also ported here: the `@google/genai` SDK's wire transformation
+//! (`generateContentParametersToMldev`/`generateContentParametersToVertex`
+//! and their config/part converters) that turns pi's
+//! `GenerateContentParameters` into the exact request body bytes. The SDK
+//! layer is ported as [`wire`]: pi's `onPayload` replacement is fed
+//! through the same converter the SDK would apply, so byte parity holds
+//! for hook output too.
 
 use serde_json::{Map, Value, json};
 
@@ -168,11 +168,10 @@ fn gemma4(id: &str) -> bool {
     let bytes = id.as_bytes();
     for start in 0..bytes.len() {
         let Some(rest) = id.get(start..) else { break };
-        if let Some(rest) = rest.strip_prefix("gemma") {
-            if rest.strip_prefix('-').unwrap_or(rest).starts_with('4') {
+        if let Some(rest) = rest.strip_prefix("gemma")
+            && rest.strip_prefix('-').unwrap_or(rest).starts_with('4') {
                 return true;
             }
-        }
     }
     false
 }
@@ -199,11 +198,11 @@ pub fn get_google_budget(
     custom_budgets: Option<&crate::simple_options::ThinkingBudgets>,
 ) -> i64 {
     let level = match resolved_level {
-        ThinkingLevel::Xhigh | ThinkingLevel::High => "high",
+        // Upstream tiers Max with High — the budget table has no Max row.
+        ThinkingLevel::Xhigh | ThinkingLevel::High | ThinkingLevel::Max => "high",
         ThinkingLevel::Minimal => "minimal",
         ThinkingLevel::Low => "low",
         ThinkingLevel::Medium => "medium",
-        ThinkingLevel::Max => "high",
     };
     let custom = custom_budgets.and_then(|budgets| match level {
         "minimal" => budgets.minimal,
@@ -293,7 +292,7 @@ pub fn retain_thought_signature(existing: Option<&str>, incoming: Option<&str>) 
 /// `isValidThoughtSignature`: base64-ish and a multiple of four.
 fn is_valid_thought_signature(signature: &str) -> bool {
     !signature.is_empty()
-        && signature.len() % 4 == 0
+        && signature.len().is_multiple_of(4)
         && signature
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '_' | '-' | '='))
@@ -304,10 +303,10 @@ fn is_valid_thought_signature(signature: &str) -> bool {
 }
 
 /// `resolveThoughtSignature`: same-provider/model valid signatures only.
-fn resolve_thought_signature<'a>(
+fn resolve_thought_signature(
     same_provider_and_model: bool,
-    signature: Option<&'a str>,
-) -> Option<&'a str> {
+    signature: Option<&str>,
+) -> Option<&str> {
     if same_provider_and_model {
         signature.filter(|signature| is_valid_thought_signature(signature))
     } else {
@@ -328,6 +327,71 @@ pub fn requires_tool_call_id(model_id: &str) -> bool {
 #[must_use]
 fn supports_multimodal_function_response(model_id: &str) -> bool {
     gemini_major_version(model_id).is_none_or(|major| major >= 3)
+}
+
+/// One assistant block to its wire part — `None` when upstream's rules
+/// drop it (unsigned empty text/thinking). Foreign signatures survive
+/// only through `resolve_thought_signature`.
+fn convert_assistant_block(
+    block: &AssistantContentBlock,
+    same: bool,
+    requires_id: bool,
+) -> Option<Value> {
+    match block {
+        AssistantContentBlock::Text(text) => {
+            let signature = resolve_thought_signature(same, text.text_signature.as_deref());
+            if js_trim(&text.text).is_empty() && signature.is_none() {
+                return None;
+            }
+            let mut part = Map::new();
+            part.insert(
+                "text".into(),
+                Value::from(sanitize_surrogates(&text.text)),
+            );
+            if let Some(signature) = signature {
+                part.insert("thoughtSignature".into(), Value::from(signature));
+            }
+            Some(Value::Object(part))
+        }
+        AssistantContentBlock::Thinking(thinking) => {
+            if !same {
+                if js_trim(&thinking.thinking).is_empty() {
+                    return None;
+                }
+                return Some(json!({ "text": sanitize_surrogates(&thinking.thinking) }));
+            }
+            let signature =
+                resolve_thought_signature(same, thinking.thinking_signature.as_deref());
+            if js_trim(&thinking.thinking).is_empty() && signature.is_none() {
+                return None;
+            }
+            let mut part = Map::new();
+            part.insert("thought".into(), Value::from(true));
+            part.insert(
+                "text".into(),
+                Value::from(sanitize_surrogates(&thinking.thinking)),
+            );
+            if let Some(signature) = signature {
+                part.insert("thoughtSignature".into(), Value::from(signature));
+            }
+            Some(Value::Object(part))
+        }
+        AssistantContentBlock::ToolCall(call) => {
+            let signature = resolve_thought_signature(same, call.thought_signature.as_deref());
+            let mut function_call = Map::new();
+            function_call.insert("name".into(), Value::from(call.name.clone()));
+            function_call.insert("args".into(), Value::Object(call.arguments.clone()));
+            if requires_id {
+                function_call.insert("id".into(), Value::from(call.id.clone()));
+            }
+            let mut part = Map::new();
+            part.insert("functionCall".into(), Value::Object(function_call));
+            if let Some(signature) = signature {
+                part.insert("thoughtSignature".into(), Value::from(signature));
+            }
+            Some(Value::Object(part))
+        }
+    }
 }
 
 /// `convertMessages`: the transcript as Gemini `Content[]` in pi's
@@ -388,165 +452,125 @@ pub fn convert_messages(model: &Model, context: &TranscriptContext) -> Vec<Value
             },
             Message::Assistant(assistant) => {
                 let mut parts: Vec<Value> = Vec::new();
-                let same = assistant.provider == model.provider && assistant.model == model.id;
-                for block in &assistant.content {
-                    match block {
-                        AssistantContentBlock::Text(text) => {
-                            let signature =
-                                resolve_thought_signature(same, text.text_signature.as_deref());
-                            if js_trim(&text.text).is_empty() && signature.is_none() {
-                                continue;
-                            }
-                            let mut part = Map::new();
-                            part.insert(
-                                "text".into(),
-                                Value::from(sanitize_surrogates(&text.text)),
-                            );
-                            if let Some(signature) = signature {
-                                part.insert("thoughtSignature".into(), Value::from(signature));
-                            }
-                            parts.push(Value::Object(part));
-                        }
-                        AssistantContentBlock::Thinking(thinking) => {
-                            if same {
-                                let signature = resolve_thought_signature(
-                                    same,
-                                    thinking.thinking_signature.as_deref(),
-                                );
-                                if js_trim(&thinking.thinking).is_empty() && signature.is_none() {
-                                    continue;
-                                }
-                                let mut part = Map::new();
-                                part.insert("thought".into(), Value::from(true));
-                                part.insert(
-                                    "text".into(),
-                                    Value::from(sanitize_surrogates(&thinking.thinking)),
-                                );
-                                if let Some(signature) = signature {
-                                    part.insert("thoughtSignature".into(), Value::from(signature));
-                                }
-                                parts.push(Value::Object(part));
-                            } else {
-                                if js_trim(&thinking.thinking).is_empty() {
-                                    continue;
-                                }
-                                parts.push(
-                                    json!({ "text": sanitize_surrogates(&thinking.thinking) }),
-                                );
-                            }
-                        }
-                        AssistantContentBlock::ToolCall(call) => {
-                            let signature =
-                                resolve_thought_signature(same, call.thought_signature.as_deref());
-                            let mut function_call = Map::new();
-                            function_call.insert("name".into(), Value::from(call.name.clone()));
-                            function_call
-                                .insert("args".into(), Value::Object(call.arguments.clone()));
-                            if requires_id {
-                                function_call.insert("id".into(), Value::from(call.id.clone()));
-                            }
-                            let mut part = Map::new();
-                            part.insert("functionCall".into(), Value::Object(function_call));
-                            if let Some(signature) = signature {
-                                part.insert("thoughtSignature".into(), Value::from(signature));
-                            }
-                            parts.push(Value::Object(part));
-                        }
-                    }
-                }
+                let same_provider = assistant.provider == model.provider;
+                // `assistant.model` is the model *id* string upstream echoes,
+                // so the pairing with `model.id` is correct, not transposed.
+                let same = same_provider && assistant.model == model.id;
+                parts.extend(
+                    assistant
+                        .content
+                        .iter()
+                        .filter_map(|block| convert_assistant_block(block, same, requires_id)),
+                );
                 if parts.is_empty() {
                     continue;
                 }
                 contents.push(content("model", parts));
             }
             Message::ToolResult(result) => {
-                let text_result = result
-                    .content
-                    .iter()
-                    .filter_map(|block| match block {
-                        UserContentBlock::Text(text) => Some(text.text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let images: Vec<&crate::types::content::ImageContent> = if model
-                    .input
-                    .contains(&crate::types::model::ModelInputModality::Image)
-                {
-                    result
-                        .content
-                        .iter()
-                        .filter_map(|block| match block {
-                            UserContentBlock::Image(image) => Some(image),
-                            _ => None,
-                        })
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let has_text = !js_trim(&text_result).is_empty();
-                let has_images = !images.is_empty();
-                let multimodal = supports_multimodal_function_response(&model.id);
-                let response_value = if has_text {
-                    sanitize_surrogates(&text_result).to_owned()
-                } else if has_images {
-                    String::from("(see attached image)")
-                } else {
-                    String::new()
-                };
-                let image_parts: Vec<Value> = images
-                    .iter()
-                    .map(|image| {
-                        json!({ "inlineData": { "mimeType": image.mime_type, "data": image.data } })
-                    })
-                    .collect();
-                let mut function_response = Map::new();
-                function_response.insert("name".into(), Value::from(result.tool_name.clone()));
-                let key = if result.is_error { "error" } else { "output" };
-                function_response.insert(
-                    "response".into(),
-                    json!({ key: response_value }),
-                );
-                if has_images && multimodal {
-                    function_response.insert("parts".into(), Value::from(image_parts.clone()));
-                }
-                if requires_id {
-                    function_response.insert("id".into(), Value::from(result.tool_call_id.clone()));
-                }
-                let part = json!({ "functionResponse": Value::Object(function_response) });
-
-                // Cloud Code Assist requires all function responses in one
-                // user turn: merge into a trailing function-response turn.
-                let merged = contents.last_mut().is_some_and(|last| {
-                    last.get("role").and_then(Value::as_str) == Some("user")
-                        && last
-                            .get("parts")
-                            .and_then(Value::as_array)
-                            .is_some_and(|parts| {
-                                parts.iter().any(|part| part.get("functionResponse").is_some())
-                            })
-                });
-                if merged {
-                    if let Some(parts) = contents
-                        .last_mut()
-                        .and_then(|last| last.get_mut("parts"))
-                        .and_then(Value::as_array_mut)
-                    {
-                        parts.push(part);
-                    }
-                } else {
-                    contents.push(content("user", vec![part]));
-                }
-                if has_images && !multimodal {
-                    let mut follow = vec![json!({ "text": "Tool result image:" })];
-                    follow.extend(image_parts);
-                    contents.push(content("user", follow));
-                }
+                push_tool_result(&mut contents, result, model, requires_id);
             }
             _ => {}
         }
     }
     contents
+}
+
+/// One user turn ends in a function response when its parts hold one —
+/// Cloud Code Assist requires all responses merged into that turn.
+fn is_function_response_turn(last: &Value) -> bool {
+    last.get("role").and_then(Value::as_str) == Some("user")
+        && last
+            .get("parts")
+            .and_then(Value::as_array)
+            .is_some_and(|parts| {
+                parts.iter().any(|part| part.get("functionResponse").is_some())
+            })
+}
+
+/// `ToolResult` — one `functionResponse` part, merged into a trailing
+/// function-response turn when present, plus the legacy image follow-up
+/// turn for models without multimodal function responses.
+fn push_tool_result(
+    contents: &mut Vec<Value>,
+    result: &crate::types::message::ToolResultMessage,
+    model: &Model,
+    requires_id: bool,
+) {
+    let text_result = result
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            UserContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let images: Vec<&crate::types::content::ImageContent> = if model
+        .input
+        .contains(&crate::types::model::ModelInputModality::Image)
+    {
+        result
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                UserContentBlock::Image(image) => Some(image),
+                _ => None,
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let has_text = !js_trim(&text_result).is_empty();
+    let has_images = !images.is_empty();
+    let multimodal = supports_multimodal_function_response(&model.id);
+    let response_value = if has_text {
+        sanitize_surrogates(&text_result).to_owned()
+    } else if has_images {
+        String::from("(see attached image)")
+    } else {
+        String::new()
+    };
+    let image_parts: Vec<Value> = images
+        .iter()
+        .map(|image| {
+            json!({ "inlineData": { "mimeType": image.mime_type, "data": image.data } })
+        })
+        .collect();
+    let mut function_response = Map::new();
+    function_response.insert("name".into(), Value::from(result.tool_name.clone()));
+    let key = if result.is_error { "error" } else { "output" };
+    function_response.insert(
+        "response".into(),
+        json!({ key: response_value }),
+    );
+    if has_images && multimodal {
+        function_response.insert("parts".into(), Value::from(image_parts.clone()));
+    }
+    if requires_id {
+        function_response.insert("id".into(), Value::from(result.tool_call_id.clone()));
+    }
+    let response_part = json!({ "functionResponse": Value::Object(function_response) });
+
+    // Cloud Code Assist requires all function responses in one user
+    // turn: merge into a trailing function-response turn. Mergeable
+    // implies the parts array exists, so extraction cannot fail.
+    if contents.last().is_some_and(is_function_response_turn) {
+        if let Some(parts) = contents
+            .last_mut()
+            .and_then(|last| last.get_mut("parts"))
+            .and_then(Value::as_array_mut)
+        {
+            parts.push(response_part);
+        }
+    } else {
+        contents.push(content("user", vec![response_part]));
+    }
+    if has_images && !multimodal {
+        let mut follow = vec![json!({ "text": "Tool result image:" })];
+        follow.extend(image_parts);
+        contents.push(content("user", follow));
+    }
 }
 
 /// `{role, parts}` in pi's construction order (role first — the SDK
@@ -572,6 +596,7 @@ const JSON_SCHEMA_META_DECLARATIONS: [&str; 8] = [
 
 /// `sanitizeForOpenApi`: strip meta-declarations from a schema object.
 /// Arrays pass through unrecursed, like upstream.
+#[must_use]
 pub fn sanitize_for_open_api(schema: &Value) -> Value {
     let Value::Object(map) = schema else {
         return schema.clone();
@@ -617,6 +642,7 @@ const JSON_SCHEMA_SUBSCHEMAS: [&str; 15] = [
 
 /// `rewriteConstAsEnum`: Gemini ignores `const` in `parametersJsonSchema`
 /// but honors single-value `enum`s.
+#[must_use]
 pub fn rewrite_const_as_enum(schema: &Value, is_name_map: bool) -> Value {
     match schema {
         Value::Array(items) => Value::from(
@@ -846,8 +872,7 @@ pub fn build_params(
         resolve_google_function_calling_mode(&current_tools, tool_choice, supports_strict_mode)?
     };
     let system_instruction = initial_system
-        .map(crate::text::get_system_message_text)
-        .unwrap_or_default();
+        .map_or_default(crate::text::get_system_message_text);
 
     let mut config = Map::new();
     for (key, value) in generation {
@@ -1006,7 +1031,8 @@ pub struct GoogleThinking {
     pub level: Option<GoogleApiThinkingLevel>,
 }
 
-/// The `@google/genai` SDK wire transformation
+/// The `@google/genai` SDK wire transformation.
+///
 /// (`generateContentParametersToMldev`/`generateContentParametersToVertex`
 /// and their helpers): the byte-exact body and the `{model}` URL path
 /// segment from pi-shaped params — whether built by [`build_params`] or
@@ -1090,6 +1116,19 @@ pub mod wire {
         "text",
     ];
 
+    /// Vertex rejects the enterprise-only part keys — the SDK's exact
+    /// error string, byte-frozen.
+    fn check_vertex_forbidden_keys(map: &Map<String, Value>) -> Result<(), String> {
+        for forbidden in ["toolCall", "toolResponse", "partMetadata"] {
+            if map.contains_key(forbidden) {
+                return Err(format!(
+                    "{forbidden} parameter is only supported in Gemini Developer API mode, not in Gemini Enterprise Agent Platform mode."
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// `partToMldev`/`partToVertex` for one part: the fixed schema order,
     /// with `thought`/`thoughtSignature` after `text`.
     fn transform_part(part: &Value, variant: Variant) -> Result<Value, String> {
@@ -1097,13 +1136,7 @@ pub mod wire {
             return Ok(part.clone());
         };
         if variant == Variant::Vertex {
-            for forbidden in ["toolCall", "toolResponse", "partMetadata"] {
-                if map.contains_key(forbidden) {
-                    return Err(format!(
-                        "{forbidden} parameter is only supported in Gemini Developer API mode, not in Gemini Enterprise Agent Platform mode."
-                    ));
-                }
-            }
+            check_vertex_forbidden_keys(map)?;
         }
         let mut out = Map::new();
         let mut emit = |key: &str, value: Value| out.insert(key.into(), value);
@@ -1191,6 +1224,21 @@ pub mod wire {
         Value::Object(content)
     }
 
+    /// Mldev's fixed `functionCallingConfig` key order; non-objects
+    /// pass through untouched.
+    fn reorder_function_calling_config(calling: &Value) -> Value {
+        let Value::Object(inner) = calling else {
+            return calling.clone();
+        };
+        let mut ordered = Map::new();
+        for key in ["allowedFunctionNames", "mode"] {
+            if let Some(value) = inner.get(key) {
+                ordered.insert(key.into(), value.clone());
+            }
+        }
+        Value::Object(ordered)
+    }
+
     /// `toolConfigToMldev` reorders `functionCallingConfig`; Vertex
     /// passes it through.
     fn transform_tool_config(config: &Value, variant: Variant) -> Value {
@@ -1200,19 +1248,7 @@ pub mod wire {
         let mut out = Map::new();
         if let Some(calling) = map.get("functionCallingConfig") {
             let calling = match variant {
-                Variant::Mldev => {
-                    if let Value::Object(inner) = calling {
-                        let mut ordered = Map::new();
-                        for key in ["allowedFunctionNames", "mode"] {
-                            if let Some(value) = inner.get(key) {
-                                ordered.insert(key.into(), value.clone());
-                            }
-                        }
-                        Value::Object(ordered)
-                    } else {
-                        calling.clone()
-                    }
-                }
+                Variant::Mldev => reorder_function_calling_config(calling),
                 Variant::Vertex => calling.clone(),
             };
             out.insert("functionCallingConfig".into(), calling);
@@ -1376,27 +1412,47 @@ pub(crate) mod stream {
     use crate::cost::calculate_cost;
     use crate::http::client::HttpClient;
     use crate::http::retry::jitter;
+    use bytes::Buf as _;
+
     use crate::options::StreamOptions;
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
     use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
     use crate::types::model::Model;
     use crate::types::usage::Usage;
 
-    /// Send `body` to `url` and process the SSE events; the error string is
-    /// the message upstream's `catch` records. `label` is the provider
-    /// label of upstream's error strings (`"Google"` / `"Google Vertex"`).
+    /// One prepared request: URL, headers and body bytes.
+    pub(crate) struct PreparedRequest<'a> {
+        pub url: &'a str,
+        pub headers: &'a serde_json::Map<String, Value>,
+        pub body: Vec<u8>,
+    }
+
+    /// The fold's inputs beyond the wire: pi-shaped model/options plus
+    /// the API flavour. `label` is the provider label of upstream's error
+    /// strings (`"Google"` / `"Google Vertex"`).
+    pub(crate) struct FoldInput<'a> {
+        pub model: &'a Model,
+        pub base: &'a StreamOptions,
+        pub label: &'static str,
+        pub variant: super::wire::Variant,
+    }
+
+    /// Send the prepared request and process the SSE events; the error
+    /// string is the message upstream's `catch` records.
     pub(crate) async fn send_and_fold(
         http: &Arc<HttpClient>,
-        model: &Model,
-        base: &StreamOptions,
-        url: &str,
-        headers: &serde_json::Map<String, Value>,
-        body: Vec<u8>,
-        label: &'static str,
-        variant: super::wire::Variant,
+        request: PreparedRequest<'_>,
+        input: FoldInput<'_>,
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<DoneReason, String> {
+        let PreparedRequest { url, headers, body } = request;
+        let FoldInput {
+            model,
+            base,
+            label,
+            variant,
+        } = input;
         let sent = http
             .post_json(
                 url,
@@ -1461,7 +1517,6 @@ pub(crate) mod stream {
             buffer.extend_from_slice(&incoming);
             while let Some((index, length)) = first_record_delimiter(&buffer) {
                 let segment = buffer.split_to(index);
-                use bytes::Buf as _;
                 buffer.advance(length);
                 process_segment(
                     &segment,
@@ -1567,7 +1622,7 @@ pub(crate) mod stream {
         inner.insert("message".into(), Value::from(body));
         inner.insert(
             "code".into(),
-            error.status.map_or(Value::Null, |status| Value::from(status)),
+            error.status.map_or(Value::Null, Value::from),
         );
         // `response.statusText` — reqwest drops the reason phrase; empty
         // (HTTP/2 has none either, the common case upstream).
@@ -1595,8 +1650,12 @@ pub(crate) mod stream {
         Thinking(usize, ThinkingContent),
     }
 
+    #[expect(
+        clippy::excessive_nesting,
+        reason = "byte-parity port of upstream's stream fold; its branch depth mirrors the reference implementation so each divergence review maps one-to-one"
+    )]
     impl StreamState {
-        fn new(label: &'static str) -> Self {
+        const fn new(label: &'static str) -> Self {
             Self {
                 current: None,
                 tool_counter: 0,
@@ -1840,15 +1899,16 @@ pub(crate) mod stream {
                 ));
             }
             if matches!(self.stop_reason, StopReason::Aborted | StopReason::Error) {
-                return Err(match &self.raw_stop_reason {
-                    Some(raw) => format!("Provider stopped with: {raw}"),
-                    None => String::from("An unknown error occurred"),
-                });
+                return Err(self.raw_stop_reason.as_ref().map_or_else(
+                    || String::from("An unknown error occurred"),
+                    |raw| format!("Provider stopped with: {raw}"),
+                ));
             }
             Ok(match self.stop_reason {
-                StopReason::Stop => DoneReason::Stop,
                 StopReason::Length => DoneReason::Length,
                 StopReason::ToolUse => DoneReason::ToolUse,
+                // Stop — and the states upstream's default shields us
+                // from, already early-returned above.
                 _ => DoneReason::Stop,
             })
         }

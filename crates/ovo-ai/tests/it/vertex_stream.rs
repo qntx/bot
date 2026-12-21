@@ -116,7 +116,7 @@ async fn serve(case: &Value) -> MockServer {
 }
 
 /// Whether the case's expected `errorMessage` is a V8 engine parse error
-/// (`engine-error-text` class): serde_json cannot reproduce V8's wording,
+/// (`engine-error-text` class): `serde_json` cannot reproduce V8's wording,
 /// so for these the comparison masks the message text but requires a
 /// non-empty message.
 fn engine_error_text(expected: &Value) -> bool {

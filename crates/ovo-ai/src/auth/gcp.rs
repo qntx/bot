@@ -1,8 +1,10 @@
-//! Vertex token acquisition (design §4.4) — the two google-auth-library
-//! credential file types pi's Vertex ADC path can encounter:
-//! `service_account` (JWT bearer grant) and `authorized_user` (the
-//! `gcloud` ADC file's refresh-token grant). Every other credential type
-//! errors with a text naming the type, per A5.
+//! Vertex token acquisition (design §4.4).
+//!
+//! The two google-auth-library credential file types pi's Vertex ADC
+//! path can encounter: `service_account` (JWT bearer grant) and
+//! `authorized_user` (the `gcloud` ADC file's refresh-token grant).
+//! Every other credential type errors with a text naming the type,
+//! per A5.
 
 use std::sync::Mutex;
 
@@ -84,10 +86,11 @@ pub fn parse_credentials(json: &Value) -> Result<GcpCredentials, String> {
     }
 }
 
-/// `buildPayloadForJwsSign` — the assertion payload in gtoken's exact key
-/// order (`iss, scope, aud, exp, iat`; `sub` only when a subject is set,
-/// since `JSON.stringify` drops undefined). `now` is injectable so vectors
-/// freeze the bytes.
+/// `buildPayloadForJwsSign` — the assertion payload.
+///
+/// gtoken's exact key order (`iss, scope, aud, exp, iat`; `sub` only
+/// when a subject is set, since `JSON.stringify` drops undefined).
+/// `now` is injectable so vectors freeze the bytes.
 #[must_use]
 pub fn jwt_payload(iss: &str, scope: &str, now_secs: i64, sub: Option<&str>) -> serde_json::Map<String, Value> {
     let mut payload = serde_json::Map::new();
@@ -102,10 +105,11 @@ pub fn jwt_payload(iss: &str, scope: &str, now_secs: i64, sub: Option<&str>) -> 
     payload
 }
 
-/// `getJwsSign` — the RS256-signed JWT: header `{"alg":"RS256"}` exactly
-/// (`jws` adds nothing else), payload per [`jwt_payload`], base64url
-/// no-padding. RS256 PKCS1v15 is deterministic: the same inputs produce
-/// the same bytes.
+/// `getJwsSign` — the RS256-signed JWT.
+///
+/// Header `{"alg":"RS256"}` exactly (`jws` adds nothing else), payload
+/// per [`jwt_payload`], base64url no-padding. RS256 `PKCS1v15` is
+/// deterministic: the same inputs produce the same bytes.
 ///
 /// # Errors
 /// The PEM key is not a valid RSA key or signing failed.
@@ -136,10 +140,12 @@ pub fn jws_sign(
     .map_err(|error| format!("Could not sign the service account JWT: {error}"))
 }
 
-/// `URLSearchParams` — the exact form body: keys in insertion order,
-/// percent-encoded per the `application/x-www-form-urlencoded` spec (the
-/// HTML escaping rules `URLSearchParams` follows: `*` unescaped, space as
-/// `+`, the unreserved set `A-Za-z0-9*-._`).
+/// `URLSearchParams` — the exact form body.
+///
+/// Keys in insertion order, percent-encoded per the
+/// `application/x-www-form-urlencoded` spec (the HTML escaping rules
+/// `URLSearchParams` follows: `*` unescaped, space as `+`, the
+/// unreserved set `A-Za-z0-9*-._`).
 #[must_use]
 pub fn url_search_params(entries: &[(&str, &str)]) -> String {
     let mut out = String::new();
@@ -154,6 +160,15 @@ pub fn url_search_params(entries: &[(&str, &str)]) -> String {
     out
 }
 
+/// One uppercase hex digit of a nibble (0–15).
+fn hex_digit(nibble: u8) -> char {
+    if nibble < 10 {
+        char::from(b'0' + nibble)
+    } else {
+        char::from(b'A' + nibble - 10)
+    }
+}
+
 fn percent_encode_form(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     for byte in input.bytes() {
@@ -164,7 +179,8 @@ fn percent_encode_form(input: &str) -> String {
             b' ' => out.push('+'),
             _ => {
                 out.push('%');
-                out.push_str(&format!("{byte:02X}"));
+                out.push(hex_digit(byte >> 4));
+                out.push(hex_digit(byte & 0xF));
             }
         }
     }
@@ -174,6 +190,7 @@ fn percent_encode_form(input: &str) -> String {
 /// The JWT bearer grant form body (`gtoken`'s `generateRequestOptions`):
 /// `grant_type` first, then `assertion`.
 #[cfg(feature = "http")]
+#[must_use]
 pub fn jwt_bearer_form(assertion: &str) -> String {
     url_search_params(&[("grant_type", GOOGLE_GRANT_TYPE), ("assertion", assertion)])
 }
@@ -181,6 +198,7 @@ pub fn jwt_bearer_form(assertion: &str) -> String {
 /// The refresh-token grant form body in upstream's key order:
 /// `refresh_token, client_id, client_secret, grant_type`.
 #[cfg(feature = "http")]
+#[must_use]
 pub fn refresh_token_form(client_id: &str, client_secret: &str, refresh_token: &str) -> String {
     url_search_params(&[
         ("refresh_token", refresh_token),
@@ -190,11 +208,11 @@ pub fn refresh_token_form(client_id: &str, client_secret: &str, refresh_token: &
     ])
 }
 
-/// A cached access token: the value plus its expiry in unix millis (the
-/// library caches in ms). `eagerRefreshThresholdMillis` — the cached token
-/// is reused unless it expires within the margin; google-auth-library's
-/// default is 5 minutes (`OAuth2Client`'s `eagerRefreshThresholdMillis`,
-/// 300_000 ms).
+/// A cached access token: the value plus its expiry in unix millis.
+///
+/// `eagerRefreshThresholdMillis` — the cached token is reused unless it
+/// expires within the margin; google-auth-library's default is 5 minutes
+/// (`OAuth2Client`'s `eagerRefreshThresholdMillis`, `300_000` ms).
 #[derive(Clone, Debug)]
 pub struct CachedToken {
     /// The bearer token.
@@ -221,13 +239,11 @@ impl TokenCache {
     /// The cached token when still valid outside the margin.
     #[must_use]
     pub fn get(&self, key: &str, now_ms: i64, margin_ms: i64) -> Option<String> {
-        let entries = self.entries.lock().ok()?;
-        let token = entries.get(key)?;
-        if token.expires_at_ms - now_ms > margin_ms {
-            Some(token.access_token.clone())
-        } else {
-            None
-        }
+        self.entries.lock().ok().and_then(|entries| {
+            entries.get(key).and_then(|token| {
+                (token.expires_at_ms - now_ms > margin_ms).then(|| token.access_token.clone())
+            })
+        })
     }
 
     /// Cache a fresh token.
