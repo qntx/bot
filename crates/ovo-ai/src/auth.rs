@@ -9,6 +9,7 @@
 
 pub mod config_value;
 pub mod env;
+pub mod file_exists;
 pub mod gcp;
 #[cfg(feature = "runtime")]
 pub mod resolve;

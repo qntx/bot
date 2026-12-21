@@ -100,9 +100,17 @@ async fn builtin_providers_match_upstream() {
                     |(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()),
                 ));
             let stored = credential(&resolution["credential"]);
+            let files = ovo_ai::auth::file_exists::MapFileExists::new(
+                resolution["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|path| path.as_str().map(str::to_owned)),
+            );
             let result = (api_key.resolve)(ovo_ai::auth::resolve::ApiKeyResolveInput {
                 credential: stored.as_ref(),
                 env: &env,
+                file_exists: &files,
                 signal: &tokio_util::sync::CancellationToken::new(),
             })
             .await;
@@ -155,15 +163,23 @@ async fn builtin_providers_dispatch_every_api() {
                     error = Some(error_message);
                 }
             }
-            assert_eq!(
-                error.as_deref(),
-                Some(format!("No API key for provider: {id}").as_str()),
-                "{id}/{api}"
-            );
+            // Vertex reaches its adapter too: keyless ADC resolution
+            // fails on the missing project before any key check — pi's
+            // own error text.
+            let expected = if id == "google-vertex" {
+                String::from(
+                    "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options.",
+                )
+            } else {
+                format!("No API key for provider: {id}")
+            };
+            assert_eq!(error.as_deref(), Some(expected.as_str()), "{id}/{api}");
             apis.push(api);
         }
         let expected: &[&str] = match id.as_str() {
             "anthropic" => &["anthropic-messages"],
+            "google" => &["google-generative-ai"],
+            "google-vertex" => &["google-vertex"],
             "openai" | "xai" => &["openai-responses"],
             "openrouter" => &["openai-completions", "anthropic-messages"],
             _ => &["openai-completions"],
@@ -192,6 +208,8 @@ fn builtin_models_registers_every_provider() {
         [
             "anthropic",
             "deepseek",
+            "google",
+            "google-vertex",
             "groq",
             "openai",
             "openrouter",

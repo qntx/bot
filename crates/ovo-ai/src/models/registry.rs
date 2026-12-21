@@ -135,6 +135,9 @@ pub struct CreateModelsOptions {
     /// `env` — ambient env for auth resolution (host injects
     /// `ProcessEnv` or a snapshot).
     pub env: Option<Arc<dyn Env>>,
+    /// `fileExists` — host-injected filesystem probe for auth
+    /// resolution (Vertex ADC); defaults to nothing exists.
+    pub file_exists: Option<Arc<dyn crate::auth::file_exists::FileExists>>,
     /// `identity` — the default identity for every request.
     pub identity: Option<ClientIdentity>,
 }
@@ -155,6 +158,8 @@ pub(super) struct Registry {
     pub(super) store: Arc<dyn ModelsStore>,
     /// `env`.
     pub(super) env: Arc<dyn Env>,
+    /// `fileExists`.
+    pub(super) file_exists: Arc<dyn crate::auth::file_exists::FileExists>,
     /// Per-provider refresh generation — a supersede bumps it.
     pub(super) refresh_generations: Mutex<HashMap<String, u64>>,
     /// Per-provider linked `AbortSignal.any` tokens.
@@ -194,6 +199,9 @@ pub fn create_models(options: CreateModelsOptions) -> Arc<Models> {
                 .models_store
                 .map_or_else(default_models_store, Arc::from),
             env: options.env.map_or_else(default_env, Arc::from),
+            file_exists: options
+                .file_exists
+                .map_or_else(default_file_exists, Arc::from),
             refresh_generations: Mutex::new(HashMap::new()),
             refresh_controllers: Mutex::new(HashMap::new()),
             publication_chains: Mutex::new(HashMap::new()),
@@ -209,6 +217,12 @@ fn default_models_store() -> Arc<dyn ModelsStore> {
 }
 fn default_env() -> Arc<dyn Env> {
     Arc::new(crate::auth::env::MapEnv::new([]))
+}
+
+/// Without a host probe no file exists — the conservative default,
+/// mirroring the empty `MapEnv`.
+fn default_file_exists() -> Arc<dyn crate::auth::file_exists::FileExists> {
+    Arc::new(crate::auth::file_exists::MapFileExists::new([]))
 }
 /// `withClientIdentity(models, identity)` — a wrapper sharing the
 /// same `Registry`.

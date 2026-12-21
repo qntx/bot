@@ -115,6 +115,8 @@ pub fn api_key_env_vars(provider: &str) -> &'static [&'static str] {
             "ANTHROPIC_API_KEY",
         ],
         "openai" => &["OPENAI_API_KEY"],
+        "google" => &["GEMINI_API_KEY"],
+        "google-vertex" => &["GOOGLE_CLOUD_API_KEY"],
         "xai" => &["XAI_API_KEY"],
         "deepseek" => &["DEEPSEEK_API_KEY"],
         "groq" => &["GROQ_API_KEY"],
@@ -206,13 +208,17 @@ impl std::fmt::Debug for ApiKeyResolveInput<'_> {
 }
 
 /// The input every `ApiKeyResolve` sees — upstream's
-/// `(credential, env)` plus the caller's `AbortSignal`.
+/// `(credential, env)` plus the caller's `AbortSignal` and the
+/// auth context's `fileExists` (Vertex ADC resolution probes the
+/// credentials file).
 #[derive(Clone, Copy)]
 pub struct ApiKeyResolveInput<'a> {
     /// The stored credential, when one exists.
     pub credential: Option<&'a ApiKeyCredential>,
     /// Ambient environment for key lookup.
     pub env: &'a dyn Env,
+    /// `AuthContext.fileExists` — host-injected filesystem probe.
+    pub file_exists: &'a dyn crate::auth::file_exists::FileExists,
     /// The caller's `AbortSignal` (linked refresh token, request
     /// signal, or a fresh token for checks).
     pub signal: &'a tokio_util::sync::CancellationToken,

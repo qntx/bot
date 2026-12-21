@@ -17,6 +17,7 @@
           "name": "none",
           "env": {},
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -25,6 +26,7 @@
             "ANTHROPIC_API_KEY": ""
           },
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -33,6 +35,7 @@
             "ANTHROPIC_API_KEY": "from-env"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
@@ -52,6 +55,7 @@
               "REGION": "eu"
             }
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "stored"
@@ -70,6 +74,7 @@
           "credential": {
             "type": "api_key"
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
@@ -84,6 +89,7 @@
             "ANTHROPIC_API_KEY": "key"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "headers": {
@@ -100,6 +106,7 @@
             "ANTHROPIC_API_KEY": "key"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "oat"
@@ -113,6 +120,7 @@
             "ANTHROPIC_API_KEY": "key"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "key"
@@ -127,6 +135,7 @@
             "ANTHROPIC_API_KEY": "key"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "key"
@@ -142,6 +151,7 @@
             "ANTHROPIC_IDENTITY_TOKEN_FILE": "/token"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {},
             "env": {
@@ -162,6 +172,7 @@
             "ANTHROPIC_WORKSPACE_ID": ""
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {},
             "env": {
@@ -180,6 +191,7 @@
             "ANTHROPIC_IDENTITY_TOKEN_FILE": "/t"
           },
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -191,6 +203,7 @@
             "ANTHROPIC_IDENTITY_TOKEN_FILE": "/token"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "key"
@@ -212,6 +225,7 @@
           "name": "none",
           "env": {},
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -220,6 +234,7 @@
             "DEEPSEEK_API_KEY": ""
           },
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -228,6 +243,7 @@
             "DEEPSEEK_API_KEY": "from-env"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
@@ -247,6 +263,7 @@
               "REGION": "eu"
             }
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "stored"
@@ -265,11 +282,287 @@
           "credential": {
             "type": "api_key"
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
             },
             "source": "DEEPSEEK_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "google",
+      "name": "Google",
+      "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+      "headers": null,
+      "apiKeyAuth": "Gemini API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "GEMINI_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "GEMINI_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "GEMINI_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "GEMINI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "GEMINI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "GEMINI_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "google-vertex",
+      "name": "Google Vertex AI",
+      "baseUrl": null,
+      "headers": null,
+      "apiKeyAuth": "Google Cloud credentials",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "GOOGLE_CLOUD_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "GOOGLE_CLOUD_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "GOOGLE_CLOUD_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "GOOGLE_CLOUD_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "GOOGLE_CLOUD_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "GOOGLE_CLOUD_API_KEY"
+          }
+        },
+        {
+          "name": "adc-default-path",
+          "env": {
+            "GOOGLE_CLOUD_PROJECT": "proj",
+            "GOOGLE_CLOUD_LOCATION": "loc"
+          },
+          "credential": null,
+          "files": [
+            "~/.config/gcloud/application_default_credentials.json"
+          ],
+          "result": {
+            "auth": {},
+            "source": "gcloud application default credentials"
+          }
+        },
+        {
+          "name": "adc-explicit-path",
+          "env": {
+            "GOOGLE_APPLICATION_CREDENTIALS": "/sa.json",
+            "GOOGLE_CLOUD_PROJECT": "proj",
+            "GOOGLE_CLOUD_LOCATION": "loc"
+          },
+          "credential": null,
+          "files": [
+            "/sa.json"
+          ],
+          "result": {
+            "auth": {},
+            "source": "gcloud application default credentials"
+          }
+        },
+        {
+          "name": "adc-file-missing",
+          "env": {
+            "GOOGLE_CLOUD_PROJECT": "proj",
+            "GOOGLE_CLOUD_LOCATION": "loc"
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "adc-no-project",
+          "env": {
+            "GOOGLE_CLOUD_LOCATION": "loc"
+          },
+          "credential": null,
+          "files": [
+            "~/.config/gcloud/application_default_credentials.json"
+          ],
+          "result": null
+        },
+        {
+          "name": "adc-no-location",
+          "env": {
+            "GOOGLE_CLOUD_PROJECT": "proj"
+          },
+          "credential": null,
+          "files": [
+            "~/.config/gcloud/application_default_credentials.json"
+          ],
+          "result": null
+        },
+        {
+          "name": "adc-gcloud-project-fallback",
+          "env": {
+            "GCLOUD_PROJECT": "proj",
+            "GOOGLE_CLOUD_LOCATION": "loc"
+          },
+          "credential": null,
+          "files": [
+            "~/.config/gcloud/application_default_credentials.json"
+          ],
+          "result": {
+            "auth": {},
+            "source": "gcloud application default credentials"
+          }
+        },
+        {
+          "name": "adc-credential-env",
+          "env": {},
+          "credential": {
+            "type": "api_key",
+            "env": {
+              "GOOGLE_APPLICATION_CREDENTIALS": "/sa.json",
+              "GOOGLE_CLOUD_PROJECT": "proj",
+              "GOOGLE_CLOUD_LOCATION": "loc"
+            }
+          },
+          "files": [
+            "/sa.json"
+          ],
+          "result": {
+            "auth": {},
+            "env": {
+              "GOOGLE_APPLICATION_CREDENTIALS": "/sa.json",
+              "GOOGLE_CLOUD_PROJECT": "proj",
+              "GOOGLE_CLOUD_LOCATION": "loc"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "key-beats-adc",
+          "env": {
+            "GOOGLE_CLOUD_API_KEY": "key",
+            "GOOGLE_CLOUD_PROJECT": "proj",
+            "GOOGLE_CLOUD_LOCATION": "loc"
+          },
+          "credential": null,
+          "files": [
+            "~/.config/gcloud/application_default_credentials.json"
+          ],
+          "result": {
+            "auth": {
+              "apiKey": "key"
+            },
+            "source": "GOOGLE_CLOUD_API_KEY"
           }
         }
       ]
@@ -286,6 +579,7 @@
           "name": "none",
           "env": {},
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -294,6 +588,7 @@
             "GROQ_API_KEY": ""
           },
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -302,6 +597,7 @@
             "GROQ_API_KEY": "from-env"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
@@ -321,6 +617,7 @@
               "REGION": "eu"
             }
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "stored"
@@ -339,6 +636,7 @@
           "credential": {
             "type": "api_key"
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
@@ -360,6 +658,7 @@
           "name": "none",
           "env": {},
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -368,6 +667,7 @@
             "OPENAI_API_KEY": ""
           },
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -376,6 +676,7 @@
             "OPENAI_API_KEY": "from-env"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
@@ -395,6 +696,7 @@
               "REGION": "eu"
             }
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "stored"
@@ -413,6 +715,7 @@
           "credential": {
             "type": "api_key"
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
@@ -434,6 +737,7 @@
           "name": "none",
           "env": {},
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -442,6 +746,7 @@
             "OPENROUTER_API_KEY": ""
           },
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -450,6 +755,7 @@
             "OPENROUTER_API_KEY": "from-env"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
@@ -469,6 +775,7 @@
               "REGION": "eu"
             }
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "stored"
@@ -487,6 +794,7 @@
           "credential": {
             "type": "api_key"
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
@@ -508,6 +816,7 @@
           "name": "none",
           "env": {},
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -516,6 +825,7 @@
             "XAI_API_KEY": ""
           },
           "credential": null,
+          "files": [],
           "result": null
         },
         {
@@ -524,6 +834,7 @@
             "XAI_API_KEY": "from-env"
           },
           "credential": null,
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
@@ -543,6 +854,7 @@
               "REGION": "eu"
             }
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "stored"
@@ -561,6 +873,7 @@
           "credential": {
             "type": "api_key"
           },
+          "files": [],
           "result": {
             "auth": {
               "apiKey": "from-env"
