@@ -1,0 +1,1715 @@
+{
+	"generator": {
+		"script": "scripts/parity/generate-google.ts",
+		"node": "v26.13.0",
+		"upstream": "@earendil-works/pi-ai@1.10.0"
+	},
+	"cases": [
+		{
+			"name": "basic-text",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "system-instruction",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"systemPrompt": "You are helpful.",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"You are helpful.\"}],\"role\":\"user\"},\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "sampling-params",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"temperature": 0.3,
+				"maxTokens": 55
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"generationConfig\":{\"temperature\":0.3,\"maxOutputTokens\":55}}"
+			}
+		},
+		{
+			"name": "thinking-budget",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"thinking": {
+					"enabled": true,
+					"budgetTokens": 2048
+				}
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"think\"}],\"role\":\"user\"}],\"generationConfig\":{\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingBudget\":2048}}}"
+			}
+		},
+		{
+			"name": "thinking-disabled-budget-model",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "no thinking",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"thinking": {
+					"enabled": false
+				}
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"no thinking\"}],\"role\":\"user\"}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+			}
+		},
+		{
+			"name": "thinking-level",
+			"model": {
+				"id": "gemini-3-pro-preview",
+				"name": "Pro",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"thinking": {
+					"enabled": true,
+					"level": "high"
+				}
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"think\"}],\"role\":\"user\"}],\"generationConfig\":{\"thinkingConfig\":{\"includeThoughts\":true}}}"
+			}
+		},
+		{
+			"name": "thinking-disabled-level-model",
+			"model": {
+				"id": "gemini-3-pro-preview",
+				"name": "Pro",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "no thinking",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"thinking": {
+					"enabled": false
+				}
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"no thinking\"}],\"role\":\"user\"}],\"generationConfig\":{\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+			}
+		},
+		{
+			"name": "simple-reasoning-low",
+			"simple": true,
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "simple",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"reasoning": "low"
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"simple\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingBudget\":2048}}}"
+			}
+		},
+		{
+			"name": "simple-reasoning-xhigh-level-model",
+			"simple": true,
+			"model": {
+				"id": "gemini-3-pro-preview",
+				"name": "Pro",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "simple",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"reasoning": "xhigh"
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"simple\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"HIGH\"}}}"
+			}
+		},
+		{
+			"name": "simple-no-reasoning",
+			"simple": true,
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "simple",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"simple\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"thinkingBudget\":0}}}"
+			}
+		},
+		{
+			"name": "tools-basic",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read it",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"read it\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"system\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read\",\"description\":\"read tool\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}}]}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "tools-strict-gemini3",
+			"model": {
+				"id": "gemini-3-pro-preview",
+				"name": "Pro",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read it",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						},
+						"constrainedSampling": {
+							"type": "json_schema",
+							"strict": "prefer"
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"read it\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"system\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read\",\"description\":\"read tool\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"anyOf\":[{\"type\":\"number\",\"minimum\":1},{\"type\":\"null\"}]}},\"required\":[\"path\",\"limit\"],\"additionalProperties\":false}}]}],\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"VALIDATED\"}},\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "tool-choice-none",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"toolChoice": "none"
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"hi\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"system\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read\",\"description\":\"read tool\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}}]}],\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"NONE\"}},\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "tool-choice-any",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"toolChoice": "any"
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"hi\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"system\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read\",\"description\":\"read tool\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}}]}],\"toolConfig\":{\"functionCallingConfig\":{\"mode\":\"ANY\"}},\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "const-schema-rewriting",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"mode": {
+									"const": "fast"
+								},
+								"nested": {
+									"type": "object",
+									"properties": {
+										"level": {
+											"const": 3
+										}
+									}
+								}
+							}
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"hi\"}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"system\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read\",\"description\":\"read tool\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"mode\":{\"enum\":[\"fast\"]},\"nested\":{\"type\":\"object\",\"properties\":{\"level\":{\"enum\":[3]}}}}}}]}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "image-input",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "what is this"
+							},
+							{
+								"type": "image",
+								"data": "aGVsbG8=",
+								"mimeType": "image/png"
+							}
+						],
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"what is this\"},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"aGVsbG8=\"}}],\"role\":\"user\"}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "multi-turn-thought-signatures",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "hmm",
+								"thinkingSignature": "c2ln"
+							},
+							{
+								"type": "text",
+								"text": "answer",
+								"textSignature": "dGV4dA"
+							}
+						],
+						"api": "google-generative-ai",
+						"provider": "google",
+						"model": "gemini-2.5-flash",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "again",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"think\"}],\"role\":\"user\"},{\"parts\":[{\"text\":\"hmm\",\"thought\":true,\"thoughtSignature\":\"c2ln\"},{\"text\":\"answer\"}],\"role\":\"model\"},{\"parts\":[{\"text\":\"again\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "foreign-provider-signature-drop",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "hmm",
+								"thinkingSignature": "!!not base64url!!"
+							}
+						],
+						"api": "anthropic-messages",
+						"provider": "anthropic",
+						"model": "claude-test",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "again",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"think\"}],\"role\":\"user\"},{\"parts\":[{\"text\":\"again\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "tool-call-roundtrip",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read it",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "read_1_1",
+								"name": "read",
+								"arguments": {
+									"path": "a.txt"
+								}
+							}
+						],
+						"api": "google-generative-ai",
+						"provider": "google",
+						"model": "gemini-2.5-flash",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "read_1_1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "contents"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"read it\"}],\"role\":\"user\"},{\"parts\":[{\"functionCall\":{\"args\":{\"path\":\"a.txt\"},\"name\":\"read\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"name\":\"read\",\"response\":{\"output\":\"contents\"}}}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"system\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read\",\"description\":\"read tool\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}}]}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "image-tool-result-gemini2",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "look",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "read_1_1",
+								"name": "read",
+								"arguments": {}
+							}
+						],
+						"api": "google-generative-ai",
+						"provider": "google",
+						"model": "gemini-2.5-flash",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "read_1_1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "see"
+							},
+							{
+								"type": "image",
+								"data": "aGVsbG8=",
+								"mimeType": "image/png"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"look\"}],\"role\":\"user\"},{\"parts\":[{\"functionCall\":{\"args\":{},\"name\":\"read\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"name\":\"read\",\"response\":{\"output\":\"see\"}}}],\"role\":\"user\"},{\"parts\":[{\"text\":\"Tool result image:\"},{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"aGVsbG8=\"}}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"system\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read\",\"description\":\"read tool\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}}]}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "image-tool-result-gemini3",
+			"model": {
+				"id": "gemini-3-pro-preview",
+				"name": "Pro",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "look",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "read_1_1",
+								"name": "read",
+								"arguments": {}
+							}
+						],
+						"api": "google-generative-ai",
+						"provider": "google",
+						"model": "gemini-3-pro-preview",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "read_1_1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "see"
+							},
+							{
+								"type": "image",
+								"data": "aGVsbG8=",
+								"mimeType": "image/png"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number",
+									"minimum": 1
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"look\"}],\"role\":\"user\"},{\"parts\":[{\"functionCall\":{\"args\":{},\"id\":\"read_1_1\",\"name\":\"read\"}}],\"role\":\"model\"},{\"parts\":[{\"functionResponse\":{\"name\":\"read\",\"response\":{\"output\":\"see\"},\"parts\":[{\"inlineData\":{\"mimeType\":\"image/png\",\"data\":\"aGVsbG8=\"}}],\"id\":\"read_1_1\"}}],\"role\":\"user\"}],\"systemInstruction\":{\"parts\":[{\"text\":\"system\"}],\"role\":\"user\"},\"tools\":[{\"functionDeclarations\":[{\"name\":\"read\",\"description\":\"read tool\",\"parametersJsonSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\",\"minimum\":1}},\"required\":[\"path\"]}}]}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "onPayload-merge",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"payloadPatch": {
+				"set": {
+					"x-ovo-probe": "google"
+				},
+				"delete": []
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "onPayload-undefined",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"payloadUndefined": true,
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "custom-base-url",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://proxy.example.com/v1beta",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://proxy.example.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "user-agent-override",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {
+					"user-agent": "custom-agent/1.0"
+				},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"user-agent": "google-genai-sdk/3.6.1 gl-node/v26.13.0, custom-agent/1.0",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+			}
+		}
+	]
+}
