@@ -28,6 +28,9 @@ mod google;
 mod anthropic_stream;
 #[cfg(feature = "http")]
 mod google_stream;
+mod vertex;
+#[cfg(feature = "http")]
+mod vertex_stream;
 mod auth;
 mod catalog;
 mod constrained_sampling;

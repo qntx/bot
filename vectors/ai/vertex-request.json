@@ -10,8 +10,9 @@
     "client_email": "probe@probe-project.iam.gserviceaccount.com",
     "private_key": "-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQCrxKTVZb09UzCP\n1v6mwk6GPaf/RXmNTTN0luFzAuOPDrYKG8/DoNDBipCdGiFTXzTTt+QuFqkv7Xea\ngdUsdk47dZc0DRnMiYovaTTDCOVZRzR2PJPuZi5eb7HE3N1+gQkkFKQ00Fm/pTqd\nSjGMz5DqpxLcljdtgtDkFuS0IWJardOu2a7uhy1+4SSfKE5SGd1W8BjvvgOGlm8d\nf8IR++pC+pyMp0l4lFmqUWyXBFSw9jFKa7gkuuYHu/690zethv/kn8oqeYlRXBL9\nAcb0z76WxG1KBoaeWxv+jVwQsVF3Dz/+kINXa7ZWNtVtuap1c3hHegOR877THo88\ny5d4hNWvAgMBAAECggEAANWzUWAts8MYPNK4KRpPpGJfUyPEy/WAlwP2s4bjkTnq\nk5EACPzalt40BrduSwfu60p8/uZYSyXVy3fvD8jBZ5OSOQwJQI+4jrNtsLb12mG4\ntQxlUabIeegEDqdeIjPBVh4NkD4k+YP1jXcjV4JYu3M1acIHIe6dUkZ0NRXmcvdc\nQcvvpVkWdafR1jkW8HtGCbVn9No58VXKhpCfj1+gaw5ewlC/GBjijYADP4aFt3HA\ncPRrnDlHU0GomHgQU/xDR0XpKy0wTAoYCWofmvXtuNwQ5sginA0m6aKmI1S9yyHi\nLgMf4SOc/Rt+ldZG/VFwInU/U9fxMu5C/pSh8o+83QKBgQDeiqlEUMjlpWnVIWGW\nGjsHIB9P7MpjsYM676E5NpW9zjQw54jht5uCfYWIeJSkYQXrLtgwoXHWkUn94wvP\nwuj31REF4b12Ocms3MYIrO17UQAK04mQn5Z2U8Z1U2rgmN2kmmLZqL4AcXuLmzA1\nQcw0mYrob2iYrCotYZc4yTjZvQKBgQDFl8bEaOiiE+qoRfk5+DOeXdfi7RperYCg\nzbMH2tjgwU2aHUcReXQZLSVPywdn//054p661pCObgTPUgKlXXuoyRNvapuLEm9f\nsGGBIHjSg2z3SD3z1fe3HnhQc2zr8iVMtLZj8cyNhxsvCBkR3BnW2jxwqcL6DA9e\nXbb1oxdl2wKBgAWPBx1auznpQNR/CfX638CUz9NqQb/tvi5pr+hC8ciU7v7NucCR\nmoPO6Nf40xWsCr7OI75LOhG2/VcnJbNh1fniy5MPCXF7jgsQVK4Ay8nJwyuCDyya\nn+KCwzFJDSFhECA9bvyq11wheYmKLdEWvKgPscWOitlNa5xIlMNpW08tAoGAJs5L\nHDHaVlKBCHFNpCPpx1V427ljL2r10x7y5T0G0QVFv1m2pmjq8zLZnBUsrDErQ14N\nfHY9R6u1yB28JUv5yElNRtlyGNsTAoD6dUiyUe27zcjjWesQzmbujCZPIvuYdbsc\nAv7vBHCfVxpJCifm7zpHGn1MrJ0Hu6m+D/nq03cCgYBAfL2qbR3PUGMJobxuWV5Y\nh975tgUDODCOL/1J2ITgFbTuu4MZjoV9+f4EeZdog6L0yXRPZ5xODWn96cjMSIlv\nMTMQ+aQ2beKlaSdADWYnD8XQ3LfcNlCE5T9eREhqcu2h31L1l/PETnQDbxGYyLdS\nKWZypIY+fi7STtbWNSJE7A==\n-----END PRIVATE KEY-----\n"
   },
-  "requests": [
+  "cases": [
     {
+      "kind": "request",
       "name": "api-key-basic",
       "model": {
         "id": "gemini-3-pro-preview",
@@ -63,6 +64,7 @@
       }
     },
     {
+      "kind": "request",
       "name": "api-key-thinking-level",
       "model": {
         "id": "gemini-3-pro-preview",
@@ -118,6 +120,7 @@
       }
     },
     {
+      "kind": "request",
       "name": "api-key-tools",
       "model": {
         "id": "gemini-3-pro-preview",
@@ -186,6 +189,7 @@
       }
     },
     {
+      "kind": "request",
       "name": "api-key-custom-base-with-version",
       "model": {
         "id": "gemini-3-pro-preview",
@@ -237,6 +241,7 @@
       }
     },
     {
+      "kind": "request",
       "name": "api-key-custom-base-without-version",
       "model": {
         "id": "gemini-3-pro-preview",
@@ -288,6 +293,7 @@
       }
     },
     {
+      "kind": "request",
       "name": "api-key-custom-base-v1beta1",
       "model": {
         "id": "gemini-3-pro-preview",
@@ -339,6 +345,7 @@
       }
     },
     {
+      "kind": "request",
       "name": "placeholder-key-falls-to-adc-error",
       "model": {
         "id": "gemini-3-pro-preview",
@@ -384,6 +391,7 @@
       }
     },
     {
+      "kind": "request",
       "name": "marker-key-falls-to-adc-error",
       "model": {
         "id": "gemini-3-pro-preview",
@@ -429,6 +437,7 @@
       }
     },
     {
+      "kind": "request",
       "name": "whitespace-key-falls-to-adc-error",
       "model": {
         "id": "gemini-3-pro-preview",
@@ -472,10 +481,9 @@
       "request": {
         "error": "ENOENT: no such file or directory, open '/Users/xu/Desktop/qntx/lane-work/ovoai/bot/undefined'"
       }
-    }
-  ],
-  "sdkUrls": [
+    },
     {
+      "kind": "sdkUrl",
       "name": "adc-regional",
       "location": "us-central1",
       "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
@@ -491,6 +499,7 @@
       }
     },
     {
+      "kind": "sdkUrl",
       "name": "adc-multi-regional-us",
       "location": "us",
       "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
@@ -506,6 +515,7 @@
       }
     },
     {
+      "kind": "sdkUrl",
       "name": "adc-multi-regional-eu",
       "location": "eu",
       "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
@@ -521,6 +531,7 @@
       }
     },
     {
+      "kind": "sdkUrl",
       "name": "adc-global-location",
       "location": "global",
       "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
@@ -534,10 +545,9 @@
         },
         "body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}]}"
       }
-    }
-  ],
-  "auth": [
+    },
     {
+      "kind": "auth",
       "name": "service-account-jwt-bearer",
       "grantType": "urn:ietf:params:oauth:grant-type:jwt-bearer",
       "url": "https://oauth2.googleapis.com/token",
@@ -563,6 +573,7 @@
       }
     },
     {
+      "kind": "auth",
       "name": "authorized-user-refresh",
       "url": "https://oauth2.googleapis.com/token",
       "method": "POST",

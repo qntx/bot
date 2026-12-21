@@ -464,9 +464,14 @@ const document = {
     client_email: SERVICE_ACCOUNT.client_email,
     private_key: SERVICE_ACCOUNT.private_key,
   },
-  requests: results,
-  sdkUrls,
-  auth: authCases,
+  // One flat `cases` array per the parity-check shape, discriminated by
+  // `kind`: the pi-adapter request captures, the SDK-driven adc url shapes
+  // and the token-exchange byte vectors.
+  cases: [
+    ...results.map((entry) => ({ kind: "request", ...entry })),
+    ...sdkUrls.map((entry) => ({ kind: "sdkUrl", ...entry })),
+    ...authCases.map((entry) => ({ kind: "auth", ...entry })),
+  ],
 };
 const target = "vectors/ai/vertex-request.json";
 writeFileSync(target, `${JSON.stringify(document, null, 2)}\n`);
