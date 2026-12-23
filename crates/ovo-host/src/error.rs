@@ -1,0 +1,59 @@
+//! Typed host startup failures.
+
+/// Why starting a host session failed. `Display` is the exact operator-facing
+/// text the command line prints.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum HostError {
+    /// Reading the project-trust store failed.
+    #[error("{0}")]
+    Trust(#[from] ovo_config::trust::TrustError),
+    /// The requested session cannot be selected.
+    #[error("{0}")]
+    SessionSelection(String),
+    /// A persisted session's stored working directory is gone.
+    #[error("{0}")]
+    MissingSessionCwd(#[from] ovo_session::MissingSessionCwd),
+    /// Creating a session failed.
+    #[error("{0}")]
+    SessionCreate(#[from] ovo_session::CreateError),
+    /// Opening a session failed.
+    #[error("{0}")]
+    SessionOpen(#[from] ovo_session::OpenError),
+    /// Creating an in-memory session failed.
+    #[error("{0}")]
+    SessionNew(#[from] ovo_session::NewSessionError),
+    /// A provider constraint has no model pattern.
+    #[error("--provider requires --model (for example: --provider {provider} --model <pattern>)")]
+    ProviderRequiresModel {
+        /// Provider constraint text.
+        provider: String,
+    },
+    /// An inline API key has no model pattern.
+    #[error(
+        "--api-key requires a model to be specified via --model, --provider/--model, or --models"
+    )]
+    ApiKeyRequiresModel,
+    /// The tool selection is invalid.
+    #[error("--tools: {0}")]
+    ToolList(#[from] ovo_harness::tools::ToolListError),
+    /// Building the model registry failed.
+    #[error("{0}")]
+    ModelRegistry(#[from] ovo_ai::models_error::ModelsError),
+    /// Resolving the model failed.
+    #[error("{0}")]
+    Model(#[from] ovo_harness::model::ModelError),
+    /// A host provider registration failed.
+    #[error("{0}")]
+    ProviderRegistration(String),
+    /// Constructing the agent session failed. The string carries the full
+    /// operator-facing source chain where one exists.
+    #[error("{0}")]
+    CreateSession(String),
+    /// The harness runtime failed outside the session factory.
+    #[error("{0}")]
+    Runtime(#[from] ovo_harness::RuntimeError),
+    /// A session factory failed with a non-host error.
+    #[error("{0}")]
+    Factory(ovo_harness::FactoryError),
+}

@@ -1,0 +1,37 @@
+[package]
+name        = "ovo-host"
+description = "Host session assembly for ovo front ends"
+
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+readme = "README.md"
+
+[dependencies]
+ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["http", "host"] }
+ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = false, features = ["runtime"] }
+ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
+ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
+ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
+ovo-harness = { path = "../ovo-harness", version = "=0.10.0" }
+futures     = { workspace = true }
+secrecy     = { workspace = true }
+serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+thiserror   = { workspace = true }
+tokio       = { workspace = true, features = ["rt"] }
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dev-dependencies]
+ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+tempfile    = { workspace = true }
+tokio       = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[lints]
+workspace = true

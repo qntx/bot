@@ -1,0 +1,162 @@
+//! Typed host options.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use ovo_ai::types::model::ModelThinkingLevel;
+use secrecy::SecretString;
+
+/// Registers one provider in a model registry under construction.
+pub type ProviderRegistration =
+    Arc<dyn Fn(&ovo_ai::models::Models) -> Result<(), String> + Send + Sync>;
+
+/// How the initial session is selected.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SessionMode {
+    /// Create a persisted session.
+    #[default]
+    Create,
+    /// Continue the most recent session of the working directory.
+    Continue,
+    /// Open a session path or id.
+    Open(String),
+    /// Keep the session in memory only.
+    InMemory,
+}
+
+/// Session selection options.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct SessionOptions {
+    /// Which session to open.
+    pub mode: SessionMode,
+    /// A custom session directory override.
+    pub directory: Option<String>,
+}
+
+/// Model selection options.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct ModelSelection {
+    /// Provider constraint.
+    pub provider: Option<String>,
+    /// Model pattern, optionally with a thinking-level suffix.
+    pub pattern: Option<String>,
+    /// Runtime-only API key override.
+    pub api_key: Option<SecretString>,
+    /// Explicit thinking level.
+    pub thinking: Option<ModelThinkingLevel>,
+    /// Model-scope patterns.
+    pub scope_patterns: Option<Vec<String>>,
+}
+
+impl std::fmt::Debug for ModelSelection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ModelSelection")
+            .field("provider", &self.provider)
+            .field("pattern", &self.pattern)
+            .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("thinking", &self.thinking)
+            .field("scope_patterns", &self.scope_patterns)
+            .finish()
+    }
+}
+
+/// Tool selection options.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct ToolSelection {
+    /// Tool names or modifiers; `None` uses the default selection.
+    pub entries: Option<Vec<String>>,
+    /// Disable all tools.
+    pub none: bool,
+    /// Tools excluded after selection.
+    pub exclude: Vec<String>,
+}
+
+/// Resource selection options.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the shape mirrors the host's independent resource switches"
+)]
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct ResourceSelection {
+    /// Disable context-file discovery.
+    pub no_context_files: bool,
+    /// Replacement system prompt input.
+    pub system_prompt: Option<String>,
+    /// System-prompt additions.
+    pub append_system_prompt: Vec<String>,
+    /// Additional skill paths.
+    pub skill_paths: Vec<String>,
+    /// Disable discovered skills.
+    pub no_skills: bool,
+    /// Additional prompt-template paths.
+    pub prompt_template_paths: Vec<String>,
+    /// Disable discovered prompt templates.
+    pub no_prompt_templates: bool,
+}
+
+/// Typed options for starting one host session.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct HostOptions {
+    /// Working directory of the process.
+    pub working_dir: PathBuf,
+    /// Agent directory.
+    pub agent_dir: ovo_config::AgentDir,
+    /// Project-trust override.
+    pub trust_override: Option<bool>,
+    /// Session selection.
+    pub session: SessionOptions,
+    /// Model selection.
+    pub model: ModelSelection,
+    /// Tool selection.
+    pub tools: ToolSelection,
+    /// Resource selection.
+    pub resources: ResourceSelection,
+    /// Clock and id sources shared with the session store.
+    pub sources: Arc<dyn ovo_session::Sources>,
+    /// Providers registered after the built-in registry is created.
+    pub providers: Vec<ProviderRegistration>,
+}
+
+impl HostOptions {
+    /// Create default options for one working directory and agent directory.
+    #[must_use]
+    pub fn new(
+        working_dir: PathBuf,
+        agent_dir: ovo_config::AgentDir,
+        sources: Arc<dyn ovo_session::Sources>,
+    ) -> Self {
+        Self {
+            working_dir,
+            agent_dir,
+            trust_override: None,
+            session: SessionOptions::default(),
+            model: ModelSelection::default(),
+            tools: ToolSelection::default(),
+            resources: ResourceSelection::default(),
+            sources,
+            providers: Vec::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for HostOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HostOptions")
+            .field("working_dir", &self.working_dir)
+            .field("agent_dir", &self.agent_dir)
+            .field("trust_override", &self.trust_override)
+            .field("session", &self.session)
+            .field("model", &self.model)
+            .field("tools", &self.tools)
+            .field("resources", &self.resources)
+            .finish_non_exhaustive()
+    }
+}
