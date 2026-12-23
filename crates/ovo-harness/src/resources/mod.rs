@@ -217,7 +217,7 @@ impl ResourceOptions {
 }
 
 /// The orchestration result.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 #[non_exhaustive]
 pub struct Resources {
     /// Context files, agent directory first then ancestors root to cwd.

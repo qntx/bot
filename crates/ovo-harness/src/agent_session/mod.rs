@@ -1468,6 +1468,16 @@ impl AgentSession {
             .clone()
     }
 
+    /// A snapshot of the currently loaded resources.
+    #[must_use]
+    pub fn resources(&self) -> crate::resources::Resources {
+        self.resource_loader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resources()
+            .clone()
+    }
+
     /// Session id.
     #[must_use]
     pub fn session_id(&self) -> String {

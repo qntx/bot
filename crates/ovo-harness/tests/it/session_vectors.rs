@@ -296,14 +296,36 @@ async fn run_action(
                 Ok(()) => Value::Null,
                 Err(error) => json!(error.to_string()),
             };
+            let mut state = json!({
+                "steeringMode": queue_mode_wire(runtime.steering_mode()),
+                "followUpMode": queue_mode_wire(runtime.follow_up_mode()),
+                "activeTools": runtime.active_tool_names(),
+                "systemPrompt": runtime.system_prompt(),
+            });
+            if operation_object
+                .get("snapshotCommands")
+                .and_then(Value::as_bool)
+                == Some(true)
+            {
+                let resources = runtime.resources();
+                let commands = ovo_harness::resources::slash::assemble_rpc_commands(
+                    &[],
+                    &resources.templates,
+                    &resources.skills,
+                );
+                state.as_object_mut().expect("reload state object").insert(
+                    String::from("commands"),
+                    Value::Array(
+                        commands
+                            .iter()
+                            .map(|command| Value::Object(command.to_json()))
+                            .collect(),
+                    ),
+                );
+            }
             json!({
                 "error": error,
-                "state": {
-                    "steeringMode": queue_mode_wire(runtime.steering_mode()),
-                    "followUpMode": queue_mode_wire(runtime.follow_up_mode()),
-                    "activeTools": runtime.active_tool_names(),
-                    "systemPrompt": runtime.system_prompt(),
-                },
+                "state": state,
             })
         }
         "write" => {
@@ -850,6 +872,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
         } else {
             ToolsOption::Default
         };
+        options.exclude_tools = strings(create, "excludeTools");
         let runtime = Arc::new(AgentSession::new(options, session).await.expect("runtime"));
         let created = json!({
             "model": runtime.model().map(|model| format!("{}/{}", model.provider, model.id)),

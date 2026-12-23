@@ -239,6 +239,7 @@ type Create = {
   model?: string;
   thinkingLevel?: ThinkingLevel;
   tools?: string[];
+  excludeTools?: string[];
   noTools?: "all";
 };
 type Abort =
@@ -256,7 +257,7 @@ type ActionOp =
   | { type: "abortBash" }
   | { type: "setSteeringMode"; mode: "all" | "one-at-a-time" }
   | { type: "setFollowUpMode"; mode: "all" | "one-at-a-time" }
-  | { type: "reload" }
+  | { type: "reload"; snapshotCommands?: true }
   | { type: "write"; path: string; content: string }
   | { type: "remove"; path: string };
 type Action = {
@@ -2269,6 +2270,35 @@ function sessionFiles(dir: string): string[] {
   }
 }
 
+function assembleRpcCommands(session: AgentSession): Json {
+  const commands: unknown[] = [];
+  for (const command of session.extensionRunner.getRegisteredCommands()) {
+    commands.push({
+      name: command.invocationName,
+      description: command.description,
+      source: "extension",
+      sourceInfo: command.sourceInfo,
+    });
+  }
+  for (const template of session.promptTemplates) {
+    commands.push({
+      name: template.name,
+      description: template.description,
+      source: "prompt",
+      sourceInfo: template.sourceInfo,
+    });
+  }
+  for (const skill of session.resourceLoader.getSkills().skills) {
+    commands.push({
+      name: `skill:${skill.name}`,
+      description: skill.description,
+      source: "skill",
+      sourceInfo: skill.sourceInfo,
+    });
+  }
+  return toJson(commands);
+}
+
 async function runScenario(scenario: Scenario): Promise<Case> {
   uuidCounter = 0;
   now = T0;
@@ -2420,6 +2450,9 @@ async function runScenario(scenario: Scenario): Promise<Case> {
         ? {}
         : { thinkingLevel: phase.create.thinkingLevel }),
       ...(phase.create.tools === undefined ? {} : { tools: phase.create.tools }),
+      ...(phase.create.excludeTools === undefined
+        ? {}
+        : { excludeTools: phase.create.excludeTools }),
       ...(phase.create.noTools === undefined ? {} : { noTools: phase.create.noTools }),
     });
     const events: AgentSessionEvent[] = [];
@@ -2557,14 +2590,18 @@ async function runScenario(scenario: Scenario): Promise<Case> {
               } catch (error_: unknown) {
                 reloadError = error_ instanceof Error ? error_.message : String(error_);
               }
+              const state: JsonObject = {
+                steeringMode: session.steeringMode,
+                followUpMode: session.followUpMode,
+                activeTools: session.getActiveToolNames(),
+                systemPrompt: session.systemPrompt,
+              };
+              if (op.snapshotCommands === true) {
+                state["commands"] = assembleRpcCommands(session);
+              }
               actionResults[index] = toJson({
                 error: reloadError,
-                state: {
-                  steeringMode: session.steeringMode,
-                  followUpMode: session.followUpMode,
-                  activeTools: session.getActiveToolNames(),
-                  systemPrompt: session.systemPrompt,
-                },
+                state,
               });
               break;
             }
@@ -4273,6 +4310,11 @@ function reloadScenarios(): Scenario[] {
     2,
   )}\n`;
   const settingsV2 = `${JSON.stringify({ defaultTools: ["read", "bash", "edit", "write"] }, null, 2)}\n`;
+  const allowlistDefaultTools = `${JSON.stringify(
+    { defaultTools: ["read", "bash", "edit", "write", "grep"] },
+    null,
+    2,
+  )}\n`;
   return [
     {
       // agent-session.ts L3907-L3949: settings reload syncs the queue modes and
@@ -4370,10 +4412,72 @@ function reloadScenarios(): Scenario[] {
                   content:
                     "---\nname: added-skill\ndescription: Skill added before the reload.\n---\n\nAdded skill body.\n",
                 },
+                { type: "reload", snapshotCommands: true },
+              ],
+            },
+            { text: "After reload.", responses: [reply([text("Two.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // An explicit allowlist owns the session tools: project defaultTools do
+      // not leak into it on reload, and excludeTools still wins over the list.
+      name: "reload-tools-allowlist",
+      upstreamTests: [],
+      settingsFiles: {},
+      phases: [
+        {
+          create: { model: "faux-1", tools: ["read", "grep"], excludeTools: ["grep"] },
+          prompts: [
+            {
+              text: "Before reload.",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: allowlistDefaultTools },
                 { type: "reload" },
               ],
             },
             { text: "After reload.", responses: [reply([text("Two.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // Templates discovered between prompts join the expansion set only
+      // through resourceLoader.reload(); the slash prompts prove both scopes.
+      name: "reload-templates",
+      upstreamTests: [],
+      resources: true,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Before templates.",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                {
+                  type: "write",
+                  path: "agent/prompts/agent-template.md",
+                  content: markdown(
+                    { description: "Agent template." },
+                    "Agent template says $1.\n",
+                  ),
+                },
+                {
+                  type: "write",
+                  path: "work/.pi/prompts/project-template.md",
+                  content: markdown(
+                    { description: "Project template." },
+                    "Project template says $1.\n",
+                  ),
+                },
+                { type: "reload" },
+              ],
+            },
+            { text: "/agent-template hello", responses: [reply([text("Two.")])] },
+            { text: "/project-template world", responses: [reply([text("Three.")])] },
           ],
         },
       ],
