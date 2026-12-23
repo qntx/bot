@@ -386,6 +386,7 @@ impl Models {
         let result = (api_key.resolve)(crate::auth::resolve::ApiKeyResolveInput {
             credential: credential.as_ref(),
             env: self.registry.env.as_ref(),
+            file_exists: self.registry.file_exists.as_ref(),
             signal,
         })
         .await

@@ -10,8 +10,9 @@
 //!
 //! Note for wire folds: a public `toolcall_start` event still opens an empty
 //! placeholder because the wire event carries no call fields; the channel's
-//! internal `ToolcallStart` item seeds id/name/initial arguments before the
-//! event is yielded. On a provider `replace` restart the accumulator's parser
+//! internal `ToolcallStart` item puts id/name/initial arguments on the block
+//! before the event is yielded (the argument parser stays empty — the
+//! arguments arrive as delta text, see `FoldToolCall`). On a provider `replace` restart the accumulator's parser
 //! is reset through an internal patch as well, but a fold that only replays
 //! `toolcall_delta` events sees the transient pre-`toolcall_end` state, same
 //! as upstream's wire clients.
@@ -37,15 +38,17 @@ pub(crate) struct FoldToolCall {
 }
 
 impl FoldToolCall {
-    /// Seed a fold for `call` including its initial arguments text.
-    fn new(call: &ToolCall) -> Self {
-        let mut stream = ToolCallArgumentsStream::new();
-        if let Ok(initial) = crate::json::to_string(&call.arguments)
-            && initial != "{}"
-        {
-            stream.append(&initial);
+    /// Start a fold for `call`. The parser stays empty even when the call
+    /// carries initial arguments: upstream adapters transmit the arguments
+    /// as delta text after the start event — also when they are complete
+    /// at push time (google pushes one `JSON.stringify(arguments)` delta) —
+    /// so the concatenated delta text alone is the argument document. The
+    /// initial arguments still show in `partial()` through the block.
+    const fn new(call: &ToolCall) -> Self {
+        let _ = call;
+        Self {
+            stream: ToolCallArgumentsStream::new(),
         }
-        Self { stream }
     }
 }
 
@@ -294,8 +297,8 @@ impl AssistantMessageAccumulator {
         }
     }
 
-    /// Internal `ToolcallStart` item: put the call on the block and seed its
-    /// argument fold before the public event is yielded.
+    /// Internal `ToolcallStart` item: put the call on the block before the
+    /// public event is yielded.
     pub(crate) fn toolcall_start(&mut self, index: usize, call: ToolCall) {
         self.tool_calls.insert(index, FoldToolCall::new(&call));
         self.ensure_slot(index, AssistantContentBlock::ToolCall(call));

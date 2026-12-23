@@ -306,6 +306,23 @@
       "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
     },
     {
+      "id": "AI-API-GOOGLE",
+      "upstream": [
+        "packages/ai/src/api/google-generative-ai.ts",
+        "packages/ai/src/api/google-shared.ts"
+      ],
+      "vectors": ["vectors/ai/google-request.json", "vectors/ai/google-stream.json"],
+      "rust": ["crates/ovo-ai/tests/it/google.rs", "crates/ovo-ai/tests/it/google_stream.rs"],
+      "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
+    },
+    {
+      "id": "AI-API-VERTEX",
+      "upstream": ["packages/ai/src/api/google-vertex.ts", "packages/ai/src/api/google-shared.ts"],
+      "vectors": ["vectors/ai/vertex-request.json", "vectors/ai/vertex-stream.json"],
+      "rust": ["crates/ovo-ai/tests/it/vertex.rs", "crates/ovo-ai/tests/it/vertex_stream.rs"],
+      "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
+    },
+    {
       "id": "AI-MODELS-REGISTRY",
       "upstream": ["packages/ai/src/models.ts", "packages/ai/src/models-store.ts"],
       "vectors": [],
@@ -861,7 +878,7 @@
     "input-limits": "Numbers outside the f64 range and nesting deeper than 128 levels are rejected; JSON.parse accepts them.",
     "key-order": "Session, RPC and config data are compared by value; object key order may differ where upstream order depends on assignment order.",
     "engine-error-text": "V8 JSON.parse error details are masked; the surrounding template is compared verbatim.",
-    "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared. durationMs presence itself is wall-clock dependent — lazy.ts L71 stamps the message before event-stream.ts L98 creates the stream clock whose L127 gate writes durationMs only when the timestamp is not earlier, so an actual message missing durationMs aligns to a numeric expected one.",
+    "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared. durationMs presence itself is wall-clock dependent \u2014 lazy.ts L71 stamps the message before event-stream.ts L98 creates the stream clock whose L127 gate writes durationMs only when the timestamp is not earlier, so an actual message missing durationMs aligns to a numeric expected one.",
     "schema-formats": "Format checks use the jsonschema crate's implementations; the decision may differ from TypeBox on edge cases, messages match.",
     "sdk-headers": "Headers the upstream SDK injects (x-stainless-*) and the client identity User-Agent are not compared; only headers pi sets explicitly are.",
     "no-migrations": "Session files of version 1 or 2 (or without version) are rejected with an unsupported-version error; upstream migrates them in memory and rewrites the file. Likewise legacy oauth.json credentials are not migrated into auth.json; ovo only warns about the legacy layout.",
@@ -1577,7 +1594,7 @@
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
     "packages/agent/test/proxy.test.ts": {
-      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE §1, contract agent-loop §8)"
+      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE \u00a71, contract agent-loop \u00a78)"
     },
     "packages/coding-agent/test/tools.test.ts": [
       "TOOLS-READ",

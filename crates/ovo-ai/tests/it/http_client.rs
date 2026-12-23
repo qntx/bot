@@ -449,6 +449,7 @@ fn http_error_status_is_u16() {
         message: String::from("x"),
         status: Some(429u16),
         body: None,
+        content_type: None,
     };
     assert_eq!(error.status, Some(429));
 }
