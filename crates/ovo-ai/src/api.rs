@@ -6,6 +6,11 @@
 pub mod anthropic_messages;
 pub mod constrained_sampling;
 pub mod github_copilot;
+/// `google-generative-ai` — the Gemini Developer API adapter.
+pub mod google_generative_ai;
+pub mod google_shared;
+/// `google-vertex` — the Vertex AI adapter.
+pub mod google_vertex;
 /// `openai-completions` — the OpenAI Chat Completions API adapter.
 pub mod openai_completions;
 pub mod openai_prompt_cache;

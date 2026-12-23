@@ -1,11 +1,14 @@
 //! `AI-PROVIDERS-CORE`: the built-in providers against pi's
 //! `builtinProviders()`.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use futures::StreamExt;
-use ovo_ai::auth::env::MapEnv;
-use ovo_ai::auth::types::{ApiKeyCredential, AuthResult};
+use ovo_ai::auth::env::{Env, MapEnv};
+use ovo_ai::auth::file_exists::MapFileExists;
+use ovo_ai::auth::file_read::{FileRead, MapFileRead, NoFileRead};
+use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
+use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, Credential};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::models::CreateModelsOptions;
 use ovo_ai::options::StreamOptions;
@@ -17,12 +20,72 @@ use ovo_ai::types::context::Context;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value, json};
 
+const ADC_VECTOR_HOME: &str = "/home/vertex-adc";
+const ADC_VECTOR_DEFAULT: &str =
+    "/home/vertex-adc/.config/gcloud/application_default_credentials.json";
+const ADC_FILE_NAME: &str = "application_default_credentials.json";
+
 fn vectors() -> Vec<Value> {
     vector_cases("vectors/ai/providers.json")
 }
 
+/// The platform-native form of the frozen default-home ADC fixture. The
+/// frozen vector stays Unix-shaped; Windows replay maps that home root to
+/// `APPDATA`, whose well-known directory is `gcloud` rather than
+/// `.config/gcloud`.
+fn native_vector_adc_default() -> String {
+    let config = if cfg!(windows) {
+        Path::new(ADC_VECTOR_HOME).join("gcloud")
+    } else {
+        Path::new(ADC_VECTOR_HOME).join(".config").join("gcloud")
+    };
+    config.join(ADC_FILE_NAME).to_string_lossy().into_owned()
+}
+
+/// Build the replay environment and file fixture for one provider vector.
+/// Frozen default-home ADC cases pin `HOME`; on Windows the resolver uses
+/// `APPDATA` instead, so replay maps that root across before constructing
+/// the native path it expects to exist.
+fn resolution_env_and_files(resolution: &Value) -> (MapEnv, MapFileExists) {
+    let mut pairs: Vec<(String, String)> = resolution["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()))
+        .collect();
+    let frozen_default_home = pairs
+        .iter()
+        .any(|(key, value)| key == "HOME" && value == ADC_VECTOR_HOME);
+    if cfg!(windows) && frozen_default_home && !pairs.iter().any(|(key, _)| key == "APPDATA") {
+        pairs.push((String::from("APPDATA"), String::from(ADC_VECTOR_HOME)));
+    }
+
+    let native_default = native_vector_adc_default();
+    let files = resolution["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.as_str())
+        .map(|path| {
+            if path == ADC_VECTOR_DEFAULT {
+                native_default.clone()
+            } else {
+                path.to_owned()
+            }
+        });
+    (MapEnv::new(pairs), MapFileExists::new(files))
+}
+
 fn http() -> Arc<HttpClient> {
     Arc::new(HttpClient::new(HttpClientConfig::default()))
+}
+
+fn empty_env() -> Arc<dyn Env> {
+    Arc::new(MapEnv::new([]))
+}
+
+fn no_files() -> Arc<dyn FileRead> {
+    Arc::new(NoFileRead)
 }
 
 fn credential(value: &Value) -> Option<ApiKeyCredential> {
@@ -61,10 +124,30 @@ fn recorded(result: Option<&AuthResult>) -> Value {
     Value::Object(recorded)
 }
 
+/// The frozen ADC home fixture is replayed at the path shape the host
+/// platform's resolver constructs.
+#[test]
+fn adc_vector_fixture_paths_are_platform_native() {
+    let path = native_vector_adc_default();
+    if cfg!(windows) {
+        assert!(
+            path.ends_with("\\gcloud\\application_default_credentials.json"),
+            "Windows ADC fixture path: {path}"
+        );
+        assert!(
+            !path.contains(".config"),
+            "Windows ADC fixture path: {path}"
+        );
+    } else {
+        assert_eq!(path, ADC_VECTOR_DEFAULT);
+    }
+}
+
 /// parity: AI-PROVIDERS-CORE
 #[tokio::test]
 async fn builtin_providers_match_upstream() {
-    let providers = builtin_providers(&http()).unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"));
     let cases = vectors();
     let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
     let wanted: Vec<&str> = cases
@@ -95,14 +178,12 @@ async fn builtin_providers_match_upstream() {
         assert!(auth.oauth.is_none(), "{id}: oauth");
         for resolution in case["resolutions"].as_array().into_iter().flatten() {
             let name = resolution["name"].as_str().unwrap_or("?");
-            let env =
-                MapEnv::new(resolution["env"].as_object().into_iter().flatten().map(
-                    |(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()),
-                ));
+            let (env, files) = resolution_env_and_files(resolution);
             let stored = credential(&resolution["credential"]);
             let result = (api_key.resolve)(ovo_ai::auth::resolve::ApiKeyResolveInput {
                 credential: stored.as_ref(),
                 env: &env,
+                file_exists: &files,
                 signal: &tokio_util::sync::CancellationToken::new(),
             })
             .await;
@@ -139,7 +220,9 @@ async fn builtin_providers_dispatch_every_api() {
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
     .unwrap_or_else(|e| panic!("context: {e}"));
-    for provider in builtin_providers(&http()).unwrap_or_else(|e| panic!("providers: {e}")) {
+    for provider in builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"))
+    {
         let id = provider.id().to_owned();
         let mut apis: Vec<String> = Vec::new();
         for model in provider.get_models().iter() {
@@ -155,15 +238,23 @@ async fn builtin_providers_dispatch_every_api() {
                     error = Some(error_message);
                 }
             }
-            assert_eq!(
-                error.as_deref(),
-                Some(format!("No API key for provider: {id}").as_str()),
-                "{id}/{api}"
-            );
+            // Vertex reaches its adapter too: keyless ADC resolution
+            // fails on the missing project before any key check — pi's
+            // own error text.
+            let expected = if id == "google-vertex" {
+                String::from(
+                    "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options.",
+                )
+            } else {
+                format!("No API key for provider: {id}")
+            };
+            assert_eq!(error.as_deref(), Some(expected.as_str()), "{id}/{api}");
             apis.push(api);
         }
         let expected: &[&str] = match id.as_str() {
             "anthropic" => &["anthropic-messages"],
+            "google" => &["google-generative-ai"],
+            "google-vertex" => &["google-vertex"],
             "openai" | "xai" => &["openai-responses"],
             "openrouter" => &["openai-completions", "anthropic-messages"],
             _ => &["openai-completions"],
@@ -192,6 +283,8 @@ fn builtin_models_registers_every_provider() {
         [
             "anthropic",
             "deepseek",
+            "google",
+            "google-vertex",
             "groq",
             "openai",
             "openrouter",
@@ -199,4 +292,229 @@ fn builtin_models_registers_every_provider() {
         ]
     );
     assert!(models.get_model("openai", "gpt-5").is_some());
+}
+
+/// Vertex ADC reaches the adapter through the host-injected ambient env
+/// and file capabilities: auth resolution probes `file_exists`, then the
+/// token path reads the same credential file through `file_read`. The
+/// malformed PEM stops the flow locally before any network exchange.
+#[tokio::test]
+async fn vertex_adc_uses_injected_env_and_file_capabilities() {
+    let path = "/virtual/application_default_credentials.json";
+    let env = MapEnv::new([
+        (
+            String::from("GOOGLE_CLOUD_PROJECT"),
+            String::from("ambient-project"),
+        ),
+        (
+            String::from("GOOGLE_CLOUD_LOCATION"),
+            String::from("us-central1"),
+        ),
+        (
+            String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+            String::from(path),
+        ),
+    ]);
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(Arc::new(env));
+    create.file_exists = Some(Arc::new(MapFileExists::new([String::from(path)])));
+    create.file_read = Some(Arc::new(MapFileRead::new([(
+        String::from(path),
+        br#"{"type":"service_account","client_email":"svc@example.test","private_key":"not-a-pem"}"#
+            .to_vec(),
+    )])));
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let model = models
+        .get_model("google-vertex", "gemini-3-flash-preview")
+        .unwrap_or_else(|| panic!("vertex model"));
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+
+    let message = models.stream(&model, &context, None).result().await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Invalid service account private key"),
+        "expected the injected credential file to reach key parsing, got: {error}"
+    );
+    assert!(
+        !error.contains("not-a-pem"),
+        "credential material leaked into the stream error: {error}"
+    );
+}
+
+/// The Vertex registry probe and the ADC reader share one well-known path
+/// resolution: `CLOUDSDK_CONFIG` selects the gcloud config directory on every
+/// platform, so the existence check must not probe the Unix default instead.
+#[tokio::test]
+async fn vertex_adc_probe_uses_cloudsdk_config_path() {
+    let config_dir = Path::new("/virtual/gcloud-config");
+    let path = config_dir
+        .join("application_default_credentials.json")
+        .to_string_lossy()
+        .into_owned();
+    let env = MapEnv::new([
+        (
+            String::from("CLOUDSDK_CONFIG"),
+            config_dir.to_string_lossy().into_owned(),
+        ),
+        (
+            String::from("GOOGLE_CLOUD_PROJECT"),
+            String::from("ambient-project"),
+        ),
+        (
+            String::from("GOOGLE_CLOUD_LOCATION"),
+            String::from("us-central1"),
+        ),
+    ]);
+    let files = MapFileExists::new([path.clone()]);
+    let providers = builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let vertex = providers
+        .iter()
+        .find(|provider| provider.id() == "google-vertex")
+        .unwrap_or_else(|| panic!("vertex provider"));
+    let resolve = &vertex
+        .auth()
+        .api_key
+        .as_ref()
+        .unwrap_or_else(|| panic!("vertex auth"))
+        .resolve;
+    let result = resolve(ovo_ai::auth::resolve::ApiKeyResolveInput {
+        credential: None,
+        env: &env,
+        file_exists: &files,
+        signal: &tokio_util::sync::CancellationToken::new(),
+    })
+    .await
+    .unwrap_or_else(|error| panic!("resolve: {error}"));
+    assert!(
+        result.is_some(),
+        "CLOUDSDK_CONFIG credentials should resolve Vertex ADC auth"
+    );
+
+    // The registry reaches the same file through the read capability: the
+    // malformed PEM proves the selected credential bytes arrived at key
+    // parsing, rather than a missing-file error from the Unix default path.
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(Arc::new(env));
+    create.file_exists = Some(Arc::new(files));
+    create.file_read = Some(Arc::new(MapFileRead::new([(
+        path,
+        br#"{"type":"service_account","client_email":"svc@example.test","private_key":"not-a-pem"}"#
+            .to_vec(),
+    )])));
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let model = models
+        .get_model("google-vertex", "gemini-3-flash-preview")
+        .unwrap_or_else(|| panic!("vertex model"));
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let message = models.stream(&model, &context, None).result().await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Invalid service account private key"),
+        "expected the CLOUDSDK_CONFIG credential file to reach key parsing, got: {error}"
+    );
+}
+
+/// AI-API-VERTEX's single effective credential environment: a request
+/// overlay selects the same ADC file for the registry probe and the adapter's
+/// credential read, whether the overlay arrives on the request or in a stored
+/// credential.
+#[tokio::test]
+async fn vertex_request_env_selects_the_adc_file() {
+    let file_name = "application_default_credentials.json";
+    let request_dir = Path::new("/virtual/request-gcloud");
+    let registry_dir = Path::new("/virtual/registry-gcloud");
+    let request_path = request_dir.join(file_name).to_string_lossy().into_owned();
+    let registry_path = registry_dir.join(file_name).to_string_lossy().into_owned();
+    let request_credentials = br#"{"type":"request_adc_type"}"#.to_vec();
+    let registry_credentials = br#"{"type":"registry_adc_type"}"#.to_vec();
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+
+    let run = async |credential: Option<ApiKeyCredential>,
+                     request_env: Option<Map<String, Value>>| {
+        let ambient = MapEnv::new([
+            (
+                String::from("CLOUDSDK_CONFIG"),
+                registry_dir.to_string_lossy().into_owned(),
+            ),
+            (
+                String::from("GOOGLE_CLOUD_PROJECT"),
+                String::from("ambient-project"),
+            ),
+            (
+                String::from("GOOGLE_CLOUD_LOCATION"),
+                String::from("us-central1"),
+            ),
+        ]);
+        let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+        if let Some(credential) = credential {
+            credentials
+                .modify(
+                    "google-vertex",
+                    Box::new(move |_| {
+                        Box::pin(async move { Some(Credential::ApiKey(credential)) })
+                    }),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("store credential: {error}"));
+        }
+        let mut create = CreateModelsOptions::default();
+        create.env = Some(Arc::new(ambient));
+        create.credentials = Some(credentials);
+        create.file_exists = Some(Arc::new(MapFileExists::new([
+            request_path.clone(),
+            registry_path.clone(),
+        ])));
+        create.file_read = Some(Arc::new(MapFileRead::new([
+            (request_path.clone(), request_credentials.clone()),
+            (registry_path.clone(), registry_credentials.clone()),
+        ])));
+        let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+        let model = models
+            .get_model("google-vertex", "gemini-3-flash-preview")
+            .unwrap_or_else(|| panic!("vertex model"));
+        let mut options = StreamOptions::default();
+        options.env = request_env;
+        models
+            .stream(&model, &context, Some(options))
+            .result()
+            .await
+    };
+
+    let mut overlay = Map::new();
+    overlay.insert(
+        String::from("CLOUDSDK_CONFIG"),
+        Value::from(request_dir.to_string_lossy().into_owned()),
+    );
+    for (label, credential, request_env) in [
+        ("request overlay", None, Some(overlay.clone())),
+        (
+            "stored credential overlay",
+            Some(ApiKeyCredential {
+                key: None,
+                env: Some(overlay),
+            }),
+            None,
+        ),
+    ] {
+        let message = run(credential, request_env).await;
+        let error = message.error_message.unwrap_or_default();
+        assert!(
+            error.contains("Unsupported Google credential type: request_adc_type"),
+            "{label}: expected the request credential type, got: {error}"
+        );
+        assert!(
+            !error.contains("registry_adc_type"),
+            "{label}: the registry credential file was read: {error}"
+        );
+    }
 }

@@ -163,6 +163,7 @@ impl Models {
                     env: overrides.env.clone(),
                 }),
                 env: ambient_env,
+                file_exists: self.registry.file_exists.as_ref(),
                 signal,
             })
             .await
@@ -187,6 +188,7 @@ impl Models {
                     Some(a) => (a.resolve)(crate::auth::resolve::ApiKeyResolveInput {
                         credential: Some(&merged),
                         env: ambient_env,
+                        file_exists: self.registry.file_exists.as_ref(),
                         signal,
                     })
                     .await
@@ -210,6 +212,7 @@ impl Models {
                 Some(a) => (a.resolve)(crate::auth::resolve::ApiKeyResolveInput {
                     credential: None,
                     env: ambient_env,
+                    file_exists: self.registry.file_exists.as_ref(),
                     signal,
                 })
                 .await
@@ -491,6 +494,7 @@ impl Models {
             let source = (check)(crate::auth::resolve::ApiKeyResolveInput {
                 credential: api_credential,
                 env: self.registry.env.as_ref(),
+                file_exists: self.registry.file_exists.as_ref(),
                 signal: &signal,
             })
             .await

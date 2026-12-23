@@ -10,9 +10,12 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::api::anthropic_messages::{AnthropicMessagesApi, AnthropicMessagesSettings};
+use crate::api::google_generative_ai::GoogleGenerativeAiApi;
+use crate::api::google_vertex::GoogleVertexApi;
 use crate::api::openai_completions::OpenAiCompletionsApi;
 use crate::api::openai_responses::OpenAiResponsesApi;
 use crate::auth::env::{Env, env_get};
+use crate::auth::file_read::FileRead;
 use crate::auth::resolve::ApiKeyAuth;
 use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth};
 use crate::http::client::HttpClient;
@@ -26,10 +29,16 @@ use crate::provider::{
 ///
 /// # Errors
 /// Returns a `model_source` error when an embedded catalog does not parse.
-pub fn builtin_providers(http: &Arc<HttpClient>) -> Result<Vec<SpecProvider>, ModelsError> {
+pub fn builtin_providers(
+    http: &Arc<HttpClient>,
+    env: &Arc<dyn Env>,
+    file_read: &Arc<dyn FileRead>,
+) -> Result<Vec<SpecProvider>, ModelsError> {
     Ok(vec![
         anthropic(http)?,
         deepseek(http)?,
+        google(http)?,
+        google_vertex(http, env, file_read)?,
         groq(http)?,
         openai(http)?,
         openrouter(http)?,
@@ -46,7 +55,7 @@ pub fn builtin_models(
     http: &Arc<HttpClient>,
 ) -> Result<Arc<Models>, ModelsError> {
     let models = create_models(options);
-    for provider in builtin_providers(http)? {
+    for provider in builtin_providers(http, models.auth_env(), models.file_read())? {
         models.set_provider(Arc::new(provider));
     }
     Ok(models)
@@ -159,6 +168,141 @@ pub fn xai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
         ApiKeyAuth::env_api_key("xAI API key", &["XAI_API_KEY"]),
         responses(http),
     )
+}
+
+/// `googleProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn google(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "google",
+        "Google",
+        "https://generativelanguage.googleapis.com/v1beta",
+        ApiKeyAuth::env_api_key("Gemini API key", &["GEMINI_API_KEY"]),
+        ApiDispatch::Single(Arc::new(GoogleGenerativeAiApi::new(Arc::clone(http)))),
+    )
+}
+
+/// `googleVertexProvider` — no base url: the adapter derives it from
+/// the auth shape (key → global express endpoint; ADC → the
+/// location-scoped host).
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn google_vertex(
+    http: &Arc<HttpClient>,
+    env: &Arc<dyn Env>,
+    file_read: &Arc<dyn FileRead>,
+) -> Result<SpecProvider, ModelsError> {
+    create_provider(ProviderSpec {
+        id: String::from("google-vertex"),
+        name: Some(String::from("Google Vertex AI")),
+        base_url: None,
+        headers: None,
+        auth: ProviderAuth {
+            api_key: Some(ApiKeyAuth::custom(
+                "Google Cloud credentials",
+                Arc::new(resolve_vertex_auth),
+            )),
+            oauth: None,
+        },
+        models: crate::catalog::models("google-vertex", ModelType::Chat)?,
+        api: Some(ApiDispatch::Single(Arc::new(GoogleVertexApi::new(
+            Arc::clone(http),
+            Arc::clone(env),
+            Arc::clone(file_read),
+        )))),
+        images: std::collections::BTreeMap::new(),
+        classifiers: std::collections::BTreeMap::new(),
+        fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
+    })
+}
+
+/// The credential env value exactly as upstream's `??` sees it: an
+/// empty string is present, not absent — the ambient env is not
+/// consulted then, and the value fails the final truthiness check.
+fn vertex_credential_env(credential: Option<&ApiKeyCredential>, name: &str) -> Option<String> {
+    credential
+        .and_then(|credential| credential.env.as_ref())
+        .and_then(|env| env.get(name))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// `vertexAuth.resolve` — an explicit/stored or `GOOGLE_CLOUD_API_KEY`
+/// key wins; else Application Default Credentials: the credentials file
+/// must exist (explicit path or the gcloud default) and project and
+/// location must resolve. The ADC branch carries an empty auth object —
+/// the adapter performs the token exchange itself.
+fn resolve_vertex_auth(
+    input: crate::auth::resolve::ApiKeyResolveInput<'_>,
+) -> crate::provider::BoxFuture<'_, Result<Option<AuthResult>, String>> {
+    Box::pin(async move {
+        use secrecy::ExposeSecret as _;
+        let credential = input.credential;
+        let stored = credential.and_then(|credential| credential.key.as_ref());
+        let (key, from_stored) = stored.map_or_else(
+            || {
+                (
+                    env_get(input.env, "GOOGLE_CLOUD_API_KEY").map(secrecy::SecretString::from),
+                    false,
+                )
+            },
+            |key| (Some(key.clone()), true),
+        );
+        if let Some(key) = key.filter(|key| !key.expose_secret().is_empty()) {
+            return Ok(Some(AuthResult {
+                auth: ModelAuth {
+                    api_key: Some(key),
+                    ..ModelAuth::default()
+                },
+                env: None,
+                source: Some(String::from(if from_stored {
+                    "stored credential"
+                } else {
+                    "GOOGLE_CLOUD_API_KEY"
+                })),
+            }));
+        }
+        // Probe exactly the path the adapter will later read: request or
+        // stored-credential values overlay the injected ambient environment
+        // in one effective credential environment.
+        let adc_path = credential
+            .and_then(|credential| credential.env.as_ref())
+            .map_or_else(
+                || crate::auth::gcp::acquire::resolve_credentials_path(input.env),
+                |provider_env| {
+                    let effective_env = crate::auth::env::OverlayEnv::new(provider_env, input.env);
+                    crate::auth::gcp::acquire::resolve_credentials_path(&effective_env)
+                },
+            );
+        let has_credentials = adc_path
+            .as_deref()
+            .is_some_and(|path| input.file_exists.file_exists(path));
+        let project = vertex_credential_env(credential, "GOOGLE_CLOUD_PROJECT")
+            .or_else(|| env_get(input.env, "GOOGLE_CLOUD_PROJECT"))
+            .or_else(|| env_get(input.env, "GCLOUD_PROJECT"));
+        let location = vertex_credential_env(credential, "GOOGLE_CLOUD_LOCATION")
+            .or_else(|| env_get(input.env, "GOOGLE_CLOUD_LOCATION"));
+        // Upstream's truthiness: an empty-string project/location (only
+        // reachable through a stored credential env) does not resolve.
+        let present = |value: &Option<String>| value.as_deref().is_some_and(|v| !v.is_empty());
+        if has_credentials && present(&project) && present(&location) {
+            return Ok(Some(AuthResult {
+                auth: ModelAuth::default(),
+                env: credential.and_then(|credential| credential.env.clone()),
+                source: Some(String::from(if credential.is_some() {
+                    "stored credential"
+                } else {
+                    "gcloud application default credentials"
+                })),
+            }));
+        }
+        Ok(None)
+    })
 }
 
 fn completions(http: &Arc<HttpClient>) -> ApiDispatch {

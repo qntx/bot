@@ -1,0 +1,210 @@
+//! parity: AI-API-GOOGLE
+//!
+//! `AI-API-GOOGLE` — `build_request` + the SDK wire transformation parity
+//! against the upstream dist `stream`/`streamSimple` (vectors capture the
+//! request the SDK sends after any `onPayload` replacement).
+use ovo_ai::api::google_shared::{GoogleApiThinkingLevel, GoogleThinking};
+use ovo_testkit::support::vector_cases;
+use serde_json::Value;
+
+/// Apply the case's `payloadPatch` to pi's params the way the generator's
+/// `onPayload` does: delete keys, then assign the set keys (existing keys
+/// keep their position, new keys append — `Object.assign` order).
+fn patched_params(
+    case: &Value,
+    params: &serde_json::Map<String, Value>,
+) -> serde_json::Map<String, Value> {
+    let mut params = params.clone();
+    if case["payloadUndefined"].as_bool() == Some(true) {
+        return params;
+    }
+    if let Some(keys) = case["payloadPatch"]["delete"].as_array() {
+        for key in keys {
+            params.shift_remove(key.as_str().unwrap_or_default());
+        }
+    }
+    if let Some(set) = case["payloadPatch"]["set"].as_object() {
+        for (key, value) in set {
+            params.insert(key.clone(), value.clone());
+        }
+    }
+    params
+}
+
+fn thinking_level(level: &str) -> GoogleApiThinkingLevel {
+    match level {
+        "THINKING_LEVEL_UNSPECIFIED" => GoogleApiThinkingLevel::Unspecified,
+        "MINIMAL" => GoogleApiThinkingLevel::Minimal,
+        "LOW" => GoogleApiThinkingLevel::Low,
+        "MEDIUM" => GoogleApiThinkingLevel::Medium,
+        "HIGH" => GoogleApiThinkingLevel::High,
+        "XHIGH" => GoogleApiThinkingLevel::Xhigh,
+        other => panic!("unknown thinking level {other}"),
+    }
+}
+
+/// The stream option fields the vectors set.
+fn stream_options(options: &Value) -> ovo_ai::options::StreamOptions {
+    let mut value = ovo_ai::options::StreamOptions::default();
+    value.api_key = options["apiKey"]
+        .as_str()
+        .map(|k| secrecy::SecretString::from(k.to_owned()));
+    value.temperature = options["temperature"].as_f64();
+    value.max_tokens = options["maxTokens"].as_u64();
+    value.session_id = options["sessionId"].as_str().map(str::to_owned);
+    value.headers = options["headers"].as_object().cloned();
+    value
+}
+
+/// `GoogleOptions` from a vector case's options.
+fn google_options(options: &Value) -> ovo_ai::api::google_generative_ai::GoogleOptions {
+    let mut value = ovo_ai::api::google_generative_ai::GoogleOptions::default();
+    value.base = stream_options(options);
+    value.tool_choice = options["toolChoice"].as_str().map(str::to_owned);
+    if let Some(thinking) = options.get("thinking").filter(|v| v.is_object()) {
+        value.thinking = Some(GoogleThinking {
+            enabled: thinking["enabled"].as_bool().unwrap_or_default(),
+            budget_tokens: thinking["budgetTokens"].as_i64(),
+            level: thinking["level"].as_str().map(thinking_level),
+        });
+    }
+    value
+}
+
+/// `SimpleStreamOptions` from a vector case's options.
+fn simple_options(options: &Value) -> ovo_ai::options::SimpleStreamOptions {
+    let mut value = ovo_ai::options::SimpleStreamOptions::default();
+    value.base = stream_options(options);
+    value.reasoning = options
+        .get("reasoning")
+        .and_then(|level| serde_json::from_value(level.clone()).ok());
+    value.tool_choice = options
+        .get("toolChoice")
+        .and_then(|choice| serde_json::from_value(choice.clone()).ok());
+    value
+}
+
+/// parity: AI-API-GOOGLE
+#[test]
+fn google_request() {
+    for case in &vector_cases("vectors/ai/google-request.json") {
+        let name = case["name"].as_str().unwrap_or("?");
+        let model: ovo_ai::types::model::Model = serde_json::from_value(case["model"].clone())
+            .unwrap_or_else(|e| panic!("{name}: model: {e}"));
+        let context: ovo_ai::types::context::Context =
+            serde_json::from_value(case["context"].clone())
+                .unwrap_or_else(|e| panic!("{name}: context: {e}"));
+        let transcript = ovo_ai::transcript::normalize_context(&context);
+        let built = if case["simple"].as_bool() == Some(true) {
+            let simple = simple_options(&case["options"]);
+            ovo_ai::api::google_generative_ai::GoogleOptions::from_simple(
+                &model,
+                &transcript,
+                &simple,
+            )
+            .and_then(|mapped| {
+                ovo_ai::api::google_generative_ai::build_request(&model, &transcript, &mapped)
+            })
+        } else {
+            let options = google_options(&case["options"]);
+            ovo_ai::api::google_generative_ai::build_request(&model, &transcript, &options)
+        };
+        let wired = built.and_then(|request| {
+            let params = patched_params(case, &request.params);
+            ovo_ai::api::google_generative_ai::wire_request(
+                &request.url_base,
+                &Value::Object(params),
+            )
+            .map(|(url, body)| (request, url, body))
+        });
+        if let Some(expected_error) = case["request"]["error"].as_str() {
+            assert_eq!(
+                wired.err().as_deref(),
+                Some(expected_error),
+                "{name}: error"
+            );
+            continue;
+        }
+        let (request, url, body) = wired.unwrap_or_else(|e| panic!("{name}: wire request: {e}"));
+        assert_eq!(
+            url,
+            case["request"]["url"].as_str().unwrap_or_default(),
+            "{name}: url"
+        );
+        let expected = case["request"]["body"].as_str().unwrap_or_default();
+        assert_eq!(
+            String::from_utf8_lossy(&body),
+            expected,
+            "{name}: body\n  got: {}\n  want: {expected}",
+            String::from_utf8_lossy(&body)
+        );
+        // Compared headers: the pi-visible `content-type`/`x-goog-api-key`.
+        // The SDK prepends its own `google-genai-sdk/<ver> gl-node/<node>`
+        // user-agent and adds `x-goog-api-client` — machine/pinned-node
+        // dependent, the `sdk-headers` difference class — so `user-agent`
+        // is not compared.
+        for (key, value) in case["request"]["headers"]
+            .as_object()
+            .cloned()
+            .unwrap_or_default()
+        {
+            if key == "user-agent" {
+                continue;
+            }
+            assert_eq!(
+                request
+                    .headers
+                    .iter()
+                    .find(|(header, _)| header.eq_ignore_ascii_case(&key))
+                    .and_then(|(_, sent)| sent.as_str())
+                    .unwrap_or_default(),
+                value.as_str().unwrap_or_default(),
+                "{name}: header {key}"
+            );
+        }
+    }
+}
+
+/// `requiresToolCallId`'s unanchored version scan must stay on UTF-8
+/// character boundaries for custom model ids.
+#[test]
+fn non_ascii_model_prefix_does_not_panic_tool_call_id_detection() {
+    assert!(ovo_ai::api::google_shared::requires_tool_call_id(
+        "é-gemini-3-flash-custom"
+    ));
+}
+
+/// Disabling thinking on a level-controlled model uses the model's fallback
+/// mapping; an unsupported mapped value is an error, not a silent budget of
+/// zero.
+#[test]
+fn disabled_thinking_mapping_error_is_not_swallowed() {
+    let case = &vector_cases("vectors/ai/google-request.json")[0];
+    let mut model: ovo_ai::types::model::Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.id = String::from("gemini-3-pro-preview");
+    model.thinking_level_map = serde_json::from_value(serde_json::json!({
+        "off": null,
+        "minimal": null,
+        "low": null,
+        "medium": null,
+        "high": "unknown"
+    }))
+    .ok();
+    let context: ovo_ai::types::context::Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = ovo_ai::transcript::normalize_context(&context);
+    let mut options = ovo_ai::api::google_generative_ai::GoogleOptions::default();
+    options.thinking = Some(GoogleThinking {
+        enabled: false,
+        budget_tokens: None,
+        level: None,
+    });
+    let error = ovo_ai::api::google_generative_ai::build_request(&model, &transcript, &options)
+        .err()
+        .unwrap_or_else(|| panic!("unsupported fallback mapping should fail request construction"));
+    assert!(
+        error.contains("Unsupported Google thinking level mapping"),
+        "{error}"
+    );
+}

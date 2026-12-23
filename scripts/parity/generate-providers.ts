@@ -9,7 +9,10 @@ import { join } from "node:path";
 
 type Json = Record<string, unknown>;
 type Resolve = (input: {
-  ctx: { env: (name: string) => Promise<string | undefined> };
+  ctx: {
+    env: (name: string) => Promise<string | undefined>;
+    fileExists: (path: string) => Promise<boolean>;
+  };
   credential: Json | undefined;
   signal: AbortSignal;
 }) => Promise<unknown>;
@@ -50,7 +53,7 @@ const registered = new Set(
     .map((file) => file.slice(0, -".json".length)),
 );
 
-type EnvCase = [string, Json, Json | undefined];
+type EnvCase = [string, Json, Json | undefined, string[]?];
 
 /** Cases for every provider; `KEY` stands for the provider's API key variable. */
 const COMMON_CASES: EnvCase[] = [
@@ -108,9 +111,77 @@ const ANTHROPIC_CASES: EnvCase[] = [
   ],
 ];
 
+const ADC_HOME = "/home/vertex-adc";
+const ADC_ENV = { HOME: ADC_HOME };
+const ADC_DEFAULT = `${ADC_HOME}/.config/gcloud/application_default_credentials.json`;
+
+/**
+ * Vertex's ADC decision tree. `files` lists real filesystem paths; the mocked `ctx.fileExists`
+ * performs upstream's leading-`~` expansion before consulting that list. `HOME` pins the well-known
+ * ADC location so the generating machine never enters the frozen input.
+ */
+const VERTEX_CASES: EnvCase[] = [
+  [
+    "adc-default-path",
+    { ...ADC_ENV, GOOGLE_CLOUD_PROJECT: "proj", GOOGLE_CLOUD_LOCATION: "loc" },
+    undefined,
+    [ADC_DEFAULT],
+  ],
+  [
+    "adc-explicit-path",
+    {
+      GOOGLE_APPLICATION_CREDENTIALS: "/sa.json",
+      GOOGLE_CLOUD_PROJECT: "proj",
+      GOOGLE_CLOUD_LOCATION: "loc",
+    },
+    undefined,
+    ["/sa.json"],
+  ],
+  [
+    "adc-file-missing",
+    { ...ADC_ENV, GOOGLE_CLOUD_PROJECT: "proj", GOOGLE_CLOUD_LOCATION: "loc" },
+    undefined,
+    [],
+  ],
+  ["adc-no-project", { ...ADC_ENV, GOOGLE_CLOUD_LOCATION: "loc" }, undefined, [ADC_DEFAULT]],
+  ["adc-no-location", { ...ADC_ENV, GOOGLE_CLOUD_PROJECT: "proj" }, undefined, [ADC_DEFAULT]],
+  [
+    "adc-gcloud-project-fallback",
+    { ...ADC_ENV, GCLOUD_PROJECT: "proj", GOOGLE_CLOUD_LOCATION: "loc" },
+    undefined,
+    [ADC_DEFAULT],
+  ],
+  [
+    "adc-credential-env",
+    {},
+    {
+      type: "api_key",
+      env: {
+        GOOGLE_APPLICATION_CREDENTIALS: "/sa.json",
+        GOOGLE_CLOUD_PROJECT: "proj",
+        GOOGLE_CLOUD_LOCATION: "loc",
+      },
+    },
+    ["/sa.json"],
+  ],
+  [
+    "key-beats-adc",
+    {
+      ...ADC_ENV,
+      GOOGLE_CLOUD_API_KEY: "key",
+      GOOGLE_CLOUD_PROJECT: "proj",
+      GOOGLE_CLOUD_LOCATION: "loc",
+    },
+    undefined,
+    [ADC_DEFAULT],
+  ],
+];
+
 const PRIMARY_KEY: Record<string, string> = {
   anthropic: "ANTHROPIC_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
+  google: "GEMINI_API_KEY",
+  "google-vertex": "GOOGLE_CLOUD_API_KEY",
   groq: "GROQ_API_KEY",
   openai: "OPENAI_API_KEY",
   openrouter: "OPENROUTER_API_KEY",
@@ -132,9 +203,10 @@ const cases: Json[] = [];
 for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
   const { apiKey } = provider.auth;
   const resolutions: Json[] = [];
-  for (const [name, rawEnv, credential] of [
+  for (const [name, rawEnv, credential, files] of [
     ...COMMON_CASES,
     ...(provider.id === "anthropic" ? ANTHROPIC_CASES : []),
+    ...(provider.id === "google-vertex" ? VERTEX_CASES : []),
   ]) {
     const env = forProvider(rawEnv, provider.id);
     // oxlint-disable-next-line no-await-in-loop -- one resolution per case, in order
@@ -145,11 +217,24 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
           const value = env[variable];
           return typeof value === "string" ? value : undefined;
         },
+        // oxlint-disable-next-line require-await -- the fixture is an in-memory path set
+        fileExists: async (path) => {
+          const home = typeof env["HOME"] === "string" ? env["HOME"] : undefined;
+          const expanded =
+            home !== undefined && path.startsWith("~") ? `${home}${path.slice(1)}` : path;
+          return (files ?? []).includes(expanded);
+        },
       },
       credential,
       signal: new AbortController().signal,
     });
-    resolutions.push({ name, env, credential: credential ?? null, result: result ?? null });
+    resolutions.push({
+      name,
+      env,
+      credential: credential ?? null,
+      files: files ?? [],
+      result: result ?? null,
+    });
   }
   cases.push({
     id: provider.id,

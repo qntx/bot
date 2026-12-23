@@ -405,6 +405,70 @@ mod tests {
         });
     }
 
+    /// Initial arguments are the authoritative arguments when no argument
+    /// text follows the start (deferred replay and providers with complete
+    /// `input` at `content_block_start`).
+    #[test]
+    fn toolcall_initial_arguments_survive_without_deltas() {
+        futures::executor::block_on(async {
+            let (mut tx, mut stream) = AssistantStream::channel(base(), 16);
+            let call = ToolCall {
+                id: String::from("call-1"),
+                name: String::from("write"),
+                arguments: serde_json::Map::from_iter([(String::from("path"), json!("a"))]),
+                thought_signature: None,
+                namespace: None,
+                arguments_error: None,
+            };
+            tx.start().await.ok();
+            let index = tx.toolcall_start(call).await.unwrap_or(0);
+            tx.toolcall_end(index).await.ok();
+            tx.done(DoneReason::ToolUse).await.ok();
+            while stream.next().await.is_some() {}
+            let message = stream.result().await;
+            let AssistantContentBlock::ToolCall(block) = &message.content[0] else {
+                panic!("expected tool call");
+            };
+            assert_eq!(block.arguments["path"], json!("a"));
+            assert!(block.arguments_error.is_none());
+        });
+    }
+
+    /// A patched tool call's arguments are likewise authoritative when the
+    /// patch is the final argument state and no argument text follows.
+    #[test]
+    fn toolcall_patched_arguments_survive_without_deltas() {
+        futures::executor::block_on(async {
+            let (mut tx, mut stream) = AssistantStream::channel(base(), 16);
+            let call = ToolCall {
+                id: String::from("call-1"),
+                name: String::from("write"),
+                arguments: serde_json::Map::new(),
+                thought_signature: None,
+                namespace: None,
+                arguments_error: None,
+            };
+            tx.start().await.ok();
+            let index = tx.toolcall_start(call.clone()).await.unwrap_or(0);
+            let patched = ToolCall {
+                arguments: serde_json::Map::from_iter([(String::from("path"), json!("b"))]),
+                ..call
+            };
+            tx.patch(index, AssistantContentBlock::ToolCall(patched))
+                .await
+                .ok();
+            tx.toolcall_end(index).await.ok();
+            tx.done(DoneReason::ToolUse).await.ok();
+            while stream.next().await.is_some() {}
+            let message = stream.result().await;
+            let AssistantContentBlock::ToolCall(block) = &message.content[0] else {
+                panic!("expected tool call");
+            };
+            assert_eq!(block.arguments["path"], json!("b"));
+            assert!(block.arguments_error.is_none());
+        });
+    }
+
     /// Upstream "error before start yields the base message as error".
     #[test]
     fn error_before_start() {

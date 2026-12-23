@@ -885,6 +885,8 @@ fn build_models(
         Arc::<ovo_ai::auth::store::RuntimeCredentials>::clone(&runtime_credentials);
     let mut create = CreateModelsOptions::default();
     create.env = Some(env);
+    create.file_exists = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
+    create.file_read = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
     create.credentials = Some(credentials);
     let models = ovo_ai::providers::builtin_models(create, &Arc::new(http))
         .map_err(|e| fatal(e.to_string()))?;

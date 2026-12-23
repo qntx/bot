@@ -275,6 +275,7 @@ async fn resolve_configured_key(
             (inherited.resolve)(ApiKeyResolveInput {
                 credential: Some(&credential),
                 env: input.env,
+                file_exists: input.file_exists,
                 signal: input.signal,
             })
             .await
