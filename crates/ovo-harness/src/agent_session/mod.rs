@@ -1661,6 +1661,7 @@ impl AgentSession {
         text: String,
         options: PromptOptions,
     ) -> Result<PromptOutcome, PromptError> {
+        let activity = self.activity_lock.read().await;
         if let Some(error) = &self.shared.lock().persist_error {
             return Err(PromptError::Persist(error.clone()));
         }
@@ -1735,6 +1736,7 @@ impl AgentSession {
             state.settled = Some(settled);
             state.active_sender = Some(sender.clone());
         }
+        drop(activity);
         if let Some(assistant) = compaction::run_last_assistant(&self.shared) {
             let _ = recovery::check_compaction(&self.shared, &assistant, false).await;
         }
@@ -2119,6 +2121,7 @@ impl AgentSession {
     /// returned stream carries the compaction lifecycle events.
     #[must_use]
     pub async fn compact(&self, custom_instructions: Option<String>) -> CompactionRun {
+        let activity = self.activity_lock.read().await;
         self.abort().await;
         let (run, sender, outcome) = CompactionRun::channel();
         let (settled_sender, settled) = Settled::new();
@@ -2128,6 +2131,7 @@ impl AgentSession {
             state.manual_compaction_sender = Some(sender.clone());
             state.manual_compaction_settled = Some(settled);
         }
+        drop(activity);
         let shared = Arc::clone(&self.shared);
         let package_dir = self.package_dir.clone();
         self.spawner.spawn(Box::pin(async move {

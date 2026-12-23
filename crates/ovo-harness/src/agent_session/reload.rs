@@ -49,6 +49,10 @@ impl AgentSession {
     /// Returns [`ReloadError`] while streaming or compacting, checked in
     /// this order before anything mutates.
     pub fn reload(&self) -> Result<(), ReloadError> {
+        let _activity = self
+            .activity_lock
+            .try_write()
+            .map_err(|_| ReloadError::Streaming)?;
         if self.is_streaming() {
             return Err(ReloadError::Streaming);
         }

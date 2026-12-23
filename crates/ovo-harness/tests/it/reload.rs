@@ -346,3 +346,294 @@ async fn reload_then_navigation_bash_uses_new_shell_command_prefix() {
     );
     runtime.close().await;
 }
+
+/// A provider wrapper whose auth `check` probe is gated by the test: while
+/// armed, the probe signals its entry and waits for the release, which is
+/// exactly the suspension point finding 8 exercises. Everything else —
+/// catalog, streaming, dispatch — delegates to the faux provider.
+struct GatedAuthProvider {
+    inner: Arc<dyn ovo_ai::provider::Provider>,
+    auth: ovo_ai::provider::ProviderAuth,
+}
+
+impl ovo_ai::provider::Provider for GatedAuthProvider {
+    fn id(&self) -> &str {
+        self.inner.id()
+    }
+
+    fn name(&self) -> &str {
+        self.inner.name()
+    }
+
+    fn base_url(&self) -> Option<&str> {
+        self.inner.base_url()
+    }
+
+    fn auth(&self) -> &ovo_ai::provider::ProviderAuth {
+        &self.auth
+    }
+
+    fn get_models(&self) -> Arc<[ovo_ai::types::model::Model]> {
+        self.inner.get_models()
+    }
+
+    fn stream(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        context: ovo_ai::transcript::TranscriptContext,
+        options: ovo_ai::options::StreamOptions,
+    ) -> ovo_ai::stream::AssistantStream {
+        self.inner.stream(model, context, options)
+    }
+
+    fn stream_simple(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        context: ovo_ai::transcript::TranscriptContext,
+        options: ovo_ai::options::SimpleStreamOptions,
+    ) -> ovo_ai::stream::AssistantStream {
+        self.inner.stream_simple(model, context, options)
+    }
+}
+
+struct AuthGate {
+    armed: Arc<AtomicBool>,
+    entered: Arc<tokio::sync::Notify>,
+    entered_flag: Arc<AtomicBool>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+fn gated_models(faux: &FauxProvider) -> (Arc<ovo_ai::models::Models>, AuthGate) {
+    let armed = Arc::new(AtomicBool::new(false));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_flag = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let check: ovo_ai::auth::resolve::ApiKeyCheck = {
+        let armed = Arc::clone(&armed);
+        let entered = Arc::clone(&entered);
+        let entered_flag = Arc::clone(&entered_flag);
+        let release = Arc::clone(&release);
+        Arc::new(move |_input| {
+            let armed = Arc::clone(&armed);
+            let entered = Arc::clone(&entered);
+            let entered_flag = Arc::clone(&entered_flag);
+            let release = Arc::clone(&release);
+            Box::pin(async move {
+                if !armed.load(Ordering::SeqCst) {
+                    return Ok(Some("faux".to_owned()));
+                }
+                entered_flag.store(true, Ordering::SeqCst);
+                entered.notify_one();
+                release.notified().await;
+                Ok(Some("faux".to_owned()))
+            })
+        })
+    };
+    let resolve: ovo_ai::auth::resolve::ApiKeyResolve = Arc::new(|_input| {
+        Box::pin(async move {
+            Ok(Some(ovo_ai::auth::types::AuthResult {
+                auth: ovo_ai::auth::types::ModelAuth::default(),
+                env: None,
+                source: Some(String::from("faux")),
+            }))
+        })
+    });
+    let auth = ovo_ai::provider::ProviderAuth {
+        api_key: Some(ovo_ai::auth::resolve::ApiKeyAuth::custom("Faux", resolve).with_check(check)),
+        oauth: None,
+    };
+    let wrapper = GatedAuthProvider {
+        inner: Arc::clone(&faux.provider),
+        auth,
+    };
+    let models = models_with(faux);
+    models.set_provider(Arc::new(wrapper));
+    (
+        models,
+        AuthGate {
+            armed,
+            entered,
+            entered_flag,
+            release,
+        },
+    )
+}
+
+async fn gated_runtime(
+    cwd: &std::path::Path,
+    models: Arc<ovo_ai::models::Models>,
+    settings: SettingsManager,
+) -> AgentSession {
+    let sources = sources();
+    let store = SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
+    let session = store
+        .create(&cwd.to_string_lossy(), CreateOptions::default())
+        .expect("session");
+    let options = AgentSessionOptions::new(
+        cwd.to_path_buf(),
+        models,
+        settings,
+        Arc::new(LocalExecutor::new()),
+        Arc::new(TokioSpawn),
+        sources,
+        cwd.to_path_buf(),
+    );
+    AgentSession::new(options, session).await.expect("runtime")
+}
+
+/// Finding 8: a prompt holds the read side of the activity lock through its
+/// authentication probe, so a reload attempted in that window fails with the
+/// streaming error instead of rebuilding under the start.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn reload_during_authentication_probe_is_rejected() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(text_answer(
+        "answer",
+    )))]);
+    let (models, gate) = gated_models(&faux);
+    let runtime = Arc::new(
+        gated_runtime(
+            temp.path(),
+            models,
+            SettingsManager::in_memory(serde_json::Map::new()),
+        )
+        .await,
+    );
+    gate.armed.store(true, Ordering::SeqCst);
+
+    let prompting = Arc::clone(&runtime);
+    let start = tokio::spawn(async move {
+        prompting
+            .prompt("probe".to_owned(), ovo_harness::PromptOptions::default())
+            .await
+    });
+    gate.entered.notified().await;
+
+    assert!(
+        matches!(runtime.reload(), Err(ovo_harness::ReloadError::Streaming)),
+        "reload during the authentication probe returns the streaming error"
+    );
+
+    gate.release.notify_one();
+    let outcome = start.await.expect("prompt task").expect("prompt starts");
+    let PromptOutcome::Started(mut run) = outcome else {
+        panic!("the probe prompt starts, never queues: {outcome:?}");
+    };
+    let events = collect(&mut run).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::AgentSettled { aborted: false })),
+        "the prompt completes after the failed reload: {events:?}"
+    );
+    runtime.close().await;
+}
+
+/// Finding 8: a prompt start that arrives while a reload holds the write
+/// side of the activity lock waits for the rebuild and only then runs its
+/// authentication probe. The reload is parked inside the settings-file read
+/// through a FIFO whose writer the test controls, so the overlap needs no
+/// sleep and no wall-clock assertion.
+#[cfg(unix)]
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn prompt_start_waits_for_reload_to_finish() {
+    use std::io::Write as _;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path();
+    let agent = cwd.join("agent");
+    std::fs::create_dir_all(&agent).expect("agent dir");
+    let fifo = agent.join("settings.json");
+    let status = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .expect("mkfifo");
+    assert!(status.success(), "mkfifo creates the settings file");
+
+    // The initial load pairs with a writer that closes immediately, so the
+    // construction reads an empty document.
+    let initial_fifo = fifo.clone();
+    std::thread::spawn(move || {
+        std::fs::write(&initial_fifo, "{}").expect("initial settings write");
+    });
+    let settings = SettingsManager::load(&ovo_config::AgentDir::new(agent), cwd, true);
+
+    let faux = provider();
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(text_answer(
+        "answer",
+    )))]);
+    let (models, gate) = gated_models(&faux);
+    let runtime = Arc::new(gated_runtime(cwd, models, settings).await);
+
+    // The reload thread blocks inside the settings read until the writer
+    // below closes; it holds the write side of the activity lock for that
+    // whole window.
+    let reloading = Arc::clone(&runtime);
+    let (reload_done_tx, reload_done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let result = reloading.reload();
+        reload_done_tx.send(result).expect("reload result channel");
+    });
+
+    // Opening the write side of the FIFO pairs exactly when the reload opens
+    // the read side, which happens after the write lock was taken.
+    let (paired_tx, paired_rx) = tokio::sync::oneshot::channel::<()>();
+    let (write_cmd_tx, write_cmd_rx) = std::sync::mpsc::channel::<()>();
+    let reload_fifo = fifo.clone();
+    std::thread::spawn(move || {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&reload_fifo)
+            .expect("open fifo for write");
+        paired_tx.send(()).expect("paired signal");
+        write_cmd_rx.recv().expect("write command");
+        file.write_all(b"{}").expect("write reloaded settings");
+    });
+    paired_rx.await.expect("reload reached the settings read");
+
+    gate.armed.store(true, Ordering::SeqCst);
+    let prompting = Arc::clone(&runtime);
+    let start = tokio::spawn(async move {
+        prompting
+            .prompt(
+                "concurrent".to_owned(),
+                ovo_harness::PromptOptions::default(),
+            )
+            .await
+    });
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !gate.entered_flag.load(Ordering::SeqCst),
+        "the start must not reach its probe while the reload holds the write lock"
+    );
+
+    write_cmd_tx.send(()).expect("release the reload read");
+    let reload_result = tokio::task::spawn_blocking(move || reload_done_rx.recv())
+        .await
+        .expect("reload thread join")
+        .expect("reload result channel");
+    assert!(
+        reload_result.is_ok(),
+        "the reload completes once the writer closes: {reload_result:?}"
+    );
+
+    tokio::time::timeout(std::time::Duration::from_secs(30), gate.entered.notified())
+        .await
+        .expect("the probe runs after the reload");
+    gate.release.notify_one();
+    let outcome = start.await.expect("prompt task").expect("prompt starts");
+    let PromptOutcome::Started(mut run) = outcome else {
+        panic!("the waiting prompt starts, never queues: {outcome:?}");
+    };
+    let events = collect(&mut run).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::AgentSettled { aborted: false })),
+        "the prompt completes after waiting out the reload: {events:?}"
+    );
+    runtime.close().await;
+}
