@@ -38,13 +38,12 @@ pub(crate) struct FoldToolCall {
 }
 
 impl FoldToolCall {
-    /// Start a fold for `call`. The parser stays empty even when the call
-    /// carries initial arguments: when argument text follows it is the
+    /// Start a fold. The parser stays empty even when the call carries
+    /// initial arguments: when argument text follows it is the
     /// complete document (google pushes one `JSON.stringify(arguments)`
     /// delta); when none follows, `toolcall_finish` keeps the initial
     /// arguments instead.
-    const fn new(call: &ToolCall) -> Self {
-        let _ = call;
+    const fn new() -> Self {
         Self {
             stream: ToolCallArgumentsStream::new(),
         }
@@ -217,10 +216,11 @@ impl AssistantMessageAccumulator {
             }
             self.message.content.push(block);
         }
-        if let Some(AssistantContentBlock::ToolCall(call)) =
-            self.message.content.get(index).cloned()
-        {
-            self.tool_calls.insert(index, FoldToolCall::new(&call));
+        if matches!(
+            self.message.content.get(index),
+            Some(AssistantContentBlock::ToolCall(_))
+        ) {
+            self.tool_calls.insert(index, FoldToolCall::new());
         }
     }
 
@@ -264,7 +264,7 @@ impl AssistantMessageAccumulator {
                     namespace: None,
                     arguments_error: None,
                 };
-                self.tool_calls.insert(index, FoldToolCall::new(&call));
+                self.tool_calls.insert(index, FoldToolCall::new());
                 AssistantContentBlock::ToolCall(call)
             }
             _ => return,
@@ -299,7 +299,7 @@ impl AssistantMessageAccumulator {
     /// Internal `ToolcallStart` item: put the call on the block before the
     /// public event is yielded.
     pub(crate) fn toolcall_start(&mut self, index: usize, call: ToolCall) {
-        self.tool_calls.insert(index, FoldToolCall::new(&call));
+        self.tool_calls.insert(index, FoldToolCall::new());
         self.ensure_slot(index, AssistantContentBlock::ToolCall(call));
     }
 

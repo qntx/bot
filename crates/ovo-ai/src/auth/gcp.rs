@@ -307,6 +307,28 @@ pub fn refresh_token_form(client_id: &str, client_secret: &str, refresh_token: &
     ])
 }
 
+/// The application-default-credential auth material of one request.
+///
+/// The bearer token plus the quota project upstream puts on the request.
+/// Neither value is cached together — the token cache owns token reuse,
+/// while the quota project is resolved from the credential file and
+/// effective environment on every request.
+pub struct AdcAuth {
+    /// The bearer token.
+    pub access_token: String,
+    /// `x-goog-user-project`, when the environment or credential file has one.
+    pub quota_project: Option<String>,
+}
+
+impl std::fmt::Debug for AdcAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdcAuth")
+            .field("access_token", &"<redacted>")
+            .field("quota_project", &self.quota_project)
+            .finish()
+    }
+}
+
 /// A cached access token: the value plus its expiry in unix millis.
 ///
 /// `eagerRefreshThresholdMillis` — the cached token is reused unless it
@@ -446,30 +468,29 @@ pub mod acquire {
         well_known_adc_path(env)
     }
 
-    /// Acquire an access token for the resolved ADC credentials: load and
-    /// parse the file through the host capability, reuse a cached token
-    /// outside the eager-refresh margin, else run the grant.
+    /// Resolve the ADC auth material for one request.
+    ///
+    /// Load and parse the file through the host capability, reuse a cached
+    /// token outside the eager-refresh margin, else run the grant. The
+    /// credential path and quota project come from one effective environment.
     ///
     /// # Errors
     /// File/read/parse errors, unsupported credential types, grant errors.
-    pub async fn access_token(
+    pub async fn resolve_adc(
         http: &Arc<HttpClient>,
         cache: &TokenCache,
         provider_env: Option<&serde_json::Map<String, Value>>,
         ambient_env: &Arc<dyn Env>,
         file_read: &Arc<dyn FileRead>,
         signal: &CancellationToken,
-    ) -> Result<String, GcpError> {
-        let path = provider_env
-            .map_or_else(
-                || resolve_credentials_path(ambient_env.as_ref()),
-                |provider_env| {
-                    let effective_env =
-                        crate::auth::env::OverlayEnv::new(provider_env, ambient_env.as_ref());
-                    resolve_credentials_path(&effective_env)
-                },
-            )
-            .ok_or(GcpError::CredentialsPathMissing)?;
+    ) -> Result<super::AdcAuth, GcpError> {
+        let effective_env = provider_env.map(|provider_env| {
+            crate::auth::env::OverlayEnv::new(provider_env, ambient_env.as_ref())
+        });
+        let env: &dyn Env = effective_env
+            .as_ref()
+            .map_or_else(|| ambient_env.as_ref(), |env| env);
+        let path = resolve_credentials_path(env).ok_or(GcpError::CredentialsPathMissing)?;
         let read_path = path.clone();
         let reader = Arc::clone(file_read);
         // Blocking file read inside `spawn_blocking` — the census rule's
@@ -492,7 +513,17 @@ pub mod acquire {
                 message: error.to_string(),
             })?;
         let credentials = parse_credentials(&json)?;
-        access_token_for(http, cache, &credentials, signal).await
+        let quota_project = env_get(env, "GOOGLE_CLOUD_QUOTA_PROJECT").or_else(|| {
+            json.get("quota_project_id")
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+        });
+        let access_token = access_token_for(http, cache, &credentials, signal).await?;
+        Ok(super::AdcAuth {
+            access_token,
+            quota_project,
+        })
     }
 
     /// The grant for already-parsed credentials — the wire shape the
@@ -765,6 +796,74 @@ pub mod acquire {
         }
 
         #[test]
+        fn adc_auth_debug_redacts_the_access_token() {
+            let auth = crate::auth::gcp::AdcAuth {
+                access_token: String::from("secret-access-token"),
+                quota_project: Some(String::from("quota-project")),
+            };
+            let debug = format!("{auth:?}");
+            assert!(debug.contains("<redacted>"), "{debug}");
+            assert!(debug.contains("quota-project"), "{debug}");
+            assert!(!debug.contains("secret-access-token"), "{debug}");
+        }
+
+        #[tokio::test]
+        async fn resolve_adc_reads_path_and_quota_from_one_effective_env() {
+            let credential_json = serde_json::json!({
+                "type": "authorized_user",
+                "client_id": "client-id",
+                "client_secret": "client-secret-value",
+                "refresh_token": "refresh-token-value",
+                "quota_project_id": "file-quota",
+            });
+            let credentials = parse_credentials(&credential_json)
+                .unwrap_or_else(|error| panic!("credentials: {error}"));
+            let cache = TokenCache::new();
+            cache.insert(
+                &cache_key(&credentials),
+                CachedToken {
+                    access_token: String::from("fixture-access-token"),
+                    expires_at_ms: crate::stream::accumulator::wall_ms() + 3_600_000,
+                },
+            );
+            let mut overlay = serde_json::Map::new();
+            overlay.insert(
+                String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+                Value::from("/overlay/adc.json"),
+            );
+            overlay.insert(
+                String::from("GOOGLE_CLOUD_QUOTA_PROJECT"),
+                Value::from("overlay-quota"),
+            );
+            let ambient: Arc<dyn Env> = Arc::new(MapEnv::new([
+                (
+                    String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+                    String::from("/ambient/adc.json"),
+                ),
+                (
+                    String::from("GOOGLE_CLOUD_QUOTA_PROJECT"),
+                    String::from("ambient-quota"),
+                ),
+            ]));
+            let files: Arc<dyn FileRead> = Arc::new(MapFileRead::new([(
+                String::from("/overlay/adc.json"),
+                credential_json.to_string().into_bytes(),
+            )]));
+            let auth = resolve_adc(
+                &http(),
+                &cache,
+                Some(&overlay),
+                &ambient,
+                &files,
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("resolve adc: {error}"));
+            assert_eq!(auth.access_token, "fixture-access-token");
+            assert_eq!(auth.quota_project.as_deref(), Some("overlay-quota"));
+        }
+
+        #[test]
         fn cloudsdk_config_overrides_the_well_known_adc_directory() {
             let env = MapEnv::new([(
                 String::from("CLOUDSDK_CONFIG"),
@@ -785,7 +884,7 @@ pub mod acquire {
                 String::from("GOOGLE_APPLICATION_CREDENTIALS"),
                 String::from("/missing/adc.json"),
             )]));
-            let error = access_token(
+            let error = resolve_adc(
                 &http(),
                 &TokenCache::new(),
                 None,
@@ -982,4 +1081,4 @@ pub mod acquire {
 }
 
 #[cfg(feature = "http")]
-pub use acquire::access_token;
+pub use acquire::resolve_adc;
