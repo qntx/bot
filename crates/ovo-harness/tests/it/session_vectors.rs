@@ -635,6 +635,10 @@ pub(super) async fn run_case(case: &Value) -> usize {
     let name = case.get("name").and_then(Value::as_str).expect("case name");
     let input = case.get("input").expect("input");
     let expected = case.get("expected").expect("expected").clone();
+    let record_retry_options = input
+        .get("recordRetryOptions")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     // Upstream's scenarioRoot: realpathSync(os.tmpdir()) plus
     // mkdtemp("ovo-harness-") and a padding directory, exactly 128 characters.
@@ -909,6 +913,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
                     .and_then(Value::as_array)
                     .expect("responses"),
                 &requests,
+                record_retry_options,
             ));
             let mut error = None;
             let mut events = Vec::new();

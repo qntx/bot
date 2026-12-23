@@ -312,6 +312,12 @@ type Scenario = {
    */
   settingsFiles?: { agent?: JsonObject; project?: JsonObject };
   /**
+   * Record `maxRetries` and `maxRetryDelayMs` of every provider request in the case, on top of the
+   * always-recorded keys. Off by default because pi sets the retry-delay cap on every ordinary
+   * request, so recording it unconditionally would rewrite every case.
+   */
+  recordRetryOptions?: true;
+  /**
    * Enable skills, prompt templates and context files in the resource loader (all disabled by
    * default).
    */
@@ -2479,6 +2485,12 @@ async function runScenario(scenario: Scenario): Promise<Case> {
                 options: toJson({
                   reasoning: options?.["reasoning"],
                   sessionId: options?.["sessionId"],
+                  ...(scenario.recordRetryOptions === true
+                    ? {
+                        maxRetries: options?.["maxRetries"],
+                        maxRetryDelayMs: options?.["maxRetryDelayMs"],
+                      }
+                    : {}),
                 }),
               });
               return structuredClone(message);
@@ -2783,6 +2795,9 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       files: toJson(scenario.files ?? {}),
       ...(scenario.settings === undefined ? {} : { settings: scenario.settings }),
       ...(scenario.settingsFiles === undefined ? {} : { settingsFiles: scenario.settingsFiles }),
+      ...(scenario.recordRetryOptions === undefined
+        ? {}
+        : { recordRetryOptions: scenario.recordRetryOptions }),
       ...(scenario.resources === undefined ? {} : { resources: scenario.resources }),
       ...(scenario.agentFiles === undefined ? {} : { agentFiles: scenario.agentFiles }),
       ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
@@ -4557,6 +4572,58 @@ function reloadScenarios(): Scenario[] {
             },
             { text: "/agent-template hello", responses: [reply([text("Two.")])] },
             { text: "/project-template world", responses: [reply([text("Three.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // The agent keeps the retry-delay cap of its creation on every ordinary
+      // request while `maxRetries` follows the current settings; a summary
+      // request carries no creation override and reads both live.
+      name: "reload-provider-retry",
+      upstreamTests: [],
+      recordRetryOptions: true,
+      settingsFiles: {
+        project: {
+          retry: { provider: { maxRetryDelayMs: 11111, maxRetries: 2 } },
+          compaction: { keepRecentTokens: 1 },
+        },
+      },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(2, 50),
+            { text: "Before reload.", at: 2500, responses: [replyAt(2500, [text("One.")])] },
+            {
+              text: "Trigger reload.",
+              at: 3000,
+              responses: [replyAt(3000, [text("Two.")])],
+              afterIdle: [
+                {
+                  type: "write",
+                  path: "work/.pi/settings.json",
+                  content: `${JSON.stringify(
+                    {
+                      retry: { provider: { maxRetryDelayMs: 22222, maxRetries: 4 } },
+                      compaction: { keepRecentTokens: 1 },
+                    },
+                    null,
+                    2,
+                  )}\n`,
+                },
+                { type: "reload" },
+              ],
+            },
+            { text: "After reload.", at: 3500, responses: [replyAt(3500, [text("Three.")])] },
+            {
+              compact: {},
+              at: 4000,
+              responses: [
+                summaryAt(4000, "## Goal\nRetry cap"),
+                summaryAt(4000, "## Original Request\nBefore reload"),
+              ],
+            },
           ],
         },
       ],

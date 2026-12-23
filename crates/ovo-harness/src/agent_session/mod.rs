@@ -1345,6 +1345,17 @@ fn build_agent(
         .base_stream_options
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stream_options.clone());
+    // sdk.js L287: the agent carries the `maxRetryDelayMs` of its creation on
+    // every loop config, so an ordinary request keeps this cap no matter what
+    // a reload changes; the `??` fallback inside the stream closure only ever
+    // fires for summary requests, which are built off `base_stream_options`
+    // stored above and therefore read the current cap.
+    stream_options.base.max_retry_delay_ms = Some(
+        shared
+            .settings()
+            .provider_retry_settings()
+            .max_retry_delay_ms,
+    );
     let mut agent_options = AgentOptions::new(stream_fn);
     agent_options.initial_state.system_prompt = None;
     agent_options.initial_state.model = selected_model;

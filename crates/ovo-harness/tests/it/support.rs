@@ -447,6 +447,7 @@ pub(super) fn faux_for(input: &Value) -> FauxProvider {
 pub(super) fn request_recorder(
     responses: &[Value],
     requests: &Arc<Mutex<Vec<Value>>>,
+    record_retry_options: bool,
 ) -> Vec<FauxResponseStep> {
     responses
         .iter()
@@ -464,6 +465,17 @@ pub(super) fn request_recorder(
                 }
                 if let Some(session_id) = &options.base.session_id {
                     object.insert("sessionId".to_owned(), json!(session_id));
+                }
+                if record_retry_options {
+                    if let Some(max_retries) = options.base.max_retries {
+                        object.insert("maxRetries".to_owned(), json!(max_retries));
+                    }
+                    if let Some(max_retry_delay_ms) = options.base.max_retry_delay_ms {
+                        object.insert(
+                            "maxRetryDelayMs".to_owned(),
+                            json!(max_retry_delay_ms),
+                        );
+                    }
                 }
                 requests.lock().expect("requests").push(json!({
                     "context": {"messages": context.messages()},
