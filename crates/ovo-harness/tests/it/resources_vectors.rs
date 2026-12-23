@@ -488,7 +488,10 @@ fn replay_slash_commands(name: &str, case: &Value) {
         .iter()
         .map(|path| materialise(path.as_str().expect("path")))
         .collect();
-    let resources = ovo_harness::resources::load_resources(&options);
+    let loader = ovo_harness::resources::ResourceLoader::fixed(
+        ovo_harness::resources::load_resources(&options),
+    );
+    let resources = loader.resources();
     let commands = ovo_harness::resources::slash::assemble_rpc_commands(
         &[],
         &resources.templates,

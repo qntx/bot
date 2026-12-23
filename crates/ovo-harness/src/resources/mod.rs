@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use ovo_config::paths::{resolve, resource_path_key};
+use ovo_config::settings::string_array_entries;
 
 pub(crate) mod collect;
 pub mod context;
@@ -206,10 +207,17 @@ impl ResourceOptions {
             no_prompt_templates: false,
         }
     }
+
+    fn apply_settings(&mut self, settings: &ovo_config::SettingsManager) {
+        self.global_skills = string_array_entries(settings.global_settings(), "skills");
+        self.project_skills = string_array_entries(settings.project_settings(), "skills");
+        self.global_prompts = string_array_entries(settings.global_settings(), "prompts");
+        self.project_prompts = string_array_entries(settings.project_settings(), "prompts");
+    }
 }
 
 /// The orchestration result.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 #[non_exhaustive]
 pub struct Resources {
     /// Context files, agent directory first then ancestors root to cwd.
@@ -228,6 +236,63 @@ pub struct Resources {
     pub prompt_diagnostics: Vec<ResourceDiagnostic>,
     /// Warning texts (the CLI prints them as `Warning: …`).
     pub warnings: Vec<String>,
+}
+
+/// The single owner of a session's loadable resources.
+///
+/// `load` mirrors upstream's `createAgentSession({ resourceLoader })`
+/// shape: the loader retains the construction inputs, refreshes their
+/// settings-derived entries on every reload, and keeps the loaded resource
+/// set behind one authority. `fixed` is the embedded/test form whose
+/// resource set never changes.
+#[derive(Debug)]
+pub struct ResourceLoader {
+    options: Option<ResourceOptions>,
+    resources: Resources,
+}
+
+impl ResourceLoader {
+    /// Load resources from filesystem-backed options and the current
+    /// settings entries.
+    #[must_use]
+    pub fn load(mut options: ResourceOptions, settings: &ovo_config::SettingsManager) -> Self {
+        options.apply_settings(settings);
+        let resources = load_resources(&options);
+        Self {
+            options: Some(options),
+            resources,
+        }
+    }
+
+    /// Use an already assembled resource set without a reloadable origin.
+    #[must_use]
+    pub const fn fixed(resources: Resources) -> Self {
+        Self {
+            options: None,
+            resources,
+        }
+    }
+
+    /// Re-apply the settings entries and load again when this loader has
+    /// filesystem-backed options; a fixed loader intentionally stays as it is.
+    pub fn reload(&mut self, settings: &ovo_config::SettingsManager) {
+        if let Some(options) = &mut self.options {
+            options.apply_settings(settings);
+            self.resources = load_resources(options);
+        }
+    }
+
+    /// The currently loaded resources.
+    #[must_use]
+    pub const fn resources(&self) -> &Resources {
+        &self.resources
+    }
+}
+
+impl Default for ResourceLoader {
+    fn default() -> Self {
+        Self::fixed(Resources::default())
+    }
 }
 
 struct Weighted {

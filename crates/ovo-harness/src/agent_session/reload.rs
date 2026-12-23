@@ -15,10 +15,7 @@
 //! pending set is always empty and the machine reduces to the empty
 //! operation as well.
 
-use ovo_config::settings::string_array_entries;
-
 use super::{AgentSession, create_tool_registry, queue_mode};
-use crate::resources;
 use crate::system_prompt::SystemPromptOptions;
 use crate::tools::{ToolsOption, default_tool_modifiers, uses_default_tools};
 
@@ -69,23 +66,27 @@ impl AgentSession {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             settings.reload();
-            (
+            let modes = (
                 queue_mode(settings.steering_mode()),
                 queue_mode(settings.follow_up_mode()),
-            )
+            );
+            self.resource_loader
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reload(&settings);
+            modes
         };
         // `syncQueueModesFromSettings`: the agent copies the modes; the
         // settings write-back of the setters does not happen here.
         self.agent.set_steering_mode(steering);
         self.agent.set_follow_up_mode(follow_up);
 
-        let resources = self.reload_resources();
         let added_defaults = self
             .default_tool_set()
             .into_iter()
             .filter(|name| !previous_defaults.contains(name))
             .collect::<Vec<_>>();
-        self.rebuild_runtime(&resources, &added_defaults)?;
+        self.rebuild_runtime(&added_defaults)?;
         Ok(())
     }
 
@@ -114,31 +115,10 @@ impl AgentSession {
         )
     }
 
-    /// `resourceLoader.reload()`: the retained inputs with the settings
-    /// entries of the reloaded manager.
-    fn reload_resources(&self) -> resources::Resources {
-        let mut options = self.resource_options.clone();
-        {
-            let settings = self
-                .settings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            options.global_skills = string_array_entries(settings.global_settings(), "skills");
-            options.project_skills = string_array_entries(settings.project_settings(), "skills");
-            options.global_prompts = string_array_entries(settings.global_settings(), "prompts");
-            options.project_prompts = string_array_entries(settings.project_settings(), "prompts");
-        }
-        resources::load_resources(&options)
-    }
-
     /// `_buildRuntime` reduced to built-in tools: a fresh registry over
     /// the new settings, the current loadout plus the newly added default
     /// tools, and the system-prompt base over the reloaded resources.
-    fn rebuild_runtime(
-        &self,
-        resources: &resources::Resources,
-        added_defaults: &[String],
-    ) -> Result<(), ReloadError> {
+    fn rebuild_runtime(&self, added_defaults: &[String]) -> Result<(), ReloadError> {
         let shell_temp_dir = self.shell_temp_dir.clone();
         let (registry, _shell) = create_tool_registry(
             &self.cwd,
@@ -194,23 +174,22 @@ impl AgentSession {
         base.selected_tools = active_names;
         base.tool_snippets = registry.snippets().to_vec();
         base.tool_guidelines = registry.guidelines().to_vec();
-        base.custom_prompt.clone_from(&resources.custom_prompt);
-        base.append_system_prompt
-            .clone_from(&resources.append_system_prompt);
-        base.context_files.clone_from(&resources.context_files);
-        base.skills.clone_from(&resources.skills);
+        {
+            let loader = self
+                .resource_loader
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let resources = loader.resources();
+            base.custom_prompt.clone_from(&resources.custom_prompt);
+            base.append_system_prompt
+                .clone_from(&resources.append_system_prompt);
+            base.context_files.clone_from(&resources.context_files);
+            base.skills.clone_from(&resources.skills);
+        }
         *self
             .system_base
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = base;
-        self.skills
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone_from(&resources.skills);
-        self.prompt_templates
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone_from(&resources.templates);
         Ok(())
     }
 }

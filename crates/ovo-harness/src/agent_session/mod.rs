@@ -98,22 +98,9 @@ pub struct AgentSessionOptions {
     pub package_dir: PathBuf,
     /// Client identity for provider requests.
     pub identity: Option<ClientIdentity>,
-    /// Project context files for the system prompt.
-    pub context_files: Vec<crate::resources::context::ContextFile>,
-    /// Custom system prompt replacing the preamble (empty-none semantics
-    /// resolved by the resource loader already).
-    pub custom_prompt: Option<String>,
-    /// Append-system-prompt pieces joined with `\n\n`.
-    pub append_system_prompt: String,
-    /// Loaded skills: model-invocable ones render in the system prompt,
-    /// every one expands `/skill:<name>` commands.
-    pub skills: Vec<crate::resources::skills::Skill>,
-    /// Loaded prompt templates for `/template` expansion.
-    pub prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
-    /// The resource-loading inputs `reload` re-resolves (agent-session.ts
-    /// `_resourceLoader`): the construction-time template whose
-    /// settings-derived entries refresh from the reloaded manager.
-    pub resource_options: crate::resources::ResourceOptions,
+    /// The resource loader owning context files, system-prompt additions,
+    /// skills, and prompt templates (agent-session.ts `_resourceLoader`).
+    pub resource_loader: crate::resources::ResourceLoader,
 }
 
 impl std::fmt::Debug for AgentSessionOptions {
@@ -160,17 +147,7 @@ impl AgentSessionOptions {
             sources,
             package_dir,
             identity: None,
-            context_files: Vec::new(),
-            custom_prompt: None,
-            append_system_prompt: String::new(),
-            skills: Vec::new(),
-            prompt_templates: Vec::new(),
-            resource_options: crate::resources::ResourceOptions::new(
-                &PathBuf::new(),
-                &PathBuf::new(),
-                &PathBuf::new(),
-                false,
-            ),
+            resource_loader: crate::resources::ResourceLoader::default(),
         }
     }
 }
@@ -747,9 +724,7 @@ pub struct AgentSession {
     exclude_tools: Vec<String>,
     active_tools: Arc<Mutex<Vec<String>>>,
     system_base: Mutex<SystemPromptOptions>,
-    skills: Mutex<Vec<crate::resources::skills::Skill>>,
-    prompt_templates: Mutex<Vec<crate::resources::templates::PromptTemplate>>,
-    resource_options: crate::resources::ResourceOptions,
+    resource_loader: Mutex<crate::resources::ResourceLoader>,
     tools_option: ToolsOption,
     session_id: String,
     session_file: Option<PathBuf>,
@@ -1352,16 +1327,17 @@ fn build_system_prompt_base(
     prompt_options.selected_tools = active_names;
     prompt_options.tool_snippets = registry.snippets().to_vec();
     prompt_options.tool_guidelines = registry.guidelines().to_vec();
+    let resources = options.resource_loader.resources();
     prompt_options
         .custom_prompt
-        .clone_from(&options.custom_prompt);
+        .clone_from(&resources.custom_prompt);
     prompt_options
         .append_system_prompt
-        .clone_from(&options.append_system_prompt);
+        .clone_from(&resources.append_system_prompt);
     prompt_options
         .context_files
-        .clone_from(&options.context_files);
-    prompt_options.skills.clone_from(&options.skills);
+        .clone_from(&resources.context_files);
+    prompt_options.skills.clone_from(&resources.skills);
     prompt_options
 }
 
@@ -1434,9 +1410,7 @@ impl AgentSession {
             shared,
             registry,
             exclude_tools: options.exclude_tools.clone(),
-            skills: Mutex::new(options.skills.clone()),
-            prompt_templates: Mutex::new(options.prompt_templates.clone()),
-            resource_options: options.resource_options.clone(),
+            resource_loader: Mutex::new(options.resource_loader),
             tools_option: options.tools.clone(),
             models: options.models,
             spawner: options.spawner,
@@ -1518,18 +1492,13 @@ impl AgentSession {
         &self,
         text: &str,
     ) -> (String, Option<crate::resources::expand::ExpansionError>) {
-        let skills = self
-            .skills
+        let loader = self
+            .resource_loader
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (text, error) = crate::resources::expand::expand_skill_command(text, &skills);
-        drop(skills);
-        let templates = self
-            .prompt_templates
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let text = crate::resources::templates::expand_prompt_template(&text, &templates);
-        drop(templates);
+        let resources = loader.resources();
+        let (text, error) = crate::resources::expand::expand_skill_command(text, &resources.skills);
+        let text = crate::resources::templates::expand_prompt_template(&text, &resources.templates);
         (text, error)
     }
 

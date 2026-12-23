@@ -824,20 +824,13 @@ pub(super) async fn run_case(case: &Value) -> usize {
         options.shell_bin_dir = Some(agent.join("bin"));
         options.home = home.clone();
         if input.get("resources").and_then(Value::as_bool) == Some(true) {
-            // The reload-resources scenario loads skills, prompt templates
-            // and context files off the real tree; the reload then re-reads
-            // them through the retained options.
+            // The reload scenarios load skills, prompt templates and context
+            // files off the real tree; the reload then re-reads them through
+            // the loader's retained options.
             let resource_options =
                 ovo_harness::resources::ResourceOptions::new(&work, &agent, &home, true);
-            let resources = ovo_harness::resources::load_resources(&resource_options);
-            options.resource_options = resource_options;
-            options.context_files.clone_from(&resources.context_files);
-            options.custom_prompt.clone_from(&resources.custom_prompt);
-            options
-                .append_system_prompt
-                .clone_from(&resources.append_system_prompt);
-            options.skills.clone_from(&resources.skills);
-            options.prompt_templates.clone_from(&resources.templates);
+            options.resource_loader =
+                ovo_harness::resources::ResourceLoader::load(resource_options, &options.settings);
         }
         if let Some(model_id) = create.get("model").and_then(Value::as_str) {
             options.model = Some(

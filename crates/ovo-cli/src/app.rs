@@ -1009,14 +1009,6 @@ impl CliSessionFactory {
             &home_dir(),
             session_trusted,
         );
-        resource_options.global_skills =
-            ovo_config::settings::string_array_entries(settings.global_settings(), "skills");
-        resource_options.project_skills =
-            ovo_config::settings::string_array_entries(settings.project_settings(), "skills");
-        resource_options.global_prompts =
-            ovo_config::settings::string_array_entries(settings.global_settings(), "prompts");
-        resource_options.project_prompts =
-            ovo_config::settings::string_array_entries(settings.project_settings(), "prompts");
         resource_options.no_context_files = args.no_context_files;
         resource_options
             .system_prompt
@@ -1030,7 +1022,8 @@ impl CliSessionFactory {
             .prompt_template_paths
             .clone_from(&args.prompt_template_paths);
         resource_options.no_prompt_templates = args.no_prompt_templates;
-        let resources = ovo_harness::resources::load_resources(&resource_options);
+        let resource_loader =
+            ovo_harness::resources::ResourceLoader::load(resource_options, &settings);
 
         validate_flag_combinations(args)?;
 
@@ -1077,8 +1070,7 @@ impl CliSessionFactory {
                 settings,
                 scoped_models,
                 runtime_credentials: &runtime_credentials,
-                resources: &resources,
-                resource_options: &resource_options,
+                resource_loader,
                 agent: &self.agent,
             },
         )
@@ -1107,8 +1099,7 @@ struct RuntimeParts<'a> {
     settings: ovo_config::SettingsManager,
     scoped_models: Vec<ovo_harness::model::ScopedModel>,
     runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
-    resources: &'a ovo_harness::resources::Resources,
-    resource_options: &'a ovo_harness::resources::ResourceOptions,
+    resource_loader: ovo_harness::resources::ResourceLoader,
     agent: &'a ovo_config::AgentDir,
 }
 
@@ -1126,8 +1117,7 @@ async fn build_session(
         settings,
         scoped_models,
         runtime_credentials,
-        resources,
-        resource_options,
+        resource_loader,
         agent,
     } = parts;
     let tools = parse_tools_option(args.tools.clone(), args.no_tools)
@@ -1162,19 +1152,12 @@ async fn build_session(
             .await;
     }
 
-    options.resource_options = resource_options.clone();
-    options.context_files.clone_from(&resources.context_files);
-    options.custom_prompt.clone_from(&resources.custom_prompt);
-    options
-        .append_system_prompt
-        .clone_from(&resources.append_system_prompt);
-    options.skills.clone_from(&resources.skills);
-    options.prompt_templates.clone_from(&resources.templates);
     // Upstream's resource warnings print inside createAgentSession's
     // reload, before the diagnostics collected so far.
-    for warning in &resources.warnings {
+    for warning in &resource_loader.resources().warnings {
         stderr_line(&format!("Warning: {warning}"));
     }
+    options.resource_loader = resource_loader;
 
     let session = AgentSession::new(options, manager).await.map_err(|e| {
         fatal(match e {

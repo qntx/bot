@@ -50,7 +50,8 @@ async fn steer_carries_skill_expansion_error() {
     );
     // The skill file does not exist, so re-reading it fails the expansion.
     let missing = temp.path().join("missing-SKILL.md");
-    options
+    let mut resources = ovo_harness::resources::Resources::default();
+    resources
         .skills
         .push(ovo_harness::resources::skills::Skill::new(
             String::from("demo"),
@@ -64,6 +65,7 @@ async fn steer_carries_skill_expansion_error() {
                 None,
             ),
         ));
+    options.resource_loader = ovo_harness::resources::ResourceLoader::fixed(resources);
     let runtime = AgentSession::new(options, session).await.expect("runtime");
 
     // Idle, the queued text still lands in the mirror unchanged, and the
