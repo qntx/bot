@@ -1,6 +1,36 @@
 import { describe, expect, test } from "vite-plus/test";
 
-import { JsonlDecoder, JsonlError, encodeJsonl } from "../src/index.ts";
+import { JsonlDecoder, JsonlError, JsonlLimitError, encodeJsonl } from "../src/index.ts";
+
+function captureThrow(fn: () => unknown): unknown {
+  try {
+    fn();
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+function decodeAll(chunks: ReadonlyArray<string | Uint8Array>, maxRecordBytes: number): unknown[] {
+  const decoder = new JsonlDecoder(maxRecordBytes);
+  const output: unknown[] = [];
+  for (const chunk of chunks) {
+    output.push(...decoder.push(chunk));
+  }
+  output.push(...decoder.end());
+  return output;
+}
+
+function expectLimitError(error: unknown, limitBytes: number): void {
+  expect(error).toBeInstanceOf(JsonlLimitError);
+  if (!(error instanceof JsonlLimitError)) {
+    return;
+  }
+  expect(error.limitBytes).toBe(limitBytes);
+  expect(error.actualBytes).toBe(limitBytes + 1);
+  expect(error.message).toBe(`JSONL record exceeds ${limitBytes} UTF-8 bytes`);
+  expect((error as { line?: unknown }).line).toBeUndefined();
+}
 
 describe("encodeJsonl", () => {
   test("appends a single LF", () => {
@@ -71,5 +101,132 @@ describe("JsonlDecoder", () => {
     }
     expect(thrown).toBeInstanceOf(JsonlError);
     expect((thrown as JsonlError).line).toBe("{oops}");
+  });
+
+  test("enforces UTF-8 record limits while buffering", () => {
+    const encoder = new TextEncoder();
+    const separators = "\u2028\u2029";
+    const record = `{"emoji":"😀","separators":"${separators}","fill":"ab"}`;
+    const value = { emoji: "😀", separators, fill: "ab" };
+    const limit = encoder.encode(record).length;
+    const input = `${record}\n`;
+
+    expect(decodeAll([input], limit)).toStrictEqual([value]);
+    for (let split = 0; split <= input.length; split += 1) {
+      expect(decodeAll([input.slice(0, split), input.slice(split)], limit)).toStrictEqual([value]);
+    }
+
+    const bytes = encoder.encode(input);
+    expect(
+      decodeAll(
+        [...bytes].map((byte) => Uint8Array.of(byte)),
+        limit,
+      ),
+    ).toStrictEqual([value]);
+
+    const mixedChunks: Array<string | Uint8Array> = [
+      '{"emoji":"',
+      encoder.encode("😀"),
+      '","separators":"',
+      encoder.encode(separators),
+      '","fill":"ab"}\n',
+    ];
+    expect(decodeAll(mixedChunks, limit)).toStrictEqual([value]);
+    expect(decodeAll([`${record}\n${record}\n`], limit)).toStrictEqual([value, value]);
+
+    const oversizedRecord = record.replace(
+      '"fill":"ab"',
+      '"fill":"abcxxxxxxxxxxxxxxxxxxxxxxxxxxxx"',
+    );
+    const oversizedInput = `${oversizedRecord}\n`;
+    for (let split = 0; split <= oversizedInput.length; split += 1) {
+      const decoder = new JsonlDecoder(limit);
+      const error = captureThrow(() => {
+        decoder.push(oversizedInput.slice(0, split));
+        decoder.push(oversizedInput.slice(split));
+      });
+      expectLimitError(error, limit);
+    }
+
+    const poisoned = new JsonlDecoder(4);
+    const failure = captureThrow(() => poisoned.push("12345"));
+    expectLimitError(failure, 4);
+    expect(captureThrow(() => poisoned.push("1\n"))).toBe(failure);
+    expect(captureThrow(() => poisoned.end())).toBe(failure);
+
+    const partial = new JsonlDecoder(4);
+    expectLimitError(
+      captureThrow(() => partial.push("1\n12345")),
+      4,
+    );
+
+    const simple = '{"a":1}';
+    const simpleLimit = encoder.encode(simple).length;
+    const crlf = new JsonlDecoder(simpleLimit);
+    expect(crlf.push(`${simple}\r`)).toStrictEqual([]);
+    expect(crlf.push("\n")).toStrictEqual([{ a: 1 }]);
+
+    const tail = new JsonlDecoder(simpleLimit);
+    tail.push(`${simple}\r`);
+    expect(tail.end()).toStrictEqual([{ a: 1 }]);
+
+    expect(decodeAll([" \r \n"], 3)).toStrictEqual([]);
+    expectLimitError(
+      captureThrow(() => new JsonlDecoder(2).push(" \r ")),
+      2,
+    );
+
+    const prefix = '{"e":"';
+    const prefixBytes = encoder.encode(prefix).length;
+    const high = "😀".charAt(0);
+    const low = "😀".charAt(1);
+    const paired = new JsonlDecoder(prefixBytes + 4 + encoder.encode('"}').length);
+    paired.push(`${prefix}${high}`);
+    expect(paired.push(`${low}"}\n`)).toStrictEqual([{ e: "😀" }]);
+
+    const byteResolved = new JsonlDecoder(prefixBytes + 2);
+    byteResolved.push(`${prefix}${high}`);
+    expectLimitError(
+      captureThrow(() => byteResolved.push(encoder.encode('"}'))),
+      prefixBytes + 2,
+    );
+
+    const eofResolved = new JsonlDecoder(prefixBytes + 2);
+    eofResolved.push(`${prefix}${high}`);
+    expectLimitError(
+      captureThrow(() => eofResolved.end()),
+      prefixBytes + 2,
+    );
+
+    const eofExact = new JsonlDecoder(prefixBytes + 3);
+    eofExact.push(`${prefix}${high}`);
+    expect(captureThrow(() => eofExact.end())).toBeInstanceOf(JsonlError);
+
+    const incomplete = new JsonlDecoder(2);
+    incomplete.push(Uint8Array.of(0xe2, 0x82));
+    expect(captureThrow(() => incomplete.end())).toBeInstanceOf(JsonlError);
+
+    for (const invalid of [
+      0,
+      -1,
+      0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      expect(captureThrow(() => new JsonlDecoder(invalid))).toBeInstanceOf(RangeError);
+    }
+
+    const defaultLimit = 64 * 1024 * 1024;
+    const exactDefaultRecord = `1${" ".repeat(defaultLimit - 1)}`;
+    const defaultPass = new JsonlDecoder();
+    expect(defaultPass.push(exactDefaultRecord)).toStrictEqual([]);
+    expect(defaultPass.end()).toStrictEqual([1]);
+    const defaultFail = new JsonlDecoder();
+    defaultFail.push(exactDefaultRecord);
+    expectLimitError(
+      captureThrow(() => defaultFail.push(" ")),
+      defaultLimit,
+    );
   });
 });
