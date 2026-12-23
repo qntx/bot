@@ -533,10 +533,9 @@ mod stream {
             };
             let (url_base, headers) =
                 request_metadata(model, &scoped, bearer.as_deref(), &transformed.model_path);
-            let url = format!(
-                "{}/{}:streamGenerateContent?alt=sse",
-                url_base.trim_end_matches('/'),
-                transformed.model_path
+            let url = crate::api::google_shared::stream_generate_content_url(
+                &url_base,
+                &transformed.model_path,
             );
             Ok(VertexRequest {
                 url,

@@ -357,6 +357,13 @@ const CASES: TestCase[] = [
     options: BASE_OPTIONS,
   },
   {
+    name: "non-ascii-model-prefix",
+    simple: true,
+    model: { ...LEVEL_MODEL, id: "é-gemini-3-flash-custom" },
+    context: ctx([user("simple")]),
+    options: { ...BASE_OPTIONS, reasoning: "high" },
+  },
+  {
     name: "onPayload-merge",
     model: BUDGET_MODEL,
     context: ctx([user("hello")]),

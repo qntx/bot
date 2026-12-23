@@ -213,11 +213,7 @@ fn request_headers(model: &Model, base: &StreamOptions) -> Map<String, Value> {
 /// The converter errors for misplaced fields or an invalid model.
 pub fn wire_request(url_base: &str, params: &Value) -> Result<(String, Vec<u8>), String> {
     let transformed = wire::transform(params, wire::Variant::Mldev)?;
-    let url = format!(
-        "{}/{}:streamGenerateContent?alt=sse",
-        url_base.trim_end_matches('/'),
-        transformed.model_path
-    );
+    let url = super::google_shared::stream_generate_content_url(url_base, &transformed.model_path);
     Ok((url, transformed.body))
 }
 

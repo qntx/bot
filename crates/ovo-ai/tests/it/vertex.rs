@@ -78,6 +78,28 @@ fn payload_hook(case: &Value) -> Option<ovo_ai::options::OnPayload> {
     }))
 }
 
+/// `SimpleStreamOptions` from a vector case's options.
+fn simple_options(options: &Value) -> ovo_ai::options::SimpleStreamOptions {
+    let mut base = ovo_ai::options::StreamOptions::default();
+    base.api_key = options["apiKey"]
+        .as_str()
+        .map(|k| secrecy::SecretString::from(k.to_owned()));
+    base.temperature = options["temperature"].as_f64();
+    base.max_tokens = options["maxTokens"].as_u64();
+    base.session_id = options["sessionId"].as_str().map(str::to_owned);
+    base.headers = options["headers"].as_object().cloned();
+    base.env = options["env"].as_object().cloned();
+    let mut value = ovo_ai::options::SimpleStreamOptions::default();
+    value.base = base;
+    value.reasoning = options
+        .get("reasoning")
+        .and_then(|level| serde_json::from_value(level.clone()).ok());
+    value.tool_choice = options
+        .get("toolChoice")
+        .and_then(|choice| serde_json::from_value(choice.clone()).ok());
+    value
+}
+
 fn parse_model(case: &Value) -> ovo_ai::types::model::Model {
     let name = case["name"].as_str().unwrap_or("?");
     serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("{name}: model: {e}"))
@@ -108,7 +130,17 @@ async fn vertex_request() {
             serde_json::from_value(case["context"].clone())
                 .unwrap_or_else(|e| panic!("{name}: context: {e}"));
         let transcript = ovo_ai::transcript::normalize_context(&context);
-        let mut options = vertex_options(&case["options"]);
+        let mut options = if case["simple"].as_bool() == Some(true) {
+            let simple = simple_options(&case["options"]);
+            ovo_ai::api::google_vertex::GoogleVertexOptions::from_simple(
+                &model,
+                &transcript,
+                &simple,
+            )
+            .unwrap_or_else(|error| panic!("{name}: simple options: {error}"))
+        } else {
+            vertex_options(&case["options"])
+        };
         options.base.on_payload = payload_hook(case);
         let prepared = api.prepare(&model, &transcript, &options).await;
         if let Some(expected_error) = case["request"]["error"].as_str() {

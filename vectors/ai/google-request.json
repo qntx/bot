@@ -1498,6 +1498,59 @@
 			}
 		},
 		{
+			"name": "non-ascii-model-prefix",
+			"simple": true,
+			"model": {
+				"id": "é-gemini-3-flash-custom",
+				"name": "Pro",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "simple",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0,
+				"reasoning": "high"
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/%C3%A9-gemini-3-flash-custom:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"simple\"}],\"role\":\"user\"}],\"generationConfig\":{\"maxOutputTokens\":65536,\"thinkingConfig\":{\"includeThoughts\":true,\"thinkingLevel\":\"HIGH\"}}}"
+			}
+		},
+		{
 			"name": "onPayload-merge",
 			"model": {
 				"id": "gemini-2.5-flash",

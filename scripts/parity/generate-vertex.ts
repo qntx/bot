@@ -32,12 +32,14 @@ type StreamFn = (
   options: Record<string, unknown>,
 ) => { result: () => Promise<unknown> };
 
-function isStreamModule(value: unknown): value is { stream: StreamFn } {
+function isStreamModule(value: unknown): value is { stream: StreamFn; streamSimple: StreamFn } {
   return (
     typeof value === "object" &&
     value !== null &&
     "stream" in value &&
-    typeof value.stream === "function"
+    typeof value.stream === "function" &&
+    "streamSimple" in value &&
+    typeof value.streamSimple === "function"
   );
 }
 
@@ -48,6 +50,7 @@ if (!isStreamModule(vertexModule)) {
   throw new Error("google-vertex dist module has no stream export");
 }
 const streamVertex = vertexModule.stream;
+const streamVertexSimple = vertexModule.streamSimple;
 
 const SERVICE_ACCOUNT = {
   type: "service_account",
@@ -169,6 +172,13 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
     options: BASE_OPTIONS,
   },
   {
+    name: "non-ascii-model-prefix",
+    simple: true,
+    model: { ...MODEL, id: "é-gemini-3-flash-custom" },
+    context: ctx([user("simple")]),
+    options: { ...BASE_OPTIONS, reasoning: "high" },
+  },
+  {
     name: "placeholder-key-falls-to-adc-error",
     model: MODEL,
     context: ctx([user("hello")]),
@@ -214,7 +224,8 @@ for (const testCase of REQUEST_CASES) {
     }
   }
   try {
-    const stream = streamVertex(
+    const run = testCase["simple"] === true ? streamVertexSimple : streamVertex;
+    const stream = run(
       testCase["model"],
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- case contexts are handwritten Context literals
       normalizeContext(testCase["context"] as Context),

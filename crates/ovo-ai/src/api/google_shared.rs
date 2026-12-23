@@ -9,6 +9,8 @@
 //! through the same converter the SDK would apply, so byte parity holds
 //! for hook output too.
 
+use std::sync::LazyLock;
+
 use serde_json::{Map, Value, json};
 
 use crate::api::constrained_sampling::{
@@ -100,23 +102,30 @@ pub fn resolve_google_thinking_level(
     }
 }
 
+/// The upstream model patterns, compiled once. Rust regexes use `[0-9]`
+/// for upstream's `\d` so ASCII digit semantics stay identical.
+static GEMINI_MAJOR_VERSION_PATTERN: LazyLock<Option<regex::Regex>> =
+    LazyLock::new(|| regex::Regex::new(r"gemini(?:-live)?-([0-9]+)").ok());
+static GEMINI3_PRO_FLASH_PATTERN: LazyLock<Option<regex::Regex>> =
+    LazyLock::new(|| regex::Regex::new(r"gemini-3(?:\.[0-9]+)?-(?:pro|flash)").ok());
+static GEMMA4_PATTERN: LazyLock<Option<regex::Regex>> =
+    LazyLock::new(|| regex::Regex::new(r"gemma-?4").ok());
+
+fn matches(pattern: &LazyLock<Option<regex::Regex>>, text: &str) -> bool {
+    pattern
+        .as_ref()
+        .is_some_and(|pattern| pattern.is_match(text))
+}
+
 /// The Gemini major version of the model id (`getGeminiMajorVersion`),
-/// unanchored like upstream: `gemini(?:-live)?-(\d+)`.
+/// unanchored like upstream: `gemini(?:-live)?-([0-9]+)`.
 #[must_use]
 pub fn gemini_major_version(model_id: &str) -> Option<u64> {
     let lower = model_id.to_lowercase();
-    for (position, _) in lower.char_indices() {
-        let rest = &lower[position..];
-        if let Some(suffix) = rest.strip_prefix("gemini-") {
-            let suffix = suffix.strip_prefix("live-").unwrap_or(suffix);
-            let digits: String = suffix.chars().take_while(char::is_ascii_digit).collect();
-            if digits.is_empty() {
-                continue;
-            }
-            return digits.parse().ok();
-        }
-    }
-    None
+    let captures = GEMINI_MAJOR_VERSION_PATTERN
+        .as_ref()
+        .and_then(|pattern| pattern.captures(&lower))?;
+    captures.get(1)?.as_str().parse().ok()
 }
 
 /// `usesGoogleThinkingLevel`: discrete `thinkingLevel` control instead of
@@ -131,43 +140,15 @@ pub fn uses_google_thinking_level(model: &Model) -> bool {
         || gemma4(&id)
 }
 
-/// `/gemini-3(?:\.\d+)?-(?:pro|flash)/`.
+/// `/gemini-3(?:\.[0-9]+)?-(?:pro|flash)/`.
 fn gemini3_pro_flash(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    for start in 0..bytes.len() {
-        let Some(rest) = id.get(start..) else { break };
-        let Some(rest) = rest.strip_prefix("gemini-3") else {
-            continue;
-        };
-        let rest = if let Some(minor) = rest.strip_prefix('.') {
-            let digits: usize = minor.chars().take_while(char::is_ascii_digit).count();
-            if digits == 0 {
-                continue;
-            }
-            &minor[digits..]
-        } else {
-            rest
-        };
-        if rest.starts_with("-pro") || rest.starts_with("-flash") {
-            return true;
-        }
-    }
-    false
+    matches(&GEMINI3_PRO_FLASH_PATTERN, id)
 }
 
 /// `/gemma-?4/` — an occurrence of `gemma` followed by an optional dash
 /// and a `4`.
 fn gemma4(id: &str) -> bool {
-    let bytes = id.as_bytes();
-    for start in 0..bytes.len() {
-        let Some(rest) = id.get(start..) else { break };
-        if let Some(rest) = rest.strip_prefix("gemma")
-            && rest.strip_prefix('-').unwrap_or(rest).starts_with('4')
-        {
-            return true;
-        }
-    }
-    false
+    matches(&GEMMA4_PATTERN, id)
 }
 
 /// `toGoogleThinkingLevel`.
@@ -915,6 +896,19 @@ pub fn build_params(
     params.insert("contents".into(), Value::from(contents));
     params.insert("config".into(), Value::Object(config));
     Ok(params)
+}
+
+/// Assemble the streaming endpoint through the same WHATWG URL
+/// normalization the SDK's `new URL(path, base)` performs. In particular a
+/// non-ASCII custom model id serializes as uppercase percent-encoded UTF-8.
+#[must_use]
+pub fn stream_generate_content_url(url_base: &str, model_path: &str) -> String {
+    let raw = format!(
+        "{}/{}:streamGenerateContent?alt=sse",
+        url_base.trim_end_matches('/'),
+        model_path
+    );
+    url::Url::parse(&raw).map_or_else(|_| raw.clone(), |url| url.into())
 }
 
 /// pi's `GoogleOptions.thinking` — what `streamSimple` resolves.
@@ -2223,5 +2217,23 @@ pub(crate) mod stream {
                 .unwrap_or_else(|| panic!("expected the completed record"));
             assert_eq!(segment.len(), MAX_SSE_EVENT_BYTES);
         }
+    }
+}
+
+#[cfg(test)]
+mod model_pattern_tests {
+    use super::{gemini3_pro_flash, gemma4};
+
+    /// Prefixed Gemini 3 names match on UTF-8 character boundaries.
+    #[test]
+    fn non_ascii_prefixed_gemini3_matches_thinking_level_pattern() {
+        assert!(gemini3_pro_flash("é-gemini-3-flash-custom"));
+    }
+
+    /// Both hosted Gemma 4 naming forms match behind a non-ASCII prefix.
+    #[test]
+    fn non_ascii_prefixed_gemma4_matches_thinking_level_pattern() {
+        assert!(gemma4("é-gemma4-custom"));
+        assert!(gemma4("é-gemma-4-custom"));
     }
 }
