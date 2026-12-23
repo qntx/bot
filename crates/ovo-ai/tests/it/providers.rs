@@ -470,10 +470,7 @@ async fn vertex_request_env_selects_the_adc_file() {
         let mut create = CreateModelsOptions::default();
         create.env = Some(Arc::new(ambient));
         create.credentials = Some(credentials);
-        create.file_exists = Some(Arc::new(MapFileExists::new([
-            request_path.clone(),
-            registry_path.clone(),
-        ])));
+        create.file_exists = Some(Arc::new(MapFileExists::new([request_path.clone()])));
         create.file_read = Some(Arc::new(MapFileRead::new([
             (request_path.clone(), request_credentials.clone()),
             (registry_path.clone(), registry_credentials.clone()),
