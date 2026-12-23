@@ -56,10 +56,7 @@ impl AgentSession {
 
         let previous_defaults = self.default_tool_set();
         let (steering, follow_up) = {
-            let mut settings = self
-                .settings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut settings = self.shared.settings();
             settings.reload();
             (
                 queue_mode(settings.steering_mode()),
@@ -72,10 +69,7 @@ impl AgentSession {
         self.agent.set_follow_up_mode(follow_up);
 
         {
-            let settings = self
-                .settings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let settings = self.shared.settings();
             self.resource_loader
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -99,10 +93,7 @@ impl AgentSession {
             return Vec::new();
         }
         let base = {
-            let settings = self
-                .settings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let settings = self.shared.settings();
             settings.default_tools().unwrap_or_else(|| {
                 ovo_config::settings::DEFAULT_TOOL_NAMES
                     .iter()

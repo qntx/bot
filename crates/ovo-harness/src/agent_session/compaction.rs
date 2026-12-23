@@ -148,7 +148,7 @@ pub(super) fn summarization_request(
         options,
         thinking_level,
         session_id: None,
-        retry: Some(shared.summarization_retry),
+        retry: Some(shared.summarization_retry()),
         sources: Arc::clone(&shared.sources),
         signal: token,
     })
@@ -384,7 +384,7 @@ pub(crate) async fn run_auto_compaction(
     let Some(model) = current_model(shared) else {
         return false;
     };
-    let settings = shared.compaction.settings_for(Some(&model));
+    let settings = shared.compaction_options(Some(&model)).settings;
     let Some(preparation) = prepare_from_writer(shared, settings).await else {
         return false;
     };
@@ -410,17 +410,13 @@ pub(crate) async fn run_auto_compaction(
 /// assistant response when the projection crosses the threshold.
 pub(crate) struct Hooks {
     shared: Arc<Shared>,
-    block_images: bool,
 }
 
 impl Hooks {
     /// Construct hooks over shared runtime state.
     #[must_use]
-    pub(crate) const fn new(shared: Arc<Shared>, block_images: bool) -> Self {
-        Self {
-            shared,
-            block_images,
-        }
+    pub(crate) const fn new(shared: Arc<Shared>) -> Self {
+        Self { shared }
     }
 }
 
@@ -428,7 +424,7 @@ async fn threshold_exceeded(shared: &Arc<Shared>, model: &Model) -> bool {
     if model.context_window == 0 {
         return false;
     }
-    let settings = shared.compaction.settings_for(Some(model));
+    let settings = shared.compaction_options(Some(model)).settings;
     let context_window = model.context_window;
     shared
         .writer
@@ -504,10 +500,9 @@ impl AgentHooks for Hooks {
         &'a self,
         messages: &'a [AgentMessage],
     ) -> BoxFuture<'a, Vec<ovo_ai::types::message::Message>> {
-        let block_images = self.block_images;
         Box::pin(async move {
             let converted = crate::convert::convert_to_llm(messages);
-            if block_images {
+            if self.shared.block_images() {
                 crate::convert::filter_blocked_images(converted)
             } else {
                 converted
@@ -665,7 +660,7 @@ pub(crate) async fn run_manual_compaction(
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
-        let settings = shared.compaction.settings_for(Some(&model));
+        let settings = shared.compaction_options(Some(&model)).settings;
         let Some((preparation, already_compacted)) = manual_preparation(&shared, settings).await
         else {
             return Err(CompactError::Persist(crate::writer::WriteError::Closed));

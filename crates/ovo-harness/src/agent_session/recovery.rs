@@ -57,7 +57,7 @@ use crate::compaction::CompactionSettings;
 /// `retry` settings snapshot (agent-session.ts L1294/L4013): the automatic
 /// retry switch, attempt cap, backoff base, and ceiling.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct RetryConfig {
+pub(crate) struct RetryConfig {
     pub(super) enabled: bool,
     pub(super) max_retries: u32,
     pub(super) base_delay_ms: u64,
@@ -361,7 +361,8 @@ async fn post_run_step(
     }
 
     let assistant = shared.lock().run_last_assistant.take();
-    let retryable = shared.retry.enabled
+    let retry = shared.retry_config();
+    let retryable = retry.enabled
         && assistant.as_ref().is_some_and(|assistant| {
             !is_context_overflow(assistant, Some(context_window))
                 && is_retryable_assistant_error(assistant)
@@ -412,7 +413,7 @@ async fn post_run_step(
         drop(state);
         result
     };
-    if retry_attempt > shared.retry.max_retries {
+    if retry_attempt > retry.max_retries {
         // `_prepareRetry` returns false here and the post-run path emits
         // the final failure with the completed attempt count
         // (agent-session.ts, `message.stopReason === "error" &&
@@ -438,13 +439,13 @@ async fn post_run_step(
             .await;
         return compaction_or_queue_continue(agent, shared, assistant.as_ref()).await;
     }
-    let delay_ms = retry_delay(retry_attempt, shared.retry);
+    let delay_ms = retry_delay(retry_attempt, retry);
     let cancel = Arc::new(tokio::sync::Notify::new());
     shared.lock().retry_cancel = Some(Arc::clone(&cancel));
     shared
         .emit(SessionEvent::AutoRetryStart {
             attempt: retry_attempt,
-            max_attempts: shared.retry.max_retries,
+            max_attempts: retry.max_retries,
             delay_ms,
             error_message,
         })
@@ -455,7 +456,7 @@ async fn post_run_step(
     if let Some(projected) = shared.writer.projection_messages().await {
         agent.replace_messages(projected);
     }
-    if retry_backoff(shared, retry_attempt, cancel).await {
+    if retry_backoff(shared, retry_attempt, cancel, retry).await {
         return None;
     }
     agent.continue_run().ok()
@@ -469,11 +470,12 @@ async fn retry_backoff(
     shared: &Arc<Shared>,
     attempt: u32,
     cancel: Arc<tokio::sync::Notify>,
+    retry: RetryConfig,
 ) -> bool {
     // An abort that landed before the cancel was stored never reaches
     // the `Notify`; re-check the flag before sleeping.
     let pre_aborted = shared.lock().abort_requested;
-    let delay_ms = retry_delay(attempt, shared.retry);
+    let delay_ms = retry_delay(attempt, retry);
     let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
     tokio::pin!(sleep);
     let mut cancelled = pre_aborted
@@ -618,7 +620,7 @@ pub(crate) async fn check_compaction(
         return false;
     };
     let decision = decide(
-        &shared.compaction.settings_for(Some(&model)),
+        &shared.compaction_options(Some(&model)).settings,
         assistant,
         skip_aborted,
         Some(&model),

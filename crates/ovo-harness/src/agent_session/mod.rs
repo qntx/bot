@@ -328,12 +328,10 @@ pub(crate) struct Shared {
     state: Mutex<MutableState>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
-    retry: recovery::RetryConfig,
-    summarization_retry: ovo_ai::retry::RetryPolicy,
-    branch_summary_reserve_tokens: u64,
-    compaction: crate::compaction::CompactionOptions,
-    /// The session's image auto-resize setting (`settingsManager.getImageAutoResize()`).
-    image_auto_resize: bool,
+    /// The one settings owner of the session. Runtime readers lock it at
+    /// the moment upstream reads `this.settingsManager`, so a reload is
+    /// visible to the next decision rather than to copies baked at creation.
+    settings: Mutex<ovo_config::SettingsManager>,
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
     base_stream_options: Mutex<Option<SimpleStreamOptions>>,
@@ -345,6 +343,62 @@ impl Shared {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn settings(&self) -> std::sync::MutexGuard<'_, ovo_config::SettingsManager> {
+        self.settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `settingsManager.getRetrySettings()` converted to the agent-turn
+    /// retry shape, read where upstream reads it.
+    pub(crate) fn retry_config(&self) -> recovery::RetryConfig {
+        let retry = self.settings().retry_settings();
+        recovery::RetryConfig {
+            enabled: retry.enabled,
+            max_retries: ovo_config::settings::json_number_as_u32(retry.max_retries),
+            base_delay_ms: ovo_config::settings::json_number_as_u64(retry.base_delay_ms),
+            max_agent_delay_ms: ovo_config::settings::json_number_as_u64(retry.max_agent_delay_ms),
+        }
+    }
+
+    /// `settingsManager.getRetrySettings()` converted to the stream retry
+    /// policy summarization calls receive where upstream passes it.
+    pub(crate) fn summarization_retry(&self) -> ovo_ai::retry::RetryPolicy {
+        let retry = self.settings().retry_settings();
+        let mut policy = ovo_ai::retry::RetryPolicy::default();
+        policy.enabled = retry.enabled;
+        policy.max_retries = ovo_config::settings::json_number_as_u32(retry.max_retries);
+        policy.base_delay_ms = retry.base_delay_ms;
+        policy.max_agent_delay_ms = Some(retry.max_agent_delay_ms);
+        policy
+    }
+
+    /// `settingsManager.getCompactionSettings(model)` at one compaction decision.
+    pub(crate) fn compaction_options(
+        &self,
+        model: Option<&Model>,
+    ) -> crate::compaction::CompactionOptions {
+        let settings = self.settings();
+        compaction_options_from_settings(&settings, model)
+    }
+
+    /// `settingsManager.getBranchSummarySettings().reserveTokens`.
+    pub(crate) fn branch_summary_reserve_tokens(&self) -> u64 {
+        ovo_config::settings::json_number_as_u64(
+            self.settings().branch_summary_settings().reserve_tokens,
+        )
+    }
+
+    /// `settingsManager.getImageAutoResize()`.
+    pub(crate) fn image_auto_resize(&self) -> bool {
+        self.settings().image_auto_resize()
+    }
+
+    /// `settingsManager.getBlockImages()`.
+    pub(crate) fn block_images(&self) -> bool {
+        self.settings().block_images()
     }
 
     async fn emit(&self, event: SessionEvent) {
@@ -530,7 +584,7 @@ impl Listener {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref(),
-            self.shared.image_auto_resize,
+            self.shared.image_auto_resize(),
         );
         if normalized == *message {
             return None;
@@ -595,7 +649,7 @@ impl Listener {
                 self.shared.context_window,
                 attempt,
                 aborted,
-                self.shared.retry,
+                self.shared.retry_config(),
             );
             self.shared
                 .emit(SessionEvent::AgentEnd {
@@ -1206,6 +1260,26 @@ async fn persist_initial_state(
     Ok(())
 }
 
+/// `buildRequestOptions` (sdk.ts L193-L204): the request-time provider-retry
+/// and idle-timeout triple — the effective timeout, the retry count when the
+/// setting carries one, and the retry-delay ceiling.
+fn stream_retry_values(settings: &ovo_config::SettingsManager) -> (u64, Option<u32>, f64) {
+    let provider_retry = settings.provider_retry_settings();
+    let idle_ms = ovo_config::settings::json_number_as_u64(
+        settings.http_idle_timeout_ms().unwrap_or(300_000.0),
+    );
+    let idle_fallback = if idle_ms == 0 { 2_147_483_647 } else { idle_ms };
+    (
+        provider_retry
+            .timeout_ms
+            .map_or(idle_fallback, ovo_config::settings::json_number_as_u64),
+        provider_retry
+            .max_retries
+            .map(ovo_config::settings::json_number_as_u32),
+        provider_retry.max_retry_delay_ms,
+    )
+}
+
 /// Construct the agent with the stream function, initial state, hooks, and
 /// listener wired to the shared runtime state.
 fn build_agent(
@@ -1223,31 +1297,33 @@ fn build_agent(
         .collect::<Vec<_>>();
     let mut stream_options = SimpleStreamOptions::default();
     stream_options.base.identity.clone_from(&options.identity);
-    let provider_retry = options.settings.provider_retry_settings();
-    stream_options.base.max_retry_delay_ms = Some(provider_retry.max_retry_delay_ms);
-    stream_options.base.max_retries = provider_retry
-        .max_retries
-        .map(ovo_config::settings::json_number_as_u32);
-    // sdk.ts L342-L346: the provider-retry timeout wins; otherwise the HTTP
-    // idle timeout applies, `0` meaning upstream's ceiling.
-    let idle_ms = ovo_config::settings::json_number_as_u64(
-        options.settings.http_idle_timeout_ms().unwrap_or(300_000.0),
-    );
-    let idle_fallback = if idle_ms == 0 { 2_147_483_647 } else { idle_ms };
-    stream_options.base.timeout_ms = Some(
-        provider_retry
-            .timeout_ms
-            .map_or(idle_fallback, ovo_config::settings::json_number_as_u64),
-    );
-    stream_options.thinking_budgets = options
-        .settings
-        .thinking_budgets()
-        .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
+    {
+        let settings = shared.settings();
+        stream_options.thinking_budgets = settings
+            .thinking_budgets()
+            .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
+    }
     stream_options.base.session_id = Some(snapshot.session_id.clone());
     let models = Arc::clone(&options.models);
+    let shared_for_stream = Arc::clone(shared);
     let stream_fn = move |model: &Model,
                           context: ovo_ai::transcript::TranscriptContext,
-                          per_call_options: SimpleStreamOptions| {
+                          mut per_call_options: SimpleStreamOptions| {
+        // sdk.ts `buildRequestOptions` runs inside the stream function, so
+        // these settings are request-time reads rather than creation-time
+        // copies. Explicit per-call values win exactly as upstream's `??`.
+        {
+            let (timeout_ms, max_retries, max_retry_delay_ms) =
+                stream_retry_values(&shared_for_stream.settings());
+            per_call_options.base.timeout_ms.get_or_insert(timeout_ms);
+            if per_call_options.base.max_retries.is_none() {
+                per_call_options.base.max_retries = max_retries;
+            }
+            per_call_options
+                .base
+                .max_retry_delay_ms
+                .get_or_insert(max_retry_delay_ms);
+        }
         models.stream_simple(
             model,
             &ovo_ai::types::context::Context {
@@ -1273,13 +1349,10 @@ fn build_agent(
     agent_options.initial_state.thinking_level = Some(thinking);
     agent_options.initial_state.tools = Vec::new();
     agent_options.initial_state.messages = messages;
-    agent_options.hooks = Arc::new(compaction::Hooks::new(
-        Arc::clone(shared),
-        options.settings.block_images(),
-    ));
+    agent_options.hooks = Arc::new(compaction::Hooks::new(Arc::clone(shared)));
     agent_options.stream_options = stream_options;
-    agent_options.steering_mode = queue_mode(options.settings.steering_mode());
-    agent_options.follow_up_mode = queue_mode(options.settings.follow_up_mode());
+    agent_options.steering_mode = queue_mode(shared.settings().steering_mode());
+    agent_options.follow_up_mode = queue_mode(shared.settings().follow_up_mode());
     agent_options.listener = Some(Arc::new(Listener {
         shared: Arc::clone(shared),
     }));
@@ -1294,20 +1367,16 @@ fn build_agent(
 /// Ill-typed values validate as settings errors upstream; treated as
 /// absent here, matching the documented settings-ill-typed behaviour.
 fn compaction_options_from_settings(
-    options: &AgentSessionOptions,
+    settings: &ovo_config::SettingsManager,
     model: Option<&Model>,
 ) -> crate::compaction::CompactionOptions {
     let key = model.map(|model| (model.provider.as_str(), model.id.as_str()));
-    let reserve = options
-        .settings
-        .compaction_reserve_tokens(key)
-        .unwrap_or(16_384);
-    let keep = options
-        .settings
+    let reserve = settings.compaction_reserve_tokens(key).unwrap_or(16_384);
+    let keep = settings
         .compaction_keep_recent_tokens(key)
         .unwrap_or(20_000);
     let mut compaction = crate::compaction::CompactionOptions::default();
-    compaction.settings.enabled = options.settings.compaction_enabled();
+    compaction.settings.enabled = settings.compaction_enabled();
     compaction.settings.reserve_tokens = reserve;
     compaction.settings.keep_recent_tokens = keep;
     compaction
@@ -1348,7 +1417,7 @@ impl AgentSession {
     /// Returns [`CreateError`] for invalid tool context/selection, writer
     /// creation, initial persistence, or model availability failures.
     pub async fn new(
-        options: AgentSessionOptions,
+        mut options: AgentSessionOptions,
         session: SessionManager,
     ) -> Result<Self, CreateError> {
         let snapshot = SessionSnapshot::from(&session);
@@ -1360,37 +1429,20 @@ impl AgentSession {
         let (registry, active_tools_vec, active_names, shell_environment) =
             build_tool_loadout(&options, &snapshot)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
+        // Creation has finished reading the manager. Move that same owner
+        // into the shared runtime state; the in-memory placeholder left in
+        // `options` is never read and drops with the rest of the inputs.
+        let settings = std::mem::replace(
+            &mut options.settings,
+            ovo_config::SettingsManager::in_memory(Map::new()),
+        );
 
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
             state: Mutex::new(MutableState::default()),
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
-            retry: {
-                let retry = options.settings.retry_settings();
-                recovery::RetryConfig {
-                    enabled: retry.enabled,
-                    max_retries: ovo_config::settings::json_number_as_u32(retry.max_retries),
-                    base_delay_ms: ovo_config::settings::json_number_as_u64(retry.base_delay_ms),
-                    max_agent_delay_ms: ovo_config::settings::json_number_as_u64(
-                        retry.max_agent_delay_ms,
-                    ),
-                }
-            },
-            summarization_retry: {
-                let retry = options.settings.retry_settings();
-                let mut policy = ovo_ai::retry::RetryPolicy::default();
-                policy.enabled = retry.enabled;
-                policy.max_retries = ovo_config::settings::json_number_as_u32(retry.max_retries);
-                policy.base_delay_ms = retry.base_delay_ms;
-                policy.max_agent_delay_ms = Some(retry.max_agent_delay_ms);
-                policy
-            },
-            branch_summary_reserve_tokens: ovo_config::settings::json_number_as_u64(
-                options.settings.branch_summary_settings().reserve_tokens,
-            ),
-            compaction: compaction_options_from_settings(&options, model.as_ref()),
-            image_auto_resize: options.settings.image_auto_resize(),
+            settings: Mutex::new(settings),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
@@ -1677,7 +1729,7 @@ impl AgentSession {
             starting.push(system);
         }
         let (images, hints) =
-            normalize_prompt_images(images, &model, self.shared.image_auto_resize);
+            normalize_prompt_images(images, &model, self.shared.image_auto_resize());
         let text = if hints.is_empty() {
             text
         } else {
@@ -1900,20 +1952,14 @@ impl AgentSession {
     /// so a write failure is dropped here as there.
     pub fn set_steering_mode(&self, mode: QueueMode) {
         self.agent.set_steering_mode(mode);
-        let mut settings = self
-            .settings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut settings = self.shared.settings();
         drop(settings.set_steering_mode(settings_queue_mode(mode)));
     }
 
     /// `setFollowUpMode` (agent-session.ts L2952-L2956).
     pub fn set_follow_up_mode(&self, mode: QueueMode) {
         self.agent.set_follow_up_mode(mode);
-        let mut settings = self
-            .settings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut settings = self.shared.settings();
         drop(settings.set_follow_up_mode(settings_queue_mode(mode)));
     }
 
@@ -1961,10 +2007,7 @@ impl AgentSession {
         // The prefix and shell path read at call time (agent-session.ts
         // L4101-L4104); the recorded command is the unresolved one.
         let (prefix, shell_path) = {
-            let settings = self
-                .settings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let settings = self.shared.settings();
             (
                 settings.shell_command_prefix(),
                 settings

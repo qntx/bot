@@ -344,7 +344,7 @@ async fn summarize_navigation(
         .custom_instructions
         .clone_from(&context.options.custom_instructions);
     options.replace_instructions = context.options.replace_instructions;
-    options.reserve_tokens = Some(context.shared.branch_summary_reserve_tokens);
+    options.reserve_tokens = Some(context.shared.branch_summary_reserve_tokens());
     let result = generate_with_retry_events(&context.entries, options, &context.shared).await;
     if result.aborted {
         return Ok(NavigationSummary::Aborted);
