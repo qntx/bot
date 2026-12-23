@@ -621,6 +621,19 @@ function slashFixtures(): SlashFixture[] {
       },
     },
     {
+      name: "explicit-disabled-settings",
+      tree: {
+        files: {
+          "elsewhere/offprompt.md": promptMd("Disabled prompt."),
+        },
+      },
+      trusted: true,
+      cliPrompts: ["$ROOT/elsewhere/offprompt.md"],
+      settings: {
+        global: { prompts: ["$ROOT/elsewhere/offprompt.md", "!offprompt.md"] },
+      },
+    },
+    {
       name: "extension-mixed",
       tree: {
         files: {

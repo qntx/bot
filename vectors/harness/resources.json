@@ -2029,6 +2029,46 @@
       "classes": []
     },
     {
+      "name": "slash-commands/explicit-disabled-settings",
+      "input": {
+        "files": {
+          "elsewhere/offprompt.md": "---\ndescription: Disabled prompt.\n---\nBody.\n"
+        },
+        "links": {},
+        "trusted": true,
+        "cliSkills": [],
+        "cliPrompts": [
+          "$ROOT/elsewhere/offprompt.md"
+        ],
+        "cliExtensions": [],
+        "extensionCommands": [],
+        "settings": {
+          "global": {
+            "prompts": [
+              "$ROOT/elsewhere/offprompt.md",
+              "!offprompt.md"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "commands": [
+          {
+            "name": "offprompt",
+            "description": "Disabled prompt.",
+            "source": "prompt",
+            "sourceInfo": {
+              "path": "$ROOT/elsewhere/offprompt.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
       "name": "slash-commands/extension-mixed",
       "input": {
         "files": {

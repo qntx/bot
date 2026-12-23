@@ -327,17 +327,16 @@ impl WeightedPaths {
         }
     }
 
-    /// `toResolvedPaths`: stable precedence sort, realpath dedupe, then
-    /// only the enabled paths in order.
+    /// `toResolvedPaths`: stable precedence sort and realpath dedupe.
+    /// Disabled entries stay in the result: the resource loader records
+    /// their metadata before filtering the enabled paths, so an explicit
+    /// addition of the same file inherits the settings-entry provenance.
     fn finish(self) -> Vec<Weighted> {
         let mut entries = self.entries;
         entries.sort_by_key(|entry| entry.rank);
         let mut seen_keys = std::collections::HashSet::new();
         let mut out = Vec::new();
         for entry in entries {
-            if !entry.enabled {
-                continue;
-            }
             if seen_keys.insert(resource_path_key(&entry.path)) {
                 out.push(entry);
             }
@@ -543,19 +542,19 @@ fn map_skill_path(path: PathBuf) -> PathBuf {
 /// `mergePaths`: first occurrence by realpath key wins; CLI inputs trim
 /// and resolve against the working directory.
 fn merge_resources(
-    primary: Vec<(PathBuf, Option<ResourceMeta>)>,
+    primary: Vec<PathBuf>,
     additional: &[String],
     cwd: &Path,
     home: &Path,
-) -> Vec<(PathBuf, Option<ResourceMeta>)> {
+) -> Vec<PathBuf> {
     let mut merged = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let additional = additional
         .iter()
-        .map(|entry| (resolve(entry.trim(), cwd, home), None));
-    for pair in primary.into_iter().chain(additional) {
-        if seen.insert(resource_path_key(&pair.0)) {
-            merged.push(pair);
+        .map(|entry| resolve(entry.trim(), cwd, home));
+    for path in primary.into_iter().chain(additional) {
+        if seen.insert(resource_path_key(&path)) {
+            merged.push(path);
         }
     }
     merged
@@ -575,13 +574,41 @@ fn override_source_info(info: &mut source_info::SourceInfo, meta: &ResourceMeta)
         .map(|dir| dir.to_string_lossy().into_owned());
 }
 
-fn metadata_lookup(
-    entries: &[(PathBuf, Option<ResourceMeta>)],
-) -> std::collections::HashMap<&PathBuf, &ResourceMeta> {
-    entries
+/// `metadataByPath`: every resolved entry in precedence order, including
+/// disabled ones, plus the `SKILL.md` target an enabled skill directory
+/// maps to when that exact path has no metadata yet.
+fn resolution_metadata(resolved: &[Weighted], skills: bool) -> Vec<(PathBuf, ResourceMeta)> {
+    let mut metadata = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for entry in resolved {
+        if seen.insert(resource_path_key(&entry.path)) {
+            metadata.push((entry.path.clone(), entry.meta.clone()));
+        }
+    }
+    if skills {
+        for entry in resolved.iter().filter(|entry| entry.enabled) {
+            let mapped = map_skill_path(entry.path.clone());
+            if mapped != entry.path && seen.insert(resource_path_key(&mapped)) {
+                metadata.push((mapped, entry.meta.clone()));
+            }
+        }
+    }
+    metadata
+}
+
+/// `findSourceInfoForPath`'s metadata half: exact path first, then the
+/// first resolved resource path containing the loaded file.
+fn find_metadata<'a>(
+    path: &Path,
+    metadata: &'a [(PathBuf, ResourceMeta)],
+) -> Option<&'a ResourceMeta> {
+    if let Some((_, meta)) = metadata.iter().find(|(known, _)| known == path) {
+        return Some(meta);
+    }
+    metadata
         .iter()
-        .filter_map(|(path, meta)| meta.as_ref().map(|meta| (path, meta)))
-        .collect()
+        .find(|(known, _)| path.starts_with(known))
+        .map(|(_, meta)| meta)
 }
 
 /// `resolvePromptInput`: an existing path yields its BOM-stripped
@@ -659,7 +686,7 @@ fn dedupe_prompts(
 /// loading, and the resolution-metadata override of the provenance
 /// records.
 fn load_skills_resolved(options: &ResourceOptions) -> skills::SkillsLoad {
-    let enabled: Vec<(PathBuf, Option<ResourceMeta>)> = if options.no_skills {
+    let resolved = if options.no_skills {
         Vec::new()
     } else {
         resolve_kind(
@@ -668,13 +695,13 @@ fn load_skills_resolved(options: &ResourceOptions) -> skills::SkillsLoad {
             &options.project_skills,
             &options.global_skills,
         )
-        .into_iter()
-        .map(|entry| {
-            let Weighted { path, meta, .. } = entry;
-            (map_skill_path(path), Some(meta))
-        })
-        .collect()
     };
+    let metadata = resolution_metadata(&resolved, true);
+    let enabled = resolved
+        .into_iter()
+        .filter(|entry| entry.enabled)
+        .map(|entry| map_skill_path(entry.path))
+        .collect();
     let entries = merge_resources(enabled, &options.skill_paths, &options.cwd, &options.home);
     let mut load = if options.no_skills && entries.is_empty() {
         skills::SkillsLoad::default()
@@ -684,15 +711,14 @@ fn load_skills_resolved(options: &ResourceOptions) -> skills::SkillsLoad {
             &options.agent_dir,
             &entries
                 .iter()
-                .map(|(path, _)| path.to_string_lossy().into_owned())
+                .map(|path| path.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
             false,
             &options.home,
         ))
     };
-    let lookup = metadata_lookup(&entries);
     for skill in &mut load.skills {
-        if let Some(meta) = lookup.get(&skill.file_path) {
+        if let Some(meta) = find_metadata(&skill.file_path, &metadata) {
             override_source_info(&mut skill.source_info, meta);
         }
     }
@@ -702,7 +728,7 @@ fn load_skills_resolved(options: &ResourceOptions) -> skills::SkillsLoad {
 /// The prompt-template half of the orchestration, mirroring
 /// [`load_skills_resolved`].
 fn load_prompts_resolved(options: &ResourceOptions) -> templates::TemplatesLoad {
-    let enabled: Vec<(PathBuf, Option<ResourceMeta>)> = if options.no_prompt_templates {
+    let resolved = if options.no_prompt_templates {
         Vec::new()
     } else {
         resolve_kind(
@@ -711,13 +737,13 @@ fn load_prompts_resolved(options: &ResourceOptions) -> templates::TemplatesLoad 
             &options.project_prompts,
             &options.global_prompts,
         )
-        .into_iter()
-        .map(|entry| {
-            let Weighted { path, meta, .. } = entry;
-            (path, Some(meta))
-        })
-        .collect()
     };
+    let metadata = resolution_metadata(&resolved, false);
+    let enabled = resolved
+        .into_iter()
+        .filter(|entry| entry.enabled)
+        .map(|entry| entry.path)
+        .collect();
     let entries = merge_resources(
         enabled,
         &options.prompt_template_paths,
@@ -732,15 +758,14 @@ fn load_prompts_resolved(options: &ResourceOptions) -> templates::TemplatesLoad 
             &options.agent_dir,
             &entries
                 .iter()
-                .map(|(path, _)| path.to_string_lossy().into_owned())
+                .map(|path| path.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
             false,
             &options.home,
         ))
     };
-    let lookup = metadata_lookup(&entries);
     for template in &mut load.templates {
-        if let Some(meta) = lookup.get(&template.file_path) {
+        if let Some(meta) = find_metadata(&template.file_path, &metadata) {
             override_source_info(&mut template.source_info, meta);
         }
     }
