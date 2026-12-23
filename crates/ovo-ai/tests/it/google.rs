@@ -97,12 +97,14 @@ fn google_request() {
         let transcript = ovo_ai::transcript::normalize_context(&context);
         let built = if case["simple"].as_bool() == Some(true) {
             let simple = simple_options(&case["options"]);
-            let mapped = ovo_ai::api::google_generative_ai::GoogleOptions::from_simple(
+            ovo_ai::api::google_generative_ai::GoogleOptions::from_simple(
                 &model,
                 &transcript,
                 &simple,
-            );
-            ovo_ai::api::google_generative_ai::build_request(&model, &transcript, &mapped)
+            )
+            .and_then(|mapped| {
+                ovo_ai::api::google_generative_ai::build_request(&model, &transcript, &mapped)
+            })
         } else {
             let options = google_options(&case["options"]);
             ovo_ai::api::google_generative_ai::build_request(&model, &transcript, &options)
@@ -159,4 +161,48 @@ fn google_request() {
             );
         }
     }
+}
+
+/// `requiresToolCallId`'s unanchored version scan must stay on UTF-8
+/// character boundaries for custom model ids.
+#[test]
+fn non_ascii_model_prefix_does_not_panic_tool_call_id_detection() {
+    assert!(ovo_ai::api::google_shared::requires_tool_call_id(
+        "é-gemini-3-flash-custom"
+    ));
+}
+
+/// Disabling thinking on a level-controlled model uses the model's fallback
+/// mapping; an unsupported mapped value is an error, not a silent budget of
+/// zero.
+#[test]
+fn disabled_thinking_mapping_error_is_not_swallowed() {
+    let case = &vector_cases("vectors/ai/google-request.json")[0];
+    let mut model: ovo_ai::types::model::Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.id = String::from("gemini-3-pro-preview");
+    model.thinking_level_map = serde_json::from_value(serde_json::json!({
+        "off": null,
+        "minimal": null,
+        "low": null,
+        "medium": null,
+        "high": "unknown"
+    }))
+    .ok();
+    let context: ovo_ai::types::context::Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = ovo_ai::transcript::normalize_context(&context);
+    let mut options = ovo_ai::api::google_generative_ai::GoogleOptions::default();
+    options.thinking = Some(GoogleThinking {
+        enabled: false,
+        budget_tokens: None,
+        level: None,
+    });
+    let error = ovo_ai::api::google_generative_ai::build_request(&model, &transcript, &options)
+        .err()
+        .unwrap_or_else(|| panic!("unsupported fallback mapping should fail request construction"));
+    assert!(
+        error.contains("Unsupported Google thinking level mapping"),
+        "{error}"
+    );
 }

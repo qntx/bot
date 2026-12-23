@@ -9,6 +9,7 @@ use futures::StreamExt;
 use ovo_ai::api::google_generative_ai::GoogleGenerativeAiApi;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::StreamOptions;
+use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
@@ -339,4 +340,92 @@ async fn provider_error_redacts_auth_credentials() {
     assert!(!error.is_empty(), "expected a stream error");
     assert!(!error.contains("google-secret-key"), "{error}");
     assert!(!error.contains("bearer-access-token"), "{error}");
+}
+
+fn thinking_mapping_model(model: &mut Model, base_url: String) {
+    model.id = String::from("gemini-3-pro-preview");
+    model.base_url = base_url;
+    model.reasoning = true;
+    model.thinking_level_map = serde_json::from_value(serde_json::json!({
+        "off": null,
+        "minimal": null,
+        "low": null,
+        "medium": null,
+        "high": "unknown"
+    }))
+    .ok();
+}
+
+fn simple_high_options(api_key: &str) -> ovo_ai::options::SimpleStreamOptions {
+    let mut options = ovo_ai::options::SimpleStreamOptions::default();
+    options.reasoning = serde_json::from_value(serde_json::json!("high")).ok();
+    options.base.api_key = Some(secrecy::SecretString::from(String::from(api_key)));
+    options
+}
+
+/// An invalid `thinkingLevelMap` value is upstream's synchronous
+/// `streamSimple` error. In the infallible Rust stream API it is the
+/// in-band stream error, and crucially no request is dispatched.
+#[tokio::test]
+async fn invalid_thinking_mapping_fails_gemini_before_dispatch() {
+    let server = MockServer::start().await;
+    let vectors = vector("vectors/ai/google-stream.json");
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    thinking_mapping_model(&mut model, server.uri());
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let api = GoogleGenerativeAiApi::new(http);
+    let stream = api.stream_simple(
+        &model,
+        normalize_context(&context),
+        simple_high_options("google-test-key"),
+    );
+    let message = stream.result().await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Unsupported Google thinking level mapping"),
+        "{error}"
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert!(requests.is_empty(), "dispatched despite the mapping error");
+}
+
+/// A response that never emits a record delimiter is bounded by the crate's
+/// SSE event cap instead of buffering without limit.
+#[tokio::test]
+async fn delimiterless_sse_response_hits_the_event_cap() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(vec![b'x'; ovo_ai::http::sse::MAX_SSE_EVENT_BYTES + 4])
+                .insert_header("content-type", "text/event-stream"),
+        )
+        .mount(&server)
+        .await;
+    let vectors = vector("vectors/ai/google-stream.json");
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = server.uri();
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let api = GoogleGenerativeAiApi::new(http);
+    let mut options = ovo_ai::api::google_generative_ai::GoogleOptions::default();
+    options.base.api_key = Some(secrecy::SecretString::from(String::from("google-test-key")));
+    options.base.max_retries = Some(0);
+    let stream = api.stream_with(&model, normalize_context(&context), options);
+    let message = stream.result().await;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some(
+            format!(
+                "SSE event exceeded the {} byte limit",
+                ovo_ai::http::sse::MAX_SSE_EVENT_BYTES
+            )
+            .as_str()
+        )
+    );
 }

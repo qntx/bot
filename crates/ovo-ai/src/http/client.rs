@@ -23,7 +23,7 @@ use crate::http::proxy::resolve_http_proxy_url_for_target;
 use crate::http::retry::{RetryDecision, provider_retry_decision};
 
 /// Transport settings shared by every request.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct HttpClientConfig {
     /// Merged `ProviderEnv` snapshot used for proxy selection.
@@ -32,6 +32,20 @@ pub struct HttpClientConfig {
     /// response. `Some(300 s)` matches pi's host default; `None`
     /// disables it (pi's `0`).
     pub idle_timeout: Option<Duration>,
+}
+
+impl std::fmt::Debug for HttpClientConfig {
+    /// Env values can be API keys or credentialed proxy URLs; print only the
+    /// variable names, mirroring `MapEnv`'s redaction.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut debug = f.debug_struct("HttpClientConfig");
+        if let Some(env) = &self.env {
+            debug.field("env", &env.keys().collect::<Vec<_>>());
+        } else {
+            debug.field("env", &self.env);
+        }
+        debug.field("idle_timeout", &self.idle_timeout).finish()
+    }
 }
 
 impl Default for HttpClientConfig {
@@ -69,7 +83,7 @@ impl Default for RequestPolicy {
 
 /// Pooled HTTP clients, one per proxy decision, so connections are reused
 /// across requests.
-#[derive(Debug, Default)]
+#[derive(Default)]
 pub struct HttpClient {
     config: HttpClientConfig,
     clients: Mutex<HashMap<Option<String>, reqwest::Client>>,
@@ -184,6 +198,16 @@ enum Outcome {
     Error,
     /// Sleep this many milliseconds, then send the next attempt.
     Wait(f64),
+}
+
+impl std::fmt::Debug for HttpClient {
+    /// The pooled-client map keys are proxy URLs and can carry credentials;
+    /// keep the transport debug output opaque beyond the redacted config.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpClient")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpClient {

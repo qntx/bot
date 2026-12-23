@@ -309,7 +309,8 @@ impl AssistantStreamSender {
     /// Set the authoritative fields of the block at `index` without a wire
     /// event, like upstream assigning to a live `output` block: a text or
     /// thinking block may already be closed, a tool call must be open and
-    /// its argument fold restarts from the patched arguments.
+    /// its argument fold restarts, with the patched arguments preserved
+    /// when no further argument text follows.
     /// # Errors
     /// Returns `Err(StreamClosed)` when the consumer is gone.
     pub async fn patch(

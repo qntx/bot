@@ -179,3 +179,42 @@ fn google_wire_requests_redact_auth_headers_in_debug_output() {
         );
     }
 }
+
+/// The adapters derive `Debug` through the shared HTTP client. Its proxy
+/// configuration can carry a process env snapshot, so values such as provider
+/// API keys must never appear through that chain.
+#[test]
+fn google_adapters_redact_http_env_values_in_debug_output() {
+    use std::sync::Arc;
+
+    use ovo_ai::api::google_generative_ai::GoogleGenerativeAiApi;
+    use ovo_ai::api::google_vertex::GoogleVertexApi;
+    use ovo_ai::auth::file_read::NoFileRead;
+    use ovo_ai::http::client::{HttpClient, HttpClientConfig};
+
+    let gemini_key = "debug-gemini-env-secret";
+    let vertex_key = "debug-vertex-env-secret";
+    let mut env = serde_json::Map::new();
+    env.insert(String::from("GEMINI_API_KEY"), json!(gemini_key));
+    env.insert(String::from("GOOGLE_CLOUD_API_KEY"), json!(vertex_key));
+    let mut config = HttpClientConfig::default();
+    config.env = Some(env);
+    config.idle_timeout = None;
+    let http = Arc::new(HttpClient::new(config));
+    let gemini = GoogleGenerativeAiApi::new(Arc::clone(&http));
+    let vertex = GoogleVertexApi::new(http, Arc::new(MapEnv::new([])), Arc::new(NoFileRead));
+
+    for (label, debug) in [
+        ("gemini", format!("{gemini:?}")),
+        ("vertex", format!("{vertex:?}")),
+    ] {
+        assert!(
+            !debug.contains(gemini_key),
+            "{label} leaked Gemini key: {debug}"
+        );
+        assert!(
+            !debug.contains(vertex_key),
+            "{label} leaked Vertex key: {debug}"
+        );
+    }
+}

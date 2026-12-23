@@ -281,3 +281,76 @@ async fn vertex_adc_uses_injected_env_and_file_capabilities() {
         "credential material leaked into the stream error: {error}"
     );
 }
+
+/// The Vertex registry probe and the ADC reader share one well-known path
+/// resolution: `CLOUDSDK_CONFIG` selects the gcloud config directory on every
+/// platform, so the existence check must not probe the Unix default instead.
+#[tokio::test]
+async fn vertex_adc_probe_uses_cloudsdk_config_path() {
+    let path = "/virtual/gcloud-config/application_default_credentials.json";
+    let env = MapEnv::new([
+        (
+            String::from("CLOUDSDK_CONFIG"),
+            String::from("/virtual/gcloud-config"),
+        ),
+        (
+            String::from("GOOGLE_CLOUD_PROJECT"),
+            String::from("ambient-project"),
+        ),
+        (
+            String::from("GOOGLE_CLOUD_LOCATION"),
+            String::from("us-central1"),
+        ),
+    ]);
+    let files = MapFileExists::new([String::from(path)]);
+    let providers = builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let vertex = providers
+        .iter()
+        .find(|provider| provider.id() == "google-vertex")
+        .unwrap_or_else(|| panic!("vertex provider"));
+    let resolve = &vertex
+        .auth()
+        .api_key
+        .as_ref()
+        .unwrap_or_else(|| panic!("vertex auth"))
+        .resolve;
+    let result = resolve(ovo_ai::auth::resolve::ApiKeyResolveInput {
+        credential: None,
+        env: &env,
+        file_exists: &files,
+        signal: &tokio_util::sync::CancellationToken::new(),
+    })
+    .await
+    .unwrap_or_else(|error| panic!("resolve: {error}"));
+    assert!(
+        result.is_some(),
+        "CLOUDSDK_CONFIG credentials should resolve Vertex ADC auth"
+    );
+
+    // The registry reaches the same file through the read capability: the
+    // malformed PEM proves the selected credential bytes arrived at key
+    // parsing, rather than a missing-file error from the Unix default path.
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(Arc::new(env));
+    create.file_exists = Some(Arc::new(files));
+    create.file_read = Some(Arc::new(MapFileRead::new([(
+        String::from(path),
+        br#"{"type":"service_account","client_email":"svc@example.test","private_key":"not-a-pem"}"#
+            .to_vec(),
+    )])));
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let model = models
+        .get_model("google-vertex", "gemini-3-flash-preview")
+        .unwrap_or_else(|| panic!("vertex model"));
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let message = models.stream(&model, &context, None).result().await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Invalid service account private key"),
+        "expected the CLOUDSDK_CONFIG credential file to reach key parsing, got: {error}"
+    );
+}

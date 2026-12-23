@@ -448,12 +448,13 @@
         {
           "name": "adc-default-path",
           "env": {
+            "HOME": "/home/vertex-adc",
             "GOOGLE_CLOUD_PROJECT": "proj",
             "GOOGLE_CLOUD_LOCATION": "loc"
           },
           "credential": null,
           "files": [
-            "~/.config/gcloud/application_default_credentials.json"
+            "/home/vertex-adc/.config/gcloud/application_default_credentials.json"
           ],
           "result": {
             "auth": {},
@@ -479,6 +480,7 @@
         {
           "name": "adc-file-missing",
           "env": {
+            "HOME": "/home/vertex-adc",
             "GOOGLE_CLOUD_PROJECT": "proj",
             "GOOGLE_CLOUD_LOCATION": "loc"
           },
@@ -489,34 +491,37 @@
         {
           "name": "adc-no-project",
           "env": {
+            "HOME": "/home/vertex-adc",
             "GOOGLE_CLOUD_LOCATION": "loc"
           },
           "credential": null,
           "files": [
-            "~/.config/gcloud/application_default_credentials.json"
+            "/home/vertex-adc/.config/gcloud/application_default_credentials.json"
           ],
           "result": null
         },
         {
           "name": "adc-no-location",
           "env": {
+            "HOME": "/home/vertex-adc",
             "GOOGLE_CLOUD_PROJECT": "proj"
           },
           "credential": null,
           "files": [
-            "~/.config/gcloud/application_default_credentials.json"
+            "/home/vertex-adc/.config/gcloud/application_default_credentials.json"
           ],
           "result": null
         },
         {
           "name": "adc-gcloud-project-fallback",
           "env": {
+            "HOME": "/home/vertex-adc",
             "GCLOUD_PROJECT": "proj",
             "GOOGLE_CLOUD_LOCATION": "loc"
           },
           "credential": null,
           "files": [
-            "~/.config/gcloud/application_default_credentials.json"
+            "/home/vertex-adc/.config/gcloud/application_default_credentials.json"
           ],
           "result": {
             "auth": {},
@@ -550,13 +555,14 @@
         {
           "name": "key-beats-adc",
           "env": {
+            "HOME": "/home/vertex-adc",
             "GOOGLE_CLOUD_API_KEY": "key",
             "GOOGLE_CLOUD_PROJECT": "proj",
             "GOOGLE_CLOUD_LOCATION": "loc"
           },
           "credential": null,
           "files": [
-            "~/.config/gcloud/application_default_credentials.json"
+            "/home/vertex-adc/.config/gcloud/application_default_credentials.json"
           ],
           "result": {
             "auth": {

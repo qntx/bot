@@ -267,13 +267,16 @@ fn resolve_vertex_auth(
                 })),
             }));
         }
-        let adc_path = vertex_credential_env(credential, "GOOGLE_APPLICATION_CREDENTIALS")
-            .or_else(|| env_get(input.env, "GOOGLE_APPLICATION_CREDENTIALS"));
-        let has_credentials = input.file_exists.file_exists(
-            adc_path
-                .as_deref()
-                .unwrap_or("~/.config/gcloud/application_default_credentials.json"),
+        // Probe exactly the path the adapter will later read: the stored
+        // credential env is the provider overlay and `input.env` is the same
+        // ambient env in both places.
+        let adc_path = crate::auth::gcp::acquire::resolve_credentials_path(
+            credential.and_then(|credential| credential.env.as_ref()),
+            input.env,
         );
+        let has_credentials = adc_path
+            .as_deref()
+            .is_some_and(|path| input.file_exists.file_exists(path));
         let project = vertex_credential_env(credential, "GOOGLE_CLOUD_PROJECT")
             .or_else(|| env_get(input.env, "GOOGLE_CLOUD_PROJECT"))
             .or_else(|| env_get(input.env, "GCLOUD_PROJECT"));

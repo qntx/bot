@@ -11,6 +11,7 @@ use ovo_ai::auth::env::MapEnv;
 use ovo_ai::auth::file_read::NoFileRead;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::StreamOptions;
+use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
@@ -296,4 +297,53 @@ async fn vertex_adc_empty_project_and_location_fall_through_to_resolution() {
             "expected {expected}, got: {error}"
         );
     }
+}
+
+fn thinking_mapping_model(model: &mut Model, base_url: String) {
+    model.id = String::from("gemini-3-pro-preview");
+    model.base_url = base_url;
+    model.reasoning = true;
+    model.thinking_level_map = serde_json::from_value(serde_json::json!({
+        "off": null,
+        "minimal": null,
+        "low": null,
+        "medium": null,
+        "high": "unknown"
+    }))
+    .ok();
+}
+
+fn simple_high_options(api_key: &str) -> ovo_ai::options::SimpleStreamOptions {
+    let mut options = ovo_ai::options::SimpleStreamOptions::default();
+    options.reasoning = serde_json::from_value(serde_json::json!("high")).ok();
+    options.base.api_key = Some(secrecy::SecretString::from(String::from(api_key)));
+    options
+}
+
+/// Vertex shares the same fallible simple-thinking resolution: the error
+/// surfaces before any request is dispatched.
+#[tokio::test]
+async fn invalid_thinking_mapping_fails_vertex_before_dispatch() {
+    let server = MockServer::start().await;
+    let vectors = vector("vectors/ai/vertex-stream.json");
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    thinking_mapping_model(&mut model, server.uri());
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let api = GoogleVertexApi::new(http, Arc::new(MapEnv::new([])), Arc::new(NoFileRead));
+    let stream = api.stream_simple(
+        &model,
+        normalize_context(&context),
+        simple_high_options("vertex-test-key"),
+    );
+    let message = stream.result().await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Unsupported Google thinking level mapping"),
+        "{error}"
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert!(requests.is_empty(), "dispatched despite the mapping error");
 }

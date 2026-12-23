@@ -56,12 +56,14 @@ impl std::fmt::Debug for GoogleVertexOptions {
 impl GoogleVertexOptions {
     /// `streamSimple`'s option resolution, identical in shape to the
     /// Gemini Developer API adapter's.
-    #[must_use]
+    ///
+    /// # Errors
+    /// Upstream's unsupported thinking-level mapping error.
     pub fn from_simple(
         model: &Model,
         context: &TranscriptContext,
         options: &SimpleStreamOptions,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let base = crate::options::build_base_options(model, context, Some(options), None);
         let tool_choice = options.tool_choice.as_ref().map(|choice| {
             match choice {
@@ -76,21 +78,21 @@ impl GoogleVertexOptions {
             level: None,
         };
         let Some(reasoning) = options.reasoning else {
-            return Self {
+            return Ok(Self {
                 base,
                 tool_choice,
                 thinking: Some(disabled()),
                 ..Self::default()
-            };
+            });
         };
         let clamped = crate::cost::clamp_thinking_level(model, reasoning.into());
         let Some(level) = clamped.thinking() else {
-            return Self {
+            return Ok(Self {
                 base,
                 tool_choice,
                 thinking: Some(disabled()),
                 ..Self::default()
-            };
+            });
         };
         let resolved = resolve_google_thinking_level(model, level);
         let thinking = match resolved {
@@ -108,18 +110,14 @@ impl GoogleVertexOptions {
                 )),
                 level: None,
             },
-            Err(_) => GoogleThinking {
-                enabled: true,
-                budget_tokens: None,
-                level: None,
-            },
+            Err(error) => return Err(error),
         };
-        Self {
+        Ok(Self {
             base,
             tool_choice,
             thinking: Some(thinking),
             ..Self::default()
-        }
+        })
     }
 }
 
@@ -556,7 +554,10 @@ mod stream {
             context: TranscriptContext,
             options: SimpleStreamOptions,
         ) -> AssistantStream {
-            let options = GoogleVertexOptions::from_simple(model, &context, &options);
+            let options = match GoogleVertexOptions::from_simple(model, &context, &options) {
+                Ok(options) => options,
+                Err(error) => return AssistantStream::failed(initial_message(model), error),
+            };
             self.stream_with(model, context, options)
         }
     }
@@ -647,6 +648,146 @@ mod stream {
             sender,
         )
         .await
+    }
+
+    #[cfg(test)]
+    #[expect(
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::excessive_nesting,
+        reason = "test code asserts freely"
+    )]
+    mod adc_stream_tests {
+        use std::sync::Arc;
+        use std::sync::atomic::AtomicU64;
+
+        use futures::StreamExt;
+        use serde_json::json;
+        use wiremock::matchers::{method, path, query_param};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        use super::GoogleVertexApi;
+        use crate::auth::env::MapEnv;
+        use crate::auth::file_read::MapFileRead;
+        use crate::auth::gcp::{CachedToken, TokenCache, parse_credentials};
+        use crate::http::client::{HttpClient, HttpClientConfig};
+        use crate::transcript::normalize_context;
+        use crate::types::content::StopReason;
+        use crate::types::context::Context;
+        use crate::types::model::Model;
+
+        /// AI-API-VERTEX's successful ADC path: the request carries the cached
+        /// bearer token, never an API-key header, at the project-scoped model
+        /// endpoint.
+        #[tokio::test]
+        async fn successful_adc_stream_sends_bearer_at_project_scoped_endpoint() {
+            let server = MockServer::start().await;
+            let sse = concat!(
+                r#"data: {"candidates":[{"content":{"parts":[{"text":"ok"}],"role":"model"},"finishReason":"STOP"}]}"#,
+                "\r\n\r\n"
+            );
+            Mock::given(method("POST"))
+                .and(path(
+                    "/v1/projects/probe-project/locations/us-central1/publishers/google/models/gemini-2.5-flash:streamGenerateContent",
+                ))
+                .and(query_param("alt", "sse"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_string(sse)
+                        .insert_header("content-type", "text/event-stream"),
+                )
+                .mount(&server)
+                .await;
+
+            let credential_path = "/virtual/adc.json";
+            let client_id = "client-id";
+            let refresh_token = "refresh-token";
+            let credential_json = json!({
+                "type": "authorized_user",
+                "client_id": client_id,
+                "client_secret": "client-secret",
+                "refresh_token": refresh_token,
+            });
+            let credentials = credential_json.to_string();
+            let parsed = parse_credentials(&credential_json)
+                .unwrap_or_else(|error| panic!("credentials: {error}"));
+            let cache = TokenCache::new();
+            cache.insert(
+                &crate::auth::gcp::acquire::cache_key(&parsed),
+                CachedToken {
+                    access_token: String::from("fixture-access-token"),
+                    expires_at_ms: crate::stream::accumulator::wall_ms() + 3_600_000,
+                },
+            );
+            let api = GoogleVertexApi {
+                http: Arc::new(HttpClient::new(HttpClientConfig::default())),
+                tokens: Arc::new(cache),
+                env: Arc::new(MapEnv::new([
+                    (
+                        String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+                        String::from(credential_path),
+                    ),
+                    (
+                        String::from("GOOGLE_CLOUD_PROJECT"),
+                        String::from("probe-project"),
+                    ),
+                    (
+                        String::from("GOOGLE_CLOUD_LOCATION"),
+                        String::from("us-central1"),
+                    ),
+                ])),
+                file_read: Arc::new(MapFileRead::new([(
+                    String::from(credential_path),
+                    credentials.into_bytes(),
+                )])),
+                tool_counter: Arc::new(AtomicU64::new(0)),
+            };
+            let mut model: Model = serde_json::from_value(json!({
+                "id": "gemini-2.5-flash",
+                "name": "Flash",
+                "api": "google-vertex",
+                "provider": "google-vertex",
+                "baseUrl": format!("{}/v1/projects/probe-project/locations/us-central1", server.uri()),
+                "input": ["text"],
+                "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+                "reasoning": false,
+                "contextWindow": 1000,
+                "maxTokens": 1000
+            }))
+            .unwrap_or_else(|error| panic!("model: {error}"));
+            model.base_url = format!(
+                "{}/v1/projects/probe-project/locations/us-central1",
+                server.uri()
+            );
+            let context: Context = serde_json::from_value(json!({
+                "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+            }))
+            .unwrap_or_else(|error| panic!("context: {error}"));
+            let mut stream = api.stream_with(
+                &model,
+                normalize_context(&context),
+                crate::api::google_vertex::GoogleVertexOptions::default(),
+            );
+            while stream.next().await.is_some() {}
+            let message = stream.result().await;
+            assert_eq!(message.stop_reason, StopReason::Stop, "{message:?}");
+
+            let requests = server.received_requests().await.unwrap_or_default();
+            assert_eq!(requests.len(), 1, "expected one model request");
+            let request = &requests[0];
+            assert_eq!(
+                request.url.path(),
+                "/v1/projects/probe-project/locations/us-central1/publishers/google/models/gemini-2.5-flash:streamGenerateContent"
+            );
+            assert_eq!(
+                request
+                    .headers
+                    .get("authorization")
+                    .and_then(|value| value.to_str().ok()),
+                Some("Bearer fixture-access-token")
+            );
+            assert!(request.headers.get("x-goog-api-key").is_none());
+        }
     }
 }
 

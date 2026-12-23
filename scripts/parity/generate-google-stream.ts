@@ -211,6 +211,12 @@ const CASES: Case[] = [
     sse: [`data: {invalid json\r\n\r\n`, chunk([textPart("x")], "STOP")].join(""),
   },
   {
+    name: "signed-truncated-mid-segment",
+    sse: [chunk([textPart("half", { thoughtSignature: "c2ln" })]), `data: {"candidates":[`].join(
+      "",
+    ),
+  },
+  {
     name: "truncated-mid-segment",
     sse: [chunk([textPart("half")]), `data: {"candidates":[`].join(""),
   },

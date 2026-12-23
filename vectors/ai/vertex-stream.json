@@ -1628,6 +1628,79 @@
       }
     },
     {
+      "name": "signed-truncated-mid-segment",
+      "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"half\",\"thoughtSignature\":\"c2ln\"}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[",
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "half"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [
+        {
+          "candidates": [
+            {
+              "content": {
+                "parts": [
+                  {
+                    "text": "half",
+                    "thoughtSignature": "c2ln"
+                  }
+                ],
+                "role": "model"
+              }
+            }
+          ],
+          "sdkHttpResponse": {
+            "headers": {
+              "content-type": "text/event-stream"
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "half",
+            "textSignature": "c2ln"
+          }
+        ],
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "model": "gemini-2.5-flash",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Incomplete JSON segment at the end"
+      }
+    },
+    {
       "name": "truncated-mid-segment",
       "sse": "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"half\"}],\"role\":\"model\"}}]}\r\n\r\ndata: {\"candidates\":[",
       "events": [

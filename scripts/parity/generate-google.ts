@@ -364,6 +364,13 @@ const CASES: TestCase[] = [
     payloadPatch: { set: { "x-ovo-probe": "google" }, delete: [] },
   },
   {
+    name: "onPayload-contents-string",
+    model: BUDGET_MODEL,
+    context: ctx([user("hello")]),
+    options: BASE_OPTIONS,
+    payloadPatch: { set: { contents: "replacement" }, delete: [] },
+  },
+  {
     name: "onPayload-undefined",
     model: BUDGET_MODEL,
     context: ctx([user("hello")]),

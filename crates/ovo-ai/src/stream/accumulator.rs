@@ -39,11 +39,10 @@ pub(crate) struct FoldToolCall {
 
 impl FoldToolCall {
     /// Start a fold for `call`. The parser stays empty even when the call
-    /// carries initial arguments: upstream adapters transmit the arguments
-    /// as delta text after the start event — also when they are complete
-    /// at push time (google pushes one `JSON.stringify(arguments)` delta) —
-    /// so the concatenated delta text alone is the argument document. The
-    /// initial arguments still show in `partial()` through the block.
+    /// carries initial arguments: when argument text follows it is the
+    /// complete document (google pushes one `JSON.stringify(arguments)`
+    /// delta); when none follows, `toolcall_finish` keeps the initial
+    /// arguments instead.
     const fn new(call: &ToolCall) -> Self {
         let _ = call;
         Self {
@@ -199,9 +198,9 @@ impl AssistantMessageAccumulator {
     }
 
     /// Internal: set the authoritative block fields (`Patch` channel item).
-    /// For tool calls this also reseeds the fold's parser with the block's
-    /// serialized arguments (initial arguments / provider `replace`
-    /// restart), mirroring upstream's `block.arguments = ...` assignment.
+    /// For tool calls this also restarts the fold; when no further argument
+    /// text follows, the patched arguments remain authoritative, mirroring
+    /// upstream's `block.arguments = ...` assignment.
     pub(crate) fn ensure_block(&mut self, index: usize, block: AssistantContentBlock) {
         if let Some(slot) = self.message.content.get_mut(index) {
             *slot = block;
@@ -308,13 +307,21 @@ impl AssistantMessageAccumulator {
     /// build the public event's `tool_call` — arguments and
     /// `argumentsError` from `finish()`, the rest from the live block.
     pub(crate) fn toolcall_finish(&mut self, index: usize) -> Option<ToolCall> {
-        let finished = self.tool_calls.remove(&index)?.stream.finish();
+        let open = self.tool_calls.remove(&index)?;
+        // Some providers (and deferred replay) put complete arguments on
+        // the start object and then send no argument text. That is not an
+        // empty object: only the streamed text is authoritative when some
+        // text actually arrived.
+        let has_streamed_text = !open.stream.text().is_empty();
+        let finished = open.stream.finish();
         let Some(AssistantContentBlock::ToolCall(call)) = self.message.content.get_mut(index)
         else {
             return None;
         };
-        call.arguments = finished.arguments;
-        call.arguments_error = finished.arguments_error;
+        if has_streamed_text {
+            call.arguments = finished.arguments;
+            call.arguments_error = finished.arguments_error;
+        }
         Some(call.clone())
     }
 

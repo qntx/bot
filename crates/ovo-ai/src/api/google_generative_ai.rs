@@ -46,12 +46,14 @@ impl std::fmt::Debug for GoogleOptions {
 impl GoogleOptions {
     /// `streamSimple`'s option resolution: the clamped level becomes a
     /// `thinkingLevel` or a `thinkingBudget`, or thinking is disabled.
-    #[must_use]
+    ///
+    /// # Errors
+    /// Upstream's unsupported thinking-level mapping error.
     pub fn from_simple(
         model: &Model,
         context: &TranscriptContext,
         options: &SimpleStreamOptions,
-    ) -> Self {
+    ) -> Result<Self, String> {
         let base = crate::options::build_base_options(model, context, Some(options), None);
         let tool_choice = options.tool_choice.as_ref().map(|choice| {
             match choice {
@@ -65,25 +67,22 @@ impl GoogleOptions {
             budget_tokens: None,
             level: None,
         };
-        let thinking = || GoogleThinking {
-            enabled: true,
-            budget_tokens: None,
-            level: None,
-        };
         let Some(reasoning) = options.reasoning else {
-            return Self {
+            return Ok(Self {
                 base,
                 tool_choice,
                 thinking: Some(disabled()),
-            };
+                ..Self::default()
+            });
         };
         let clamped = crate::cost::clamp_thinking_level(model, reasoning.into());
         let Some(level) = clamped.thinking() else {
-            return Self {
+            return Ok(Self {
                 base,
                 tool_choice,
                 thinking: Some(disabled()),
-            };
+                ..Self::default()
+            });
         };
         let resolved = resolve_google_thinking_level(model, level);
         let thinking = match resolved {
@@ -101,13 +100,14 @@ impl GoogleOptions {
                 )),
                 level: None,
             },
-            Err(_) => thinking(),
+            Err(error) => return Err(error),
         };
-        Self {
+        Ok(Self {
             base,
             tool_choice,
             thinking: Some(thinking),
-        }
+            ..Self::default()
+        })
     }
 }
 
@@ -309,7 +309,10 @@ mod stream {
             context: TranscriptContext,
             options: SimpleStreamOptions,
         ) -> AssistantStream {
-            let options = GoogleOptions::from_simple(model, &context, &options);
+            let options = match GoogleOptions::from_simple(model, &context, &options) {
+                Ok(options) => options,
+                Err(error) => return AssistantStream::failed(initial_message(model), error),
+            };
             self.stream_with(model, context, options)
         }
     }

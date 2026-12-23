@@ -1555,6 +1555,63 @@
 			}
 		},
 		{
+			"name": "onPayload-contents-string",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"payloadPatch": {
+				"set": {
+					"contents": "replacement"
+				},
+				"delete": []
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"replacement\"}],\"role\":\"user\"}],\"generationConfig\":{}}"
+			}
+		},
+		{
 			"name": "onPayload-undefined",
 			"model": {
 				"id": "gemini-2.5-flash",

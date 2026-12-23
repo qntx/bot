@@ -111,16 +111,19 @@ const ANTHROPIC_CASES: EnvCase[] = [
   ],
 ];
 
-const ADC_DEFAULT = "~/.config/gcloud/application_default_credentials.json";
+const ADC_HOME = "/home/vertex-adc";
+const ADC_ENV = { HOME: ADC_HOME };
+const ADC_DEFAULT = `${ADC_HOME}/.config/gcloud/application_default_credentials.json`;
 
 /**
- * Vertex's ADC decision tree. `files` lists the paths the mocked `ctx.fileExists` reports — the
- * resolver passes the credentials path unexpanded, exactly as upstream's context receives it.
+ * Vertex's ADC decision tree. `files` lists real filesystem paths; the mocked `ctx.fileExists`
+ * performs upstream's leading-`~` expansion before consulting that list. `HOME` pins the well-known
+ * ADC location so the generating machine never enters the frozen input.
  */
 const VERTEX_CASES: EnvCase[] = [
   [
     "adc-default-path",
-    { GOOGLE_CLOUD_PROJECT: "proj", GOOGLE_CLOUD_LOCATION: "loc" },
+    { ...ADC_ENV, GOOGLE_CLOUD_PROJECT: "proj", GOOGLE_CLOUD_LOCATION: "loc" },
     undefined,
     [ADC_DEFAULT],
   ],
@@ -136,15 +139,15 @@ const VERTEX_CASES: EnvCase[] = [
   ],
   [
     "adc-file-missing",
-    { GOOGLE_CLOUD_PROJECT: "proj", GOOGLE_CLOUD_LOCATION: "loc" },
+    { ...ADC_ENV, GOOGLE_CLOUD_PROJECT: "proj", GOOGLE_CLOUD_LOCATION: "loc" },
     undefined,
     [],
   ],
-  ["adc-no-project", { GOOGLE_CLOUD_LOCATION: "loc" }, undefined, [ADC_DEFAULT]],
-  ["adc-no-location", { GOOGLE_CLOUD_PROJECT: "proj" }, undefined, [ADC_DEFAULT]],
+  ["adc-no-project", { ...ADC_ENV, GOOGLE_CLOUD_LOCATION: "loc" }, undefined, [ADC_DEFAULT]],
+  ["adc-no-location", { ...ADC_ENV, GOOGLE_CLOUD_PROJECT: "proj" }, undefined, [ADC_DEFAULT]],
   [
     "adc-gcloud-project-fallback",
-    { GCLOUD_PROJECT: "proj", GOOGLE_CLOUD_LOCATION: "loc" },
+    { ...ADC_ENV, GCLOUD_PROJECT: "proj", GOOGLE_CLOUD_LOCATION: "loc" },
     undefined,
     [ADC_DEFAULT],
   ],
@@ -164,6 +167,7 @@ const VERTEX_CASES: EnvCase[] = [
   [
     "key-beats-adc",
     {
+      ...ADC_ENV,
       GOOGLE_CLOUD_API_KEY: "key",
       GOOGLE_CLOUD_PROJECT: "proj",
       GOOGLE_CLOUD_LOCATION: "loc",
@@ -214,7 +218,12 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
           return typeof value === "string" ? value : undefined;
         },
         // oxlint-disable-next-line require-await -- the fixture is an in-memory path set
-        fileExists: async (path) => (files ?? []).includes(path),
+        fileExists: async (path) => {
+          const home = typeof env["HOME"] === "string" ? env["HOME"] : undefined;
+          const expanded =
+            home !== undefined && path.startsWith("~") ? `${home}${path.slice(1)}` : path;
+          return (files ?? []).includes(expanded);
+        },
       },
       credential,
       signal: new AbortController().signal,

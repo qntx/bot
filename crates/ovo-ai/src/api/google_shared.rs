@@ -105,20 +105,16 @@ pub fn resolve_google_thinking_level(
 #[must_use]
 pub fn gemini_major_version(model_id: &str) -> Option<u64> {
     let lower = model_id.to_lowercase();
-    let bytes = lower.as_bytes();
-    let mut position = 0;
-    while position < bytes.len() {
+    for (position, _) in lower.char_indices() {
         let rest = &lower[position..];
         if let Some(suffix) = rest.strip_prefix("gemini-") {
             let suffix = suffix.strip_prefix("live-").unwrap_or(suffix);
             let digits: String = suffix.chars().take_while(char::is_ascii_digit).collect();
             if digits.is_empty() {
-                position += 1;
                 continue;
             }
             return digits.parse().ok();
         }
-        position += 1;
     }
     None
 }
@@ -242,31 +238,28 @@ pub fn get_google_budget(
 
 /// `getDisabledGoogleThinkingConfig`: budget 0, or the fallback level on
 /// models whose thinking cannot switch off.
-#[must_use]
-pub fn disabled_google_thinking_config(model: &Model) -> Map<String, Value> {
+///
+/// # Errors
+/// Upstream's unsupported thinking-level mapping error; it is not replaced
+/// by a zero budget.
+pub fn disabled_google_thinking_config(model: &Model) -> Result<Map<String, Value>, String> {
     let mut config = Map::new();
     if !uses_google_thinking_level(model) {
         config.insert("thinkingBudget".into(), Value::from(0));
-        return config;
+        return Ok(config);
     }
     let fallback =
         crate::cost::clamp_thinking_level(model, crate::types::model::ModelThinkingLevel::Off);
     let Some(level) = fallback.thinking() else {
         config.insert("thinkingBudget".into(), Value::from(0));
-        return config;
+        return Ok(config);
     };
-    match resolve_google_thinking_level(model, level) {
-        Ok(resolved) => {
-            config.insert(
-                "thinkingLevel".into(),
-                Value::from(to_google_thinking_level(resolved).as_str()),
-            );
-        }
-        Err(_) => {
-            config.insert("thinkingBudget".into(), Value::from(0));
-        }
-    }
-    config
+    let resolved = resolve_google_thinking_level(model, level)?;
+    config.insert(
+        "thinkingLevel".into(),
+        Value::from(to_google_thinking_level(resolved).as_str()),
+    );
+    Ok(config)
 }
 
 /// `isThinkingPart` — `thought === true` is the definitive marker for
@@ -904,7 +897,7 @@ pub fn build_params(
         } else if model.reasoning {
             config.insert(
                 "thinkingConfig".into(),
-                Value::Object(disabled_google_thinking_config(model)),
+                Value::Object(disabled_google_thinking_config(model)?),
             );
         }
     }
@@ -1108,24 +1101,124 @@ pub mod wire {
         Ok(Value::Object(out))
     }
 
-    /// `tContent`: a non-`Content` value wraps into
-    /// `{role: "user", parts: [{text}]}`; strings become one text part.
-    fn t_content(value: &Value) -> Value {
-        if value.get("parts").is_some() || value.get("role").is_some() {
-            return value.clone();
+    /// `_isContent`: an object whose `parts` property is an array.
+    fn is_content(value: &Value) -> bool {
+        value
+            .as_object()
+            .and_then(|map| map.get("parts"))
+            .is_some_and(Value::is_array)
+    }
+
+    /// `_isFunctionCallPart` / `_isFunctionResponsePart`: mere key presence
+    /// counts, even when the value is null.
+    fn is_function_part(value: &Value) -> bool {
+        value.as_object().is_some_and(|map| {
+            map.contains_key("functionCall") || map.contains_key("functionResponse")
+        })
+    }
+
+    /// JavaScript's `typeof` for the values JSON can carry.
+    const fn js_typeof(value: &Value) -> &'static str {
+        match value {
+            Value::Bool(_) => "boolean",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Null | Value::Array(_) | Value::Object(_) => "object",
         }
-        let part = match value {
-            Value::String(text) => Value::from({
-                let mut part = Map::new();
-                part.insert("text".into(), Value::from(text.clone()));
-                part
-            }),
-            other => other.clone(),
-        };
+    }
+
+    /// `tPart`: strings become text parts; objects (including arrays, by
+    /// JavaScript `typeof`) pass through.
+    fn t_part(value: &Value) -> Result<Value, String> {
+        if value.is_null() {
+            return Err(String::from("PartUnion is required"));
+        }
+        match value {
+            Value::String(text) => Ok(Value::Object(Map::from_iter([(
+                String::from("text"),
+                Value::from(text.clone()),
+            )]))),
+            Value::Array(_) | Value::Object(_) => Ok(value.clone()),
+            _ => Err(format!("Unsupported part type: {}", js_typeof(value))),
+        }
+    }
+
+    /// `tParts`: a non-array is one part; array entries are normalized one
+    /// by one. Empty and null inputs are errors.
+    fn t_parts(value: &Value) -> Result<Vec<Value>, String> {
+        if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+            return Err(String::from("PartListUnion is required"));
+        }
+        if let Some(values) = value.as_array() {
+            let mut parts = Vec::with_capacity(values.len());
+            for item in values {
+                parts.push(t_part(item)?);
+            }
+            return Ok(parts);
+        }
+        Ok(vec![t_part(value)?])
+    }
+
+    /// `tContent`: an existing content object passes through; every other
+    /// `PartUnion` becomes user content with normalized parts.
+    fn t_content(value: &Value) -> Result<Value, String> {
+        if value.is_null() {
+            return Err(String::from("ContentUnion is required"));
+        }
+        if is_content(value) {
+            return Ok(value.clone());
+        }
         let mut content = Map::new();
         content.insert("role".into(), Value::from("user"));
-        content.insert("parts".into(), Value::from(vec![part]));
-        Value::Object(content)
+        content.insert("parts".into(), Value::from(t_parts(value)?));
+        Ok(Value::Object(content))
+    }
+
+    /// `tContents`: strings and bare parts normalize into one user content;
+    /// an array must be uniformly contents or bare parts, and bare function
+    /// parts must be wrapped explicitly.
+    fn t_contents(value: &Value) -> Result<Vec<Value>, String> {
+        if value.is_null() || value.as_array().is_some_and(Vec::is_empty) {
+            return Err(String::from("contents are required"));
+        }
+        if !value.is_array() {
+            if is_function_part(value) {
+                return Err(String::from(
+                    "To specify functionCall or functionResponse parts, please wrap them in a Content object, specifying the role for them",
+                ));
+            }
+            return Ok(vec![t_content(value)?]);
+        }
+        let Some(items) = value.as_array() else {
+            return Err(String::from("contents are required"));
+        };
+        let is_content_array = items.first().is_some_and(is_content);
+        let mut result = Vec::new();
+        let mut accumulated_parts = Vec::new();
+        for item in items {
+            if is_content(item) != is_content_array {
+                return Err(String::from(
+                    "Mixing Content and Parts is not supported, please group the parts into a the appropriate Content objects and specify the roles for them",
+                ));
+            }
+            if is_content(item) {
+                result.push(item.clone());
+            } else if is_function_part(item) {
+                return Err(String::from(
+                    "To specify functionCall or functionResponse parts, please wrap them, and any other parts, in Content objects as appropriate, specifying the role for them",
+                ));
+            } else {
+                accumulated_parts.push(item.clone());
+            }
+        }
+        if !is_content_array {
+            let parts = t_parts(&Value::Array(accumulated_parts))?;
+            let mut content = Map::new();
+            content.insert("role".into(), Value::from("user"));
+            content.insert("parts".into(), Value::from(parts));
+            result.push(Value::Object(content));
+        }
+        Ok(result)
     }
 
     /// Mldev's fixed `functionCallingConfig` key order; non-objects
@@ -1259,7 +1352,7 @@ pub mod wire {
             }
             let Some(value) = map.get(key) else { continue };
             let value = match key {
-                "systemInstruction" => transform_content(&t_content(value), variant)?,
+                "systemInstruction" => transform_content(&t_content(value)?, variant)?,
                 "toolConfig" => transform_tool_config(value, variant),
                 _ => value.clone(),
             };
@@ -1284,9 +1377,10 @@ pub mod wire {
     pub fn transform(params: &Value, variant: Variant) -> Result<Transformed, String> {
         let model_path = t_model(params.get("model").unwrap_or(&Value::Null), variant)?;
         let mut body = Map::new();
-        if let Some(contents) = params.get("contents").and_then(Value::as_array) {
-            let mut transformed = Vec::with_capacity(contents.len());
-            for content in contents {
+        if let Some(contents) = params.get("contents").filter(|value| !value.is_null()) {
+            let normalized = t_contents(contents)?;
+            let mut transformed = Vec::with_capacity(normalized.len());
+            for content in &normalized {
                 transformed.push(transform_content(content, variant)?);
             }
             body.insert("contents".into(), Value::from(transformed));
@@ -1329,7 +1423,9 @@ pub(crate) mod stream {
     use crate::http::retry::jitter;
     use crate::options::StreamOptions;
     use crate::stream::{AssistantStreamSender, DoneReason, Metadata};
-    use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
+    use crate::types::content::{
+        AssistantContentBlock, StopReason, TextContent, ThinkingContent, ToolCall,
+    };
     use crate::types::model::Model;
     use crate::types::usage::Usage;
 
@@ -1521,7 +1617,7 @@ pub(crate) mod stream {
         // so scanning raw bytes is safe for split multibyte sequences —
         // non-`data:` segments drop, and EOF with a non-blank remainder is
         // the "Incomplete JSON segment" error.
-        let mut buffer = bytes::BytesMut::new();
+        let mut records = GoogleRecordBuffer::new();
         let mut bytes_stream = response.bytes_stream();
         loop {
             let next = tokio::select! {
@@ -1531,10 +1627,8 @@ pub(crate) mod stream {
             };
             let Some(next) = next else { break };
             let incoming = next.map_err(|error| error.to_string())?;
-            buffer.extend_from_slice(&incoming);
-            while let Some((index, length)) = first_record_delimiter(&buffer) {
-                let segment = buffer.split_to(index);
-                buffer.advance(length);
+            records.push(&incoming);
+            while let Some(segment) = records.next_segment()? {
                 process_segment(
                     &segment,
                     variant,
@@ -1547,7 +1641,7 @@ pub(crate) mod stream {
                 .await?;
             }
         }
-        if buffer.iter().any(|byte| !byte.is_ascii_whitespace()) {
+        if records.has_non_whitespace() {
             return Err(String::from("Incomplete JSON segment at the end"));
         }
         if signal.is_cancelled() {
@@ -1587,26 +1681,104 @@ pub(crate) mod stream {
         )
     }
 
-    /// The earliest record delimiter of the SDK's segmentation
-    /// (`['\n\n', '\r\r', '\r\n\r\n']` — lowest index wins, ties in
-    /// list order): `(index, delimiter length)`.
-    fn first_record_delimiter(buffer: &[u8]) -> Option<(usize, usize)> {
-        let mut best: Option<(usize, usize)> = None;
-        for delimiter in [
-            b"\n\n".as_slice(),
-            b"\r\r".as_slice(),
-            b"\r\n\r\n".as_slice(),
-        ] {
-            let index = buffer
-                .windows(delimiter.len())
-                .position(|window| window == delimiter);
-            if let Some(index) = index
-                && best.is_none_or(|(at, _)| index < at)
-            {
-                best = Some((index, delimiter.len()));
+    /// Incremental segmentation of Google's SSE records. `scan_offset`
+    /// resumes at most three bytes before the first unexamined byte (the
+    /// longest delimiter is four bytes), so delimiter scanning is linear in
+    /// input size rather than quadratic for a record that never ends.
+    struct GoogleRecordBuffer {
+        buffer: bytes::BytesMut,
+        scan_offset: usize,
+        #[cfg(test)]
+        scanned_positions: std::cell::Cell<usize>,
+    }
+
+    impl GoogleRecordBuffer {
+        fn new() -> Self {
+            Self {
+                buffer: bytes::BytesMut::new(),
+                scan_offset: 0,
+                #[cfg(test)]
+                scanned_positions: std::cell::Cell::new(0),
             }
         }
-        best
+
+        fn push(&mut self, incoming: &[u8]) {
+            self.buffer.extend_from_slice(incoming);
+        }
+
+        fn has_non_whitespace(&self) -> bool {
+            self.buffer.iter().any(|byte| !byte.is_ascii_whitespace())
+        }
+
+        /// Pop the next complete record segment, enforcing the shared SSE
+        /// event-size ceiling before an unterminated record can grow past it.
+        fn next_segment(&mut self) -> Result<Option<Bytes>, String> {
+            let limit = crate::http::sse::MAX_SSE_EVENT_BYTES;
+            if let Some((index, length)) = self.find_record_delimiter() {
+                return self.take_segment(index, length, limit);
+            }
+            self.no_segment(limit)
+        }
+
+        /// Scan only the not-yet-examined delimiter positions, with the
+        /// three-byte overlap a cross-chunk four-byte delimiter can need.
+        fn find_record_delimiter(&self) -> Option<(usize, usize)> {
+            let start = self.scan_offset.min(self.buffer.len());
+            let end = self.buffer.len().saturating_sub(1);
+            let mut scanned = 0usize;
+            let buffer = self.buffer.as_ref();
+            let found = (start..end).find_map(|position| {
+                scanned = scanned.saturating_add(1);
+                record_delimiter_at(buffer, position).map(|length| (position, length))
+            });
+            #[cfg(test)]
+            self.scanned_positions
+                .set(self.scanned_positions.get().saturating_add(scanned));
+            found
+        }
+
+        fn take_segment(
+            &mut self,
+            index: usize,
+            length: usize,
+            limit: usize,
+        ) -> Result<Option<Bytes>, String> {
+            if index > limit {
+                return Err(format!("SSE event exceeded the {limit} byte limit"));
+            }
+            let segment = self.buffer.split_to(index);
+            self.buffer.advance(length);
+            // Bytes after the delimiter have not been examined yet.
+            self.scan_offset = 0;
+            Ok(Some(segment.freeze()))
+        }
+
+        fn no_segment(&mut self, limit: usize) -> Result<Option<Bytes>, String> {
+            // A delimiter starting exactly at the cap can need three bytes
+            // beyond it (`\r\n\r\n` is four bytes long). Once `limit + 4`
+            // bytes are pending, every delimiter position at or before the
+            // cap was complete and scanned; still finding none is overflow.
+            if self.buffer.len() > limit + 3 {
+                return Err(format!("SSE event exceeded the {limit} byte limit"));
+            }
+            self.scan_offset = self.buffer.len().saturating_sub(3);
+            Ok(None)
+        }
+    }
+
+    /// The SDK's record delimiters at one byte position
+    /// (`['\n\n', '\r\r', '\r\n\r\n']`). No two can start at the same
+    /// byte because their first two bytes differ.
+    fn record_delimiter_at(buffer: &[u8], index: usize) -> Option<usize> {
+        if buffer.get(index..index + 2) == Some(b"\n\n".as_slice())
+            || buffer.get(index..index + 2) == Some(b"\r\r".as_slice())
+        {
+            return Some(2);
+        }
+        if buffer.get(index..index + 4) == Some(b"\r\n\r\n".as_slice()) {
+            return Some(4);
+        }
+        None
     }
 
     /// One complete segment of the SDK's stream: non-`data:` segments drop;
@@ -1798,114 +1970,156 @@ pub(crate) mod stream {
             sender: &mut AssistantStreamSender,
         ) -> Result<(), String> {
             if let Some(text) = part.get("text").and_then(Value::as_str) {
-                let thinking = part.get("thought").and_then(Value::as_bool) == Some(true);
-                let matches = matches!(
-                    (&self.current, thinking),
-                    (Some(OpenBlock::Thinking(_, _)), true) | (Some(OpenBlock::Text(_, _)), false)
-                );
-                if !matches {
-                    self.close_current(sender).await?;
-                    if thinking {
-                        let index = sender.thinking_start().await.map_err(|_| closed())?;
-                        self.current = Some(OpenBlock::Thinking(
-                            index,
-                            ThinkingContent {
-                                thinking: String::new(),
-                                thinking_signature: None,
-                                redacted: None,
-                            },
-                        ));
-                    } else {
-                        let index = sender.text_start().await.map_err(|_| closed())?;
-                        self.current = Some(OpenBlock::Text(
-                            index,
-                            TextContent {
-                                text: String::new(),
-                                text_signature: None,
-                            },
-                        ));
-                    }
+                self.apply_text_part(part, text, sender).await?;
+            }
+            if part.get("functionCall").is_some() {
+                self.apply_function_call_part(part, sender).await?;
+            }
+            Ok(())
+        }
+
+        async fn apply_text_part(
+            &mut self,
+            part: &Value,
+            text: &str,
+            sender: &mut AssistantStreamSender,
+        ) -> Result<(), String> {
+            let thinking = part.get("thought").and_then(Value::as_bool) == Some(true);
+            let matches = matches!(
+                (&self.current, thinking),
+                (Some(OpenBlock::Thinking(_, _)), true) | (Some(OpenBlock::Text(_, _)), false)
+            );
+            if !matches {
+                self.close_current(sender).await?;
+                if thinking {
+                    let index = sender.thinking_start().await.map_err(|_| closed())?;
+                    self.current = Some(OpenBlock::Thinking(
+                        index,
+                        ThinkingContent {
+                            thinking: String::new(),
+                            thinking_signature: None,
+                            redacted: None,
+                        },
+                    ));
+                } else {
+                    let index = sender.text_start().await.map_err(|_| closed())?;
+                    self.current = Some(OpenBlock::Text(
+                        index,
+                        TextContent {
+                            text: String::new(),
+                            text_signature: None,
+                        },
+                    ));
                 }
-                let signature = part.get("thoughtSignature").and_then(Value::as_str);
-                match &mut self.current {
-                    Some(OpenBlock::Thinking(index, block)) => {
-                        block.thinking.push_str(text);
-                        block.thinking_signature = retain_thought_signature(
-                            block.thinking_signature.as_deref(),
-                            signature,
-                        );
-                        let index = *index;
+            }
+            let signature = part.get("thoughtSignature").and_then(Value::as_str);
+            match &mut self.current {
+                Some(OpenBlock::Thinking(index, block)) => {
+                    let signature_changed = signature.is_some_and(|value| {
+                        !value.is_empty() && block.thinking_signature.as_deref() != Some(value)
+                    });
+                    block.thinking_signature =
+                        retain_thought_signature(block.thinking_signature.as_deref(), signature);
+                    let index = *index;
+                    // Patch the pre-delta block: the public delta event
+                    // itself appends `text` in the consumer's fold.
+                    if signature_changed {
                         sender
-                            .thinking_delta(index, text)
+                            .patch(index, AssistantContentBlock::Thinking(block.clone()))
                             .await
                             .map_err(|_| closed())?;
                     }
-                    Some(OpenBlock::Text(index, block)) => {
-                        block.text.push_str(text);
-                        block.text_signature =
-                            retain_thought_signature(block.text_signature.as_deref(), signature);
-                        let index = *index;
-                        sender.text_delta(index, text).await.map_err(|_| closed())?;
-                    }
-                    None => {}
+                    block.thinking.push_str(text);
+                    sender
+                        .thinking_delta(index, text)
+                        .await
+                        .map_err(|_| closed())?;
                 }
+                Some(OpenBlock::Text(index, block)) => {
+                    let signature_changed = signature.is_some_and(|value| {
+                        !value.is_empty() && block.text_signature.as_deref() != Some(value)
+                    });
+                    block.text_signature =
+                        retain_thought_signature(block.text_signature.as_deref(), signature);
+                    let index = *index;
+                    // Patch the pre-delta block: the public delta event
+                    // itself appends `text` in the consumer's fold.
+                    if signature_changed {
+                        sender
+                            .patch(index, AssistantContentBlock::Text(block.clone()))
+                            .await
+                            .map_err(|_| closed())?;
+                    }
+                    block.text.push_str(text);
+                    sender.text_delta(index, text).await.map_err(|_| closed())?;
+                }
+                None => {}
             }
-            if let Some(call) = part.get("functionCall") {
-                self.close_current(sender).await?;
-                let name = call
-                    .get("name")
+            Ok(())
+        }
+
+        async fn apply_function_call_part(
+            &mut self,
+            part: &Value,
+            sender: &mut AssistantStreamSender,
+        ) -> Result<(), String> {
+            let Some(call) = part.get("functionCall") else {
+                return Ok(());
+            };
+            self.close_current(sender).await?;
+            let name = call
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            // The id is the provider's unless missing or a duplicate
+            // of an earlier one (`needsNewId`); generated ids embed the
+            // wall clock and the counter. Upstream's counter is
+            // module-level; here it is per instance — the ids are
+            // opaque unique strings either way (design §9).
+            let provided = call.get("id").and_then(Value::as_str);
+            let needs_new = match provided {
+                Some(id) if !id.is_empty() => self.tool_ids.iter().any(|seen| seen == id),
+                _ => true,
+            };
+            let id = if needs_new {
+                let counter = self
+                    .tool_counter
+                    .fetch_add(1, Ordering::Relaxed)
+                    .wrapping_add(1);
+                format!("{name}_{}_{counter}", crate::stream::accumulator::wall_ms())
+            } else {
+                provided.unwrap_or_default().to_owned()
+            };
+            self.tool_ids.push(id.clone());
+            let arguments = call
+                .get("args")
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let tool_call = ToolCall {
+                id,
+                name,
+                arguments,
+                thought_signature: part
+                    .get("thoughtSignature")
                     .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                // The id is the provider's unless missing or a duplicate
-                // of an earlier one (`needsNewId`); generated ids embed the
-                // wall clock and the counter. Upstream's counter is
-                // module-level; here it is per instance — the ids are
-                // opaque unique strings either way (design §9).
-                let provided = call.get("id").and_then(Value::as_str);
-                let needs_new = match provided {
-                    Some(id) if !id.is_empty() => self.tool_ids.iter().any(|seen| seen == id),
-                    _ => true,
-                };
-                let id = if needs_new {
-                    let counter = self
-                        .tool_counter
-                        .fetch_add(1, Ordering::Relaxed)
-                        .wrapping_add(1);
-                    format!("{name}_{}_{counter}", crate::stream::accumulator::wall_ms())
-                } else {
-                    provided.unwrap_or_default().to_owned()
-                };
-                self.tool_ids.push(id.clone());
-                let arguments = call
-                    .get("args")
-                    .and_then(Value::as_object)
-                    .cloned()
-                    .unwrap_or_default();
-                let tool_call = ToolCall {
-                    id,
-                    name,
-                    arguments,
-                    thought_signature: part
-                        .get("thoughtSignature")
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
-                    namespace: None,
-                    arguments_error: None,
-                };
-                self.saw_tool_call = true;
-                let delta = crate::json::to_string(&Value::Object(tool_call.arguments.clone()))
-                    .unwrap_or_default();
-                let index = sender
-                    .toolcall_start(tool_call)
-                    .await
-                    .map_err(|_| closed())?;
-                sender
-                    .toolcall_delta(index, &delta)
-                    .await
-                    .map_err(|_| closed())?;
-                sender.toolcall_end(index).await.map_err(|_| closed())?;
-            }
+                    .map(str::to_owned),
+                namespace: None,
+                arguments_error: None,
+            };
+            self.saw_tool_call = true;
+            let delta = crate::json::to_string(&Value::Object(tool_call.arguments.clone()))
+                .unwrap_or_default();
+            let index = sender
+                .toolcall_start(tool_call)
+                .await
+                .map_err(|_| closed())?;
+            sender
+                .toolcall_delta(index, &delta)
+                .await
+                .map_err(|_| closed())?;
+            sender.toolcall_end(index).await.map_err(|_| closed())?;
             Ok(())
         }
 
@@ -1956,6 +2170,53 @@ pub(crate) mod stream {
                 // from, already early-returned above.
                 _ => DoneReason::Stop,
             })
+        }
+    }
+
+    #[cfg(test)]
+    #[expect(clippy::panic, reason = "test code asserts freely")]
+    mod tests {
+        use super::GoogleRecordBuffer;
+        use crate::http::sse::MAX_SSE_EVENT_BYTES;
+
+        /// Scanning a delimiter-less input in chunks examines each byte once
+        /// plus the constant overlap needed for a cross-chunk delimiter.
+        #[test]
+        fn delimiter_scanning_is_linear_across_chunks() {
+            let mut records = GoogleRecordBuffer::new();
+            let chunk = vec![b'a'; 1024];
+            for _ in 0..128 {
+                records.push(&chunk);
+                assert!(records.next_segment().unwrap_or(None).is_none());
+            }
+            let input = 128 * 1024;
+            let overlap_allowance = 3 * 128;
+            assert!(
+                records.scanned_positions.get() <= input + overlap_allowance,
+                "scanned {} positions for {input} input bytes",
+                records.scanned_positions.get()
+            );
+        }
+
+        /// A record of exactly the cap is accepted when its CRLF delimiter
+        /// itself straddles later chunks.
+        #[test]
+        fn delimiter_at_the_cap_boundary_is_not_overflow() {
+            let mut records = GoogleRecordBuffer::new();
+            records.push(&vec![b'a'; MAX_SSE_EVENT_BYTES]);
+            assert!(records.next_segment().unwrap_or(None).is_none());
+            records.push(b"\r");
+            assert!(records.next_segment().unwrap_or(None).is_none());
+            for byte in b"\n\r" {
+                records.push(&[*byte]);
+                assert!(records.next_segment().unwrap_or(None).is_none());
+            }
+            records.push(b"\n");
+            let segment = records
+                .next_segment()
+                .unwrap_or(None)
+                .unwrap_or_else(|| panic!("expected the completed record"));
+            assert_eq!(segment.len(), MAX_SSE_EVENT_BYTES);
         }
     }
 }

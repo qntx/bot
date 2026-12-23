@@ -129,6 +129,15 @@ pub enum GcpError {
         /// The JSON parser text.
         message: String,
     },
+    /// The successful token response was already expired.
+    #[error("The Google token response carried an already-expired access token")]
+    TokenResponseExpired,
+    /// The token response body exceeded the response byte ceiling.
+    #[error("The Google token response exceeded the {limit} byte limit")]
+    TokenResponseTooLarge {
+        /// The enforced byte ceiling.
+        limit: usize,
+    },
     /// The successful token response had no usable access token.
     #[error("The Google token response carried no access_token")]
     TokenResponseMissingAccessToken,
@@ -382,6 +391,10 @@ pub mod acquire {
     /// google-auth-library's default `eagerRefreshThresholdMillis`.
     pub const EAGER_REFRESH_THRESHOLD_MS: i64 = 300_000;
 
+    /// OAuth token JSON is small; the read uses the same order of bound as
+    /// provider error bodies while failing rather than truncating success JSON.
+    const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
+
     /// The well-known ADC path, per platform: `CLOUDSDK_CONFIG` wins
     /// everywhere, then `$HOME/.config/gcloud` on unix or `%APPDATA%\gcloud`
     /// on Windows, with `application_default_credentials.json` inside.
@@ -510,24 +523,7 @@ pub mod acquire {
         signal: &CancellationToken,
         token_url: &str,
     ) -> Result<String, GcpError> {
-        let cache_key = match credentials {
-            GcpCredentials::ServiceAccount {
-                client_email,
-                private_key,
-            } => {
-                format!(
-                    "sa:{client_email}:{VERTEX_SCOPE}:{}",
-                    key_fingerprint(private_key)
-                )
-            }
-            GcpCredentials::AuthorizedUser {
-                client_id,
-                refresh_token,
-                ..
-            } => {
-                format!("au:{client_id}:{}", key_fingerprint(refresh_token))
-            }
-        };
+        let cache_key = cache_key(credentials);
         let now_ms = crate::stream::accumulator::wall_ms();
         if let Some(token) = cache.get(&cache_key, now_ms, EAGER_REFRESH_THRESHOLD_MS) {
             return Ok(token);
@@ -563,12 +559,7 @@ pub mod acquire {
             )
             .await
             .map_err(|error| token_exchange_error(error, credentials, assertion.as_deref()))?;
-        let bytes = response
-            .bytes()
-            .await
-            .map_err(|error| GcpError::TokenResponseRead {
-                message: error.to_string(),
-            })?;
+        let bytes = bounded_token_body(response).await?;
         let text = String::from_utf8_lossy(&bytes);
         let data: Value =
             crate::json::from_str(&text).map_err(|error| GcpError::TokenResponseParse {
@@ -590,10 +581,11 @@ pub mod acquire {
             .and_then(Value::as_str)
             .filter(|token| !token.is_empty())
             .ok_or(GcpError::TokenResponseMissingAccessToken)?;
-        let expires_in = data
-            .get("expires_in")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
+        let expires_in_value = data.get("expires_in").and_then(Value::as_i64);
+        if expires_in_value.is_some_and(|expires_in| expires_in <= 0) {
+            return Err(GcpError::TokenResponseExpired);
+        }
+        let expires_in = expires_in_value.unwrap_or_default();
         cache.insert(
             &cache_key,
             CachedToken {
@@ -603,6 +595,26 @@ pub mod acquire {
             },
         );
         Ok(access_token.to_owned())
+    }
+
+    /// Collect a successful token response through the response byte
+    /// ceiling instead of buffering it without a bound.
+    async fn bounded_token_body(response: reqwest::Response) -> Result<bytes::Bytes, GcpError> {
+        use futures::StreamExt as _;
+
+        let limit = MAX_TOKEN_RESPONSE_BYTES;
+        let mut stream = response.bytes_stream();
+        let mut body = bytes::BytesMut::new();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|error| GcpError::TokenResponseRead {
+                message: error.to_string(),
+            })?;
+            if body.len().saturating_add(chunk.len()) > limit {
+                return Err(GcpError::TokenResponseTooLarge { limit });
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body.freeze())
     }
 
     /// The error for a refused or failed token POST. An OAuth JSON body
@@ -677,6 +689,29 @@ pub mod acquire {
             secrets.push(assertion.to_owned());
         }
         crate::auth::redact::redact_secret_values(text, secrets.iter().map(String::as_str))
+    }
+
+    /// The cache key of one credential grant, stable across token
+    /// acquisitions without exposing key material.
+    pub(crate) fn cache_key(credentials: &GcpCredentials) -> String {
+        match credentials {
+            GcpCredentials::ServiceAccount {
+                client_email,
+                private_key,
+            } => {
+                format!(
+                    "sa:{client_email}:{VERTEX_SCOPE}:{}",
+                    key_fingerprint(private_key)
+                )
+            }
+            GcpCredentials::AuthorizedUser {
+                client_id,
+                refresh_token,
+                ..
+            } => {
+                format!("au:{client_id}:{}", key_fingerprint(refresh_token))
+            }
+        }
     }
 
     /// A short stable fingerprint of the key material for the cache key —
@@ -855,6 +890,63 @@ pub mod acquire {
                 matches!(error, GcpError::TokenResponseParse { .. }),
                 "expected TokenResponseParse, got {error:?}"
             );
+        }
+
+        #[tokio::test]
+        async fn oversized_successful_token_response_is_rejected() {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/token"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_bytes(vec![b'x'; MAX_TOKEN_RESPONSE_BYTES + 1])
+                        .insert_header("content-type", "application/json"),
+                )
+                .mount(&server)
+                .await;
+            let error = access_token_for_url(
+                &http(),
+                &TokenCache::new(),
+                &authorized_user(),
+                &CancellationToken::new(),
+                &format!("{}/token", server.uri()),
+            )
+            .await
+            .unwrap_err();
+            assert!(
+                matches!(error, GcpError::TokenResponseTooLarge { .. }),
+                "expected a typed overflow error, got {error:?}"
+            );
+        }
+
+        async fn assert_expired_token_response_is_rejected(expires_in: i64) {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/token"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+                    "access_token": "expired-access-token",
+                    "expires_in": expires_in
+                })))
+                .mount(&server)
+                .await;
+            let result = access_token_for_url(
+                &http(),
+                &TokenCache::new(),
+                &authorized_user(),
+                &CancellationToken::new(),
+                &format!("{}/token", server.uri()),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(GcpError::TokenResponseExpired)),
+                "expires_in {expires_in} must be a typed error: {result:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn expired_successful_token_response_is_rejected() {
+            assert_expired_token_response_is_rejected(0).await;
+            assert_expired_token_response_is_rejected(-30).await;
         }
 
         #[tokio::test]
