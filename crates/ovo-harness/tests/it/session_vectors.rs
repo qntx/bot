@@ -292,7 +292,7 @@ async fn run_action(
             json!({ "followUpMode": queue_mode_wire(runtime.follow_up_mode()) })
         }
         "reload" => {
-            let error = match runtime.reload().await {
+            let error = match runtime.reload() {
                 Ok(()) => Value::Null,
                 Err(error) => json!(error.to_string()),
             };

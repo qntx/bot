@@ -46,12 +46,7 @@ impl AgentSession {
     /// # Errors
     /// Returns [`ReloadError`] while streaming or compacting, checked in
     /// this order before anything mutates.
-    #[expect(
-        clippy::unused_async,
-        clippy::unused_async_trait_impl,
-        reason = "upstream's reload is async over its write queue and resource loader; ovo's are synchronous, and the async signature keeps the call-site interface"
-    )]
-    pub async fn reload(&self) -> Result<(), ReloadError> {
+    pub fn reload(&self) -> Result<(), ReloadError> {
         if self.is_streaming() {
             return Err(ReloadError::Streaming);
         }
