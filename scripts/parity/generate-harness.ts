@@ -301,6 +301,8 @@ type Scenario = {
   /** Register the faux provider without credentials. */
   noAuth?: true;
   tokensPerSecond?: number;
+  /** Permission mode of the scenario TMPDIR, for deterministic output-spill failure cases. */
+  tmpMode?: number;
   /** In-memory settings (`SettingsManager.inMemory`), e.g. `{ compaction: {...} }`. */
   settings?: JsonObject;
   /**
@@ -1247,6 +1249,7 @@ function scenarios(): Scenario[] {
     {
       name: "bash-truncation-spill-error",
       upstreamTests: ["packages/coding-agent/test/suite/agent-session-bash-persistence.test.ts"],
+      tmpMode: 0o555,
       phases: [
         {
           create: { model: "faux-1" },
@@ -1254,13 +1257,7 @@ function scenarios(): Scenario[] {
             {
               text: "Hi.",
               responses: [reply([text("hello")])],
-              afterIdle: [
-                {
-                  type: "executeBash",
-                  command:
-                    "chmod 555 ../tmp; seq 1 20000; status=$?; chmod 755 ../tmp; exit $status",
-                },
-              ],
+              afterIdle: [{ type: "executeBash", command: "seq 1 20000" }],
               omitBashChunkEvents: true,
             },
           ],
@@ -2309,6 +2306,9 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   for (const dir of [cwd, agentDir, sessionDir, join(root, "home"), join(root, "tmp")]) {
     mkdirSync(dir, { recursive: true });
   }
+  if (scenario.tmpMode !== undefined) {
+    chmodSync(join(root, "tmp"), scenario.tmpMode);
+  }
   process.env["HOME"] = join(root, "home");
   process.env["TMPDIR"] = join(root, "tmp");
   process.env["PI_CODING_AGENT_DIR"] = agentDir;
@@ -2764,6 +2764,9 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       spillFiles["pi-bash-$HEX.log"] = readFileSync(join(tmpDir, name), "utf8");
     }
   }
+  if (scenario.tmpMode !== undefined) {
+    chmodSync(tmpDir, 0o755);
+  }
   removeRoot(root);
   const input: JsonObject = {
     upstreamTests: scenario.upstreamTests,
@@ -2774,6 +2777,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
     ...(scenario.tokensPerSecond === undefined
       ? {}
       : { tokensPerSecond: scenario.tokensPerSecond }),
+    ...(scenario.tmpMode === undefined ? {} : { tmpMode: scenario.tmpMode }),
     files: toJson(scenario.files ?? {}),
     ...(scenario.settings === undefined ? {} : { settings: scenario.settings }),
     ...(scenario.settingsFiles === undefined ? {} : { settingsFiles: scenario.settingsFiles }),
