@@ -2351,456 +2351,461 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       "faux-harness-generator",
     );
   };
-  registerFauxApi();
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(agentDir, "auth.json"),
-    modelsPath: null,
-    allowModelNetwork: false,
-  });
-  // Keys stay present with `undefined` values exactly as the upstream runtime
-  // objects carry them; `exactOptionalPropertyTypes` cannot express that, and
-  // the facade types the fields by the config's own indexed types.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- upstream registration objects satisfy the config shape at runtime
-  const providerConfig = {
-    baseUrl: registration.models[0]?.baseUrl,
-    ...(scenario.noAuth === true ? {} : { apiKey: "faux-key" }),
-    api: registration.api,
-    models: registration.models.map((model) => ({
-      id: model.id,
-      name: model.name,
-      api: model.api,
-      reasoning: model.reasoning,
-      input: model.input,
-      inputLimits: model.inputLimits,
-      cost: model.cost,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-      baseUrl: model.baseUrl,
-      rank: model.rank,
-      label: model.label,
-    })),
-  } as ProviderConfigInput;
-  modelRuntime.registerProvider("faux", providerConfig);
+  try {
+    registerFauxApi();
+    const modelRuntime = await ModelRuntime.create({
+      authPath: join(agentDir, "auth.json"),
+      modelsPath: null,
+      allowModelNetwork: false,
+    });
+    // Keys stay present with `undefined` values exactly as the upstream runtime
+    // objects carry them; `exactOptionalPropertyTypes` cannot express that, and
+    // the facade types the fields by the config's own indexed types.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- upstream registration objects satisfy the config shape at runtime
+    const providerConfig = {
+      baseUrl: registration.models[0]?.baseUrl,
+      ...(scenario.noAuth === true ? {} : { apiKey: "faux-key" }),
+      api: registration.api,
+      models: registration.models.map((model) => ({
+        id: model.id,
+        name: model.name,
+        api: model.api,
+        reasoning: model.reasoning,
+        input: model.input,
+        inputLimits: model.inputLimits,
+        cost: model.cost,
+        contextWindow: model.contextWindow,
+        maxTokens: model.maxTokens,
+        baseUrl: model.baseUrl,
+        rank: model.rank,
+        label: model.label,
+      })),
+    } as ProviderConfigInput;
+    modelRuntime.registerProvider("faux", providerConfig);
 
-  const phases: Json[] = [];
-  let sessionFile: string | undefined;
-  let seed: JsonObject | undefined;
-  if (scenario.seed !== undefined) {
-    const manager = SessionManager.create(cwd, sessionDir);
-    scenario.seed(manager);
-    sessionFile = manager.getSessionFile();
-    if (sessionFile === undefined || !existsSync(sessionFile)) {
-      throw new Error(`generator: ${scenario.name} seed wrote no session file`);
-    }
-    // Seeds set their own entry times; the runtime starts again at T0.
-    now = T0;
-    seed = {
-      file: sessionFile.slice(sessionDir.length + 1),
-      lines: parseJsonLines(readFileSync(sessionFile, "utf8")),
-    };
-  }
-  if (scenario.settingsFiles !== undefined) {
-    if (scenario.settingsFiles.agent !== undefined) {
-      writeFileSync(
-        join(agentDir, "settings.json"),
-        `${JSON.stringify(scenario.settingsFiles.agent, null, 2)}\n`,
-      );
-    }
-    if (scenario.settingsFiles.project !== undefined) {
-      mkdirSync(join(cwd, ".pi"), { recursive: true });
-      writeFileSync(
-        join(cwd, ".pi", "settings.json"),
-        `${JSON.stringify(scenario.settingsFiles.project, null, 2)}\n`,
-      );
-    }
-  }
-  for (const phase of scenario.phases) {
-    const settingsManager =
-      scenario.settingsFiles === undefined
-        ? SettingsManager.inMemory(scenario.settings ?? {})
-        : SettingsManager.create(cwd, agentDir);
-    const resourceLoader = new DefaultResourceLoader({
-      cwd,
-      agentDir,
-      settingsManager,
-      noExtensions: true,
-      noSkills: scenario.resources !== true,
-      noPromptTemplates: scenario.resources !== true,
-      noThemes: true,
-      noContextFiles: scenario.resources !== true,
-    });
-    await resourceLoader.reload();
-    const sessionManager =
-      phase.open === true && sessionFile !== undefined
-        ? SessionManager.open(sessionFile, sessionDir)
-        : SessionManager.create(cwd, sessionDir);
-    const model =
-      phase.create.model === undefined
-        ? undefined
-        : modelRuntime.getModel("faux", phase.create.model);
-    const { session, modelFallbackMessage } = await createAgentSession({
-      cwd,
-      agentDir,
-      modelRuntime,
-      settingsManager,
-      resourceLoader,
-      sessionManager,
-      ...(model === undefined ? {} : { model }),
-      ...(phase.create.thinkingLevel === undefined
-        ? {}
-        : { thinkingLevel: phase.create.thinkingLevel }),
-      ...(phase.create.tools === undefined ? {} : { tools: phase.create.tools }),
-      ...(phase.create.excludeTools === undefined
-        ? {}
-        : { excludeTools: phase.create.excludeTools }),
-      ...(phase.create.noTools === undefined ? {} : { noTools: phase.create.noTools }),
-    });
-    const events: AgentSessionEvent[] = [];
-    const unsubscribe = session.subscribe((event) => {
-      events.push(event);
-    });
-    const created = {
-      model: session.model ? `${session.model.provider}/${session.model.id}` : null,
-      thinkingLevel: session.thinkingLevel,
-      activeTools: session.getActiveToolNames(),
-      systemPrompt: session.systemPrompt,
-      modelFallbackMessage: modelFallbackMessage ?? null,
-    };
-    const prompts: Json[] = [];
-    for (const prompt of phase.prompts) {
-      now = T0 + (prompt.at ?? 0);
-      const requests: Json[] = [];
-      registration.setResponses(
-        prompt.responses.map((message) => (context: unknown, options?: Record<string, unknown>) => {
-          requests.push({
-            context: toJson(context),
-            options: toJson({
-              reasoning: options?.["reasoning"],
-              sessionId: options?.["sessionId"],
-            }),
-          });
-          return structuredClone(message);
-        }),
-      );
-      events.length = 0;
-      let aborted = false;
-      let compaction: Promise<Json> | undefined;
-      const runCompact = async (customInstructions?: string): Promise<Json> => {
-        try {
-          return toJson({ result: await session.compact(customInstructions), error: null });
-        } catch (error_: unknown) {
-          return { error: error_ instanceof Error ? error_.message : String(error_) };
-        }
+    const phases: Json[] = [];
+    let sessionFile: string | undefined;
+    let seed: JsonObject | undefined;
+    if (scenario.seed !== undefined) {
+      const manager = SessionManager.create(cwd, sessionDir);
+      scenario.seed(manager);
+      sessionFile = manager.getSessionFile();
+      if (sessionFile === undefined || !existsSync(sessionFile)) {
+        throw new Error(`generator: ${scenario.name} seed wrote no session file`);
+      }
+      // Seeds set their own entry times; the runtime starts again at T0.
+      now = T0;
+      seed = {
+        file: sessionFile.slice(sessionDir.length + 1),
+        lines: parseJsonLines(readFileSync(sessionFile, "utf8")),
       };
-      const abortListener = session.subscribe((event) => {
-        if (aborted || prompt.abort === undefined) {
-          return;
-        }
-        if (
-          prompt.abort.on === "text_delta" &&
-          event.type === "message_update" &&
-          event.assistantMessageEvent.type === "text_delta"
-        ) {
-          aborted = true;
-          if (prompt.abort.action === "compact") {
-            compaction = runCompact();
-          } else {
-            void session.abort();
-          }
-        } else if (prompt.abort.on === "compaction_start" && event.type === "compaction_start") {
-          aborted = true;
-          setTimeout(() => void session.abort(), prompt.abort.delayMs);
-        } else if (
-          prompt.abort.on === "tool_execution_start" &&
-          event.type === "tool_execution_start"
-        ) {
-          aborted = true;
-          setTimeout(() => void session.abort(), prompt.abort.delayMs);
-        }
+    }
+    if (scenario.settingsFiles !== undefined) {
+      if (scenario.settingsFiles.agent !== undefined) {
+        writeFileSync(
+          join(agentDir, "settings.json"),
+          `${JSON.stringify(scenario.settingsFiles.agent, null, 2)}\n`,
+        );
+      }
+      if (scenario.settingsFiles.project !== undefined) {
+        mkdirSync(join(cwd, ".pi"), { recursive: true });
+        writeFileSync(
+          join(cwd, ".pi", "settings.json"),
+          `${JSON.stringify(scenario.settingsFiles.project, null, 2)}\n`,
+        );
+      }
+    }
+    for (const phase of scenario.phases) {
+      const settingsManager =
+        scenario.settingsFiles === undefined
+          ? SettingsManager.inMemory(scenario.settings ?? {})
+          : SettingsManager.create(cwd, agentDir);
+      const resourceLoader = new DefaultResourceLoader({
+        cwd,
+        agentDir,
+        settingsManager,
+        noExtensions: true,
+        noSkills: scenario.resources !== true,
+        noPromptTemplates: scenario.resources !== true,
+        noThemes: true,
+        noContextFiles: scenario.resources !== true,
       });
-      // Queue and bash actions: each fires exactly once, on its triggering event or immediately,
-      // and its settled result is recorded in declaration order. Bash executions are awaited after
-      // the run settles; everything else settles synchronously with its call.
-      const actionResults: Array<Json | undefined> = (prompt.actions ?? []).map(() => undefined);
-      const pendingBash: Array<{ index: number; promise: Promise<unknown> }> = [];
-      const fired = new Set<number>();
-      const runAction = async (index: number, action: Action): Promise<void> => {
-        const { op } = action;
-        try {
-          switch (op.type) {
-            case "steer":
-              actionResults[index] = toJson({
-                disposition: await session.steer(op.text, op.images),
+      await resourceLoader.reload();
+      const sessionManager =
+        phase.open === true && sessionFile !== undefined
+          ? SessionManager.open(sessionFile, sessionDir)
+          : SessionManager.create(cwd, sessionDir);
+      const model =
+        phase.create.model === undefined
+          ? undefined
+          : modelRuntime.getModel("faux", phase.create.model);
+      const { session, modelFallbackMessage } = await createAgentSession({
+        cwd,
+        agentDir,
+        modelRuntime,
+        settingsManager,
+        resourceLoader,
+        sessionManager,
+        ...(model === undefined ? {} : { model }),
+        ...(phase.create.thinkingLevel === undefined
+          ? {}
+          : { thinkingLevel: phase.create.thinkingLevel }),
+        ...(phase.create.tools === undefined ? {} : { tools: phase.create.tools }),
+        ...(phase.create.excludeTools === undefined
+          ? {}
+          : { excludeTools: phase.create.excludeTools }),
+        ...(phase.create.noTools === undefined ? {} : { noTools: phase.create.noTools }),
+      });
+      const events: AgentSessionEvent[] = [];
+      const unsubscribe = session.subscribe((event) => {
+        events.push(event);
+      });
+      const created = {
+        model: session.model ? `${session.model.provider}/${session.model.id}` : null,
+        thinkingLevel: session.thinkingLevel,
+        activeTools: session.getActiveToolNames(),
+        systemPrompt: session.systemPrompt,
+        modelFallbackMessage: modelFallbackMessage ?? null,
+      };
+      const prompts: Json[] = [];
+      for (const prompt of phase.prompts) {
+        now = T0 + (prompt.at ?? 0);
+        const requests: Json[] = [];
+        registration.setResponses(
+          prompt.responses.map(
+            (message) => (context: unknown, options?: Record<string, unknown>) => {
+              requests.push({
+                context: toJson(context),
+                options: toJson({
+                  reasoning: options?.["reasoning"],
+                  sessionId: options?.["sessionId"],
+                }),
               });
-              break;
-            case "followUp":
-              actionResults[index] = toJson({
-                disposition: await session.followUp(op.text, op.images),
-              });
-              break;
-            case "clearQueue":
-              actionResults[index] = toJson({ cleared: session.clearQueue() });
-              break;
-            case "prompt": {
-              let promptError: string | null = null;
-              try {
-                await session.prompt(
-                  op.text,
-                  op.streamingBehavior === undefined
-                    ? undefined
-                    : { streamingBehavior: op.streamingBehavior },
-                );
-              } catch (error_: unknown) {
-                promptError = error_ instanceof Error ? error_.message : String(error_);
-              }
-              actionResults[index] = toJson({ error: promptError });
-              break;
-            }
-            case "executeBash": {
-              const promise = session.executeBash(
-                op.command,
-                undefined,
-                op.excludeFromContext === undefined
-                  ? undefined
-                  : { excludeFromContext: op.excludeFromContext },
-              );
-              pendingBash.push({ index, promise });
-              break;
-            }
-            case "abortBash":
-              session.abortBash();
-              actionResults[index] = toJson({ aborted: true });
-              break;
-            case "setSteeringMode":
-              session.setSteeringMode(op.mode);
-              actionResults[index] = toJson({ steeringMode: session.steeringMode });
-              break;
-            case "setFollowUpMode":
-              session.setFollowUpMode(op.mode);
-              actionResults[index] = toJson({ followUpMode: session.followUpMode });
-              break;
-            case "reload": {
-              let reloadError: string | null = null;
-              try {
-                await session.reload();
-                // `resetApiProviders` clears the runtime-registered faux api;
-                // the same core re-registers, exactly as upstream's tests
-                // re-register after a reload.
-                registerFauxApi();
-              } catch (error_: unknown) {
-                reloadError = error_ instanceof Error ? error_.message : String(error_);
-              }
-              const state: JsonObject = {
-                steeringMode: session.steeringMode,
-                followUpMode: session.followUpMode,
-                activeTools: session.getActiveToolNames(),
-                systemPrompt: session.systemPrompt,
-              };
-              if (op.snapshotCommands === true) {
-                state["commands"] = assembleRpcCommands(session);
-              }
-              actionResults[index] = toJson({
-                error: reloadError,
-                state,
-              });
-              break;
-            }
-            case "write": {
-              const target = join(root, op.path);
-              mkdirSync(dirname(target), { recursive: true });
-              writeFileSync(target, op.content.replaceAll("$ROOT", root));
-              actionResults[index] = toJson({ written: op.path });
-              break;
-            }
-            case "remove":
-              rmSync(join(root, op.path), { force: true });
-              actionResults[index] = toJson({ removed: op.path });
-              break;
+              return structuredClone(message);
+            },
+          ),
+        );
+        events.length = 0;
+        let aborted = false;
+        let compaction: Promise<Json> | undefined;
+        const runCompact = async (customInstructions?: string): Promise<Json> => {
+          try {
+            return toJson({ result: await session.compact(customInstructions), error: null });
+          } catch (error_: unknown) {
+            return { error: error_ instanceof Error ? error_.message : String(error_) };
           }
-        } catch (error_: unknown) {
-          actionResults[index] = toJson({
-            error: error_ instanceof Error ? error_.message : String(error_),
-          });
-        }
-      };
-      const settlePendingBash = async (pending: {
-        index: number;
-        promise: Promise<unknown>;
-      }): Promise<void> => {
-        if (actionResults[pending.index] !== undefined) {
-          return;
-        }
-        try {
-          actionResults[pending.index] = toJson({ result: await pending.promise });
-        } catch (error_: unknown) {
-          actionResults[pending.index] = toJson({
-            error: error_ instanceof Error ? error_.message : String(error_),
-          });
-        }
-      };
-      let actionChain: Promise<void> = Promise.resolve();
-      const fireAction = (index: number, action: Action): void => {
-        if (fired.has(index)) {
-          return;
-        }
-        fired.add(index);
-        const runActionStep = async (): Promise<void> => {
-          await runAction(index, action);
         };
-        // oxlint-disable-next-line promise/prefer-await-to-then -- the synchronous event listener must append to the ordered action chain
-        actionChain = actionChain.then(runActionStep);
-      };
-      const actionListener = session.subscribe((event) => {
-        for (const [index, action] of (prompt.actions ?? []).entries()) {
-          const hit =
-            (action.on === "text_delta" &&
-              event.type === "message_update" &&
-              event.assistantMessageEvent.type === "text_delta") ||
-            (action.on === "tool_execution_start" && event.type === "tool_execution_start") ||
-            (action.on === "agent_end" && event.type === "agent_end") ||
-            (action.on === "bash_execution_update" && event.type === "bash_execution_update") ||
-            (action.on === "compaction_start" && event.type === "compaction_start");
-          if (hit) {
-            fireAction(index, action);
+        const abortListener = session.subscribe((event) => {
+          if (aborted || prompt.abort === undefined) {
+            return;
           }
+          if (
+            prompt.abort.on === "text_delta" &&
+            event.type === "message_update" &&
+            event.assistantMessageEvent.type === "text_delta"
+          ) {
+            aborted = true;
+            if (prompt.abort.action === "compact") {
+              compaction = runCompact();
+            } else {
+              void session.abort();
+            }
+          } else if (prompt.abort.on === "compaction_start" && event.type === "compaction_start") {
+            aborted = true;
+            setTimeout(() => void session.abort(), prompt.abort.delayMs);
+          } else if (
+            prompt.abort.on === "tool_execution_start" &&
+            event.type === "tool_execution_start"
+          ) {
+            aborted = true;
+            setTimeout(() => void session.abort(), prompt.abort.delayMs);
+          }
+        });
+        // Queue and bash actions: each fires exactly once, on its triggering event or immediately,
+        // and its settled result is recorded in declaration order. Bash executions are awaited after
+        // the run settles; everything else settles synchronously with its call.
+        const actionResults: Array<Json | undefined> = (prompt.actions ?? []).map(() => undefined);
+        const pendingBash: Array<{ index: number; promise: Promise<unknown> }> = [];
+        const fired = new Set<number>();
+        const runAction = async (index: number, action: Action): Promise<void> => {
+          const { op } = action;
+          try {
+            switch (op.type) {
+              case "steer":
+                actionResults[index] = toJson({
+                  disposition: await session.steer(op.text, op.images),
+                });
+                break;
+              case "followUp":
+                actionResults[index] = toJson({
+                  disposition: await session.followUp(op.text, op.images),
+                });
+                break;
+              case "clearQueue":
+                actionResults[index] = toJson({ cleared: session.clearQueue() });
+                break;
+              case "prompt": {
+                let promptError: string | null = null;
+                try {
+                  await session.prompt(
+                    op.text,
+                    op.streamingBehavior === undefined
+                      ? undefined
+                      : { streamingBehavior: op.streamingBehavior },
+                  );
+                } catch (error_: unknown) {
+                  promptError = error_ instanceof Error ? error_.message : String(error_);
+                }
+                actionResults[index] = toJson({ error: promptError });
+                break;
+              }
+              case "executeBash": {
+                const promise = session.executeBash(
+                  op.command,
+                  undefined,
+                  op.excludeFromContext === undefined
+                    ? undefined
+                    : { excludeFromContext: op.excludeFromContext },
+                );
+                pendingBash.push({ index, promise });
+                break;
+              }
+              case "abortBash":
+                session.abortBash();
+                actionResults[index] = toJson({ aborted: true });
+                break;
+              case "setSteeringMode":
+                session.setSteeringMode(op.mode);
+                actionResults[index] = toJson({ steeringMode: session.steeringMode });
+                break;
+              case "setFollowUpMode":
+                session.setFollowUpMode(op.mode);
+                actionResults[index] = toJson({ followUpMode: session.followUpMode });
+                break;
+              case "reload": {
+                let reloadError: string | null = null;
+                try {
+                  await session.reload();
+                  // `resetApiProviders` clears the runtime-registered faux api;
+                  // the same core re-registers, exactly as upstream's tests
+                  // re-register after a reload.
+                  registerFauxApi();
+                } catch (error_: unknown) {
+                  reloadError = error_ instanceof Error ? error_.message : String(error_);
+                }
+                const state: JsonObject = {
+                  steeringMode: session.steeringMode,
+                  followUpMode: session.followUpMode,
+                  activeTools: session.getActiveToolNames(),
+                  systemPrompt: session.systemPrompt,
+                };
+                if (op.snapshotCommands === true) {
+                  state["commands"] = assembleRpcCommands(session);
+                }
+                actionResults[index] = toJson({
+                  error: reloadError,
+                  state,
+                });
+                break;
+              }
+              case "write": {
+                const target = join(root, op.path);
+                mkdirSync(dirname(target), { recursive: true });
+                writeFileSync(target, op.content.replaceAll("$ROOT", root));
+                actionResults[index] = toJson({ written: op.path });
+                break;
+              }
+              case "remove":
+                rmSync(join(root, op.path), { force: true });
+                actionResults[index] = toJson({ removed: op.path });
+                break;
+            }
+          } catch (error_: unknown) {
+            actionResults[index] = toJson({
+              error: error_ instanceof Error ? error_.message : String(error_),
+            });
+          }
+        };
+        const settlePendingBash = async (pending: {
+          index: number;
+          promise: Promise<unknown>;
+        }): Promise<void> => {
+          if (actionResults[pending.index] !== undefined) {
+            return;
+          }
+          try {
+            actionResults[pending.index] = toJson({ result: await pending.promise });
+          } catch (error_: unknown) {
+            actionResults[pending.index] = toJson({
+              error: error_ instanceof Error ? error_.message : String(error_),
+            });
+          }
+        };
+        let actionChain: Promise<void> = Promise.resolve();
+        const fireAction = (index: number, action: Action): void => {
+          if (fired.has(index)) {
+            return;
+          }
+          fired.add(index);
+          const runActionStep = async (): Promise<void> => {
+            await runAction(index, action);
+          };
+          // oxlint-disable-next-line promise/prefer-await-to-then -- the synchronous event listener must append to the ordered action chain
+          actionChain = actionChain.then(runActionStep);
+        };
+        const actionListener = session.subscribe((event) => {
+          for (const [index, action] of (prompt.actions ?? []).entries()) {
+            const hit =
+              (action.on === "text_delta" &&
+                event.type === "message_update" &&
+                event.assistantMessageEvent.type === "text_delta") ||
+              (action.on === "tool_execution_start" && event.type === "tool_execution_start") ||
+              (action.on === "agent_end" && event.type === "agent_end") ||
+              (action.on === "bash_execution_update" && event.type === "bash_execution_update") ||
+              (action.on === "compaction_start" && event.type === "compaction_start");
+            if (hit) {
+              fireAction(index, action);
+            }
+          }
+        });
+        let error: string | null = null;
+        if (prompt.compact === undefined) {
+          try {
+            await session.prompt(prompt.text ?? "", {
+              ...(prompt.images === undefined ? {} : { images: prompt.images }),
+              ...(prompt.streamingBehavior === undefined
+                ? {}
+                : { streamingBehavior: prompt.streamingBehavior }),
+            });
+          } catch (error_: unknown) {
+            error = error_ instanceof Error ? error_.message : String(error_);
+          }
+        } else {
+          compaction = runCompact(prompt.compact.customInstructions);
         }
-      });
-      let error: string | null = null;
-      if (prompt.compact === undefined) {
-        try {
-          await session.prompt(prompt.text ?? "", {
-            ...(prompt.images === undefined ? {} : { images: prompt.images }),
-            ...(prompt.streamingBehavior === undefined
-              ? {}
-              : { streamingBehavior: prompt.streamingBehavior }),
-          });
-        } catch (error_: unknown) {
-          error = error_ instanceof Error ? error_.message : String(error_);
-        }
-      } else {
-        compaction = runCompact(prompt.compact.customInstructions);
-      }
-      const compacted = compaction === undefined ? undefined : await compaction;
-      await session.waitForIdle();
-      await actionChain;
-      for (const pending of pendingBash.splice(0)) {
-        await settlePendingBash(pending);
-      }
-      for (const op of prompt.afterIdle ?? []) {
-        const index = actionResults.length;
-        actionResults.push(undefined);
-        await runAction(index, { on: "agent_end", op });
-        // Idle steps are sequential orchestration: settle one shell execution
-        // before starting the next so chunk boundaries cannot interleave.
+        const compacted = compaction === undefined ? undefined : await compaction;
+        await session.waitForIdle();
+        await actionChain;
         for (const pending of pendingBash.splice(0)) {
           await settlePendingBash(pending);
         }
-      }
-      await actionChain;
-      // Delayed actions that never saw their event still fire nowhere; a scenario that ends with
-      // unfired actions is a generator authoring bug.
-      const unfired = (prompt.actions ?? []).filter((_, index) => !fired.has(index)).length;
-      actionListener();
-      abortListener();
-      prompts.push({
-        ...(compacted === undefined ? {} : { compact: compacted }),
-        ...(prompt.actions === undefined && prompt.afterIdle === undefined
-          ? {}
-          : {
-              actionResults: actionResults.map((result) => result ?? null),
-              unfiredActions: unfired,
-            }),
-        requests,
-        events: events.flatMap((event) => {
-          if (prompt.omitBashChunkEvents === true && event.type === "bash_execution_update") {
-            return [];
+        for (const op of prompt.afterIdle ?? []) {
+          const index = actionResults.length;
+          actionResults.push(undefined);
+          await runAction(index, { on: "agent_end", op });
+          // Idle steps are sequential orchestration: settle one shell execution
+          // before starting the next so chunk boundaries cannot interleave.
+          for (const pending of pendingBash.splice(0)) {
+            await settlePendingBash(pending);
           }
-          const recorded = recordEvent(event);
-          return recorded === undefined ? [] : [recorded];
-        }),
-        error,
-        print:
-          error === null
-            ? printOutcome(session)
-            : { stdout: "", stderr: `${error}\n`, exitCode: 1 },
-        systemPrompt: session.systemPrompt,
-        activeTools: session.getActiveToolNames(),
-        pendingResponses: registration.getPendingResponseCount(),
+        }
+        await actionChain;
+        // Delayed actions that never saw their event still fire nowhere; a scenario that ends with
+        // unfired actions is a generator authoring bug.
+        const unfired = (prompt.actions ?? []).filter((_, index) => !fired.has(index)).length;
+        actionListener();
+        abortListener();
+        prompts.push({
+          ...(compacted === undefined ? {} : { compact: compacted }),
+          ...(prompt.actions === undefined && prompt.afterIdle === undefined
+            ? {}
+            : {
+                actionResults: actionResults.map((result) => result ?? null),
+                unfiredActions: unfired,
+              }),
+          requests,
+          events: events.flatMap((event) => {
+            if (prompt.omitBashChunkEvents === true && event.type === "bash_execution_update") {
+              return [];
+            }
+            const recorded = recordEvent(event);
+            return recorded === undefined ? [] : [recorded];
+          }),
+          error,
+          print:
+            error === null
+              ? printOutcome(session)
+              : { stdout: "", stderr: `${error}\n`, exitCode: 1 },
+          systemPrompt: session.systemPrompt,
+          activeTools: session.getActiveToolNames(),
+          pendingResponses: registration.getPendingResponseCount(),
+        });
+      }
+      now = T0;
+      unsubscribe();
+      await session.abort();
+      session.dispose();
+      sessionFile = sessionManager.getSessionFile();
+      const files = sessionFiles(sessionDir);
+      const written =
+        sessionFile !== undefined && files.includes(sessionFile.slice(sessionDir.length + 1))
+          ? readFileSync(sessionFile, "utf8")
+          : null;
+      phases.push({
+        created,
+        prompts,
+        sessionFiles: files,
+        sessionFile: sessionFile === undefined ? null : sessionFile.slice(sessionDir.length + 1),
+        sessionLines: written === null ? null : parseJsonLines(written),
       });
     }
-    now = T0;
-    unsubscribe();
-    await session.abort();
-    session.dispose();
-    sessionFile = sessionManager.getSessionFile();
-    const files = sessionFiles(sessionDir);
-    const written =
-      sessionFile !== undefined && files.includes(sessionFile.slice(sessionDir.length + 1))
-        ? readFileSync(sessionFile, "utf8")
-        : null;
-    phases.push({
-      created,
-      prompts,
-      sessionFiles: files,
-      sessionFile: sessionFile === undefined ? null : sessionFile.slice(sessionDir.length + 1),
-      sessionLines: written === null ? null : parseJsonLines(written),
-    });
-  }
-  faux.unregisterApiProviders("faux-harness-generator");
-  const workFiles: JsonObject = {};
-  for (const name of readdirSync(cwd).toSorted()) {
-    // Directories (a project `.pi` of the reload scenarios) are not files;
-    // nested mutations are observable through the reload state snapshots.
-    if (statSync(join(cwd, name)).isFile()) {
-      workFiles[name] = readFileSync(join(cwd, name), "utf8");
+    const workFiles: JsonObject = {};
+    for (const name of readdirSync(cwd).toSorted()) {
+      // Directories (a project `.pi` of the reload scenarios) are not files;
+      // nested mutations are observable through the reload state snapshots.
+      if (statSync(join(cwd, name)).isFile()) {
+        workFiles[name] = readFileSync(join(cwd, name), "utf8");
+      }
     }
-  }
-  const tmpDir = join(root, "tmp");
-  const spillFiles: JsonObject = {};
-  for (const name of readdirSync(tmpDir).toSorted()) {
-    if (name.startsWith("pi-bash-") && name.endsWith(".log")) {
-      // Exactly one spill file per scenario is ever written; a second one would overwrite the
-      // key, which the vector diff would surface as a missing file.
-      spillFiles["pi-bash-$HEX.log"] = readFileSync(join(tmpDir, name), "utf8");
+    const tmpDir = join(root, "tmp");
+    const spillFiles: JsonObject = {};
+    for (const name of readdirSync(tmpDir).toSorted()) {
+      if (name.startsWith("pi-bash-") && name.endsWith(".log")) {
+        // Exactly one spill file per scenario is ever written; a second one would overwrite the
+        // key, which the vector diff would surface as a missing file.
+        spillFiles["pi-bash-$HEX.log"] = readFileSync(join(tmpDir, name), "utf8");
+      }
     }
-  }
-  if (scenario.tmpMode !== undefined) {
-    chmodSync(tmpDir, 0o755);
-  }
-  removeRoot(root);
-  const input: JsonObject = {
-    upstreamTests: scenario.upstreamTests,
-    t0: T0,
-    packageDir: PACKAGE_DIR,
-    models: toJson(models),
-    auth: scenario.noAuth !== true,
-    ...(scenario.tokensPerSecond === undefined
-      ? {}
-      : { tokensPerSecond: scenario.tokensPerSecond }),
-    ...(scenario.tmpMode === undefined ? {} : { tmpMode: scenario.tmpMode }),
-    files: toJson(scenario.files ?? {}),
-    ...(scenario.settings === undefined ? {} : { settings: scenario.settings }),
-    ...(scenario.settingsFiles === undefined ? {} : { settingsFiles: scenario.settingsFiles }),
-    ...(scenario.resources === undefined ? {} : { resources: scenario.resources }),
-    ...(scenario.agentFiles === undefined ? {} : { agentFiles: scenario.agentFiles }),
-    ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
-    phases: toJson(scenario.phases),
-  };
-  return {
-    name: scenario.name,
-    input,
-    expected: asJsonObject(
-      normalize(
-        {
-          phases,
-          workFiles,
-          ...(Object.keys(spillFiles).length === 0 ? {} : { spillFiles }),
-        },
-        root,
+    if (scenario.tmpMode !== undefined) {
+      chmodSync(tmpDir, 0o755);
+    }
+    removeRoot(root);
+    const input: JsonObject = {
+      upstreamTests: scenario.upstreamTests,
+      t0: T0,
+      packageDir: PACKAGE_DIR,
+      models: toJson(models),
+      auth: scenario.noAuth !== true,
+      ...(scenario.tokensPerSecond === undefined
+        ? {}
+        : { tokensPerSecond: scenario.tokensPerSecond }),
+      ...(scenario.tmpMode === undefined ? {} : { tmpMode: scenario.tmpMode }),
+      files: toJson(scenario.files ?? {}),
+      ...(scenario.settings === undefined ? {} : { settings: scenario.settings }),
+      ...(scenario.settingsFiles === undefined ? {} : { settingsFiles: scenario.settingsFiles }),
+      ...(scenario.resources === undefined ? {} : { resources: scenario.resources }),
+      ...(scenario.agentFiles === undefined ? {} : { agentFiles: scenario.agentFiles }),
+      ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
+      phases: toJson(scenario.phases),
+    };
+    return {
+      name: scenario.name,
+      input,
+      expected: asJsonObject(
+        normalize(
+          {
+            phases,
+            workFiles,
+            ...(Object.keys(spillFiles).length === 0 ? {} : { spillFiles }),
+          },
+          root,
+        ),
       ),
-    ),
-    classes: ["wall-clock"],
-  };
+      classes: ["wall-clock"],
+    };
+  } finally {
+    faux.unregisterApiProviders("faux-harness-generator");
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
