@@ -126,6 +126,13 @@ describe("JsonlDecoder", () => {
     expect(decodeAll([Uint8Array.of(0x22, 0xff, 0x22, 0x0a)])).toStrictEqual(["\uFFFD"]);
   });
 
+  test("does not strip a leading UTF-8 BOM", () => {
+    const input = Uint8Array.of(0xef, 0xbb, 0xbf, 0x31, 0x0a);
+    const error = captureThrow(() => decodeAll([input]));
+    expect(error).toBeInstanceOf(JsonlError);
+    expect((error as JsonlError).line).toBe("\uFEFF1");
+  });
+
   test("throws JsonlError carrying the offending line and cause on invalid JSON", () => {
     const decoder = new JsonlDecoder();
     const thrown = captureThrow(() => decoder.push(bytes("{oops}\n")));
