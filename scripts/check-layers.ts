@@ -159,8 +159,8 @@ forbid("ovo-harness", "-p ovo-harness -e normal", HTTP_STACK, "HTTP stack");
 
 // ovo-host is the host assembly layer: it is the one crate allowed to combine
 // the HTTP client, process environment, credentials, settings, trust, models,
-// resources, and session selection. Its workspace surface is exactly the
-// harness layer plus the configuration crate; ovo-ai enters only through the
+// resources, and session selection. Its workspace surface is the harness crate
+// plus the harness layer's workspace set; ovo-ai enters only through the
 // host/http features and ovo-agent only through its runtime feature.
 const hostPkg = cargoMetadata.packages.find((p) => p.name === "ovo-host");
 if (hostPkg) {
@@ -203,8 +203,8 @@ if (hostPkg) {
   process.exitCode = 1;
 }
 
-// ovo-cli is the binary: it may add ovo-harness on top of the harness's set,
-// and ovo-testkit only as a dev-dependency or behind the test-faux feature.
+// ovo-cli is the binary: it may add the host assembly layer on top of the
+// harness's set, and ovo-testkit only as a dev-dependency or behind test-faux.
 // As with ovo-harness, `forbidTokioHostFeatures` is not called: ovo-cli
 // legitimately pulls tokio process/fs through ovo-tools.
 const cliPkg = cargoMetadata.packages.find((p) => p.name === "ovo-cli");

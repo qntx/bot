@@ -181,18 +181,6 @@ struct HostSessionFactory {
     policy: ovo_config::settings::DefaultProjectTrust,
 }
 
-impl std::fmt::Debug for HostSessionFactory {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("HostSessionFactory")
-            .field("options", &self.options)
-            .field("process_cwd", &self.process_cwd)
-            .field("process_trusted", &self.process_trusted)
-            .field("policy", &self.policy)
-            .finish_non_exhaustive()
-    }
-}
-
 impl SessionFactory for HostSessionFactory {
     fn create(
         &self,
