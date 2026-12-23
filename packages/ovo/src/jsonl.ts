@@ -55,7 +55,8 @@ export class JsonlDecoder {
   readonly #decoder = new TextDecoder("utf-8", { ignoreBOM: true });
   #buffer: Uint8Array;
   #length = 0;
-  #failure: JsonlError | JsonlLimitError | undefined;
+  #failed = false;
+  #failure: unknown;
 
   constructor(maxRecordBytes: number = DEFAULT_MAX_RECORD_BYTES) {
     if (!Number.isSafeInteger(maxRecordBytes) || maxRecordBytes <= 0) {
@@ -68,27 +69,37 @@ export class JsonlDecoder {
   /** Feeds UTF-8 bytes and returns every record completed by them. */
   push(chunk: Uint8Array): unknown[] {
     this.#throwIfFailed();
-    const records: unknown[] = [];
-    let start = 0;
-    while (start < chunk.length) {
-      const lf = chunk.indexOf(LF, start);
-      const end = lf === -1 ? chunk.length : lf;
-      this.#append(chunk, start, end);
-      if (lf === -1) {
-        break;
+    try {
+      const records: unknown[] = [];
+      let start = 0;
+      while (start < chunk.length) {
+        const lf = chunk.indexOf(LF, start);
+        const end = lf === -1 ? chunk.length : lf;
+        this.#append(chunk, start, end);
+        if (lf === -1) {
+          break;
+        }
+        this.#complete(records);
+        start = lf + 1;
       }
-      this.#complete(records);
-      start = lf + 1;
+      return records;
+    } catch (error) {
+      this.#poison(error);
+      throw error;
     }
-    return records;
   }
 
   /** Returns a final unterminated record, if present. */
   end(): unknown[] {
     this.#throwIfFailed();
-    const records: unknown[] = [];
-    this.#complete(records);
-    return records;
+    try {
+      const records: unknown[] = [];
+      this.#complete(records);
+      return records;
+    } catch (error) {
+      this.#poison(error);
+      throw error;
+    }
   }
 
   #append(chunk: Uint8Array, start: number, end: number): void {
@@ -133,15 +144,22 @@ export class JsonlDecoder {
   }
 
   #throwIfFailed(): void {
-    if (this.#failure !== undefined) {
+    if (this.#failed) {
       throw this.#failure;
     }
   }
 
+  #poison(error: unknown): void {
+    if (!this.#failed) {
+      this.#failed = true;
+      this.#failure = error;
+      this.#length = 0;
+      this.#buffer = new Uint8Array(0);
+    }
+  }
+
   #fail(error: JsonlError | JsonlLimitError): never {
-    this.#failure = error;
-    this.#length = 0;
-    this.#buffer = new Uint8Array(0);
+    this.#poison(error);
     throw error;
   }
 }

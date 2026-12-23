@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vite-plus/test";
+import { describe, expect, test, vi } from "vite-plus/test";
 
 import { JsonlDecoder, JsonlError, JsonlLimitError, encodeJsonl } from "../src/index.ts";
 
@@ -49,6 +49,44 @@ function outcomeSnapshot(chunks: ReadonlyArray<Uint8Array>, maxRecordBytes: numb
 
 function splitOutcome(input: Uint8Array, split: number, maxRecordBytes: number): unknown {
   return outcomeSnapshot([input.slice(0, split), input.slice(split)], maxRecordBytes);
+}
+
+function firstFailureAtSplit(
+  input: Uint8Array,
+  split: number,
+  maxRecordBytes: number,
+): { error: unknown; stage: string } {
+  const decoder = new JsonlDecoder(maxRecordBytes);
+  const chunks = [input.slice(0, split), input.slice(split)];
+  for (const [index, chunk] of chunks.entries()) {
+    try {
+      decoder.push(chunk);
+    } catch (error) {
+      return { error, stage: `push ${index}` };
+    }
+  }
+  try {
+    decoder.end();
+  } catch (error) {
+    return { error, stage: "end" };
+  }
+  return { error: undefined, stage: "none" };
+}
+
+function expectedPushStage(byteIndex: number, split: number): string {
+  return byteIndex < split ? "push 0" : "push 1";
+}
+
+function expectFirstExcessFailure(
+  input: Uint8Array,
+  maxRecordBytes: number,
+  excessByteIndex: number,
+): void {
+  for (let split = 0; split <= input.length; split += 1) {
+    const outcome = firstFailureAtSplit(input, split, maxRecordBytes);
+    expect(outcome.stage).toBe(expectedPushStage(excessByteIndex, split));
+    expectLimitError(outcome.error, maxRecordBytes);
+  }
 }
 
 function expectLimitError(error: unknown, limitBytes: number): void {
@@ -151,6 +189,22 @@ describe("JsonlDecoder", () => {
     expect(captureThrow(() => decoder.end())).toBe(failure);
   });
 
+  test("ends the decoder when decoding fails", () => {
+    const failure = new Error("decode failed");
+    const decode = vi.spyOn(TextDecoder.prototype, "decode").mockImplementationOnce(() => {
+      throw failure;
+    });
+    try {
+      const decoder = new JsonlDecoder();
+      expect(decoder.push(bytes("1"))).toStrictEqual([]);
+      expect(captureThrow(() => decoder.end())).toBe(failure);
+      expect(captureThrow(() => decoder.push(new Uint8Array(0)))).toBe(failure);
+      expect(captureThrow(() => decoder.end())).toBe(failure);
+    } finally {
+      decode.mockRestore();
+    }
+  });
+
   test("preserves U+FEFF inside a string at every byte split", () => {
     const input = bytes('"ab\uFEFFc"\n');
     for (let split = 0; split <= input.length; split += 1) {
@@ -231,6 +285,12 @@ describe("JsonlDecoder", () => {
     for (let split = 0; split <= oversizedInput.length; split += 1) {
       expect(splitOutcome(oversizedInput, split, limit)).toStrictEqual(oversizedOneShot);
     }
+
+    const smallLimit = 4;
+    const validFirstCrlf = bytes("1\r\n");
+    const excessByteIndex = validFirstCrlf.length + smallLimit;
+    expectFirstExcessFailure(bytes("1\r\n12345\r\n"), smallLimit, excessByteIndex);
+    expectFirstExcessFailure(bytes("1\r\n12345"), smallLimit, excessByteIndex);
 
     const oversizedBytes = bytes(oversizedRecord);
     const firstExcess = new JsonlDecoder(limit);
