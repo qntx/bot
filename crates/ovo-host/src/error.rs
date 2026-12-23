@@ -37,6 +37,13 @@ pub enum HostError {
     /// The tool selection is invalid.
     #[error("--tools: {0}")]
     ToolList(#[from] ovo_harness::tools::ToolListError),
+    /// A proxy environment value is not valid Unicode. The variable name is
+    /// fixed and safe; the value is never included.
+    #[error("proxy environment variable {variable} is not valid Unicode")]
+    InvalidProxyEnvironment {
+        /// The offending proxy variable.
+        variable: String,
+    },
     /// Building the model registry failed.
     #[error("{0}")]
     ModelRegistry(#[from] ovo_ai::models_error::ModelsError),

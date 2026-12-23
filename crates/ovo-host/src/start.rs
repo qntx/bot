@@ -1,5 +1,6 @@
 //! Session assembly and runtime start.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -29,23 +30,59 @@ impl ovo_agent::Spawn for TokioSpawn {
     }
 }
 
+/// The only process variables the HTTP proxy resolver reads.
+const PROXY_ENV_KEYS: [&str; 8] = [
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+];
+
+fn process_proxy_env() -> Vec<(String, OsString)> {
+    PROXY_ENV_KEYS
+        .iter()
+        .filter_map(|key| std::env::var_os(key).map(|value| ((*key).to_owned(), value)))
+        .collect()
+}
+
 /// `applyHttpProxySettings` (http-dispatcher.ts L45-L50) as a pure snapshot:
 /// the setting's proxy fills `HTTP_PROXY`/`HTTPS_PROXY` only where the
-/// process environment does not already set them.
+/// process environment does not already set them. Unix environment bytes are
+/// fallible here rather than a whole-process panic in `std::env::vars`.
 fn proxy_env_snapshot(
     proxy: &str,
-    process_env: &[(String, String)],
-) -> serde_json::Map<String, serde_json::Value> {
+    process_env: &[(String, OsString)],
+) -> Result<serde_json::Map<String, serde_json::Value>, HostError> {
     let mut snapshot = serde_json::Map::new();
     for (key, value) in process_env {
-        snapshot.insert(key.clone(), serde_json::Value::from(value.clone()));
+        let value = value
+            .to_str()
+            .ok_or_else(|| HostError::InvalidProxyEnvironment {
+                variable: key.clone(),
+            })?;
+        snapshot.insert(key.clone(), serde_json::Value::from(value));
     }
     for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
         if !snapshot.contains_key(key) {
             snapshot.insert(key.to_owned(), serde_json::Value::from(proxy));
         }
     }
-    snapshot
+    Ok(snapshot)
+}
+
+/// Resolve a configured session directory for this host. The CLI passes its
+/// process cwd as `HostOptions::working_dir`, preserving the legacy relative
+/// path's target; other hosts must not inherit whichever directory their
+/// process happens to be in.
+fn resolve_host_session_dir(dir: &std::path::Path, working_dir: &std::path::Path) -> PathBuf {
+    if dir.is_absolute() {
+        return dir.to_path_buf();
+    }
+    ovo_config::paths::resolve(&dir.to_string_lossy(), working_dir, &home_dir())
 }
 
 /// `buildSessionOptions` validation order: provider/model/api-key.
@@ -79,8 +116,8 @@ fn build_models(
 > {
     let mut http_config = ovo_ai::http::client::HttpClientConfig::default();
     if let Some(proxy) = startup_settings.http_proxy() {
-        let process_env: Vec<(String, String)> = std::env::vars().collect();
-        http_config.env = Some(proxy_env_snapshot(proxy.trim(), &process_env));
+        let process_env = process_proxy_env();
+        http_config.env = Some(proxy_env_snapshot(proxy.trim(), &process_env)?);
     }
     if let Ok(idle) = startup_settings.http_idle_timeout_ms() {
         http_config.idle_timeout = if idle == 0.0 {
@@ -98,7 +135,10 @@ fn build_models(
     let cache = Arc::new(ovo_ai::auth::config_value::CommandCache::default());
     let auth_store = Arc::new(ovo_config::AuthStore::new(&options.agent_dir.auth_path()));
     // pi writes `auth.json` = `{}` at startup; the store creates it on first
-    // locked access, so startup performs one regardless of later use.
+    // locked access, so startup performs one regardless of later use. Its
+    // failure is deliberately latent here for CLI parity: credential
+    // resolution reports it when a lookup needs the store, while a runtime
+    // API key can satisfy the selected model without that lookup.
     drop(auth_store.list());
     let stored = ovo_harness::credentials::AuthStoreCredentials::new(
         auth_store,
@@ -403,6 +443,20 @@ pub async fn start(
     report: impl Fn(Diagnostic) + Send + Sync + 'static,
 ) -> Result<AgentSessionRuntime, HostError> {
     let report: Report = Arc::new(report);
+    match start_inner(options, executor, Arc::clone(&report)).await {
+        Ok(runtime) => Ok(runtime),
+        Err(error) => {
+            report(Diagnostic::error(error.to_string()));
+            Err(error)
+        }
+    }
+}
+
+async fn start_inner(
+    options: HostOptions,
+    executor: Arc<dyn ovo_tools::Executor>,
+    report: Report,
+) -> Result<AgentSessionRuntime, HostError> {
     let store = SessionStore::new(options.agent_dir.path(), Arc::clone(&options.sources));
     let cwd_string = options.working_dir.to_string_lossy().into_owned();
 
@@ -417,6 +471,7 @@ pub async fn start(
     let mut startup_diagnostics = collect_settings_diagnostics(&mut startup_settings);
 
     let session_dir = custom_session_dir(options.session.directory.as_deref(), &startup_settings)
+        .map(|dir| resolve_host_session_dir(&dir, &options.working_dir))
         .or_else(|| store.default_session_dir(&cwd_string).ok());
     let selected = crate::sessions::select_session(
         &options.session,
@@ -460,8 +515,9 @@ mod tests {
     fn proxy_env_snapshot_fills_only_unset_proxy_variables() {
         let snapshot = proxy_env_snapshot(
             "http://proxy:8080",
-            &[("HTTP_PROXY".to_owned(), "http://process:1".to_owned())],
-        );
+            &[("HTTP_PROXY".to_owned(), OsString::from("http://process:1"))],
+        )
+        .expect("valid proxy environment");
         assert_eq!(
             snapshot
                 .get("HTTP_PROXY")
@@ -474,7 +530,7 @@ mod tests {
                 .and_then(serde_json::Value::as_str),
             Some("http://proxy:8080")
         );
-        let empty = proxy_env_snapshot("http://proxy:8080", &[]);
+        let empty = proxy_env_snapshot("http://proxy:8080", &[]).expect("empty proxy environment");
         assert_eq!(
             empty.get("HTTP_PROXY").and_then(serde_json::Value::as_str),
             Some("http://proxy:8080")
