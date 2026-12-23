@@ -1,0 +1,544 @@
+//! `HOST-ASSEMBLY`: one typed start path reports startup diagnostics in
+//! the command line's order.
+
+use std::sync::{Arc, Mutex};
+
+use futures::StreamExt as _;
+use ovo_harness::diagnostics::Diagnostic;
+use ovo_host::{HostError, HostOptions, SessionMode, start};
+use ovo_session::SystemSources;
+
+fn faux_provider_with(
+    responses: Vec<ovo_testkit::faux::FauxResponseStep>,
+) -> Result<ovo_testkit::faux::FauxProvider, String> {
+    let provider = ovo_testkit::faux::faux_provider(ovo_testkit::faux::FauxOptions {
+        models: vec![ovo_testkit::faux::FauxModelDefinition {
+            id: "faux-1".to_owned(),
+            name: None,
+            reasoning: false,
+            context_window: 128_000,
+            max_tokens: 16_384,
+            input: None,
+            rank: None,
+            label: None,
+        }],
+        ..ovo_testkit::faux::FauxOptions::default()
+    })
+    .map_err(|error| error.to_string())?;
+    provider.set_responses(responses);
+    Ok(provider)
+}
+
+fn register_faux(models: &ovo_ai::models::Models) -> Result<(), String> {
+    let provider = faux_provider_with(Vec::new())?;
+    models.set_provider(provider.provider);
+    Ok(())
+}
+
+fn register_faux_text(text: &'static str) -> ovo_host::ProviderRegistration {
+    Arc::new(move |models| {
+        let response = ovo_testkit::faux::FauxResponseStep::Message(Box::new(
+            ovo_testkit::faux::faux_assistant_message(vec![ovo_testkit::faux::faux_text(text)]),
+        ));
+        let provider = faux_provider_with(vec![response])?;
+        models.set_provider(provider.provider);
+        Ok(())
+    })
+}
+
+fn push_diag(
+    diagnostics: &Arc<Mutex<Vec<Diagnostic>>>,
+) -> impl Fn(Diagnostic) + Send + Sync + 'static {
+    let diagnostics = Arc::clone(diagnostics);
+    move |diagnostic| {
+        diagnostics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(diagnostic);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_and_reports_settings_model_and_resource_warnings_in_order() {
+    let (_temp, work, agent) = fixture();
+    std::fs::write(agent.join("settings.json"), "{ not json").expect("settings");
+    std::fs::write(agent.join("models.json"), "{ not json").expect("models");
+    let prompt_directory = work.join("prompt-directory");
+    std::fs::create_dir(&prompt_directory).expect("prompt directory");
+
+    let diagnostics = Arc::new(Mutex::new(Vec::new()));
+    let mut options = HostOptions::new(
+        work.clone(),
+        ovo_config::AgentDir::new(agent.clone()),
+        Arc::new(SystemSources),
+    );
+    options.session.mode = SessionMode::InMemory;
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("custom".to_owned());
+    options.resources.system_prompt = Some(prompt_directory.to_string_lossy().into_owned());
+    options.providers.push(Arc::new(register_faux));
+
+    let runtime = start(
+        options,
+        Arc::new(ovo_tools::LocalExecutor::new()),
+        push_diag(&diagnostics),
+    )
+    .await
+    .expect("host session starts");
+    assert!(runtime.session().model().is_some());
+    runtime.dispose().await;
+
+    let diagnostics = diagnostics
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|diagnostic| format!("{}: {}", diagnostic.kind.as_str(), diagnostic.message))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        diagnostics,
+        vec![
+            "warning: Model \"custom\" not found for provider \"faux\". Using custom model id."
+                .to_owned(),
+            format!(
+                "warning: Could not read system prompt file {}: not a regular file",
+                prompt_directory.display()
+            ),
+            format!(
+                "warning: Invalid settings file {}: key must be a string at line 1 column 3",
+                agent.join("settings.json").display()
+            ),
+            format!(
+                "warning: models.json error: Failed to parse models.json: key must be a string at line 1 column 3\n\nFile: {}",
+                agent.join("models.json").display()
+            ),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn terminal_error_is_reported_after_earlier_warnings() {
+    let (_temp, work, agent) = fixture();
+    let diagnostics = Arc::new(Mutex::new(Vec::new()));
+    let mut options = in_memory_options(work, agent);
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("custom".to_owned());
+    options.tools.entries = Some(vec!["read".to_owned(), "+edit".to_owned()]);
+    options.providers.push(Arc::new(register_faux));
+
+    let error = start(
+        options,
+        Arc::new(ovo_tools::LocalExecutor::new()),
+        push_diag(&diagnostics),
+    )
+    .await
+    .expect_err("tool selection fails");
+    assert!(matches!(error, HostError::ToolList(_)));
+
+    let diagnostics = diagnostics
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|diagnostic| format!("{}: {}", diagnostic.kind.as_str(), diagnostic.message))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        diagnostics,
+        vec![
+            "warning: Model \"custom\" not found for provider \"faux\". Using custom model id."
+                .to_owned(),
+            "error: --tools: tool names cannot be mixed with +name or -name entries".to_owned(),
+        ]
+    );
+}
+
+struct RemoveDirOnDrop(std::path::PathBuf);
+
+impl Drop for RemoveDirOnDrop {
+    fn drop(&mut self) {
+        if self.0.exists() {
+            drop(std::fs::remove_dir_all(&self.0));
+        }
+    }
+}
+
+async fn prompt_once(runtime: &ovo_harness::AgentSessionRuntime) {
+    let outcome = runtime
+        .session()
+        .prompt("hello".to_owned(), ovo_harness::PromptOptions::default())
+        .await
+        .expect("prompt starts");
+    assert!(
+        matches!(&outcome, ovo_harness::PromptOutcome::Started(_)),
+        "faux prompt did not start"
+    );
+    if let ovo_harness::PromptOutcome::Started(mut run) = outcome {
+        while run.next().await.is_some() {}
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn relative_session_directory_resolves_against_host_working_dir() {
+    let (_temp, work, agent) = fixture();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let relative = format!("target/ovo-host-session-{}-{nanos}", std::process::id());
+    let wrong_dir = std::env::current_dir()
+        .expect("process cwd")
+        .join(&relative);
+    let _cleanup = RemoveDirOnDrop(wrong_dir.clone());
+
+    let mut options = HostOptions::new(
+        work.clone(),
+        ovo_config::AgentDir::new(agent.clone()),
+        Arc::new(SystemSources),
+    );
+    options.session.directory = Some(relative.clone());
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("faux-1".to_owned());
+    options.providers.push(register_faux_text("first"));
+
+    let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("host session starts");
+    prompt_once(&runtime).await;
+    let file = runtime
+        .session()
+        .session_file()
+        .expect("persisted session file");
+    let expected_dir = work.join(&relative);
+    assert!(file.is_absolute());
+    assert_eq!(file.parent(), Some(expected_dir.as_path()));
+    assert!(file.exists());
+    assert!(!wrong_dir.exists());
+    runtime.dispose().await;
+
+    let mut continued = HostOptions::new(
+        work,
+        ovo_config::AgentDir::new(agent),
+        Arc::new(SystemSources),
+    );
+    continued.session.mode = SessionMode::Continue;
+    continued.session.directory = Some(relative);
+    continued.model.provider = Some("faux".to_owned());
+    continued.model.pattern = Some("faux-1".to_owned());
+    continued.providers.push(Arc::new(register_faux));
+    let continued_runtime = start(continued, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("continuation opens the custom session");
+    assert_eq!(continued_runtime.session().session_file(), Some(file));
+    continued_runtime.dispose().await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn session_directory_is_one_path_for_create_continue_and_open() {
+    for absolute in [false, true] {
+        let (temp, work, agent) = fixture();
+        let external_child = temp.path().join("external").join("child");
+        std::fs::create_dir_all(&external_child).expect("external child");
+        std::os::unix::fs::symlink(&external_child, work.join("link")).expect("symlink");
+        let configured = if absolute {
+            work.join("link/../saved").to_string_lossy().into_owned()
+        } else {
+            "link/../saved".to_owned()
+        };
+        let expected_dir = work.join("saved");
+        let symlink_target_dir = temp.path().join("external").join("saved");
+
+        let mut options = HostOptions::new(
+            work.clone(),
+            ovo_config::AgentDir::new(agent.clone()),
+            Arc::new(SystemSources),
+        );
+        options.session.directory = Some(configured.clone());
+        options.model.provider = Some("faux".to_owned());
+        options.model.pattern = Some("faux-1".to_owned());
+        options.providers.push(register_faux_text("first"));
+
+        let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+            .await
+            .expect("host session starts");
+        prompt_once(&runtime).await;
+        let file = runtime
+            .session()
+            .session_file()
+            .expect("persisted session file");
+        let id = runtime.session().session_id();
+        assert_eq!(file.parent(), Some(expected_dir.as_path()));
+        assert!(file.exists());
+        assert!(!symlink_target_dir.exists());
+        runtime.dispose().await;
+
+        let mut continued = HostOptions::new(
+            work.clone(),
+            ovo_config::AgentDir::new(agent.clone()),
+            Arc::new(SystemSources),
+        );
+        continued.session.mode = SessionMode::Continue;
+        continued.session.directory = Some(configured.clone());
+        continued.model.provider = Some("faux".to_owned());
+        continued.model.pattern = Some("faux-1".to_owned());
+        continued.providers.push(Arc::new(register_faux));
+        let continued_runtime = start(continued, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+            .await
+            .expect("continuation opens the custom session");
+        assert_eq!(
+            continued_runtime.session().session_file(),
+            Some(file.clone())
+        );
+        continued_runtime.dispose().await;
+
+        let mut opened = HostOptions::new(
+            work,
+            ovo_config::AgentDir::new(agent),
+            Arc::new(SystemSources),
+        );
+        opened.session.mode = SessionMode::Open(id);
+        opened.session.directory = Some(configured);
+        opened.model.provider = Some("faux".to_owned());
+        opened.model.pattern = Some("faux-1".to_owned());
+        opened.providers.push(Arc::new(register_faux));
+        let opened_runtime = start(opened, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+            .await
+            .expect("open by id opens the custom session");
+        assert_eq!(opened_runtime.session().session_file(), Some(file));
+        opened_runtime.dispose().await;
+        assert!(!symlink_target_dir.exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn proxy_environment_child() {
+    let Ok(root) = std::env::var("OVO_HOST_PROXY_FIXTURE") else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let work = root.join("work");
+    let agent = root.join("agent");
+    let mut options = in_memory_options(work, agent);
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("faux-1".to_owned());
+    options.providers.push(Arc::new(register_faux));
+
+    let result = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {}).await;
+    let case = std::env::var("OVO_HOST_PROXY_CASE");
+    assert!(
+        matches!(case.as_deref(), Ok("unrelated" | "invalid-proxy")),
+        "unknown proxy child case"
+    );
+    match case.as_deref() {
+        Ok("unrelated") => {
+            let runtime = result.expect("unrelated non-Unicode environment starts");
+            runtime.dispose().await;
+        }
+        Ok("invalid-proxy") => {
+            let error = result.expect_err("invalid proxy input is typed");
+            assert_eq!(
+                error.to_string(),
+                "proxy environment variable HTTP_PROXY is not valid Unicode"
+            );
+            assert!(!error.to_string().contains('\u{fffd}'));
+        }
+        _ => {}
+    }
+}
+
+#[cfg(unix)]
+fn spawn_proxy_environment_child(
+    case: &str,
+    key: &str,
+    value: std::ffi::OsString,
+) -> std::process::Output {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work = temp.path().join("work");
+    let agent = temp.path().join("agent");
+    std::fs::create_dir_all(&work).expect("work");
+    std::fs::create_dir_all(&agent).expect("agent");
+    std::fs::write(
+        agent.join("settings.json"),
+        r#"{"httpProxy":"http://proxy:8080"}"#,
+    )
+    .expect("settings");
+    std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .arg("start::proxy_environment_child")
+        .arg("--exact")
+        .arg("--test-threads=1")
+        .env("OVO_HOST_PROXY_FIXTURE", temp.path())
+        .env("OVO_HOST_PROXY_CASE", case)
+        .env(key, value)
+        .output()
+        .expect("child test process")
+}
+
+#[cfg(unix)]
+#[test]
+fn unrelated_nonunicode_environment_does_not_abort_proxy_startup() {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let output = spawn_proxy_environment_child(
+        "unrelated",
+        "OVO_UNRELATED",
+        std::ffi::OsString::from_vec(vec![0xff]),
+    );
+    assert!(
+        output.status.success(),
+        "child failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn invalid_proxy_environment_is_a_value_free_typed_error() {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let output = spawn_proxy_environment_child(
+        "invalid-proxy",
+        "HTTP_PROXY",
+        std::ffi::OsString::from_vec(vec![0xff]),
+    );
+    assert!(
+        output.status.success(),
+        "child failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work = temp.path().join("work");
+    let agent = temp.path().join("agent");
+    std::fs::create_dir_all(&work).expect("work");
+    std::fs::create_dir_all(&agent).expect("agent");
+    (temp, work, agent)
+}
+
+fn in_memory_options(work: std::path::PathBuf, agent: std::path::PathBuf) -> HostOptions {
+    let mut options = HostOptions::new(
+        work,
+        ovo_config::AgentDir::new(agent),
+        Arc::new(SystemSources),
+    );
+    options.session.mode = SessionMode::InMemory;
+    options
+}
+
+fn assert_tree_excludes(directory: &std::path::Path, needle: &[u8]) {
+    for entry in std::fs::read_dir(directory).expect("directory") {
+        let entry = entry.expect("entry");
+        let path = entry.path();
+        let file_type = entry.file_type().expect("file type");
+        if file_type.is_dir() {
+            assert_tree_excludes(&path, needle);
+        } else if file_type.is_file() {
+            let bytes = std::fs::read(&path).expect("file");
+            assert!(
+                !bytes.windows(needle.len()).any(|window| window == needle),
+                "{} contains the runtime-only key",
+                path.display()
+            );
+        }
+    }
+}
+
+async fn start_error(options: HostOptions) -> HostError {
+    start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect_err("host startup fails")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn api_key_stays_runtime_only_and_out_of_debug_output() {
+    let (_temp, work, agent) = fixture();
+    let secret = "sk-host-runtime-only";
+    let mut options = in_memory_options(work, agent.clone());
+    options.session.mode = SessionMode::Create;
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("custom".to_owned());
+    options.model.api_key = Some(secrecy::SecretString::from(secret.to_owned()));
+    options.providers.push(Arc::new(register_faux));
+
+    let debug = format!("{options:?}");
+    assert!(!debug.contains(secret));
+    assert!(debug.contains("<redacted>"));
+
+    let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("host session starts");
+    runtime.dispose().await;
+    assert_tree_excludes(&agent, secret.as_bytes());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn runtime_api_key_can_satisfy_a_model_when_auth_store_is_malformed() {
+    let (_temp, work, agent) = fixture();
+    std::fs::write(agent.join("auth.json"), "{ not json").expect("auth");
+    let mut options = in_memory_options(work, agent);
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("faux-1".to_owned());
+    options.model.api_key = Some(secrecy::SecretString::from("sk-runtime".to_owned()));
+    options.providers.push(Arc::new(register_faux));
+
+    let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("runtime key starts without reading malformed auth");
+    runtime.dispose().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn selection_flag_combinations_are_typed_host_errors() {
+    {
+        let (_temp, work, agent) = fixture();
+        let mut options = in_memory_options(work, agent);
+        options.model.provider = Some("faux".to_owned());
+        let error = start_error(options).await;
+        assert!(matches!(error, HostError::ProviderRequiresModel { .. }));
+        assert_eq!(
+            error.to_string(),
+            "--provider requires --model (for example: --provider faux --model <pattern>)"
+        );
+    }
+    {
+        let (_temp, work, agent) = fixture();
+        let mut options = in_memory_options(work, agent);
+        options.model.api_key = Some(secrecy::SecretString::from("sk".to_owned()));
+        let error = start_error(options).await;
+        assert!(matches!(error, HostError::ApiKeyRequiresModel));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_model_is_a_typed_host_error() {
+    let (_temp, work, agent) = fixture();
+    let mut options = in_memory_options(work, agent);
+    options.model.provider = Some("not-a-provider".to_owned());
+    options.model.pattern = Some("model".to_owned());
+    let error = start_error(options).await;
+    assert!(matches!(
+        error,
+        HostError::Model(ovo_harness::model::ModelError::UnknownProvider { .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreadable_trust_store_is_a_typed_host_error() {
+    let (_temp, work, agent) = fixture();
+    std::fs::write(agent.join("trust.json"), "{ not json").expect("trust");
+    let error = start_error(in_memory_options(work, agent)).await;
+    assert!(matches!(error, HostError::Trust(_)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failing_authentication_store_is_a_typed_host_error() {
+    let (_temp, work, agent) = fixture();
+    std::fs::write(agent.join("auth.json"), "{ not json").expect("auth");
+    let error = start_error(in_memory_options(work, agent)).await;
+    assert!(matches!(
+        error,
+        HostError::Model(ovo_harness::model::ModelError::Auth(_))
+    ));
+}

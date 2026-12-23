@@ -271,6 +271,54 @@ fn list_with_session_dir_flag() {
     assert!(stdout.is_empty(), "stdout: {stdout}");
 }
 
+#[cfg(unix)]
+#[test]
+/// parity: CLI-SESSIONS
+fn sessions_list_and_delete_use_the_resolved_session_dir() {
+    let root = Root::new();
+    let work = root.root.join("work");
+    let external_child = root.root.join("external").join("child");
+    std::fs::create_dir_all(&external_child).expect("external child");
+    std::os::unix::fs::symlink(&external_child, work.join("link")).expect("symlink");
+    let saved = work.join("saved");
+    let path = write_session(
+        &saved,
+        "dddd5555aaaa",
+        &work.to_string_lossy(),
+        1_767_323_045_000,
+        "resolved directory",
+    );
+    let flag = "link/../saved";
+
+    let (stdout, stderr, code) = root.run(&["sessions", "list", "--session-dir", flag], "work");
+    assert_eq!(code, 0, "stderr: {stderr}");
+    let first_column = stdout
+        .lines()
+        .next()
+        .and_then(|line| line.split('\t').next());
+    assert_eq!(
+        first_column,
+        Some(path.to_string_lossy().as_ref()),
+        "stdout: {stdout}"
+    );
+
+    let bin = no_trash_bin(&root);
+    let mut command = root.command(
+        &["sessions", "delete", "dddd5555aaaa", "--session-dir", flag],
+        "work",
+    );
+    command.env("PATH", &bin);
+    let output = command.output().expect("run");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "Session deleted\n",
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!path.exists(), "file gone");
+    assert!(!root.root.join("external").join("saved").exists());
+}
+
 #[test]
 /// parity: CLI-SESSIONS
 fn list_empty_prints_nothing_and_exits_zero() {

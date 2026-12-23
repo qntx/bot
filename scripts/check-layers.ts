@@ -157,8 +157,54 @@ if (harnessPkg) {
 }
 forbid("ovo-harness", "-p ovo-harness -e normal", HTTP_STACK, "HTTP stack");
 
-// ovo-cli is the binary: it may add ovo-harness on top of the harness's set,
-// and ovo-testkit only as a dev-dependency or behind the test-faux feature.
+// ovo-host is the host assembly layer: it is the one crate allowed to combine
+// the HTTP client, process environment, credentials, settings, trust, models,
+// resources, and session selection. Its workspace surface is the harness crate
+// plus the harness layer's workspace set; ovo-ai enters only through the
+// host/http features and ovo-agent only through its runtime feature.
+const hostPkg = cargoMetadata.packages.find((p) => p.name === "ovo-host");
+if (hostPkg) {
+  const normal = hostPkg.dependencies.filter((d) => d.kind === null);
+  const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
+  const allowed = new Set([
+    "ovo-ai",
+    "ovo-agent",
+    "ovo-session",
+    "ovo-tools",
+    "ovo-config",
+    "ovo-harness",
+  ]);
+  const badWorkspace = workspace.filter((d) => !allowed.has(d.name)).map((d) => d.name);
+  const exactFeatures = (name: string, features: string[]): string[] => {
+    const entry = workspace.find((d) => d.name === name);
+    if (
+      !entry ||
+      entry.uses_default_features ||
+      entry.features.length !== features.length ||
+      !features.every((feature) => entry.features.includes(feature))
+    ) {
+      return [`${name} (exactly ${features.join("+")})`];
+    }
+    return [];
+  };
+  const violations = [
+    ...badWorkspace,
+    ...exactFeatures("ovo-ai", ["host", "http"]),
+    ...exactFeatures("ovo-agent", ["runtime"]),
+  ];
+  if (violations.length > 0) {
+    console.error(`ovo-host deps violate the layering: ${violations.join(", ")}`);
+    process.exitCode = 1;
+  } else {
+    console.log("layers: ovo-host workspace deps are clean");
+  }
+} else {
+  console.error("ovo-host not found in workspace metadata");
+  process.exitCode = 1;
+}
+
+// ovo-cli is the binary: it may add the host assembly layer on top of the
+// harness's set, and ovo-testkit only as a dev-dependency or behind test-faux.
 // As with ovo-harness, `forbidTokioHostFeatures` is not called: ovo-cli
 // legitimately pulls tokio process/fs through ovo-tools.
 const cliPkg = cargoMetadata.packages.find((p) => p.name === "ovo-cli");
@@ -171,6 +217,7 @@ if (cliPkg) {
     "ovo-session",
     "ovo-tools",
     "ovo-harness",
+    "ovo-host",
     "ovo-config",
   ]);
   const badWorkspace = workspace.filter((n) => !allowed.has(n));

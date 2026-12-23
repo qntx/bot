@@ -25,6 +25,22 @@ pub enum WriteError {
     Append(#[source] Arc<AppendError>),
 }
 
+impl WriteError {
+    /// Operator-facing detail: the model-safe display followed by every
+    /// source-chain message, which is where the path and I/O error live.
+    #[must_use]
+    pub fn operator_detail(&self) -> String {
+        let mut detail = self.to_string();
+        let mut source = std::error::Error::source(self);
+        while let Some(source_error) = source {
+            detail.push_str(": ");
+            detail.push_str(&source_error.to_string());
+            source = source_error.source();
+        }
+        detail
+    }
+}
+
 impl From<AppendError> for WriteError {
     fn from(error: AppendError) -> Self {
         Self::Append(Arc::new(error))

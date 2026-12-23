@@ -1,0 +1,531 @@
+//! Session assembly and runtime start.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures::future::BoxFuture;
+use ovo_ai::models::CreateModelsOptions;
+use ovo_ai::types::model::{Model, ModelThinkingLevel};
+use ovo_harness::diagnostics::{Diagnostic, collect_settings_diagnostics, deduplicate_diagnostics};
+use ovo_harness::tools::parse_tools_option;
+use ovo_harness::{
+    AgentSession, AgentSessionOptions, AgentSessionRuntime, CreatedSession, FactoryError,
+    SessionFactory, SessionRequest,
+};
+use ovo_session::{SessionManager, SessionStore};
+
+use crate::settings::project_trust;
+use crate::{
+    HostError, HostOptions, custom_session_dir, home_dir, load_startup_settings, package_dir,
+};
+
+type Report = Arc<dyn Fn(Diagnostic) + Send + Sync>;
+
+struct TokioSpawn;
+
+impl ovo_agent::Spawn for TokioSpawn {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        tokio::spawn(task);
+    }
+}
+
+/// The only process variables the HTTP proxy resolver reads.
+const PROXY_ENV_KEYS: [&str; 8] = [
+    "http_proxy",
+    "HTTP_PROXY",
+    "https_proxy",
+    "HTTPS_PROXY",
+    "all_proxy",
+    "ALL_PROXY",
+    "no_proxy",
+    "NO_PROXY",
+];
+
+fn process_proxy_env() -> Vec<(String, OsString)> {
+    PROXY_ENV_KEYS
+        .iter()
+        .filter_map(|key| std::env::var_os(key).map(|value| ((*key).to_owned(), value)))
+        .collect()
+}
+
+/// `applyHttpProxySettings` (http-dispatcher.ts L45-L50) as a pure snapshot:
+/// the setting's proxy fills `HTTP_PROXY`/`HTTPS_PROXY` only where the
+/// process environment does not already set them. Unix environment bytes are
+/// fallible here rather than a whole-process panic in `std::env::vars`.
+fn proxy_env_snapshot(
+    proxy: &str,
+    process_env: &[(String, OsString)],
+) -> Result<serde_json::Map<String, serde_json::Value>, HostError> {
+    let mut snapshot = serde_json::Map::new();
+    for (key, value) in process_env {
+        let value = value
+            .to_str()
+            .ok_or_else(|| HostError::InvalidProxyEnvironment {
+                variable: key.clone(),
+            })?;
+        snapshot.insert(key.clone(), serde_json::Value::from(value));
+    }
+    for key in ["HTTP_PROXY", "HTTPS_PROXY"] {
+        if !snapshot.contains_key(key) {
+            snapshot.insert(key.to_owned(), serde_json::Value::from(proxy));
+        }
+    }
+    Ok(snapshot)
+}
+
+/// `buildSessionOptions` validation order: provider/model/api-key.
+fn validate_selection(selection: &crate::ModelSelection) -> Result<(), HostError> {
+    if selection.provider.is_some() && selection.pattern.is_none() {
+        return Err(HostError::ProviderRequiresModel {
+            provider: selection.provider.clone().unwrap_or_default(),
+        });
+    }
+    if selection.api_key.is_some() && selection.pattern.is_none() {
+        return Err(HostError::ApiKeyRequiresModel);
+    }
+    Ok(())
+}
+
+/// Build the model registry from the built-in providers over the auth.json
+/// credential chain (runtime overrides → auth.json → models.json → env),
+/// compose every models.json provider, plus host-registered providers.
+/// Returns the startup diagnostics: the `models.json error: …` warning and
+/// every composition error.
+fn build_models(
+    options: &HostOptions,
+    diagnostics: &mut Vec<Diagnostic>,
+    startup_settings: &ovo_config::SettingsManager,
+) -> Result<
+    (
+        Arc<ovo_ai::models::Models>,
+        Arc<ovo_ai::auth::store::RuntimeCredentials>,
+    ),
+    HostError,
+> {
+    let mut http_config = ovo_ai::http::client::HttpClientConfig::default();
+    if let Some(proxy) = startup_settings.http_proxy() {
+        let process_env = process_proxy_env();
+        http_config.env = Some(proxy_env_snapshot(proxy.trim(), &process_env)?);
+    }
+    if let Ok(idle) = startup_settings.http_idle_timeout_ms() {
+        http_config.idle_timeout = if idle == 0.0 {
+            None
+        } else {
+            Some(std::time::Duration::from_millis(
+                ovo_config::settings::json_number_as_u64(idle),
+            ))
+        };
+    }
+    let http = ovo_ai::http::client::HttpClient::new(http_config);
+    let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ovo_ai::auth::env::ProcessEnv);
+    let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> =
+        Arc::new(ovo_ai::auth::resolve::ProcessCommandRunner::default());
+    let cache = Arc::new(ovo_ai::auth::config_value::CommandCache::default());
+    let auth_store = Arc::new(ovo_config::AuthStore::new(&options.agent_dir.auth_path()));
+    // pi writes `auth.json` = `{}` at startup; the store creates it on first
+    // locked access, so startup performs one regardless of later use. Its
+    // failure is deliberately latent here for CLI parity: credential
+    // resolution reports it when a lookup needs the store, while a runtime
+    // API key can satisfy the selected model without that lookup.
+    drop(auth_store.list());
+    let stored = ovo_harness::credentials::AuthStoreCredentials::new(
+        auth_store,
+        Arc::clone(&env),
+        Arc::clone(&runner),
+        Arc::clone(&cache),
+    );
+    let runtime_credentials = Arc::new(ovo_ai::auth::store::RuntimeCredentials::new(Box::new(
+        stored,
+    )));
+    let credentials: Arc<dyn ovo_ai::auth::store::CredentialStore> =
+        Arc::<ovo_ai::auth::store::RuntimeCredentials>::clone(&runtime_credentials);
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(env);
+    create.file_exists = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
+    create.file_read = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
+    create.credentials = Some(credentials);
+    let models = ovo_ai::providers::builtin_models(create, &Arc::new(http))?;
+
+    for register in &options.providers {
+        register(models.as_ref()).map_err(HostError::ProviderRegistration)?;
+    }
+
+    let load = ovo_config::ModelsConfig::load(&options.agent_dir.models_path());
+    for diagnostic in ovo_harness::providers::compose_providers(
+        &models,
+        &load,
+        &runner,
+        &cache,
+        &std::collections::BTreeMap::new(),
+    ) {
+        diagnostics.push(diagnostic);
+    }
+
+    Ok((models, runtime_credentials))
+}
+
+/// Resolve the model selection into `(explicit_model, thinking)`. An
+/// explicit host thinking level (off included) wins over the pattern suffix,
+/// which applies only when no explicit level was given.
+async fn resolve_model(
+    selection: &crate::ModelSelection,
+    models: &Arc<ovo_ai::models::Models>,
+    report: &Report,
+) -> Result<ResolvedModel, HostError> {
+    let mut explicit_model = None;
+    let mut thinking = selection.thinking;
+    if let Some(pattern) = &selection.pattern {
+        let resolved = ovo_harness::model::resolve_cli_model(
+            models,
+            selection.provider.as_deref(),
+            pattern,
+            selection.thinking.and_then(ModelThinkingLevel::thinking),
+            selection.api_key.is_some(),
+        )
+        .await?;
+        if let Some(warning) = &resolved.warning {
+            report(Diagnostic::warning(warning.clone()));
+        }
+        if thinking.is_none() {
+            thinking = resolved.thinking_level.map(ModelThinkingLevel::from);
+        }
+        explicit_model = Some(resolved.model);
+    }
+    Ok(ResolvedModel {
+        model: explicit_model,
+        thinking,
+    })
+}
+
+/// The host's `CreateAgentSessionRuntimeFactory`: everything downstream of
+/// session selection is scoped to the session's own cwd, so a replacement
+/// session rebuilds trust, settings, resources, and models for that cwd.
+struct HostSessionFactory {
+    options: HostOptions,
+    executor: Arc<dyn ovo_tools::Executor>,
+    report: Report,
+    process_cwd: String,
+    process_trusted: bool,
+    policy: ovo_config::settings::DefaultProjectTrust,
+}
+
+impl SessionFactory for HostSessionFactory {
+    fn create(
+        &self,
+        request: SessionRequest,
+    ) -> BoxFuture<'_, Result<CreatedSession, FactoryError>> {
+        Box::pin(async move {
+            Box::pin(self.build(request)).await.map_err(|error| {
+                let boxed: FactoryError = Box::new(error);
+                boxed
+            })
+        })
+    }
+}
+
+impl HostSessionFactory {
+    async fn build(&self, request: SessionRequest) -> Result<CreatedSession, HostError> {
+        let selection = &self.options.model;
+        let agent = &self.options.agent_dir;
+        let session_cwd = request.cwd.to_string_lossy().into_owned();
+        let trust_store = ovo_config::TrustStore::new(agent);
+
+        let session_trusted = if session_cwd == self.process_cwd {
+            self.process_trusted
+        } else {
+            project_trust(
+                &request.cwd,
+                self.options.trust_override,
+                &trust_store,
+                self.policy,
+            )?
+        };
+        let mut settings = ovo_config::SettingsManager::load(agent, &request.cwd, session_trusted);
+        let mut diagnostics = collect_settings_diagnostics(&mut settings);
+
+        let resource_selection = &self.options.resources;
+        let mut resource_options = ovo_harness::resources::ResourceOptions::new(
+            &request.cwd,
+            agent.path(),
+            &home_dir(),
+            session_trusted,
+        );
+        resource_options.no_context_files = resource_selection.no_context_files;
+        resource_options
+            .system_prompt
+            .clone_from(&resource_selection.system_prompt);
+        resource_options
+            .append_system_prompt
+            .clone_from(&resource_selection.append_system_prompt);
+        resource_options
+            .skill_paths
+            .clone_from(&resource_selection.skill_paths);
+        resource_options.no_skills = resource_selection.no_skills;
+        resource_options
+            .prompt_template_paths
+            .clone_from(&resource_selection.prompt_template_paths);
+        resource_options.no_prompt_templates = resource_selection.no_prompt_templates;
+        let resource_loader =
+            ovo_harness::resources::ResourceLoader::load(resource_options, &settings);
+
+        validate_selection(selection)?;
+
+        let (models, runtime_credentials) =
+            build_models(&self.options, &mut diagnostics, &settings)?;
+
+        let resolved = resolve_model(selection, &models, &self.report).await?;
+
+        let patterns = selection
+            .scope_patterns
+            .clone()
+            .or_else(|| settings.enabled_models());
+        let scoped_models = if let Some(patterns) = patterns
+            && !patterns.is_empty()
+        {
+            let available = models.get_available(None).await?;
+            let scope = ovo_harness::model::resolve_model_scope(&patterns, &available);
+            for diagnostic in scope.diagnostics {
+                diagnostics.push(Diagnostic::warning(diagnostic.message));
+            }
+            scope.scoped_models
+        } else {
+            Vec::new()
+        };
+
+        let session = build_session(
+            &self.options,
+            &session_cwd,
+            RuntimeParts {
+                executor: &self.executor,
+                sources: &self.options.sources,
+                models,
+                resolved,
+                manager: request.manager,
+                settings,
+                scoped_models,
+                runtime_credentials: &runtime_credentials,
+                resource_loader,
+                agent,
+            },
+            &self.report,
+        )
+        .await?;
+        Ok(CreatedSession::new(session, diagnostics))
+    }
+}
+
+/// The model and thinking level resolved from the host selection.
+struct ResolvedModel {
+    model: Option<Model>,
+    thinking: Option<ModelThinkingLevel>,
+}
+
+/// The assembled pieces `build_session` consumes.
+struct RuntimeParts<'a> {
+    executor: &'a Arc<dyn ovo_tools::Executor>,
+    sources: &'a Arc<dyn ovo_session::Sources>,
+    models: Arc<ovo_ai::models::Models>,
+    resolved: ResolvedModel,
+    manager: SessionManager,
+    settings: ovo_config::SettingsManager,
+    scoped_models: Vec<ovo_harness::model::ScopedModel>,
+    runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
+    resource_loader: ovo_harness::resources::ResourceLoader,
+    agent: &'a ovo_config::AgentDir,
+}
+
+fn create_session_error(error: ovo_harness::CreateError) -> HostError {
+    // Initial model availability is part of session construction upstream,
+    // but the typed model error is a startup failure of the host surface
+    // (in particular an authentication-store failure), not an opaque string.
+    if let ovo_harness::CreateError::Model(model) = error {
+        return HostError::Model(model);
+    }
+    let message = match &error {
+        ovo_harness::CreateError::Persist(write) => write.operator_detail(),
+        other => other.to_string(),
+    };
+    HostError::CreateSession(message)
+}
+
+async fn build_session(
+    host_options: &HostOptions,
+    session_cwd: &str,
+    parts: RuntimeParts<'_>,
+    report: &Report,
+) -> Result<AgentSession, HostError> {
+    let RuntimeParts {
+        executor,
+        sources,
+        models,
+        resolved,
+        manager,
+        settings,
+        scoped_models,
+        runtime_credentials,
+        resource_loader,
+        agent,
+    } = parts;
+    let tools = parse_tools_option(host_options.tools.entries.clone(), host_options.tools.none)?;
+    let mut options = AgentSessionOptions::new(
+        PathBuf::from(session_cwd),
+        Arc::clone(&models),
+        settings,
+        Arc::clone(executor),
+        Arc::new(TokioSpawn),
+        Arc::clone(sources),
+        package_dir(),
+    );
+    options.model = resolved.model.clone();
+    options.thinking_level = resolved.thinking;
+    options.tools = tools;
+    options.exclude_tools = host_options.tools.exclude.clone();
+    options.scoped_models = scoped_models;
+    options.home = home_dir();
+    options.shell_bin_dir = Some(agent.path().join("bin"));
+
+    if let Some(key) = &host_options.model.api_key
+        && let Some(model) = &resolved.model
+    {
+        use secrecy::ExposeSecret as _;
+        runtime_credentials
+            .set_runtime_api_key(model.provider.as_str(), key.expose_secret())
+            .await;
+    }
+
+    for warning in &resource_loader.resources().warnings {
+        report(Diagnostic::warning(warning.clone()));
+    }
+    options.resource_loader = resource_loader;
+
+    let session = AgentSession::new(options, manager)
+        .await
+        .map_err(create_session_error)?;
+    if resolved.thinking.is_some() && session.model().is_some() {
+        let level = session.thinking_level();
+        session.set_thinking_level(level).await;
+    }
+    Ok(session)
+}
+
+fn runtime_start_error(error: ovo_harness::RuntimeError) -> HostError {
+    match error {
+        ovo_harness::RuntimeError::MissingSessionCwd(missing) => missing.into(),
+        ovo_harness::RuntimeError::Factory(factory) => match factory.downcast::<HostError>() {
+            Ok(host) => *host,
+            Err(factory) => HostError::Runtime(ovo_harness::RuntimeError::Factory(factory)),
+        },
+        other => HostError::Runtime(other),
+    }
+}
+
+/// Start one session runtime from typed host options. Every diagnostic is
+/// passed to `report` at the point where the command line prints it.
+///
+/// # Errors
+/// Returns a typed [`HostError`] for trust, session selection, model, tool,
+/// credential, or session-construction failures.
+pub async fn start(
+    options: HostOptions,
+    executor: Arc<dyn ovo_tools::Executor>,
+    report: impl Fn(Diagnostic) + Send + Sync + 'static,
+) -> Result<AgentSessionRuntime, HostError> {
+    let report: Report = Arc::new(report);
+    match start_inner(options, executor, Arc::clone(&report)).await {
+        Ok(runtime) => Ok(runtime),
+        Err(error) => {
+            report(Diagnostic::error(error.to_string()));
+            Err(error)
+        }
+    }
+}
+
+async fn start_inner(
+    options: HostOptions,
+    executor: Arc<dyn ovo_tools::Executor>,
+    report: Report,
+) -> Result<AgentSessionRuntime, HostError> {
+    let store = SessionStore::new(options.agent_dir.path(), Arc::clone(&options.sources));
+    let cwd_string = options.working_dir.to_string_lossy().into_owned();
+
+    let startup = load_startup_settings(
+        &options.agent_dir,
+        &options.working_dir,
+        options.trust_override,
+    )?;
+    let trusted = startup.trusted;
+    let policy = startup.policy;
+    let mut startup_settings = startup.settings;
+    let mut startup_diagnostics = collect_settings_diagnostics(&mut startup_settings);
+
+    let session_dir = custom_session_dir(
+        options.session.directory.as_deref(),
+        &startup_settings,
+        &options.working_dir,
+    )
+    .or_else(|| store.default_session_dir(&cwd_string).ok());
+    let selected = crate::sessions::select_session(
+        &options.session,
+        &store,
+        &cwd_string,
+        session_dir.as_deref(),
+        &options.sources,
+    )?;
+    let session_cwd = selected.manager.session().cwd().to_owned();
+
+    if let Err(missing) = ovo_session::assert_session_cwd_exists(&selected.manager, &cwd_string) {
+        return Err(missing.into());
+    }
+
+    let factory = Arc::new(HostSessionFactory {
+        process_cwd: cwd_string,
+        process_trusted: trusted,
+        policy,
+        options,
+        executor,
+        report: Arc::clone(&report),
+    });
+    let request = SessionRequest::new(PathBuf::from(&session_cwd), selected.manager);
+    let mut runtime = AgentSessionRuntime::start(store, factory, request)
+        .await
+        .map_err(runtime_start_error)?;
+
+    startup_diagnostics.extend(runtime.take_unreported_diagnostics());
+    for diagnostic in deduplicate_diagnostics(startup_diagnostics) {
+        report(diagnostic);
+    }
+
+    Ok(runtime)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_env_snapshot_fills_only_unset_proxy_variables() {
+        let snapshot = proxy_env_snapshot(
+            "http://proxy:8080",
+            &[("HTTP_PROXY".to_owned(), OsString::from("http://process:1"))],
+        )
+        .expect("valid proxy environment");
+        assert_eq!(
+            snapshot
+                .get("HTTP_PROXY")
+                .and_then(serde_json::Value::as_str),
+            Some("http://process:1")
+        );
+        assert_eq!(
+            snapshot
+                .get("HTTPS_PROXY")
+                .and_then(serde_json::Value::as_str),
+            Some("http://proxy:8080")
+        );
+        let empty = proxy_env_snapshot("http://proxy:8080", &[]).expect("empty proxy environment");
+        assert_eq!(
+            empty.get("HTTP_PROXY").and_then(serde_json::Value::as_str),
+            Some("http://proxy:8080")
+        );
+    }
+}
