@@ -232,6 +232,84 @@ async fn relative_session_directory_resolves_against_host_working_dir() {
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
+async fn session_directory_is_one_path_for_create_continue_and_open() {
+    for absolute in [false, true] {
+        let (temp, work, agent) = fixture();
+        let external_child = temp.path().join("external").join("child");
+        std::fs::create_dir_all(&external_child).expect("external child");
+        std::os::unix::fs::symlink(&external_child, work.join("link")).expect("symlink");
+        let configured = if absolute {
+            work.join("link/../saved").to_string_lossy().into_owned()
+        } else {
+            "link/../saved".to_owned()
+        };
+        let expected_dir = work.join("saved");
+        let symlink_target_dir = temp.path().join("external").join("saved");
+
+        let mut options = HostOptions::new(
+            work.clone(),
+            ovo_config::AgentDir::new(agent.clone()),
+            Arc::new(SystemSources),
+        );
+        options.session.directory = Some(configured.clone());
+        options.model.provider = Some("faux".to_owned());
+        options.model.pattern = Some("faux-1".to_owned());
+        options.providers.push(register_faux_text("first"));
+
+        let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+            .await
+            .expect("host session starts");
+        prompt_once(&runtime).await;
+        let file = runtime
+            .session()
+            .session_file()
+            .expect("persisted session file");
+        let id = runtime.session().session_id();
+        assert_eq!(file.parent(), Some(expected_dir.as_path()));
+        assert!(file.exists());
+        assert!(!symlink_target_dir.exists());
+        runtime.dispose().await;
+
+        let mut continued = HostOptions::new(
+            work.clone(),
+            ovo_config::AgentDir::new(agent.clone()),
+            Arc::new(SystemSources),
+        );
+        continued.session.mode = SessionMode::Continue;
+        continued.session.directory = Some(configured.clone());
+        continued.model.provider = Some("faux".to_owned());
+        continued.model.pattern = Some("faux-1".to_owned());
+        continued.providers.push(Arc::new(register_faux));
+        let continued_runtime = start(continued, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+            .await
+            .expect("continuation opens the custom session");
+        assert_eq!(
+            continued_runtime.session().session_file(),
+            Some(file.clone())
+        );
+        continued_runtime.dispose().await;
+
+        let mut opened = HostOptions::new(
+            work,
+            ovo_config::AgentDir::new(agent),
+            Arc::new(SystemSources),
+        );
+        opened.session.mode = SessionMode::Open(id);
+        opened.session.directory = Some(configured);
+        opened.model.provider = Some("faux".to_owned());
+        opened.model.pattern = Some("faux-1".to_owned());
+        opened.providers.push(Arc::new(register_faux));
+        let opened_runtime = start(opened, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+            .await
+            .expect("open by id opens the custom session");
+        assert_eq!(opened_runtime.session().session_file(), Some(file));
+        opened_runtime.dispose().await;
+        assert!(!symlink_target_dir.exists());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
 async fn proxy_environment_child() {
     let Ok(root) = std::env::var("OVO_HOST_PROXY_FIXTURE") else {
         return;

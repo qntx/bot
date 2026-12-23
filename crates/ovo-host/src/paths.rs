@@ -38,23 +38,30 @@ pub fn package_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-/// `--session-dir` → env (`~`-expanded) → settings `sessionDir`; `None`
-/// when none of them sets one — the store default is the caller's fallback
-/// where the resolution needs one.
+/// `--session-dir` → env → settings `sessionDir`.
+///
+/// `None` when none of them sets one. Every value resolves against the host
+/// working directory through the same lexical rule as `--agent-dir`: the
+/// result is absolute, filesystem symlink resolution is never attempted,
+/// and `..` is removed as text.
 #[must_use]
 pub fn custom_session_dir(
     flag: Option<&str>,
     settings: &ovo_config::SettingsManager,
+    working_dir: &std::path::Path,
 ) -> Option<PathBuf> {
+    let home = home_dir();
     if let Some(dir) = flag {
-        return Some(ovo_config::paths::normalize(dir, &home_dir()));
+        return Some(ovo_config::paths::resolve(dir, working_dir, &home));
     }
     if let Ok(dir) = std::env::var("OVO_CODING_AGENT_SESSION_DIR")
         && !dir.is_empty()
     {
-        return Some(ovo_config::paths::normalize(&dir, &home_dir()));
+        return Some(ovo_config::paths::resolve(&dir, working_dir, &home));
     }
-    settings.session_dir(&home_dir()).map(PathBuf::from)
+    settings
+        .session_dir(&home)
+        .map(|dir| ovo_config::paths::resolve(&dir, working_dir, &home))
 }
 
 #[cfg(test)]

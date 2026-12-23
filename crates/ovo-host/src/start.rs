@@ -74,17 +74,6 @@ fn proxy_env_snapshot(
     Ok(snapshot)
 }
 
-/// Resolve a configured session directory for this host. The CLI passes its
-/// process cwd as `HostOptions::working_dir`, preserving the legacy relative
-/// path's target; other hosts must not inherit whichever directory their
-/// process happens to be in.
-fn resolve_host_session_dir(dir: &std::path::Path, working_dir: &std::path::Path) -> PathBuf {
-    if dir.is_absolute() {
-        return dir.to_path_buf();
-    }
-    ovo_config::paths::resolve(&dir.to_string_lossy(), working_dir, &home_dir())
-}
-
 /// `buildSessionOptions` validation order: provider/model/api-key.
 fn validate_selection(selection: &crate::ModelSelection) -> Result<(), HostError> {
     if selection.provider.is_some() && selection.pattern.is_none() {
@@ -470,9 +459,12 @@ async fn start_inner(
     let mut startup_settings = startup.settings;
     let mut startup_diagnostics = collect_settings_diagnostics(&mut startup_settings);
 
-    let session_dir = custom_session_dir(options.session.directory.as_deref(), &startup_settings)
-        .map(|dir| resolve_host_session_dir(&dir, &options.working_dir))
-        .or_else(|| store.default_session_dir(&cwd_string).ok());
+    let session_dir = custom_session_dir(
+        options.session.directory.as_deref(),
+        &startup_settings,
+        &options.working_dir,
+    )
+    .or_else(|| store.default_session_dir(&cwd_string).ok());
     let selected = crate::sessions::select_session(
         &options.session,
         &store,
