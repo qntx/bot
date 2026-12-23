@@ -114,6 +114,24 @@ fn in_memory_options(work: std::path::PathBuf, agent: std::path::PathBuf) -> Hos
     options
 }
 
+fn assert_tree_excludes(directory: &std::path::Path, needle: &[u8]) {
+    for entry in std::fs::read_dir(directory).expect("directory") {
+        let entry = entry.expect("entry");
+        let path = entry.path();
+        let file_type = entry.file_type().expect("file type");
+        if file_type.is_dir() {
+            assert_tree_excludes(&path, needle);
+        } else if file_type.is_file() {
+            let bytes = std::fs::read(&path).expect("file");
+            assert!(
+                !bytes.windows(needle.len()).any(|window| window == needle),
+                "{} contains the runtime-only key",
+                path.display()
+            );
+        }
+    }
+}
+
 async fn start_error(options: HostOptions) -> HostError {
     start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
         .await
@@ -125,6 +143,7 @@ async fn api_key_stays_runtime_only_and_out_of_debug_output() {
     let (_temp, work, agent) = fixture();
     let secret = "sk-host-runtime-only";
     let mut options = in_memory_options(work, agent.clone());
+    options.session.mode = SessionMode::Create;
     options.model.provider = Some("faux".to_owned());
     options.model.pattern = Some("custom".to_owned());
     options.model.api_key = Some(secrecy::SecretString::from(secret.to_owned()));
@@ -138,8 +157,7 @@ async fn api_key_stays_runtime_only_and_out_of_debug_output() {
         .await
         .expect("host session starts");
     runtime.dispose().await;
-    let stored = std::fs::read_to_string(agent.join("auth.json")).unwrap_or_default();
-    assert!(!stored.contains(secret));
+    assert_tree_excludes(&agent, secret.as_bytes());
 }
 
 #[tokio::test(flavor = "multi_thread")]
