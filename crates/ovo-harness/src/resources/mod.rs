@@ -299,10 +299,7 @@ struct Weighted {
     path: PathBuf,
     enabled: bool,
     rank: u8,
-    /// The resolution root of an auto-discovered entry — the metadata
-    /// `baseDir`. `None` for settings entries, whose metadata carries no
-    /// `baseDir` upstream.
-    meta_base: Option<PathBuf>,
+    meta: ResourceMeta,
 }
 
 struct WeightedPaths {
@@ -319,13 +316,13 @@ impl WeightedPaths {
     }
 
     /// `addResource`: first insertion of a path string wins.
-    fn add(&mut self, path: PathBuf, enabled: bool, rank: u8, meta_base: Option<PathBuf>) {
+    fn add(&mut self, path: PathBuf, enabled: bool, rank: u8, meta: ResourceMeta) {
         if self.seen.insert(path.clone()) {
             self.entries.push(Weighted {
                 path,
                 enabled,
                 rank,
-                meta_base,
+                meta,
             });
         }
     }
@@ -359,25 +356,6 @@ pub(crate) struct ResourceMeta {
     pub(crate) base_dir: Option<PathBuf>,
 }
 
-impl Weighted {
-    /// `resourcePrecedenceRank` inverted: the rank implies the metadata
-    /// pair (`local` settings entries, `auto` auto-discovery; scope by
-    /// owning settings file or location).
-    fn meta(&self) -> ResourceMeta {
-        let (source, scope) = match self.rank {
-            RANK_PROJECT_LOCAL => ("local", source_info::SourceScope::Project),
-            RANK_PROJECT_AUTO => ("auto", source_info::SourceScope::Project),
-            RANK_USER_LOCAL => ("local", source_info::SourceScope::User),
-            _ => ("auto", source_info::SourceScope::User),
-        };
-        ResourceMeta {
-            source,
-            scope,
-            base_dir: self.meta_base.clone(),
-        }
-    }
-}
-
 const RANK_PROJECT_LOCAL: u8 = 0;
 const RANK_PROJECT_AUTO: u8 = 1;
 const RANK_USER_LOCAL: u8 = 2;
@@ -391,6 +369,7 @@ fn resolve_local_entries(
     home: &Path,
     skills: bool,
     rank: u8,
+    scope: source_info::SourceScope,
     target: &mut WeightedPaths,
 ) {
     if entries.is_empty() {
@@ -404,7 +383,16 @@ fn resolve_local_entries(
     let all_files = collect::collect_files_from_paths(&resolved_plain, skills);
     let enabled = patterns::apply_patterns(&all_files, &patterns, base_dir);
     for file in all_files {
-        target.add(file.clone(), enabled.contains(&file), rank, None);
+        target.add(
+            file.clone(),
+            enabled.contains(&file),
+            rank,
+            ResourceMeta {
+                source: "local",
+                scope,
+                base_dir: None,
+            },
+        );
     }
 }
 
@@ -441,6 +429,7 @@ fn resolve_kind(
             &options.home,
             skills,
             RANK_PROJECT_LOCAL,
+            source_info::SourceScope::Project,
             &mut target,
         );
     }
@@ -450,14 +439,28 @@ fn resolve_kind(
         &options.home,
         skills,
         RANK_USER_LOCAL,
+        source_info::SourceScope::User,
         &mut target,
     );
     // Auto-discovery. The override matching uses the whole settings entry
     // list of the owning scope, not only the pattern entries.
-    let mut add_auto = |collected: Vec<PathBuf>, rank: u8, overrides: &[String], base: &Path| {
+    let mut add_auto = |collected: Vec<PathBuf>,
+                        rank: u8,
+                        scope: source_info::SourceScope,
+                        overrides: &[String],
+                        base: &Path| {
         for path in collected {
             let enabled = patterns::is_enabled_by_overrides(&path, overrides, base);
-            target.add(path, enabled, rank, Some(base.to_path_buf()));
+            target.add(
+                path,
+                enabled,
+                rank,
+                ResourceMeta {
+                    source: "auto",
+                    scope,
+                    base_dir: Some(base.to_path_buf()),
+                },
+            );
         }
     };
     if skills {
@@ -468,6 +471,7 @@ fn resolve_kind(
                     collect::SkillMode::Pi,
                 ),
                 RANK_PROJECT_AUTO,
+                source_info::SourceScope::Project,
                 project_entries,
                 &project_base,
             );
@@ -478,6 +482,7 @@ fn resolve_kind(
                 add_auto(
                     collect::collect_skill_entries(&agents_dir, collect::SkillMode::Agents),
                     RANK_PROJECT_AUTO,
+                    source_info::SourceScope::Project,
                     project_entries,
                     &base,
                 );
@@ -486,6 +491,7 @@ fn resolve_kind(
         add_auto(
             collect::collect_skill_entries(&global_base.join("skills"), collect::SkillMode::Pi),
             RANK_USER_AUTO,
+            source_info::SourceScope::User,
             global_entries,
             &global_base,
         );
@@ -494,6 +500,7 @@ fn resolve_kind(
         add_auto(
             collect::collect_skill_entries(&user_agents, collect::SkillMode::Agents),
             RANK_USER_AUTO,
+            source_info::SourceScope::User,
             global_entries,
             &user_agents_base,
         );
@@ -502,6 +509,7 @@ fn resolve_kind(
             add_auto(
                 collect::collect_auto_prompt_entries(&project_base.join("prompts")),
                 RANK_PROJECT_AUTO,
+                source_info::SourceScope::Project,
                 project_entries,
                 &project_base,
             );
@@ -509,6 +517,7 @@ fn resolve_kind(
         add_auto(
             collect::collect_auto_prompt_entries(&global_base.join("prompts")),
             RANK_USER_AUTO,
+            source_info::SourceScope::User,
             global_entries,
             &global_base,
         );
@@ -661,8 +670,8 @@ fn load_skills_resolved(options: &ResourceOptions) -> skills::SkillsLoad {
         )
         .into_iter()
         .map(|entry| {
-            let meta = entry.meta();
-            (map_skill_path(entry.path), Some(meta))
+            let Weighted { path, meta, .. } = entry;
+            (map_skill_path(path), Some(meta))
         })
         .collect()
     };
@@ -704,8 +713,8 @@ fn load_prompts_resolved(options: &ResourceOptions) -> templates::TemplatesLoad 
         )
         .into_iter()
         .map(|entry| {
-            let meta = entry.meta();
-            (entry.path, Some(meta))
+            let Weighted { path, meta, .. } = entry;
+            (path, Some(meta))
         })
         .collect()
     };
