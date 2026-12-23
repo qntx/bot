@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use ovo_harness::diagnostics::Diagnostic;
-use ovo_host::{HostOptions, ModelSelection, ResourceSelection, SessionMode, start};
+use ovo_host::{HostError, HostOptions, SessionMode, start};
 use ovo_session::SystemSources;
 
 fn register_faux(models: &ovo_ai::models::Models) -> Result<(), String> {
@@ -40,11 +40,7 @@ fn push_diag(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn starts_and_reports_settings_model_and_resource_warnings_in_order() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let work = temp.path().join("work");
-    let agent = temp.path().join("agent");
-    std::fs::create_dir_all(&work).expect("work");
-    std::fs::create_dir_all(&agent).expect("agent");
+    let (_temp, work, agent) = fixture();
     std::fs::write(agent.join("settings.json"), "{ not json").expect("settings");
     std::fs::write(agent.join("models.json"), "{ not json").expect("models");
     let prompt_directory = work.join("prompt-directory");
@@ -57,10 +53,8 @@ async fn starts_and_reports_settings_model_and_resource_warnings_in_order() {
         Arc::new(SystemSources),
     );
     options.session.mode = SessionMode::InMemory;
-    options.model = ModelSelection::default();
     options.model.provider = Some("faux".to_owned());
     options.model.pattern = Some("custom".to_owned());
-    options.resources = ResourceSelection::default();
     options.resources.system_prompt = Some(prompt_directory.to_string_lossy().into_owned());
     options.providers.push(Arc::new(register_faux));
 
@@ -99,4 +93,105 @@ async fn starts_and_reports_settings_model_and_resource_warnings_in_order() {
             ),
         ]
     );
+}
+
+fn fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let work = temp.path().join("work");
+    let agent = temp.path().join("agent");
+    std::fs::create_dir_all(&work).expect("work");
+    std::fs::create_dir_all(&agent).expect("agent");
+    (temp, work, agent)
+}
+
+fn in_memory_options(work: std::path::PathBuf, agent: std::path::PathBuf) -> HostOptions {
+    let mut options = HostOptions::new(
+        work,
+        ovo_config::AgentDir::new(agent),
+        Arc::new(SystemSources),
+    );
+    options.session.mode = SessionMode::InMemory;
+    options
+}
+
+async fn start_error(options: HostOptions) -> HostError {
+    start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect_err("host startup fails")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn api_key_stays_runtime_only_and_out_of_debug_output() {
+    let (_temp, work, agent) = fixture();
+    let secret = "sk-host-runtime-only";
+    let mut options = in_memory_options(work, agent.clone());
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("custom".to_owned());
+    options.model.api_key = Some(secrecy::SecretString::from(secret.to_owned()));
+    options.providers.push(Arc::new(register_faux));
+
+    let debug = format!("{options:?}");
+    assert!(!debug.contains(secret));
+    assert!(debug.contains("<redacted>"));
+
+    let runtime = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {})
+        .await
+        .expect("host session starts");
+    runtime.dispose().await;
+    let stored = std::fs::read_to_string(agent.join("auth.json")).unwrap_or_default();
+    assert!(!stored.contains(secret));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn selection_flag_combinations_are_typed_host_errors() {
+    {
+        let (_temp, work, agent) = fixture();
+        let mut options = in_memory_options(work, agent);
+        options.model.provider = Some("faux".to_owned());
+        let error = start_error(options).await;
+        assert!(matches!(error, HostError::ProviderRequiresModel { .. }));
+        assert_eq!(
+            error.to_string(),
+            "--provider requires --model (for example: --provider faux --model <pattern>)"
+        );
+    }
+    {
+        let (_temp, work, agent) = fixture();
+        let mut options = in_memory_options(work, agent);
+        options.model.api_key = Some(secrecy::SecretString::from("sk".to_owned()));
+        let error = start_error(options).await;
+        assert!(matches!(error, HostError::ApiKeyRequiresModel));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unknown_model_is_a_typed_host_error() {
+    let (_temp, work, agent) = fixture();
+    let mut options = in_memory_options(work, agent);
+    options.model.provider = Some("not-a-provider".to_owned());
+    options.model.pattern = Some("model".to_owned());
+    let error = start_error(options).await;
+    assert!(matches!(
+        error,
+        HostError::Model(ovo_harness::model::ModelError::UnknownProvider { .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn unreadable_trust_store_is_a_typed_host_error() {
+    let (_temp, work, agent) = fixture();
+    std::fs::write(agent.join("trust.json"), "{ not json").expect("trust");
+    let error = start_error(in_memory_options(work, agent)).await;
+    assert!(matches!(error, HostError::Trust(_)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn failing_authentication_store_is_a_typed_host_error() {
+    let (_temp, work, agent) = fixture();
+    std::fs::write(agent.join("auth.json"), "{ not json").expect("auth");
+    let error = start_error(in_memory_options(work, agent)).await;
+    assert!(matches!(
+        error,
+        HostError::Model(ovo_harness::model::ModelError::Auth(_))
+    ));
 }
