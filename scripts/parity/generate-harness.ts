@@ -4457,6 +4457,49 @@ function reloadScenarios(): Scenario[] {
       ],
     },
     {
+      // File-backed settings and file-backed resources meet in one reload:
+      // the replacement settings entry names a template discovery never saw,
+      // and the next slash prompt expands it.
+      name: "reload-settings-resource-template",
+      upstreamTests: [],
+      settingsFiles: { project: { prompts: ["../templates/before-template.md"] } },
+      resources: true,
+      files: {
+        "templates/before-template.md": markdown(
+          { description: "Before template." },
+          "Before template says $1.\n",
+        ),
+      },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "/before-template setup",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                {
+                  type: "write",
+                  path: "work/templates/after-template.md",
+                  content: markdown(
+                    { description: "After template." },
+                    "After template says $1.\n",
+                  ),
+                },
+                {
+                  type: "write",
+                  path: "work/.pi/settings.json",
+                  content: `${JSON.stringify({ prompts: ["../templates/after-template.md"] }, null, 2)}\n`,
+                },
+                { type: "reload", snapshotCommands: true },
+              ],
+            },
+            { text: "/after-template hello", responses: [reply([text("Two.")])] },
+          ],
+        },
+      ],
+    },
+    {
       // An explicit allowlist owns the session tools: project defaultTools do
       // not leak into it on reload, and excludeTools still wins over the list.
       name: "reload-tools-allowlist",
