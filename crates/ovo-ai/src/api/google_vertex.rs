@@ -371,7 +371,8 @@ fn request_metadata(
 }
 
 /// pi's merged headers plus the SDK's: `content-type` and the auth —
-/// `x-goog-api-key` for key auth, `Authorization: Bearer` for ADC.
+/// `x-goog-api-key` for key auth, `Authorization: Bearer` plus the
+/// optional quota project for ADC.
 #[cfg(feature = "http")]
 fn request_headers(
     model: &Model,
@@ -478,8 +479,8 @@ mod stream {
         }
 
         /// Prepare one streaming request through the single production
-        /// assembly path: resolve scope, build, hook, transform, acquire the
-        /// token, then compose URL and headers.
+        /// assembly path: resolve scope, build, hook, transform, resolve the
+        /// ADC auth material, then compose URL and headers.
         ///
         /// # Errors
         /// Upstream's scope, request-construction, payload-conversion, or
@@ -803,10 +804,10 @@ mod stream {
             }
         }
 
-        /// A caller-set quota project is upstream's user-set header: ADC does
-        /// not replace it, whatever letter case the caller used.
+        /// A caller- or model-set quota project is upstream's user-set header:
+        /// ADC does not replace it, whatever letter case the setter used.
         #[tokio::test]
-        async fn caller_quota_project_header_wins_case_insensitively() {
+        async fn caller_or_model_quota_project_header_wins_case_insensitively() {
             let credential_path = "/virtual/caller-quota-adc.json";
             let mut credential_json = authorized_user_credential();
             if let Some(object) = credential_json.as_object_mut() {
@@ -820,21 +821,38 @@ mod stream {
                     String::from(credential_path),
                 )],
             );
-            let mut options = crate::api::google_vertex::GoogleVertexOptions::default();
-            let mut headers = serde_json::Map::new();
-            headers.insert(String::from("X-Goog-User-Project"), json!("caller-quota"));
-            options.base.headers = Some(headers);
-            let prepared = api
-                .prepare(&flash_model(), &user_transcript(), &options)
-                .await
-                .unwrap_or_else(|error| panic!("prepare: {error}"));
-            let sent: Vec<(&String, &serde_json::Value)> = prepared
-                .headers
-                .iter()
-                .filter(|(header, _)| header.eq_ignore_ascii_case("x-goog-user-project"))
-                .collect();
-            assert_eq!(sent.len(), 1, "expected exactly one quota header");
-            assert_eq!(sent[0].1.as_str(), Some("caller-quota"));
+            for (label, model_value, caller_value) in [
+                ("caller", None, Some("caller-quota")),
+                ("model", Some("model-quota"), None),
+            ] {
+                let mut model = flash_model();
+                if let Some(value) = model_value {
+                    let mut headers = serde_json::Map::new();
+                    headers.insert(String::from("X-Goog-User-Project"), json!(value));
+                    model.headers = Some(headers);
+                }
+                let mut options = crate::api::google_vertex::GoogleVertexOptions::default();
+                if let Some(value) = caller_value {
+                    let mut headers = serde_json::Map::new();
+                    headers.insert(String::from("X-Goog-User-Project"), json!(value));
+                    options.base.headers = Some(headers);
+                }
+                let prepared = api
+                    .prepare(&model, &user_transcript(), &options)
+                    .await
+                    .unwrap_or_else(|error| panic!("{label}: prepare: {error}"));
+                let sent: Vec<(&String, &serde_json::Value)> = prepared
+                    .headers
+                    .iter()
+                    .filter(|(header, _)| header.eq_ignore_ascii_case("x-goog-user-project"))
+                    .collect();
+                assert_eq!(sent.len(), 1, "{label}: expected exactly one quota header");
+                assert_eq!(
+                    sent[0].1.as_str(),
+                    caller_value.or(model_value),
+                    "{label}: quota header"
+                );
+            }
         }
 
         /// API-key auth never acquires ADC and never emits the ADC quota
