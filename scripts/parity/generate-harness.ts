@@ -199,6 +199,7 @@ type FauxModule = {
     },
     sourceId: string,
   ) => void;
+  unregisterApiProviders: (sourceId: string) => void;
   fauxAssistantMessage: (content: Json, options: JsonObject) => JsonObject;
   fauxText: (text: string) => Json;
   fauxThinking: (text: string) => Json;
@@ -2708,6 +2709,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       sessionLines: written === null ? null : parseJsonLines(written),
     });
   }
+  faux.unregisterApiProviders("faux-harness-generator");
   const workFiles: JsonObject = {};
   for (const name of readdirSync(cwd).toSorted()) {
     // Directories (a project `.pi` of the reload scenarios) are not files;
