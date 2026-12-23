@@ -500,6 +500,14 @@ fn replay_slash_commands(name: &str, case: &Value) {
     options.project_skills = entries("project", "skills");
     options.global_prompts = entries("global", "prompts");
     options.project_prompts = entries("project", "prompts");
+    options.no_skills = input
+        .get("noSkills")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    options.no_prompt_templates = input
+        .get("noPromptTemplates")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     options.skill_paths = input["cliSkills"]
         .as_array()
         .expect("cliSkills")

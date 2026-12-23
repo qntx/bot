@@ -502,6 +502,8 @@ type SlashFixture = {
   cliSkills?: string[];
   cliPrompts?: string[];
   cliExtensions?: string[];
+  noSkills?: true;
+  noPromptTemplates?: true;
   settings?: {
     global?: { skills?: string[]; prompts?: string[] };
     project?: { skills?: string[]; prompts?: string[] };
@@ -673,6 +675,55 @@ function slashFixtures(): SlashFixture[] {
       },
       trusted: true,
     },
+    {
+      // `--no-prompt-templates` empties only the enabled list: resolution
+      // still records the disabled settings entry, and the explicit addition
+      // of the same file inherits its `local/user` provenance.
+      name: "explicit-prompt-no-discovery",
+      tree: {
+        files: {
+          "elsewhere/offprompt.md": promptMd("Disabled prompt."),
+        },
+      },
+      trusted: true,
+      noPromptTemplates: true,
+      cliPrompts: ["$ROOT/elsewhere/offprompt.md"],
+      settings: {
+        global: { prompts: ["$ROOT/elsewhere/offprompt.md", "!offprompt.md"] },
+      },
+    },
+    {
+      // The skill half of the same shape: `--no-skills` still resolves the
+      // disabled settings entry for provenance.
+      name: "explicit-skill-no-discovery",
+      tree: {
+        files: {
+          "elsewhere/offskill.md": skillMd("offskill", "Disabled skill."),
+        },
+      },
+      trusted: true,
+      noSkills: true,
+      cliSkills: ["$ROOT/elsewhere/offskill.md"],
+      settings: {
+        global: { skills: ["$ROOT/elsewhere/offskill.md", "!offskill.md"] },
+      },
+    },
+    {
+      // One file serving two kinds: global `skills` names it, and the command
+      // line loads it as a prompt template; the prompt inherits the skills
+      // entry provenance from the shared metadata map.
+      name: "skill-entry-as-prompt",
+      tree: {
+        files: {
+          "elsewhere/shared.md": skillMd("shared", "Shared file."),
+        },
+      },
+      trusted: true,
+      cliPrompts: ["$ROOT/elsewhere/shared.md"],
+      settings: {
+        global: { skills: ["$ROOT/elsewhere/shared.md"] },
+      },
+    },
   ];
 }
 
@@ -748,6 +799,8 @@ async function slashCases(): Promise<Case[]> {
         );
       }
       const argv = [
+        ...(fixture.noSkills === true ? ["--no-skills"] : []),
+        ...(fixture.noPromptTemplates === true ? ["--no-prompt-templates"] : []),
         ...(fixture.cliSkills ?? []).flatMap((path) => ["--skill", materialize(path)]),
         ...(fixture.cliPrompts ?? []).flatMap((path) => ["--prompt-template", materialize(path)]),
         ...(fixture.cliExtensions ?? []).flatMap((path) => ["--extension", materialize(path)]),
@@ -765,6 +818,10 @@ async function slashCases(): Promise<Case[]> {
             cliSkills: fixture.cliSkills ?? [],
             cliPrompts: fixture.cliPrompts ?? [],
             cliExtensions: fixture.cliExtensions ?? [],
+            ...(fixture.noSkills === undefined ? {} : { noSkills: fixture.noSkills }),
+            ...(fixture.noPromptTemplates === undefined
+              ? {}
+              : { noPromptTemplates: fixture.noPromptTemplates }),
             extensionCommands: extensionCommandInputs(expected["commands"] ?? []),
             settings: settings ?? {},
           }),

@@ -574,23 +574,27 @@ fn override_source_info(info: &mut source_info::SourceInfo, meta: &ResourceMeta)
         .map(|dir| dir.to_string_lossy().into_owned());
 }
 
-/// `metadataByPath`: every resolved entry in precedence order, including
-/// disabled ones, plus the `SKILL.md` target an enabled skill directory
-/// maps to when that exact path has no metadata yet.
-fn resolution_metadata(resolved: &[Weighted], skills: bool) -> Vec<(PathBuf, ResourceMeta)> {
+/// `metadataByPath`: one shared list across both resource kinds — every
+/// resolved skill, then every resolved prompt, disabled entries included,
+/// then the `SKILL.md` target an enabled skill directory maps to when that
+/// exact path has no metadata yet. The first entry of a path string wins;
+/// upstream keys its map by the path itself, so entries compare as paths
+/// here, never by realpath key.
+fn shared_resolution_metadata(
+    skills: &[Weighted],
+    prompts: &[Weighted],
+) -> Vec<(PathBuf, ResourceMeta)> {
     let mut metadata = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    for entry in resolved {
-        if seen.insert(resource_path_key(&entry.path)) {
+    for entry in skills.iter().chain(prompts) {
+        if seen.insert(entry.path.clone()) {
             metadata.push((entry.path.clone(), entry.meta.clone()));
         }
     }
-    if skills {
-        for entry in resolved.iter().filter(|entry| entry.enabled) {
-            let mapped = map_skill_path(entry.path.clone());
-            if mapped != entry.path && seen.insert(resource_path_key(&mapped)) {
-                metadata.push((mapped, entry.meta.clone()));
-            }
+    for entry in skills.iter().filter(|entry| entry.enabled) {
+        let mapped = map_skill_path(entry.path.clone());
+        if mapped != entry.path && seen.insert(mapped.clone()) {
+            metadata.push((mapped, entry.meta.clone()));
         }
     }
     metadata
@@ -685,23 +689,11 @@ fn dedupe_prompts(
 /// The skills half of the orchestration: resolution, `--skill` merge,
 /// loading, and the resolution-metadata override of the provenance
 /// records.
-fn load_skills_resolved(options: &ResourceOptions) -> skills::SkillsLoad {
-    let resolved = if options.no_skills {
-        Vec::new()
-    } else {
-        resolve_kind(
-            options,
-            true,
-            &options.project_skills,
-            &options.global_skills,
-        )
-    };
-    let metadata = resolution_metadata(&resolved, true);
-    let enabled = resolved
-        .into_iter()
-        .filter(|entry| entry.enabled)
-        .map(|entry| map_skill_path(entry.path))
-        .collect();
+fn load_skills_resolved(
+    options: &ResourceOptions,
+    enabled: Vec<PathBuf>,
+    metadata: &[(PathBuf, ResourceMeta)],
+) -> skills::SkillsLoad {
     let entries = merge_resources(enabled, &options.skill_paths, &options.cwd, &options.home);
     let mut load = if options.no_skills && entries.is_empty() {
         skills::SkillsLoad::default()
@@ -718,7 +710,7 @@ fn load_skills_resolved(options: &ResourceOptions) -> skills::SkillsLoad {
         ))
     };
     for skill in &mut load.skills {
-        if let Some(meta) = find_metadata(&skill.file_path, &metadata) {
+        if let Some(meta) = find_metadata(&skill.file_path, metadata) {
             override_source_info(&mut skill.source_info, meta);
         }
     }
@@ -727,23 +719,11 @@ fn load_skills_resolved(options: &ResourceOptions) -> skills::SkillsLoad {
 
 /// The prompt-template half of the orchestration, mirroring
 /// [`load_skills_resolved`].
-fn load_prompts_resolved(options: &ResourceOptions) -> templates::TemplatesLoad {
-    let resolved = if options.no_prompt_templates {
-        Vec::new()
-    } else {
-        resolve_kind(
-            options,
-            false,
-            &options.project_prompts,
-            &options.global_prompts,
-        )
-    };
-    let metadata = resolution_metadata(&resolved, false);
-    let enabled = resolved
-        .into_iter()
-        .filter(|entry| entry.enabled)
-        .map(|entry| entry.path)
-        .collect();
+fn load_prompts_resolved(
+    options: &ResourceOptions,
+    enabled: Vec<PathBuf>,
+    metadata: &[(PathBuf, ResourceMeta)],
+) -> templates::TemplatesLoad {
     let entries = merge_resources(
         enabled,
         &options.prompt_template_paths,
@@ -765,7 +745,7 @@ fn load_prompts_resolved(options: &ResourceOptions) -> templates::TemplatesLoad 
         ))
     };
     for template in &mut load.templates {
-        if let Some(meta) = find_metadata(&template.file_path, &metadata) {
+        if let Some(meta) = find_metadata(&template.file_path, metadata) {
             override_source_info(&mut template.source_info, meta);
         }
     }
@@ -806,9 +786,43 @@ pub fn load_resources(options: &ResourceOptions) -> Resources {
         .collect();
     let append_system_prompt = append_parts.join("\n\n");
 
-    let skills_load = load_skills_resolved(options);
+    // `DefaultResourceLoader.reload`: resolution always runs, whatever the
+    // discovery flags say — they only empty the enabled list of their kind.
+    let skills_resolved = resolve_kind(
+        options,
+        true,
+        &options.project_skills,
+        &options.global_skills,
+    );
+    let prompts_resolved = resolve_kind(
+        options,
+        false,
+        &options.project_prompts,
+        &options.global_prompts,
+    );
+    let metadata = shared_resolution_metadata(&skills_resolved, &prompts_resolved);
+    let enabled_skills = if options.no_skills {
+        Vec::new()
+    } else {
+        skills_resolved
+            .into_iter()
+            .filter(|entry| entry.enabled)
+            .map(|entry| map_skill_path(entry.path))
+            .collect()
+    };
+    let enabled_prompts = if options.no_prompt_templates {
+        Vec::new()
+    } else {
+        prompts_resolved
+            .into_iter()
+            .filter(|entry| entry.enabled)
+            .map(|entry| entry.path)
+            .collect()
+    };
 
-    let prompts_load = load_prompts_resolved(options);
+    let skills_load = load_skills_resolved(options, enabled_skills, &metadata);
+
+    let prompts_load = load_prompts_resolved(options, enabled_prompts, &metadata);
     let (templates_out, prompt_diagnostics) = dedupe_prompts(prompts_load);
 
     Resources {

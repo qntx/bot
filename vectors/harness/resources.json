@@ -2223,6 +2223,138 @@
         ]
       },
       "classes": []
+    },
+    {
+      "name": "slash-commands/explicit-prompt-no-discovery",
+      "input": {
+        "files": {
+          "elsewhere/offprompt.md": "---\ndescription: Disabled prompt.\n---\nBody.\n"
+        },
+        "links": {},
+        "trusted": true,
+        "cliSkills": [],
+        "cliPrompts": [
+          "$ROOT/elsewhere/offprompt.md"
+        ],
+        "cliExtensions": [],
+        "noPromptTemplates": true,
+        "extensionCommands": [],
+        "settings": {
+          "global": {
+            "prompts": [
+              "$ROOT/elsewhere/offprompt.md",
+              "!offprompt.md"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "commands": [
+          {
+            "name": "offprompt",
+            "description": "Disabled prompt.",
+            "source": "prompt",
+            "sourceInfo": {
+              "path": "$ROOT/elsewhere/offprompt.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "slash-commands/explicit-skill-no-discovery",
+      "input": {
+        "files": {
+          "elsewhere/offskill.md": "---\nname: offskill\ndescription: Disabled skill.\n---\nBody of offskill.\n"
+        },
+        "links": {},
+        "trusted": true,
+        "cliSkills": [
+          "$ROOT/elsewhere/offskill.md"
+        ],
+        "cliPrompts": [],
+        "cliExtensions": [],
+        "noSkills": true,
+        "extensionCommands": [],
+        "settings": {
+          "global": {
+            "skills": [
+              "$ROOT/elsewhere/offskill.md",
+              "!offskill.md"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "commands": [
+          {
+            "name": "skill:offskill",
+            "description": "Disabled skill.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/elsewhere/offskill.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "slash-commands/skill-entry-as-prompt",
+      "input": {
+        "files": {
+          "elsewhere/shared.md": "---\nname: shared\ndescription: Shared file.\n---\nBody of shared.\n"
+        },
+        "links": {},
+        "trusted": true,
+        "cliSkills": [],
+        "cliPrompts": [
+          "$ROOT/elsewhere/shared.md"
+        ],
+        "cliExtensions": [],
+        "extensionCommands": [],
+        "settings": {
+          "global": {
+            "skills": [
+              "$ROOT/elsewhere/shared.md"
+            ]
+          }
+        }
+      },
+      "expected": {
+        "commands": [
+          {
+            "name": "shared",
+            "description": "Shared file.",
+            "source": "prompt",
+            "sourceInfo": {
+              "path": "$ROOT/elsewhere/shared.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          },
+          {
+            "name": "skill:shared",
+            "description": "Shared file.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/elsewhere/shared.md",
+              "source": "local",
+              "scope": "user",
+              "origin": "top-level"
+            }
+          }
+        ]
+      },
+      "classes": []
     }
   ]
 }

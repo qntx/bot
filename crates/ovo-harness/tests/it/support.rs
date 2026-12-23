@@ -471,10 +471,7 @@ pub(super) fn request_recorder(
                         object.insert("maxRetries".to_owned(), json!(max_retries));
                     }
                     if let Some(max_retry_delay_ms) = options.base.max_retry_delay_ms {
-                        object.insert(
-                            "maxRetryDelayMs".to_owned(),
-                            json!(max_retry_delay_ms),
-                        );
+                        object.insert("maxRetryDelayMs".to_owned(), json!(max_retry_delay_ms));
                     }
                 }
                 requests.lock().expect("requests").push(json!({
