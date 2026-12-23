@@ -370,6 +370,14 @@ fn request_metadata(
     (url_base, headers)
 }
 
+/// The fetch `Headers` value normalization: strip leading and trailing
+/// HTTP whitespace (tab, line feed, carriage return and space), leaving
+/// the interior untouched.
+#[cfg(feature = "http")]
+fn trim_http_whitespace(value: &str) -> &str {
+    value.trim_matches(|ch| matches!(ch, '\t' | '\n' | '\r' | ' '))
+}
+
 /// pi's merged headers plus the SDK's: `content-type` and the auth —
 /// `x-goog-api-key` for key auth, `Authorization: Bearer` plus the
 /// optional quota project for ADC.
@@ -423,7 +431,7 @@ fn request_headers(
         if !quota_present && let Some(quota_project) = &auth.quota_project {
             merged.insert(
                 "x-goog-user-project".into(),
-                Value::from(quota_project.as_str()),
+                Value::from(trim_http_whitespace(quota_project)),
             );
         }
     }
@@ -852,6 +860,52 @@ mod stream {
                     caller_value.or(model_value),
                     "{label}: quota header"
                 );
+            }
+        }
+
+        /// Upstream's `Headers` normalization strips leading and trailing
+        /// HTTP whitespace from the ADC quota project before the request.
+        #[tokio::test]
+        async fn adc_quota_project_header_strips_surrounding_http_whitespace() {
+            for (label, file_value, variable) in [
+                ("file", "probe-project\n", None),
+                (
+                    "env",
+                    "file-user-quota",
+                    Some(" \t\r\nprobe-project \t\r\n"),
+                ),
+            ] {
+                let credential_path = format!("/virtual/{label}-whitespace-quota-adc.json");
+                let mut credential_json = authorized_user_credential();
+                if let Some(object) = credential_json.as_object_mut() {
+                    object.insert(String::from("quota_project_id"), json!(file_value));
+                }
+                let mut env_entries = vec![(
+                    String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+                    credential_path.clone(),
+                )];
+                if let Some(variable) = variable {
+                    env_entries.push((
+                        String::from("GOOGLE_CLOUD_QUOTA_PROJECT"),
+                        String::from(variable),
+                    ));
+                }
+                let api = adc_api(&credential_path, &credential_json, env_entries);
+                let prepared = api
+                    .prepare(
+                        &flash_model(),
+                        &user_transcript(),
+                        &crate::api::google_vertex::GoogleVertexOptions::default(),
+                    )
+                    .await
+                    .unwrap_or_else(|error| panic!("{label}: prepare: {error}"));
+                let sent: Vec<&str> = prepared
+                    .headers
+                    .iter()
+                    .filter(|(header, _)| header.eq_ignore_ascii_case("x-goog-user-project"))
+                    .filter_map(|(_, value)| value.as_str())
+                    .collect();
+                assert_eq!(sent, vec!["probe-project"], "{label}: quota header");
             }
         }
 
