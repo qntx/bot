@@ -854,6 +854,14 @@
         "crates/ovo-cli/tests/import_pi.rs"
       ],
       "classes": ["engine-error-text", "no-migrations", "settings-ill-typed"]
+    },
+    {
+      "id": "SDK-JSONL",
+      "upstream": [],
+      "vectors": [],
+      "rust": [],
+      "classes": [],
+      "description": "packages/ovo/tests/jsonl.test.ts — enforces UTF-8 record limits while buffering"
     }
   ],
   "classes": {
