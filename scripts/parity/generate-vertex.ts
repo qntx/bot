@@ -32,6 +32,23 @@ type StreamFn = (
   options: Record<string, unknown>,
 ) => { result: () => Promise<unknown> };
 
+type PayloadPatch = {
+  set?: Record<string, unknown>;
+  delete?: string[];
+};
+
+function isPayloadPatch(value: unknown): value is PayloadPatch {
+  return typeof value === "object" && value !== null && "set" in value;
+}
+
+function requireRecord(value: unknown, name: string): Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw new Error(`${name} must be an object`);
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the object shape check above is the guard
+  return value as Record<string, unknown>;
+}
+
 function isStreamModule(value: unknown): value is { stream: StreamFn; streamSimple: StreamFn } {
   return (
     typeof value === "object" &&
@@ -179,6 +196,55 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
     options: { ...BASE_OPTIONS, reasoning: "high" },
   },
   {
+    name: "onPayload-null-part-fields",
+    model: MODEL,
+    context: ctx([user("hello")]),
+    options: BASE_OPTIONS,
+    payloadPatch: {
+      set: {
+        contents: [
+          {
+            role: null,
+            parts: [
+              { text: "part", thoughtSignature: null, videoMetadata: null },
+              { functionCall: { args: { q: "weather" }, id: null, name: "lookup" } },
+              {
+                functionResponse: {
+                  id: null,
+                  name: "lookup",
+                  parts: [
+                    {
+                      inlineData: { data: "AA==", mimeType: "image/png" },
+                      mediaResolution: null,
+                      videoMetadata: null,
+                    },
+                  ],
+                  response: { output: "sunny" },
+                  scheduling: null,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      delete: [],
+    },
+  },
+  {
+    name: "onPayload-null-rejected-tool-config-field",
+    model: MODEL,
+    context: ctx([user("hello")]),
+    options: BASE_OPTIONS,
+    payloadPatch: {
+      set: {
+        config: {
+          toolConfig: { includeServerSideToolInvocations: null },
+        },
+      },
+      delete: [],
+    },
+  },
+  {
     name: "placeholder-key-falls-to-adc-error",
     model: MODEL,
     context: ctx([user("hello")]),
@@ -223,14 +289,28 @@ for (const testCase of REQUEST_CASES) {
       delete process.env[name];
     }
   }
+  const patchValue = testCase["payloadPatch"];
+  const patch = isPayloadPatch(patchValue) ? patchValue : undefined;
+  const options = requireRecord(testCase["options"], "case options");
   try {
     const run = testCase["simple"] === true ? streamVertexSimple : streamVertex;
+    const onPayload = patch
+      ? (params: Record<string, unknown>) => {
+          const drop = new Set<string>(patch.delete);
+          const next = Object.fromEntries(Object.entries(params).filter(([key]) => !drop.has(key)));
+          Object.assign(next, patch.set ?? {});
+          return next;
+        }
+      : undefined;
     const stream = run(
       testCase["model"],
       // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- case contexts are handwritten Context literals
       normalizeContext(testCase["context"] as Context),
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- case options are handwritten literals
-      { ...(testCase["options"] as Record<string, unknown>), fetch },
+      {
+        ...options,
+        fetch,
+        ...(onPayload ? { onPayload } : {}),
+      },
     );
     // oxlint-disable-next-line no-await-in-loop -- sequential by design (global fetch swap)
     const message = await stream.result();

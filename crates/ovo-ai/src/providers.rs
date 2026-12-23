@@ -270,16 +270,15 @@ fn resolve_vertex_auth(
         // Probe exactly the path the adapter will later read: request or
         // stored-credential values overlay the injected ambient environment
         // in one effective credential environment.
-        let overlay;
-        let effective_env: &dyn Env =
-            match credential.and_then(|credential| credential.env.as_ref()) {
-                Some(provider_env) => {
-                    overlay = crate::auth::env::OverlayEnv::new(provider_env, input.env);
-                    &overlay
-                }
-                None => input.env,
-            };
-        let adc_path = crate::auth::gcp::acquire::resolve_credentials_path(effective_env);
+        let adc_path = credential
+            .and_then(|credential| credential.env.as_ref())
+            .map_or_else(
+                || crate::auth::gcp::acquire::resolve_credentials_path(input.env),
+                |provider_env| {
+                    let effective_env = crate::auth::env::OverlayEnv::new(provider_env, input.env);
+                    crate::auth::gcp::acquire::resolve_credentials_path(&effective_env)
+                },
+            );
         let has_credentials = adc_path
             .as_deref()
             .is_some_and(|path| input.file_exists.file_exists(path));

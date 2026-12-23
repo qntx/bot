@@ -7,7 +7,11 @@
 //! `GenerateContentParameters` into the exact request body bytes. The SDK
 //! layer is ported as [`wire`]: pi's `onPayload` replacement is fed
 //! through the same converter the SDK would apply, so byte parity holds
-//! for hook output too.
+//! for hook output too. The content, part, function-call/response and
+//! tool-config tables are complete and ordered. `tools` and nested
+//! configuration objects outside those tables are copied unchanged rather
+//! than recursively allow-listed; the converter still applies the SDK's
+//! top-level ordering, renames and variant rejections.
 
 use std::sync::LazyLock;
 
@@ -898,9 +902,11 @@ pub fn build_params(
     Ok(params)
 }
 
-/// Assemble the streaming endpoint through the same WHATWG URL
-/// normalization the SDK's `new URL(path, base)` performs. In particular a
-/// non-ASCII custom model id serializes as uppercase percent-encoded UTF-8.
+/// Assemble the streaming endpoint.
+///
+/// The SDK passes the path through `new URL(path, base)`, whose WHATWG
+/// serialization percent-encodes a non-ASCII custom model id as uppercase
+/// UTF-8 bytes.
 #[must_use]
 pub fn stream_generate_content_url(url_base: &str, model_path: &str) -> String {
     let raw = format!(
@@ -908,7 +914,7 @@ pub fn stream_generate_content_url(url_base: &str, model_path: &str) -> String {
         url_base.trim_end_matches('/'),
         model_path
     );
-    url::Url::parse(&raw).map_or_else(|_| raw.clone(), |url| url.into())
+    url::Url::parse(&raw).map_or(raw, Into::into)
 }
 
 /// pi's `GoogleOptions.thinking` — what `streamSimple` resolves.
@@ -990,109 +996,285 @@ pub mod wire {
         })
     }
 
-    /// The part key order of the SDK converters, restricted to the keys
-    /// pi can produce. Keys outside this list pass in their input order
-    /// after the ordered ones, matching the converter's copy semantics
-    /// only for the shapes pi emits; unknown keys are dropped, like the
-    /// SDK drops them.
-    const PART_ORDER: [&str; 9] = [
-        "mediaResolution",
-        "audioTranscription",
-        "codeExecutionResult",
-        "executableCode",
-        "fileData",
-        "functionCall",
-        "functionResponse",
-        "inlineData",
-        "text",
+    /// The API mode whose schema supports a field the other mode rejects.
+    #[derive(Clone, Copy)]
+    enum SupportedMode {
+        /// Gemini Developer API (Mldev).
+        Mldev,
+        /// Gemini Enterprise Agent Platform (Vertex).
+        Vertex,
+    }
+
+    impl SupportedMode {
+        fn error(self, key: &str) -> String {
+            let (supported, rejected) = match self {
+                Self::Mldev => ("Gemini Developer API", "Gemini Enterprise Agent Platform"),
+                Self::Vertex => ("Gemini Enterprise Agent Platform", "Gemini Developer API"),
+            };
+            format!(
+                "{key} parameter is only supported in {supported} mode, not in {rejected} mode."
+            )
+        }
+    }
+
+    type Converter = fn(&Value) -> Result<Value, String>;
+
+    /// What one ordered table entry does when the input field is present.
+    enum FieldAction {
+        /// Copy the value unchanged.
+        Copy,
+        /// Reject the field by presence, even when its value is null.
+        Reject(SupportedMode),
+        /// Convert one nested object.
+        Nested(Converter),
+        /// Convert array elements one by one; a non-array copies unchanged,
+        /// matching the SDK's `Array.isArray` guard.
+        NestedList(Converter),
+    }
+
+    /// One entry in an SDK converter's ordered field table.
+    struct FieldRule {
+        key: &'static str,
+        action: FieldAction,
+    }
+
+    const fn copy(key: &'static str) -> FieldRule {
+        FieldRule {
+            key,
+            action: FieldAction::Copy,
+        }
+    }
+
+    const fn reject(key: &'static str, supported: SupportedMode) -> FieldRule {
+        FieldRule {
+            key,
+            action: FieldAction::Reject(supported),
+        }
+    }
+
+    const fn nested(key: &'static str, converter: Converter) -> FieldRule {
+        FieldRule {
+            key,
+            action: FieldAction::Nested(converter),
+        }
+    }
+
+    const fn nested_list(key: &'static str, converter: Converter) -> FieldRule {
+        FieldRule {
+            key,
+            action: FieldAction::NestedList(converter),
+        }
+    }
+
+    /// Check one rejection rule. The result is `true` when the rule is a
+    /// rejection (present or absent), so the walker does not look for a value.
+    fn rejection_walked(
+        object: Option<&Map<String, Value>>,
+        rule: &FieldRule,
+    ) -> Result<bool, String> {
+        let FieldAction::Reject(supported) = rule.action else {
+            return Ok(false);
+        };
+        if object.is_some_and(|map| map.contains_key(rule.key)) {
+            return Err(supported.error(rule.key));
+        }
+        Ok(true)
+    }
+
+    /// Convert array elements one by one; a non-array copies unchanged,
+    /// matching the SDK's `Array.isArray` guard.
+    fn convert_nested_list(value: &Value, converter: Converter) -> Result<Value, String> {
+        let Some(items) = value.as_array() else {
+            return Ok(value.clone());
+        };
+        let mut converted = Vec::with_capacity(items.len());
+        for item in items {
+            converted.push(converter(item)?);
+        }
+        Ok(Value::Array(converted))
+    }
+
+    /// The one ordered-table walker used by the content, part, function and
+    /// tool-config converters. Copied and nested fields use the SDK's
+    /// `!= null` test, so JSON null is skipped; rejected fields use its
+    /// `!== undefined` test, so even a present null errors. Unknown fields
+    /// are dropped. A non-object input has no readable properties and
+    /// converts to an empty object, as `getValueByPath` does.
+    fn convert_ordered(input: &Value, rules: &[FieldRule]) -> Result<Value, String> {
+        let object = input.as_object();
+        let mut out = Map::new();
+        for rule in rules {
+            if rejection_walked(object, rule)? {
+                continue;
+            }
+            let Some(value) = object.and_then(|map| map.get(rule.key)) else {
+                continue;
+            };
+            if value.is_null() {
+                continue;
+            }
+            let transformed = match rule.action {
+                FieldAction::Nested(converter) => converter(value)?,
+                FieldAction::NestedList(converter) => convert_nested_list(value, converter)?,
+                // Rejections are walked before the value lookup above.
+                FieldAction::Copy | FieldAction::Reject(_) => value.clone(),
+            };
+            out.insert(rule.key.into(), transformed);
+        }
+        Ok(Value::Object(out))
+    }
+
+    /// `partToMldev` in exact converter order.
+    const PART_MLDEV_FIELDS: &[FieldRule] = &[
+        copy("mediaResolution"),
+        copy("toolCall"),
+        copy("toolResponse"),
+        copy("audioTranscription"),
+        copy("codeExecutionResult"),
+        copy("executableCode"),
+        copy("fileData"),
+        nested("functionCall", transform_function_call_mldev),
+        copy("functionResponse"),
+        copy("inlineData"),
+        copy("text"),
+        copy("thought"),
+        copy("thoughtSignature"),
+        copy("videoMetadata"),
+        copy("partMetadata"),
+        copy("mediaProcessing"),
+        copy("speechMetadata"),
+        copy("documentMetadata"),
+        copy("spreadsheetMetadata"),
+        copy("audioMetadata"),
     ];
 
-    /// Vertex rejects the enterprise-only part keys — the SDK's exact
-    /// error string, byte-frozen.
-    fn check_vertex_forbidden_keys(map: &Map<String, Value>) -> Result<(), String> {
-        for forbidden in ["toolCall", "toolResponse", "partMetadata"] {
-            if map.contains_key(forbidden) {
-                return Err(format!(
-                    "{forbidden} parameter is only supported in Gemini Developer API mode, not in Gemini Enterprise Agent Platform mode."
-                ));
-            }
-        }
-        Ok(())
+    /// `partToVertex` in exact converter order. Vertex has no
+    /// `functionCallToVertex`; it copies the object unchanged.
+    const PART_VERTEX_FIELDS: &[FieldRule] = &[
+        copy("mediaResolution"),
+        reject("toolCall", SupportedMode::Mldev),
+        reject("toolResponse", SupportedMode::Mldev),
+        copy("audioTranscription"),
+        copy("codeExecutionResult"),
+        copy("executableCode"),
+        copy("fileData"),
+        copy("functionCall"),
+        nested("functionResponse", transform_function_response_vertex),
+        copy("inlineData"),
+        copy("text"),
+        copy("thought"),
+        copy("thoughtSignature"),
+        copy("videoMetadata"),
+        reject("partMetadata", SupportedMode::Mldev),
+        copy("mediaProcessing"),
+        copy("speechMetadata"),
+        copy("documentMetadata"),
+        copy("spreadsheetMetadata"),
+        copy("audioMetadata"),
+    ];
+
+    /// `functionCallToMldev` in exact converter order.
+    const FUNCTION_CALL_MLDEV_FIELDS: &[FieldRule] = &[
+        copy("args"),
+        copy("id"),
+        copy("name"),
+        reject("partialArgs", SupportedMode::Vertex),
+        reject("willContinue", SupportedMode::Vertex),
+    ];
+
+    /// `functionCallingConfigToMldev` in exact converter order. Vertex
+    /// copies this object unchanged inside `toolConfig`.
+    const FUNCTION_CALLING_CONFIG_MLDEV_FIELDS: &[FieldRule] = &[
+        copy("allowedFunctionNames"),
+        copy("mode"),
+        reject("streamFunctionCallArguments", SupportedMode::Vertex),
+    ];
+
+    /// `functionResponseToVertex` in exact converter order. Mldev copies
+    /// function responses unchanged inside a part.
+    const FUNCTION_RESPONSE_VERTEX_FIELDS: &[FieldRule] = &[
+        copy("id"),
+        copy("name"),
+        nested_list("parts", transform_function_response_part_vertex),
+        copy("response"),
+        copy("scheduling"),
+        reject("willContinue", SupportedMode::Mldev),
+    ];
+
+    /// `functionResponsePartToVertex` in exact converter order. Mldev
+    /// copies these parts unchanged inside the copied function response.
+    const FUNCTION_RESPONSE_PART_VERTEX_FIELDS: &[FieldRule] = &[
+        copy("fileData"),
+        copy("inlineData"),
+        reject("mediaProcessing", SupportedMode::Mldev),
+        copy("mediaResolution"),
+        copy("videoMetadata"),
+        copy("documentMetadata"),
+        copy("spreadsheetMetadata"),
+        copy("audioMetadata"),
+    ];
+
+    /// `contentToMldev`/`contentToVertex`: converted `parts`, then `role`.
+    const CONTENT_MLDEV_FIELDS: &[FieldRule] =
+        &[nested_list("parts", transform_part_mldev), copy("role")];
+    const CONTENT_VERTEX_FIELDS: &[FieldRule] =
+        &[nested_list("parts", transform_part_vertex), copy("role")];
+
+    /// `toolConfigToMldev` in exact converter order.
+    const TOOL_CONFIG_MLDEV_FIELDS: &[FieldRule] = &[
+        nested(
+            "functionCallingConfig",
+            transform_function_calling_config_mldev,
+        ),
+        copy("retrievalConfig"),
+        copy("includeServerSideToolInvocations"),
+    ];
+
+    /// `toolConfigToVertex` in exact converter order.
+    const TOOL_CONFIG_VERTEX_FIELDS: &[FieldRule] = &[
+        copy("functionCallingConfig"),
+        copy("retrievalConfig"),
+        reject("includeServerSideToolInvocations", SupportedMode::Mldev),
+    ];
+
+    fn transform_part_mldev(part: &Value) -> Result<Value, String> {
+        convert_ordered(part, PART_MLDEV_FIELDS)
     }
 
-    /// `partToMldev`/`partToVertex` for one part: the fixed schema order,
-    /// with `thought`/`thoughtSignature` after `text`.
-    fn transform_part(part: &Value, variant: Variant) -> Result<Value, String> {
-        let Value::Object(map) = part else {
-            return Ok(part.clone());
-        };
-        if variant == Variant::Vertex {
-            check_vertex_forbidden_keys(map)?;
-        }
-        let mut out = Map::new();
-        let mut emit = |key: &str, value: Value| out.insert(key.into(), value);
-        for key in PART_ORDER {
-            let Some(value) = map.get(key) else { continue };
-            let transformed = match (key, variant) {
-                ("functionCall", Variant::Mldev) => transform_function_call_mldev(value),
-                ("functionResponse", Variant::Vertex) => transform_function_response_vertex(value),
-                _ => value.clone(),
-            };
-            emit(key, transformed);
-        }
-        for key in ["thought", "thoughtSignature"] {
-            if let Some(value) = map.get(key) {
-                emit(key, value.clone());
-            }
-        }
-        Ok(Value::Object(out))
+    fn transform_part_vertex(part: &Value) -> Result<Value, String> {
+        convert_ordered(part, PART_VERTEX_FIELDS)
     }
 
-    /// `functionCallToMldev`: `args`, `id`, `name` order.
-    fn transform_function_call_mldev(call: &Value) -> Value {
-        let Value::Object(map) = call else {
-            return call.clone();
-        };
-        let mut out = Map::new();
-        for key in ["args", "id", "name"] {
-            if let Some(value) = map.get(key) {
-                out.insert(key.into(), value.clone());
-            }
-        }
-        Value::Object(out)
+    fn transform_function_call_mldev(call: &Value) -> Result<Value, String> {
+        convert_ordered(call, FUNCTION_CALL_MLDEV_FIELDS)
     }
 
-    /// `functionResponseToVertex`: `id`, `name`, `parts`, `response`.
-    fn transform_function_response_vertex(response: &Value) -> Value {
-        let Value::Object(map) = response else {
-            return response.clone();
-        };
-        let mut out = Map::new();
-        for key in ["id", "name", "parts", "response", "scheduling"] {
-            if let Some(value) = map.get(key) {
-                out.insert(key.into(), value.clone());
-            }
-        }
-        Value::Object(out)
+    fn transform_function_calling_config_mldev(calling: &Value) -> Result<Value, String> {
+        convert_ordered(calling, FUNCTION_CALLING_CONFIG_MLDEV_FIELDS)
     }
 
-    /// `contentToMldev`/`contentToVertex`: `parts` before `role`.
+    fn transform_function_response_vertex(response: &Value) -> Result<Value, String> {
+        convert_ordered(response, FUNCTION_RESPONSE_VERTEX_FIELDS)
+    }
+
+    fn transform_function_response_part_vertex(part: &Value) -> Result<Value, String> {
+        convert_ordered(part, FUNCTION_RESPONSE_PART_VERTEX_FIELDS)
+    }
+
+    /// `contentToMldev`/`contentToVertex` for one content object.
     fn transform_content(content: &Value, variant: Variant) -> Result<Value, String> {
-        let Value::Object(map) = content else {
-            return Ok(content.clone());
-        };
-        let mut out = Map::new();
-        if let Some(parts) = map.get("parts").and_then(Value::as_array) {
-            let mut transformed = Vec::with_capacity(parts.len());
-            for part in parts {
-                transformed.push(transform_part(part, variant)?);
-            }
-            out.insert("parts".into(), Value::from(transformed));
+        match variant {
+            Variant::Mldev => convert_ordered(content, CONTENT_MLDEV_FIELDS),
+            Variant::Vertex => convert_ordered(content, CONTENT_VERTEX_FIELDS),
         }
-        if let Some(role) = map.get("role") {
-            out.insert("role".into(), role.clone());
+    }
+
+    /// `toolConfigToMldev`/`toolConfigToVertex`.
+    fn transform_tool_config(config: &Value, variant: Variant) -> Result<Value, String> {
+        match variant {
+            Variant::Mldev => convert_ordered(config, TOOL_CONFIG_MLDEV_FIELDS),
+            Variant::Vertex => convert_ordered(config, TOOL_CONFIG_VERTEX_FIELDS),
         }
-        Ok(Value::Object(out))
     }
 
     /// `_isContent`: an object whose `parts` property is an array.
@@ -1215,50 +1397,6 @@ pub mod wire {
         Ok(result)
     }
 
-    /// Mldev's fixed `functionCallingConfig` key order; non-objects
-    /// pass through untouched.
-    fn reorder_function_calling_config(calling: &Value) -> Value {
-        let Value::Object(inner) = calling else {
-            return calling.clone();
-        };
-        let mut ordered = Map::new();
-        for key in ["allowedFunctionNames", "mode"] {
-            if let Some(value) = inner.get(key) {
-                ordered.insert(key.into(), value.clone());
-            }
-        }
-        Value::Object(ordered)
-    }
-
-    /// `toolConfigToMldev` reorders `functionCallingConfig`; Vertex
-    /// passes it through.
-    fn transform_tool_config(config: &Value, variant: Variant) -> Value {
-        let Value::Object(map) = config else {
-            return config.clone();
-        };
-        let mut out = Map::new();
-        if let Some(calling) = map.get("functionCallingConfig") {
-            let calling = match variant {
-                Variant::Mldev => reorder_function_calling_config(calling),
-                Variant::Vertex => calling.clone(),
-            };
-            out.insert("functionCallingConfig".into(), calling);
-        }
-        if let Some(retrieval) = map.get("retrievalConfig") {
-            out.insert("retrievalConfig".into(), retrieval.clone());
-        }
-        if variant == Variant::Mldev
-            && let Some(include) = map.get("includeServerSideToolInvocations")
-        {
-            out.insert("includeServerSideToolInvocations".into(), include.clone());
-        }
-        if variant == Variant::Vertex && map.contains_key("includeServerSideToolInvocations") {
-            // Vertex errors on it — the caller never sets it; dropping is
-            // unreachable in practice. Kept faithful by the error table.
-        }
-        Value::Object(out)
-    }
-
     /// The config-field table of `generateContentConfigToMldev`, in
     /// converter order. `Root` keys land on the body, `Gen` keys in
     /// `generationConfig`.
@@ -1290,7 +1428,7 @@ pub mod wire {
         };
         // The converter's field order; destinations per variant where they
         // differ.
-        let fields: [(&str, Dest); 34] = [
+        let fields: [(&str, Dest); 35] = [
             ("serviceTier", Dest::Root),
             ("systemInstruction", Dest::Root),
             ("temperature", Dest::Gen),
@@ -1324,6 +1462,7 @@ pub mod wire {
             ("enableEnhancedCivicAnswers", Dest::Gen),
             ("modelArmorConfig", Dest::Root),
             ("continuationToken", Dest::Root),
+            ("generationOutputConfig", Dest::Root),
             ("store", Dest::Root),
         ];
         for (key, dest) in fields {
@@ -1334,12 +1473,15 @@ pub mod wire {
                     "routingConfig"
                     | "modelSelectionConfig"
                     | "audioTimestamp"
-                    | "modelArmorConfig",
+                    | "modelArmorConfig"
+                    | "generationOutputConfig",
                     Variant::Mldev,
                 ) if map.contains_key(key) => {
                     return Err(mldev_only(key));
                 }
-                ("store", Variant::Vertex) if map.contains_key(key) => {
+                ("enableEnhancedCivicAnswers" | "store", Variant::Vertex)
+                    if map.contains_key(key) =>
+                {
                     return Err(vertex_only(key));
                 }
                 _ => {}
@@ -1352,15 +1494,20 @@ pub mod wire {
             }
             let value = match key {
                 "systemInstruction" => transform_content(&t_content(value)?, variant)?,
-                "toolConfig" => transform_tool_config(value, variant),
+                "toolConfig" => transform_tool_config(value, variant)?,
                 _ => value.clone(),
+            };
+            let output_key = match (key, variant) {
+                ("modelSelectionConfig", Variant::Vertex) => "modelConfig",
+                ("generationOutputConfig", Variant::Vertex) => "outputConfig",
+                _ => key,
             };
             match dest {
                 Dest::Root => {
-                    body.insert(key.into(), value);
+                    body.insert(output_key.into(), value);
                 }
                 Dest::Gen => {
-                    generation.insert(key.into(), value);
+                    generation.insert(output_key.into(), value);
                 }
             }
         }
@@ -1393,6 +1540,318 @@ pub mod wire {
             model_path,
             body: bytes,
         })
+    }
+
+    #[cfg(test)]
+    #[expect(
+        clippy::panic,
+        clippy::indexing_slicing,
+        reason = "test code asserts freely"
+    )]
+    mod tests {
+        use serde_json::{Map, json};
+
+        use super::{Transformed, Variant, transform};
+
+        fn object_one(key: &str, value: serde_json::Value) -> serde_json::Value {
+            serde_json::Value::Object(Map::from_iter([(String::from(key), value)]))
+        }
+
+        fn body(params: &serde_json::Value, variant: Variant) -> serde_json::Value {
+            let Transformed { body, .. } =
+                transform(params, variant).unwrap_or_else(|error| panic!("transform: {error}"));
+            serde_json::from_slice(&body).unwrap_or_else(|error| panic!("body json: {error}"))
+        }
+
+        fn transform_error(params: &serde_json::Value, variant: Variant) -> String {
+            transform(params, variant)
+                .err()
+                .unwrap_or_else(|| panic!("expected a transform error"))
+        }
+
+        fn part_contents(part: &serde_json::Value) -> serde_json::Value {
+            json!({
+                "model": "gemini-2.5-flash",
+                "contents": [{ "role": "user", "parts": [part] }],
+            })
+        }
+
+        /// Every copied part field appears in the SDK converter order and
+        /// unknown keys are dropped.
+        #[test]
+        fn part_tables_cover_every_field_in_order() {
+            let all = [
+                "mediaResolution",
+                "toolCall",
+                "toolResponse",
+                "audioTranscription",
+                "codeExecutionResult",
+                "executableCode",
+                "fileData",
+                "functionCall",
+                "functionResponse",
+                "inlineData",
+                "text",
+                "thought",
+                "thoughtSignature",
+                "videoMetadata",
+                "partMetadata",
+                "mediaProcessing",
+                "speechMetadata",
+                "documentMetadata",
+                "spreadsheetMetadata",
+                "audioMetadata",
+            ];
+            for (variant, rejected) in [
+                (Variant::Mldev, &[][..]),
+                (
+                    Variant::Vertex,
+                    &["toolCall", "toolResponse", "partMetadata"][..],
+                ),
+            ] {
+                let mut part = Map::new();
+                part.insert("unknown".into(), json!(true));
+                part.extend(
+                    all.iter()
+                        .rev()
+                        .filter(|key| !rejected.contains(*key))
+                        .map(|key| (String::from(*key), json!(true))),
+                );
+                let value = body(&part_contents(&json!(part)), variant);
+                let object = value["contents"][0]["parts"][0]
+                    .as_object()
+                    .unwrap_or_else(|| panic!("part object"));
+                let expected: Vec<&str> = all
+                    .iter()
+                    .copied()
+                    .filter(|key| !rejected.contains(key))
+                    .collect();
+                let actual: Vec<&str> = object.keys().map(String::as_str).collect();
+                assert_eq!(actual, expected);
+                assert!(!object.contains_key("unknown"));
+            }
+        }
+
+        /// Vertex part rejections fire when the forbidden key is present,
+        /// even as null.
+        #[test]
+        fn vertex_part_rejections_fire_on_null() {
+            for key in ["toolCall", "toolResponse", "partMetadata"] {
+                let error = transform_error(
+                    &part_contents(&object_one(key, serde_json::Value::Null)),
+                    Variant::Vertex,
+                );
+                assert_eq!(
+                    error,
+                    format!(
+                        "{key} parameter is only supported in Gemini Developer API mode, not in Gemini Enterprise Agent Platform mode."
+                    )
+                );
+            }
+        }
+
+        /// Nested function tables keep the SDK's null-rejection semantics.
+        #[test]
+        fn nested_function_rejections_fire_on_null() {
+            for key in ["partialArgs", "willContinue"] {
+                let error = transform_error(
+                    &part_contents(&json!({
+                        "functionCall": { "name": "lookup", key: null }
+                    })),
+                    Variant::Mldev,
+                );
+                assert_eq!(
+                    error,
+                    format!(
+                        "{key} parameter is only supported in Gemini Enterprise Agent Platform mode, not in Gemini Developer API mode."
+                    )
+                );
+            }
+
+            let stream_arguments_error = transform_error(
+                &json!({
+                    "model": "gemini-2.5-flash",
+                    "contents": "hi",
+                    "config": {
+                        "toolConfig": {
+                            "functionCallingConfig": {
+                                "streamFunctionCallArguments": null
+                            }
+                        }
+                    }
+                }),
+                Variant::Mldev,
+            );
+            assert_eq!(
+                stream_arguments_error,
+                "streamFunctionCallArguments parameter is only supported in Gemini Enterprise Agent Platform mode, not in Gemini Developer API mode."
+            );
+
+            let response_continue_error = transform_error(
+                &part_contents(&json!({
+                    "functionResponse": { "name": "lookup", "willContinue": null }
+                })),
+                Variant::Vertex,
+            );
+            assert_eq!(
+                response_continue_error,
+                "willContinue parameter is only supported in Gemini Developer API mode, not in Gemini Enterprise Agent Platform mode."
+            );
+
+            let media_processing_error = transform_error(
+                &part_contents(&json!({
+                    "functionResponse": {
+                        "name": "lookup",
+                        "parts": [{ "mediaProcessing": null }]
+                    }
+                })),
+                Variant::Vertex,
+            );
+            assert_eq!(
+                media_processing_error,
+                "mediaProcessing parameter is only supported in Gemini Developer API mode, not in Gemini Enterprise Agent Platform mode."
+            );
+        }
+
+        /// `toolConfig` uses the converter tables in Mldev and copies the
+        /// calling config unchanged in Vertex; tools stay byte-for-byte the
+        /// hook-supplied nested configuration in both variants.
+        #[test]
+        fn tool_config_and_tools_follow_their_variant_tables() {
+            let tools = json!([{ "customTool": { "nested": null, "unknown": [1, 2] } }]);
+            let mldev = body(
+                &json!({
+                    "model": "gemini-2.5-flash",
+                    "contents": "hi",
+                    "config": {
+                        "tools": tools,
+                        "toolConfig": {
+                            "includeServerSideToolInvocations": true,
+                            "retrievalConfig": { "mode": "dynamic" },
+                            "functionCallingConfig": {
+                                "mode": "AUTO",
+                                "allowedFunctionNames": ["lookup"]
+                            }
+                        }
+                    }
+                }),
+                Variant::Mldev,
+            );
+            assert_eq!(mldev["tools"], tools);
+            let tool_config = mldev["toolConfig"]
+                .as_object()
+                .unwrap_or_else(|| panic!("toolConfig"));
+            let keys: Vec<&str> = tool_config.keys().map(String::as_str).collect();
+            assert_eq!(
+                keys,
+                [
+                    "functionCallingConfig",
+                    "retrievalConfig",
+                    "includeServerSideToolInvocations"
+                ]
+            );
+            let calling = mldev["toolConfig"]["functionCallingConfig"]
+                .as_object()
+                .unwrap_or_else(|| panic!("functionCallingConfig"));
+            let calling_keys: Vec<&str> = calling.keys().map(String::as_str).collect();
+            assert_eq!(calling_keys, ["allowedFunctionNames", "mode"]);
+
+            let calling_with_null = json!({
+                "streamFunctionCallArguments": null,
+                "mode": "AUTO"
+            });
+            let vertex = body(
+                &json!({
+                    "model": "gemini-2.5-flash",
+                    "contents": "hi",
+                    "config": {
+                        "tools": tools,
+                        "toolConfig": {
+                            "functionCallingConfig": calling_with_null,
+                            "retrievalConfig": { "mode": "dynamic" }
+                        }
+                    }
+                }),
+                Variant::Vertex,
+            );
+            assert_eq!(vertex["tools"], tools);
+            assert_eq!(
+                vertex["toolConfig"]["functionCallingConfig"],
+                calling_with_null
+            );
+        }
+
+        /// Top-level variant renames and null rejections match the SDK's
+        /// generation-config converter.
+        #[test]
+        fn generation_config_variant_fields_rename_or_reject_on_null() {
+            let vertex = body(
+                &json!({
+                    "model": "gemini-2.5-flash",
+                    "contents": "hi",
+                    "config": {
+                        "routingConfig": { "route": 1 },
+                        "modelSelectionConfig": { "model": 2 },
+                        "audioTimestamp": true,
+                        "generationOutputConfig": { "output": 3 }
+                    }
+                }),
+                Variant::Vertex,
+            );
+            assert_eq!(
+                vertex["generationConfig"]["routingConfig"],
+                json!({ "route": 1 })
+            );
+            assert_eq!(
+                vertex["generationConfig"]["modelConfig"],
+                json!({ "model": 2 })
+            );
+            assert_eq!(vertex["generationConfig"]["audioTimestamp"], json!(true));
+            assert_eq!(vertex["outputConfig"], json!({ "output": 3 }));
+            assert!(
+                !vertex["generationConfig"]
+                    .as_object()
+                    .is_some_and(|config| { config.contains_key("modelSelectionConfig") })
+            );
+
+            for key in [
+                "routingConfig",
+                "modelSelectionConfig",
+                "audioTimestamp",
+                "generationOutputConfig",
+            ] {
+                let error = transform_error(
+                    &json!({
+                        "model": "gemini-2.5-flash",
+                        "contents": "hi",
+                        "config": { key: null }
+                    }),
+                    Variant::Mldev,
+                );
+                assert_eq!(
+                    error,
+                    format!(
+                        "{key} parameter is only supported in Gemini Enterprise Agent Platform mode, not in Gemini Developer API mode."
+                    )
+                );
+            }
+            for key in ["enableEnhancedCivicAnswers", "store"] {
+                let error = transform_error(
+                    &json!({
+                        "model": "gemini-2.5-flash",
+                        "contents": "hi",
+                        "config": { key: null }
+                    }),
+                    Variant::Vertex,
+                );
+                assert_eq!(
+                    error,
+                    format!(
+                        "{key} parameter is only supported in Gemini Developer API mode, not in Gemini Enterprise Agent Platform mode."
+                    )
+                );
+            }
+        }
     }
 }
 

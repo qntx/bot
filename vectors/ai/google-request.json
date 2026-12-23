@@ -1726,6 +1726,167 @@
 			}
 		},
 		{
+			"name": "onPayload-null-part-fields",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"payloadPatch": {
+				"set": {
+					"contents": [
+						{
+							"role": null,
+							"parts": [
+								{
+									"text": "part",
+									"thoughtSignature": null,
+									"videoMetadata": null
+								},
+								{
+									"functionCall": {
+										"args": {
+											"q": "weather"
+										},
+										"id": null,
+										"name": "lookup"
+									}
+								},
+								{
+									"functionResponse": {
+										"id": null,
+										"name": "lookup",
+										"parts": [
+											{
+												"inlineData": {
+													"data": "AA==",
+													"mimeType": "image/png"
+												},
+												"mediaResolution": null,
+												"videoMetadata": null
+											}
+										],
+										"response": {
+											"output": "sunny"
+										},
+										"scheduling": null
+									}
+								}
+							]
+						}
+					]
+				},
+				"delete": []
+			},
+			"request": {
+				"url": "https://generativelanguage.googleapis.com/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+				"method": "POST",
+				"headers": {
+					"content-type": "application/json",
+					"x-goog-api-key": "google-test-key"
+				},
+				"body": "{\"contents\":[{\"parts\":[{\"text\":\"part\"},{\"functionCall\":{\"args\":{\"q\":\"weather\"},\"name\":\"lookup\"}},{\"functionResponse\":{\"id\":null,\"name\":\"lookup\",\"parts\":[{\"inlineData\":{\"data\":\"AA==\",\"mimeType\":\"image/png\"},\"mediaResolution\":null,\"videoMetadata\":null}],\"response\":{\"output\":\"sunny\"},\"scheduling\":null}}]}],\"generationConfig\":{}}"
+			}
+		},
+		{
+			"name": "onPayload-null-rejected-function-call-field",
+			"model": {
+				"id": "gemini-2.5-flash",
+				"name": "Flash",
+				"api": "google-generative-ai",
+				"provider": "google",
+				"baseUrl": "https://generativelanguage.googleapis.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 1000000,
+				"maxTokens": 65536
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"apiKey": "google-test-key",
+				"env": {},
+				"headers": {},
+				"identity": null,
+				"sessionId": null,
+				"signal": null,
+				"maxRetries": 0
+			},
+			"payloadPatch": {
+				"set": {
+					"contents": [
+						{
+							"role": "user",
+							"parts": [
+								{
+									"functionCall": {
+										"args": {},
+										"name": "lookup",
+										"willContinue": null
+									}
+								}
+							]
+						}
+					]
+				},
+				"delete": []
+			},
+			"request": {
+				"error": "willContinue parameter is only supported in Gemini Enterprise Agent Platform mode, not in Gemini Developer API mode."
+			}
+		},
+		{
 			"name": "onPayload-null-config",
 			"model": {
 				"id": "gemini-2.5-flash",

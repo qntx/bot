@@ -388,6 +388,58 @@ const CASES: TestCase[] = [
     },
   },
   {
+    name: "onPayload-null-part-fields",
+    model: BUDGET_MODEL,
+    context: ctx([user("hello")]),
+    options: BASE_OPTIONS,
+    payloadPatch: {
+      set: {
+        contents: [
+          {
+            role: null,
+            parts: [
+              { text: "part", thoughtSignature: null, videoMetadata: null },
+              { functionCall: { args: { q: "weather" }, id: null, name: "lookup" } },
+              {
+                functionResponse: {
+                  id: null,
+                  name: "lookup",
+                  parts: [
+                    {
+                      inlineData: { data: "AA==", mimeType: "image/png" },
+                      mediaResolution: null,
+                      videoMetadata: null,
+                    },
+                  ],
+                  response: { output: "sunny" },
+                  scheduling: null,
+                },
+              },
+            ],
+          },
+        ],
+      },
+      delete: [],
+    },
+  },
+  {
+    name: "onPayload-null-rejected-function-call-field",
+    model: BUDGET_MODEL,
+    context: ctx([user("hello")]),
+    options: BASE_OPTIONS,
+    payloadPatch: {
+      set: {
+        contents: [
+          {
+            role: "user",
+            parts: [{ functionCall: { args: {}, name: "lookup", willContinue: null } }],
+          },
+        ],
+      },
+      delete: [],
+    },
+  },
+  {
     name: "onPayload-null-config",
     model: BUDGET_MODEL,
     context: ctx([user("hello")]),

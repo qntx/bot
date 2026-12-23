@@ -484,13 +484,11 @@ mod stream {
             // ADC auth needs project/location up front — upstream's errors
             // surface before any request is built.
             let mut scoped = options.clone();
-            if key.is_none() {
-                if scoped.project.as_deref().is_none_or(str::is_empty) {
-                    scoped.project = Some(resolve_project(options, self.env.as_ref())?);
-                }
-                if scoped.location.as_deref().is_none_or(str::is_empty) {
-                    scoped.location = Some(resolve_location(options, self.env.as_ref())?);
-                }
+            if key.is_none() && scoped.project.as_deref().is_none_or(str::is_empty) {
+                scoped.project = Some(resolve_project(options, self.env.as_ref())?);
+            }
+            if key.is_none() && scoped.location.as_deref().is_none_or(str::is_empty) {
+                scoped.location = Some(resolve_location(options, self.env.as_ref())?);
             }
             let normalized = crate::transcript::collapse_system_messages(context);
             // The SDK validates and transforms the payload before its lazy auth
@@ -760,6 +758,8 @@ mod stream {
             assert!(request.headers.get("x-goog-api-key").is_none());
         }
 
+        /// parity: AI-API-VERTEX
+        ///
         /// AI-API-VERTEX's production ADC assembly: the catalog base stays
         /// unscoped, project and location resolve only from the effective
         /// environment, and the cached bearer is the exact authorization.

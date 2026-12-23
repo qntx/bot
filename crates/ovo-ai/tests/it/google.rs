@@ -109,21 +109,23 @@ fn google_request() {
             let options = google_options(&case["options"]);
             ovo_ai::api::google_generative_ai::build_request(&model, &transcript, &options)
         };
+        let wired = built.and_then(|request| {
+            let params = patched_params(case, &request.params);
+            ovo_ai::api::google_generative_ai::wire_request(
+                &request.url_base,
+                &Value::Object(params),
+            )
+            .map(|(url, body)| (request, url, body))
+        });
         if let Some(expected_error) = case["request"]["error"].as_str() {
             assert_eq!(
-                built.err().as_deref(),
+                wired.err().as_deref(),
                 Some(expected_error),
                 "{name}: error"
             );
             continue;
         }
-        let request = built.unwrap_or_else(|e| panic!("{name}: build_request: {e}"));
-        let params = patched_params(case, &request.params);
-        let (url, body) = ovo_ai::api::google_generative_ai::wire_request(
-            &request.url_base,
-            &Value::Object(params),
-        )
-        .unwrap_or_else(|e| panic!("{name}: wire_request: {e}"));
+        let (request, url, body) = wired.unwrap_or_else(|e| panic!("{name}: wire request: {e}"));
         assert_eq!(
             url,
             case["request"]["url"].as_str().unwrap_or_default(),

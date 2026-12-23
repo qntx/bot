@@ -400,6 +400,160 @@
     },
     {
       "kind": "request",
+      "name": "onPayload-null-part-fields",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://{location}-aiplatform.googleapis.com",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello",
+            "timestamp": 0
+          }
+        ],
+        "tools": []
+      },
+      "options": {
+        "apiKey": "vertex-test-key",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0
+      },
+      "payloadPatch": {
+        "set": {
+          "contents": [
+            {
+              "role": null,
+              "parts": [
+                {
+                  "text": "part",
+                  "thoughtSignature": null,
+                  "videoMetadata": null
+                },
+                {
+                  "functionCall": {
+                    "args": {
+                      "q": "weather"
+                    },
+                    "id": null,
+                    "name": "lookup"
+                  }
+                },
+                {
+                  "functionResponse": {
+                    "id": null,
+                    "name": "lookup",
+                    "parts": [
+                      {
+                        "inlineData": {
+                          "data": "AA==",
+                          "mimeType": "image/png"
+                        },
+                        "mediaResolution": null,
+                        "videoMetadata": null
+                      }
+                    ],
+                    "response": {
+                      "output": "sunny"
+                    },
+                    "scheduling": null
+                  }
+                }
+              ]
+            }
+          ]
+        },
+        "delete": []
+      },
+      "request": {
+        "url": "https://aiplatform.googleapis.com/v1/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"part\"},{\"functionCall\":{\"args\":{\"q\":\"weather\"},\"id\":null,\"name\":\"lookup\"}},{\"functionResponse\":{\"name\":\"lookup\",\"parts\":[{\"inlineData\":{\"data\":\"AA==\",\"mimeType\":\"image/png\"}}],\"response\":{\"output\":\"sunny\"}}}]}],\"generationConfig\":{}}"
+      }
+    },
+    {
+      "kind": "request",
+      "name": "onPayload-null-rejected-tool-config-field",
+      "model": {
+        "id": "gemini-3-pro-preview",
+        "name": "Pro",
+        "api": "google-vertex",
+        "provider": "google-vertex",
+        "baseUrl": "https://{location}-aiplatform.googleapis.com",
+        "input": [
+          "text",
+          "image"
+        ],
+        "cost": {
+          "input": 2,
+          "output": 12,
+          "cacheRead": 0.2,
+          "cacheWrite": 0
+        },
+        "reasoning": true,
+        "contextWindow": 1000000,
+        "maxTokens": 65536
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hello",
+            "timestamp": 0
+          }
+        ],
+        "tools": []
+      },
+      "options": {
+        "apiKey": "vertex-test-key",
+        "env": {},
+        "headers": {},
+        "identity": null,
+        "sessionId": null,
+        "signal": null,
+        "maxRetries": 0
+      },
+      "payloadPatch": {
+        "set": {
+          "config": {
+            "toolConfig": {
+              "includeServerSideToolInvocations": null
+            }
+          }
+        },
+        "delete": []
+      },
+      "request": {
+        "error": "includeServerSideToolInvocations parameter is only supported in Gemini Developer API mode, not in Gemini Enterprise Agent Platform mode."
+      }
+    },
+    {
+      "kind": "request",
       "name": "placeholder-key-falls-to-adc-error",
       "model": {
         "id": "gemini-3-pro-preview",

@@ -319,7 +319,11 @@
       "id": "AI-API-VERTEX",
       "upstream": ["packages/ai/src/api/google-vertex.ts", "packages/ai/src/api/google-shared.ts"],
       "vectors": ["vectors/ai/vertex-request.json", "vectors/ai/vertex-stream.json"],
-      "rust": ["crates/ovo-ai/tests/it/vertex.rs", "crates/ovo-ai/tests/it/vertex_stream.rs"],
+      "rust": [
+        "crates/ovo-ai/src/api/google_vertex.rs",
+        "crates/ovo-ai/tests/it/vertex.rs",
+        "crates/ovo-ai/tests/it/vertex_stream.rs"
+      ],
       "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
     },
     {

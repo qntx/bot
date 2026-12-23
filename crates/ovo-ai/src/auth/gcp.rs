@@ -432,11 +432,12 @@ pub mod acquire {
         path.to_owned()
     }
 
-    /// The credential file path resolution from one effective environment:
-    /// `GOOGLE_APPLICATION_CREDENTIALS`, then the well-known path. Unlike
-    /// upstream — whose provider probes a fixed home path while its auth
-    /// library reads only the process environment — ovo deliberately resolves
-    /// one file for both the probe and the read.
+    /// Resolve the credential file path from one effective environment.
+    ///
+    /// `GOOGLE_APPLICATION_CREDENTIALS` wins, then the well-known path.
+    /// Unlike upstream — whose provider probes a fixed home path while its
+    /// auth library reads only the process environment — ovo deliberately
+    /// resolves one file for both the probe and the read.
     #[must_use]
     pub fn resolve_credentials_path(env: &dyn Env) -> Option<String> {
         if let Some(path) = env_get(env, "GOOGLE_APPLICATION_CREDENTIALS") {
@@ -459,16 +460,16 @@ pub mod acquire {
         file_read: &Arc<dyn FileRead>,
         signal: &CancellationToken,
     ) -> Result<String, GcpError> {
-        let overlay;
-        let effective_env: &dyn Env = match provider_env {
-            Some(provider_env) => {
-                overlay = crate::auth::env::OverlayEnv::new(provider_env, ambient_env.as_ref());
-                &overlay
-            }
-            None => ambient_env.as_ref(),
-        };
-        let path =
-            resolve_credentials_path(effective_env).ok_or(GcpError::CredentialsPathMissing)?;
+        let path = provider_env
+            .map_or_else(
+                || resolve_credentials_path(ambient_env.as_ref()),
+                |provider_env| {
+                    let effective_env =
+                        crate::auth::env::OverlayEnv::new(provider_env, ambient_env.as_ref());
+                    resolve_credentials_path(&effective_env)
+                },
+            )
+            .ok_or(GcpError::CredentialsPathMissing)?;
         let read_path = path.clone();
         let reader = Arc::clone(file_read);
         // Blocking file read inside `spawn_blocking` — the census rule's
