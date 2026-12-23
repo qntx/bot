@@ -307,8 +307,9 @@ pub fn refresh_token_form(client_id: &str, client_secret: &str, refresh_token: &
     ])
 }
 
-/// The application-default-credential auth material of one request: the
-/// bearer token plus the quota project upstream puts on the request.
+/// The application-default-credential auth material of one request.
+///
+/// The bearer token plus the quota project upstream puts on the request.
 /// Neither value is cached together — the token cache owns token reuse,
 /// while the quota project is resolved from the credential file and
 /// effective environment on every request.
@@ -467,10 +468,11 @@ pub mod acquire {
         well_known_adc_path(env)
     }
 
-    /// Resolve the ADC auth material for one request: load and parse the
-    /// file through the host capability, reuse a cached token outside the
-    /// eager-refresh margin, else run the grant. The credential path and
-    /// quota project come from one effective environment.
+    /// Resolve the ADC auth material for one request.
+    ///
+    /// Load and parse the file through the host capability, reuse a cached
+    /// token outside the eager-refresh margin, else run the grant. The
+    /// credential path and quota project come from one effective environment.
     ///
     /// # Errors
     /// File/read/parse errors, unsupported credential types, grant errors.
@@ -487,7 +489,7 @@ pub mod acquire {
         });
         let env: &dyn Env = effective_env
             .as_ref()
-            .map_or(ambient_env.as_ref(), |env| env);
+            .map_or_else(|| ambient_env.as_ref(), |env| env);
         let path = resolve_credentials_path(env).ok_or(GcpError::CredentialsPathMissing)?;
         let read_path = path.clone();
         let reader = Arc::clone(file_read);
