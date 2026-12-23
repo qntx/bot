@@ -245,3 +245,104 @@ async fn reload_disabled_compaction_does_not_compact() {
     );
     runtime.close().await;
 }
+
+fn result_text(result: &ovo_agent::AgentToolResult) -> String {
+    result
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            UserContentBlock::Text(text) => Some(text.text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Finding 6: navigation re-applies the branch loadout off the registry the
+/// reload installed, so a bash tool restored by navigation executes with the
+/// reloaded `shellCommandPrefix`, not the construction-time one.
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn reload_then_navigation_bash_uses_new_shell_command_prefix() {
+    use ovo_testkit::faux::faux_tool_call;
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(text_answer(
+        "first answer",
+    )))]);
+    let runtime = file_backed_runtime(
+        temp.path(),
+        &faux,
+        Some(r#"{"shellCommandPrefix": "echo oldprefix"}"#),
+        |_| {},
+    )
+    .await;
+
+    let mut first =
+        super::support::prompt_run(&runtime, "first question".to_owned(), Vec::new()).await;
+    drop(collect(&mut first).await);
+    let target = runtime
+        .read_session(|session| {
+            session
+                .session()
+                .entries()
+                .find(|entry| {
+                    entry.entry_type() == Some("message")
+                        && entry
+                            .as_map()
+                            .get("message")
+                            .and_then(|message| message.get("role"))
+                            .and_then(serde_json::Value::as_str)
+                            == Some("user")
+                })
+                .and_then(|entry| entry.id().map(str::to_owned))
+                .expect("user entry")
+        })
+        .await
+        .expect("entries");
+
+    write_project_settings(temp.path(), r#"{"shellCommandPrefix": "echo newprefix"}"#);
+    runtime.reload().expect("reload");
+
+    let mut navigation = runtime
+        .navigate_tree(&target, NavigateTreeOptions::default())
+        .await;
+    while navigation.next().await.is_some() {}
+    navigation.outcome().await.expect("navigation");
+
+    let mut bash_args = serde_json::Map::<String, serde_json::Value>::new();
+    bash_args.insert(
+        "command".to_owned(),
+        serde_json::Value::String("echo body".to_owned()),
+    );
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+            vec![faux_tool_call("bash", bash_args, Some("bash-1"))],
+            &FauxMessageOptions {
+                stop_reason: Some(ovo_ai::types::content::StopReason::ToolUse),
+                ..FauxMessageOptions::default()
+            },
+        ))),
+        FauxResponseStep::Message(Box::new(text_answer("done"))),
+    ]);
+    let mut second = super::support::prompt_run(&runtime, "run bash".to_owned(), Vec::new()).await;
+    let events = collect(&mut second).await;
+    let output = events
+        .iter()
+        .find_map(|event| match event {
+            SessionEvent::ToolExecutionEnd {
+                tool_name, result, ..
+            } if tool_name == "bash" => Some(result_text(result)),
+            _ => None,
+        })
+        .expect("bash tool execution");
+    assert!(
+        output.contains("newprefix"),
+        "the navigation-restored bash tool uses the reloaded prefix: {output:?}"
+    );
+    assert!(
+        !output.contains("oldprefix"),
+        "the construction-time prefix is gone: {output:?}"
+    );
+    runtime.close().await;
+}

@@ -15,6 +15,8 @@
 //! pending set is always empty and the machine reduces to the empty
 //! operation as well.
 
+use std::sync::Arc;
+
 use super::{AgentSession, create_tool_registry, queue_mode};
 use crate::system_prompt::SystemPromptOptions;
 use crate::tools::{ToolsOption, default_tool_modifiers, uses_default_tools};
@@ -111,18 +113,28 @@ impl AgentSession {
     /// the new settings, the current loadout plus the newly added default
     /// tools, and the system-prompt base over the reloaded resources.
     fn rebuild_runtime(&self, added_defaults: &[String]) -> Result<(), ReloadError> {
-        let shell_temp_dir = self.shell_temp_dir.clone();
-        let (registry, _shell) = create_tool_registry(
+        let shell = self.shell_environment();
+        let settings = self.shared.settings();
+        let (registry, new_shell) = create_tool_registry(
             &self.cwd,
             &self.executor,
-            Some(&shell_temp_dir),
-            self.shell_bin_dir.as_ref(),
-            &self
-                .settings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            Some(&shell.temp_dir),
+            shell.bin_dir.as_ref(),
+            &settings,
             &self.home,
         )?;
+        drop(settings);
+        // `_buildRuntime` replaces the registry wholesale. Navigation and
+        // later activation read the replacement, and the user shell keeps
+        // the environment captured beside its tool context.
+        *self
+            .registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::clone(&registry);
+        *self
+            .shell_environment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = new_shell;
 
         let current = self.active_tool_names();
         let mut next = current.clone();

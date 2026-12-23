@@ -769,12 +769,10 @@ pub struct AgentSession {
     package_dir: PathBuf,
     cwd: PathBuf,
     home: PathBuf,
-    settings: Mutex<ovo_config::SettingsManager>,
     executor: Arc<dyn Executor>,
-    shell_temp_dir: PathBuf,
-    shell_bin_dir: Option<PathBuf>,
-    shell_env_base: ovo_tools::EnvBase,
-    registry: Arc<ToolRegistry>,
+    shell_environment: Mutex<ShellEnvironment>,
+    registry: Mutex<Arc<ToolRegistry>>,
+    activity_lock: tokio::sync::RwLock<()>,
     exclude_tools: Vec<String>,
     active_tools: Arc<Mutex<Vec<String>>>,
     system_base: Mutex<SystemPromptOptions>,
@@ -1464,7 +1462,8 @@ impl AgentSession {
         Ok(Self {
             agent,
             shared,
-            registry,
+            registry: Mutex::new(registry),
+            activity_lock: tokio::sync::RwLock::new(()),
             exclude_tools: options.exclude_tools.clone(),
             resource_loader: Mutex::new(options.resource_loader),
             tools_option: options.tools.clone(),
@@ -1474,11 +1473,8 @@ impl AgentSession {
             package_dir: options.package_dir,
             cwd: options.cwd.clone(),
             home: options.home.clone(),
-            settings: Mutex::new(options.settings),
             executor: Arc::clone(&options.executor),
-            shell_temp_dir: shell_environment.temp_dir,
-            shell_bin_dir: shell_environment.bin_dir,
-            shell_env_base: shell_environment.env_base,
+            shell_environment: Mutex::new(shell_environment),
             active_tools: Arc::new(Mutex::new(prompt_options.selected_tools.clone())),
             system_base: Mutex::new(prompt_options),
             session_id: snapshot.session_id,
@@ -1519,6 +1515,22 @@ impl AgentSession {
     #[must_use]
     pub fn active_tool_names(&self) -> Vec<String> {
         self.active_tools
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn registry(&self) -> Arc<ToolRegistry> {
+        Arc::clone(
+            &self
+                .registry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    fn shell_environment(&self) -> ShellEnvironment {
+        self.shell_environment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -2029,7 +2041,7 @@ impl AgentSession {
             shell_path,
             self.cwd.clone(),
             self.bash_exec_env(),
-            self.shell_temp_dir.clone(),
+            self.shell_environment().temp_dir,
             token.clone(),
         );
         let shared = Arc::clone(&self.shared);
@@ -2076,8 +2088,9 @@ impl AgentSession {
     /// manipulation; that is bash-tool surface only).
     fn bash_exec_env(&self) -> ovo_tools::ExecEnv {
         let mut environment = ovo_tools::ExecEnv::default();
-        environment.base = self.shell_env_base.clone();
-        environment.path_prepend.clone_from(&self.shell_bin_dir);
+        let shell = self.shell_environment();
+        environment.base = shell.env_base;
+        environment.path_prepend.clone_from(&shell.bin_dir);
         environment
     }
 

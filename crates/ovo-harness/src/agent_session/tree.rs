@@ -608,7 +608,7 @@ impl AgentSession {
         let context = NavigationContext {
             shared: Arc::clone(&self.shared),
             agent: Arc::clone(&self.agent),
-            registry: Arc::clone(&self.registry),
+            registry: self.registry(),
             exclude_tools: self.exclude_tools.clone(),
             active_tools: Arc::clone(&self.active_tools),
             target_id: target_id.to_owned(),
