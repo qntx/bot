@@ -163,9 +163,9 @@ fn google_wire_requests_redact_auth_headers_in_debug_output() {
         params: serde_json::Map::new(),
     };
     let vertex = ovo_ai::api::google_vertex::VertexRequest {
-        url_base: String::from("https://aiplatform.googleapis.com/v1"),
+        url: String::from("https://aiplatform.googleapis.com/v1"),
         headers,
-        params: serde_json::Map::new(),
+        body: Vec::new(),
     };
 
     for (label, debug) in [

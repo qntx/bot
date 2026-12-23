@@ -3,9 +3,11 @@
 //! `AI-API-VERTEX` — `build_request` + the SDK wire transformation parity
 //! for the API-key path, the ADC url composition matrix, and the GCP
 //! token-exchange bytes (deterministic RS256).
+use std::sync::Arc;
+
 use ovo_ai::api::google_shared::{GoogleApiThinkingLevel, GoogleThinking};
 use ovo_testkit::support::vector;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 fn thinking_level(level: &str) -> GoogleApiThinkingLevel {
     match level {
@@ -43,14 +45,55 @@ fn vertex_options(options: &Value) -> ovo_ai::api::google_vertex::GoogleVertexOp
     value
 }
 
+/// Build the vector case's `onPayload` callback. `payloadUndefined` returns
+/// `None` like upstream's `undefined`; a patch deletes keys, then assigns the
+/// set keys in their frozen order.
+fn payload_hook(case: &Value) -> Option<ovo_ai::options::OnPayload> {
+    if case["payloadUndefined"].as_bool() == Some(true) {
+        return Some(Arc::new(|_, _| Box::pin(async { None })));
+    }
+    let patch = case.get("payloadPatch")?.as_object()?;
+    let deletes: Vec<String> = patch
+        .get("delete")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let set = patch
+        .get("set")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    Some(Arc::new(move |params, _| {
+        let mut next: Map<String, Value> = params.as_object().cloned().unwrap_or_default();
+        for key in &deletes {
+            next.shift_remove(key);
+        }
+        for (key, value) in &set {
+            next.insert(key.clone(), value.clone());
+        }
+        Box::pin(async move { Some(Value::Object(next)) })
+    }))
+}
+
 fn parse_model(case: &Value) -> ovo_ai::types::model::Model {
     let name = case["name"].as_str().unwrap_or("?");
     serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("{name}: model: {e}"))
 }
 
 /// parity: AI-API-VERTEX
-#[test]
-fn vertex_request() {
+#[cfg(feature = "http")]
+#[tokio::test]
+async fn vertex_request() {
+    let api = ovo_ai::api::google_vertex::GoogleVertexApi::new(
+        Arc::new(ovo_ai::http::client::HttpClient::new(
+            ovo_ai::http::client::HttpClientConfig::default(),
+        )),
+        Arc::new(ovo_ai::auth::env::MapEnv::default()),
+        Arc::new(ovo_ai::auth::file_read::NoFileRead),
+    );
     let vectors = vector("vectors/ai/vertex-request.json");
     let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
     let cases: Vec<Value> = cases
@@ -65,45 +108,31 @@ fn vertex_request() {
             serde_json::from_value(case["context"].clone())
                 .unwrap_or_else(|e| panic!("{name}: context: {e}"));
         let transcript = ovo_ai::transcript::normalize_context(&context);
-        let options = vertex_options(&case["options"]);
-        if case["request"]["error"].is_string() {
-            // The ADC fallback cases: the key is rejected (placeholder,
-            // marker, whitespace-only), so auth resolution falls to ADC.
-            // With the ADC environment absent, project resolution fails
-            // before any credential file is touched; the upstream error is
-            // deterministic and pinned byte-for-byte.
-            assert!(
-                ovo_ai::api::google_vertex::resolve_api_key(&options).is_none(),
-                "{name}: key should be rejected"
-            );
-            let ambient = ovo_ai::auth::MapEnv::default();
-            let error =
-                ovo_ai::api::google_vertex::resolve_project(&options, &ambient).unwrap_err();
+        let mut options = vertex_options(&case["options"]);
+        options.base.on_payload = payload_hook(case);
+        let prepared = api.prepare(&model, &transcript, &options).await;
+        if let Some(expected_error) = case["request"]["error"].as_str() {
             assert_eq!(
-                error,
-                case["request"]["error"].as_str().unwrap_or_default(),
-                "{name}: ADC fallback error"
+                prepared.err().as_deref(),
+                Some(expected_error),
+                "{name}: error"
             );
             continue;
         }
-        let built = ovo_ai::api::google_vertex::build_request(&model, &transcript, &options, None);
-        let request = built.unwrap_or_else(|e| panic!("{name}: build_request: {e}"));
-        let (url, body) = ovo_ai::api::google_vertex::wire_request(
-            &request.url_base,
-            &Value::Object(request.params.clone()),
-        )
-        .unwrap_or_else(|e| panic!("{name}: wire_request: {e}"));
+        let request = prepared.unwrap_or_else(|e| panic!("{name}: prepare: {e}"));
         assert_eq!(
-            url,
+            request.url,
             case["request"]["url"].as_str().unwrap_or_default(),
             "{name}: url"
         );
         let expected = case["request"]["body"].as_str().unwrap_or_default();
         assert_eq!(
-            String::from_utf8_lossy(&body),
+            String::from_utf8_lossy(&request.body),
             expected,
-            "{name}: body\n  got: {}\n  want: {expected}",
-            String::from_utf8_lossy(&body)
+            "{name}: body
+  got: {}
+  want: {expected}",
+            String::from_utf8_lossy(&request.body)
         );
         for (key, value) in case["request"]["headers"]
             .as_object()

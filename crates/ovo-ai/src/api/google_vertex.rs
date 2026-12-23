@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 
 use super::google_shared::{
     GoogleThinking, build_params, get_google_budget, resolve_google_thinking_level,
-    to_google_thinking_level, uses_google_thinking_level, wire,
+    to_google_thinking_level, uses_google_thinking_level,
 };
 use crate::auth::env::{Env, env_get};
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -327,59 +327,25 @@ pub fn vertex_url_base(
     base
 }
 
-/// One request to `streamGenerateContent`, ready to send.
+/// One prepared request to `streamGenerateContent`, ready to send.
 #[derive(Clone, PartialEq, Eq)]
 pub struct VertexRequest {
-    /// The url without the model path.
-    pub url_base: String,
+    /// The full streaming URL.
+    pub url: String,
     /// Request headers after pi's merge plus the SDK's additions.
     pub headers: Map<String, Value>,
-    /// pi's `GenerateContentParameters` — `onPayload` sees and may replace
-    /// these before the SDK transformation.
-    pub params: Map<String, Value>,
+    /// The exact wire body bytes.
+    pub body: Vec<u8>,
 }
 
 impl std::fmt::Debug for VertexRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VertexRequest")
-            .field("url_base", &self.url_base)
+            .field("url", &self.url)
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
-            .field("params", &self.params.keys().collect::<Vec<_>>())
+            .field("body", &format_args!("{} bytes", self.body.len()))
             .finish()
     }
-}
-
-/// `buildParams` + the client's url/headers for Vertex.
-///
-/// `bearer` is the ADC access token when the request uses ADC auth; key
-/// auth carries the key in `x-goog-api-key` instead.
-///
-/// # Errors
-/// Upstream's errors: an aborted signal, a strict-sampling failure, an
-/// unsupported thinking-level mapping surfaced during tool conversion.
-pub fn build_request(
-    model: &Model,
-    context: &TranscriptContext,
-    options: &GoogleVertexOptions,
-    bearer: Option<&str>,
-) -> Result<VertexRequest, String> {
-    let params = build_params(
-        model,
-        context,
-        &options.base,
-        options.tool_choice.as_deref(),
-        options.thinking.as_ref(),
-    )?;
-    let model_path = wire::t_model(
-        params.get("model").unwrap_or(&Value::Null),
-        wire::Variant::Vertex,
-    )?;
-    let (url_base, headers) = request_metadata(model, options, bearer, &model_path);
-    Ok(VertexRequest {
-        url_base,
-        headers,
-        params,
-    })
 }
 
 /// The auth-dependent request metadata: URL base and headers. This is
@@ -452,20 +418,6 @@ fn request_headers(
     merged
 }
 
-/// The wire transformation is the shared vertex-variant one.
-///
-/// # Errors
-/// The SDK transformation's errors.
-pub fn wire_request(url_base: &str, params: &Value) -> Result<(String, Vec<u8>), String> {
-    let transformed = wire::transform(params, wire::Variant::Vertex)?;
-    let url = format!(
-        "{}/{}:streamGenerateContent?alt=sse",
-        url_base.trim_end_matches('/'),
-        transformed.model_path
-    );
-    Ok((url, transformed.body))
-}
-
 #[cfg(feature = "http")]
 mod stream {
     use std::sync::Arc;
@@ -474,7 +426,8 @@ mod stream {
     use serde_json::Value;
 
     use super::{
-        GoogleVertexOptions, request_metadata, resolve_api_key, resolve_location, resolve_project,
+        GoogleVertexOptions, VertexRequest, request_metadata, resolve_api_key, resolve_location,
+        resolve_project,
     };
     use crate::api::stream_support::{STREAM_CAPACITY, finish, initial_message};
     use crate::auth::env::Env;
@@ -510,6 +463,86 @@ mod stream {
                 file_read,
                 tool_counter: Arc::new(AtomicU64::new(0)),
             }
+        }
+
+        /// Prepare one streaming request through the single production
+        /// assembly path: resolve scope, build, hook, transform, acquire the
+        /// token, then compose URL and headers.
+        ///
+        /// # Errors
+        /// Upstream's scope, request-construction, payload-conversion, or
+        /// credential-acquisition errors.
+        pub async fn prepare(
+            &self,
+            model: &Model,
+            context: &TranscriptContext,
+            options: &GoogleVertexOptions,
+        ) -> Result<VertexRequest, String> {
+            let base = &options.base;
+            let signal = base.signal.clone().unwrap_or_default();
+            let key = resolve_api_key(options);
+            // ADC auth needs project/location up front — upstream's errors
+            // surface before any request is built.
+            let mut scoped = options.clone();
+            if key.is_none() {
+                if scoped.project.as_deref().is_none_or(str::is_empty) {
+                    scoped.project = Some(resolve_project(options, self.env.as_ref())?);
+                }
+                if scoped.location.as_deref().is_none_or(str::is_empty) {
+                    scoped.location = Some(resolve_location(options, self.env.as_ref())?);
+                }
+            }
+            let normalized = crate::transcript::collapse_system_messages(context);
+            // The SDK validates and transforms the payload before its lazy auth
+            // token acquisition. Keep that order here: request-shape and abort
+            // errors win over credential-file and token-exchange errors.
+            let params_map = super::build_params(
+                model,
+                &normalized,
+                &scoped.base,
+                scoped.tool_choice.as_deref(),
+                scoped.thinking.as_ref(),
+            )?;
+            // `onPayload` at upstream's call site: the hook's replacement
+            // becomes the params whole.
+            let mut params = Value::Object(params_map);
+            if let Some(hook) = &base.on_payload
+                && let Some(next) = hook(&params, model).await
+            {
+                params = next;
+            }
+            let transformed = crate::api::google_shared::wire::transform(
+                &params,
+                crate::api::google_shared::wire::Variant::Vertex,
+            )?;
+            let bearer = if key.is_some() {
+                None
+            } else {
+                Some(
+                    crate::auth::gcp::access_token(
+                        &self.http,
+                        &self.tokens,
+                        scoped.base.env.as_ref(),
+                        &self.env,
+                        &self.file_read,
+                        &signal,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?,
+                )
+            };
+            let (url_base, headers) =
+                request_metadata(model, &scoped, bearer.as_deref(), &transformed.model_path);
+            let url = format!(
+                "{}/{}:streamGenerateContent?alt=sse",
+                url_base.trim_end_matches('/'),
+                transformed.model_path
+            );
+            Ok(VertexRequest {
+                url,
+                headers,
+                body: transformed.body,
+            })
         }
 
         /// `stream` with the vertex-specific options.
@@ -562,7 +595,7 @@ mod stream {
         }
     }
 
-    /// Resolve auth, build the request, hand it to the shared fold.
+    /// Prepare the request through the single assembly path and send it.
     async fn run(
         api: &GoogleVertexApi,
         model: &Model,
@@ -572,70 +605,13 @@ mod stream {
     ) -> Result<crate::stream::DoneReason, String> {
         let base = &options.base;
         let signal = base.signal.clone().unwrap_or_default();
-        let key = resolve_api_key(options);
-        // ADC auth needs project/location up front — upstream's errors
-        // surface before any request is built.
-        let mut scoped = options.clone();
-        if key.is_none() {
-            if scoped.project.as_deref().is_none_or(str::is_empty) {
-                scoped.project = Some(resolve_project(options, api.env.as_ref())?);
-            }
-            if scoped.location.as_deref().is_none_or(str::is_empty) {
-                scoped.location = Some(resolve_location(options, api.env.as_ref())?);
-            }
-        }
-        let normalized = crate::transcript::collapse_system_messages(context);
-        // The SDK validates and transforms the payload before its lazy auth
-        // token acquisition. Keep that order here: request-shape and abort
-        // errors win over credential-file and token-exchange errors.
-        let params_map = super::build_params(
-            model,
-            &normalized,
-            &scoped.base,
-            scoped.tool_choice.as_deref(),
-            scoped.thinking.as_ref(),
-        )?;
-        // `onPayload` at upstream's call site: the hook's replacement
-        // becomes the params whole.
-        let mut params = Value::Object(params_map);
-        if let Some(hook) = &base.on_payload
-            && let Some(next) = hook(&params, model).await
-        {
-            params = next;
-        }
-        let transformed = crate::api::google_shared::wire::transform(
-            &params,
-            crate::api::google_shared::wire::Variant::Vertex,
-        )?;
-        let bearer = if key.is_some() {
-            None
-        } else {
-            Some(
-                crate::auth::gcp::access_token(
-                    &api.http,
-                    &api.tokens,
-                    scoped.base.env.as_ref(),
-                    &api.env,
-                    &api.file_read,
-                    &signal,
-                )
-                .await
-                .map_err(|error| error.to_string())?,
-            )
-        };
-        let (url_base, headers) =
-            request_metadata(model, &scoped, bearer.as_deref(), &transformed.model_path);
-        let url = format!(
-            "{}/{}:streamGenerateContent?alt=sse",
-            url_base.trim_end_matches('/'),
-            transformed.model_path
-        );
+        let prepared = api.prepare(model, context, options).await?;
         crate::api::google_shared::stream::send_and_fold(
             &api.http,
             crate::api::google_shared::stream::PreparedRequest {
-                url: &url,
-                headers: &headers,
-                body: transformed.body,
+                url: &prepared.url,
+                headers: &prepared.headers,
+                body: prepared.body,
             },
             crate::api::google_shared::stream::FoldInput {
                 model,
@@ -680,7 +656,7 @@ mod stream {
         /// bearer token, never an API-key header, at the project-scoped model
         /// endpoint.
         #[tokio::test]
-        async fn successful_adc_stream_sends_bearer_at_project_scoped_endpoint() {
+        async fn successful_adc_stream_sends_bearer_without_api_key() {
             let server = MockServer::start().await;
             let sse = concat!(
                 r#"data: {"candidates":[{"content":{"parts":[{"text":"ok"}],"role":"model"},"finishReason":"STOP"}]}"#,
@@ -688,7 +664,7 @@ mod stream {
             );
             Mock::given(method("POST"))
                 .and(path(
-                    "/v1/projects/probe-project/locations/us-central1/publishers/google/models/gemini-2.5-flash:streamGenerateContent",
+                    "/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent",
                 ))
                 .and(query_param("alt", "sse"))
                 .respond_with(
@@ -742,12 +718,12 @@ mod stream {
                 )])),
                 tool_counter: Arc::new(AtomicU64::new(0)),
             };
-            let mut model: Model = serde_json::from_value(json!({
+            let model: Model = serde_json::from_value(json!({
                 "id": "gemini-2.5-flash",
                 "name": "Flash",
                 "api": "google-vertex",
                 "provider": "google-vertex",
-                "baseUrl": format!("{}/v1/projects/probe-project/locations/us-central1", server.uri()),
+                "baseUrl": format!("{}/v1", server.uri()),
                 "input": ["text"],
                 "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
                 "reasoning": false,
@@ -755,10 +731,6 @@ mod stream {
                 "maxTokens": 1000
             }))
             .unwrap_or_else(|error| panic!("model: {error}"));
-            model.base_url = format!(
-                "{}/v1/projects/probe-project/locations/us-central1",
-                server.uri()
-            );
             let context: Context = serde_json::from_value(json!({
                 "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
             }))
@@ -777,7 +749,7 @@ mod stream {
             let request = &requests[0];
             assert_eq!(
                 request.url.path(),
-                "/v1/projects/probe-project/locations/us-central1/publishers/google/models/gemini-2.5-flash:streamGenerateContent"
+                "/v1/publishers/google/models/gemini-2.5-flash:streamGenerateContent"
             );
             assert_eq!(
                 request
@@ -787,6 +759,103 @@ mod stream {
                 Some("Bearer fixture-access-token")
             );
             assert!(request.headers.get("x-goog-api-key").is_none());
+        }
+
+        /// AI-API-VERTEX's production ADC assembly: the catalog base stays
+        /// unscoped, project and location resolve only from the effective
+        /// environment, and the cached bearer is the exact authorization.
+        #[tokio::test]
+        async fn adc_request_uses_catalog_base_and_resolved_scope() {
+            let credential_path = "/virtual/adc.json";
+            let credential_json = json!({
+                "type": "authorized_user",
+                "client_id": "client-id",
+                "client_secret": "client-secret",
+                "refresh_token": "refresh-token",
+            });
+            let parsed = parse_credentials(&credential_json)
+                .unwrap_or_else(|error| panic!("credentials: {error}"));
+            let cache = TokenCache::new();
+            cache.insert(
+                &crate::auth::gcp::acquire::cache_key(&parsed),
+                CachedToken {
+                    access_token: String::from("fixture-access-token"),
+                    expires_at_ms: crate::stream::accumulator::wall_ms() + 3_600_000,
+                },
+            );
+            let api = GoogleVertexApi {
+                http: Arc::new(HttpClient::new(HttpClientConfig::default())),
+                tokens: Arc::new(cache),
+                env: Arc::new(MapEnv::new([
+                    (
+                        String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+                        String::from(credential_path),
+                    ),
+                    (
+                        String::from("GOOGLE_CLOUD_PROJECT"),
+                        String::from("probe-project"),
+                    ),
+                    (
+                        String::from("GOOGLE_CLOUD_LOCATION"),
+                        String::from("us-central1"),
+                    ),
+                ])),
+                file_read: Arc::new(MapFileRead::new([(
+                    String::from(credential_path),
+                    credential_json.to_string().into_bytes(),
+                )])),
+                tool_counter: Arc::new(AtomicU64::new(0)),
+            };
+            let model: Model = serde_json::from_value(json!({
+                "id": "gemini-3-pro-preview",
+                "name": "Pro",
+                "api": "google-vertex",
+                "provider": "google-vertex",
+                "baseUrl": "https://{location}-aiplatform.googleapis.com",
+                "input": ["text"],
+                "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+                "reasoning": false,
+                "contextWindow": 1000,
+                "maxTokens": 1000
+            }))
+            .unwrap_or_else(|error| panic!("model: {error}"));
+            let context: Context = serde_json::from_value(json!({
+                "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+            }))
+            .unwrap_or_else(|error| panic!("context: {error}"));
+            let prepared = api
+                .prepare(
+                    &model,
+                    &normalize_context(&context),
+                    &crate::api::google_vertex::GoogleVertexOptions::default(),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("prepare: {error}"));
+            let vectors = ovo_testkit::support::vector("vectors/ai/vertex-request.json");
+            let regional = vectors["cases"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|case| case["name"].as_str() == Some("adc-regional"))
+                .unwrap_or_else(|| panic!("adc-regional vector"));
+            assert_eq!(
+                prepared.url,
+                regional["request"]["url"].as_str().unwrap_or_default()
+            );
+            assert_eq!(
+                prepared
+                    .headers
+                    .iter()
+                    .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                    .and_then(|(_, value)| value.as_str()),
+                Some("Bearer fixture-access-token")
+            );
+            assert!(
+                !prepared
+                    .headers
+                    .keys()
+                    .any(|name| name.eq_ignore_ascii_case("x-goog-api-key"))
+            );
         }
     }
 }
