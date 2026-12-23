@@ -134,6 +134,18 @@ describe("JsonlDecoder", () => {
     expect(decodeAll(mixedChunks, limit)).toStrictEqual([value]);
     expect(decodeAll([`${record}\n${record}\n`], limit)).toStrictEqual([value, value]);
 
+    const byteToText = new JsonlDecoder(3);
+    expect(byteToText.push(Uint8Array.of(0x22, 0xe2))).toStrictEqual([]);
+    expect(byteToText.push('"\n')).toStrictEqual(["�"]);
+    expect(byteToText.end()).toStrictEqual([]);
+
+    const emptyTextInterrupts = new JsonlDecoder(6);
+    expect(emptyTextInterrupts.push(Uint8Array.of(0x22, 0xf0, 0x9f))).toStrictEqual([]);
+    expect(emptyTextInterrupts.push("")).toStrictEqual([]);
+    expect(emptyTextInterrupts.push(Uint8Array.of(0x98, 0x80, 0x22, 0x0a))).toStrictEqual([
+      "\uFFFD\uFFFD\uFFFD",
+    ]);
+
     const oversizedRecord = record.replace(
       '"fill":"ab"',
       '"fill":"abcxxxxxxxxxxxxxxxxxxxxxxxxxxxx"',
@@ -166,6 +178,10 @@ describe("JsonlDecoder", () => {
     expect(crlf.push(`${simple}\r`)).toStrictEqual([]);
     expect(crlf.push("\n")).toStrictEqual([{ a: 1 }]);
 
+    const mixedCrlf = new JsonlDecoder(simpleLimit);
+    expect(mixedCrlf.push(encoder.encode(`${simple}\r`))).toStrictEqual([]);
+    expect(mixedCrlf.push("\n")).toStrictEqual([{ a: 1 }]);
+
     const tail = new JsonlDecoder(simpleLimit);
     tail.push(`${simple}\r`);
     expect(tail.end()).toStrictEqual([{ a: 1 }]);
@@ -175,6 +191,13 @@ describe("JsonlDecoder", () => {
       captureThrow(() => new JsonlDecoder(2).push(" \r ")),
       2,
     );
+
+    const crBeforeHigh = new JsonlDecoder(1);
+    expect(crBeforeHigh.push("1\r")).toStrictEqual([]);
+    const crFailure = captureThrow(() => crBeforeHigh.push("\uD800"));
+    expectLimitError(crFailure, 1);
+    expect(captureThrow(() => crBeforeHigh.push("1\n"))).toBe(crFailure);
+    expect(captureThrow(() => crBeforeHigh.end())).toBe(crFailure);
 
     const prefix = '{"e":"';
     const prefixBytes = encoder.encode(prefix).length;
@@ -201,6 +224,26 @@ describe("JsonlDecoder", () => {
     const eofExact = new JsonlDecoder(prefixBytes + 3);
     eofExact.push(`${prefix}${high}`);
     expect(captureThrow(() => eofExact.end())).toBeInstanceOf(JsonlError);
+
+    const unpairedAtByte = new JsonlDecoder(5);
+    expect(unpairedAtByte.push('"\uD800')).toStrictEqual([]);
+    expect(unpairedAtByte.push(Uint8Array.of(0x22, 0x0a))).toStrictEqual(["\uFFFD"]);
+
+    const unpairedText = `"a${high}b"`;
+    expect(decodeAll([`${unpairedText}\n`], 7)).toStrictEqual(["a\uFFFDb"]);
+    expect(decodeAll([`"a${high}`, 'b"\n'], 7)).toStrictEqual(["a\uFFFDb"]);
+
+    const emptyByteInterrupts = new JsonlDecoder(8);
+    expect(emptyByteInterrupts.push(`"${high}`)).toStrictEqual([]);
+    expect(emptyByteInterrupts.push(new Uint8Array(0))).toStrictEqual([]);
+    expect(emptyByteInterrupts.push(`${low}"\n`)).toStrictEqual(["\uFFFD\uFFFD"]);
+
+    const continuation = new JsonlDecoder(3);
+    expect(continuation.push(Uint8Array.of(0xf0, 0x9f, 0x98))).toStrictEqual([]);
+    const continuationFailure = captureThrow(() => continuation.push(Uint8Array.of(0x80)));
+    expectLimitError(continuationFailure, 3);
+    expect(captureThrow(() => continuation.push(Uint8Array.of(0x80)))).toBe(continuationFailure);
+    expect(captureThrow(() => continuation.end())).toBe(continuationFailure);
 
     const incomplete = new JsonlDecoder(2);
     incomplete.push(Uint8Array.of(0xe2, 0x82));

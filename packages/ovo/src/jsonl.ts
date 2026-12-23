@@ -61,6 +61,36 @@ function utf16CodeUnitAt(text: string, index: number): number {
   return text.charCodeAt(index);
 }
 
+function replaceUnpairedSurrogates(text: string): string {
+  const parts: string[] = [];
+  let start = 0;
+  let index = 0;
+  while (index < text.length) {
+    const code = utf16CodeUnitAt(text, index);
+    if (code >= HIGH_SURROGATE_START && code <= HIGH_SURROGATE_END) {
+      const next = index + 1 < text.length ? utf16CodeUnitAt(text, index + 1) : 0;
+      if (next >= LOW_SURROGATE_START && next <= LOW_SURROGATE_END) {
+        index += 2;
+      } else {
+        parts.push(text.slice(start, index), "\uFFFD");
+        index += 1;
+        start = index;
+      }
+    } else if (code >= LOW_SURROGATE_START && code <= LOW_SURROGATE_END) {
+      parts.push(text.slice(start, index), "\uFFFD");
+      index += 1;
+      start = index;
+    } else {
+      index += 1;
+    }
+  }
+  if (parts.length === 0) {
+    return text;
+  }
+  parts.push(text.slice(start));
+  return parts.join("");
+}
+
 /** Encodes one value as a JSONL record: `JSON.stringify(value)` plus LF. */
 export function encodeJsonl(value: unknown): string {
   return `${JSON.stringify(value)}\n`;
@@ -79,7 +109,7 @@ class RecordByteLimit {
   pushBytes(bytes: Uint8Array): void {
     this.#resolveHighSurrogate();
     for (const byte of bytes) {
-      this.#addByte(byte);
+      this.#addUnit(1, byte === LF, byte === CR);
     }
   }
 
@@ -91,10 +121,10 @@ class RecordByteLimit {
       }
       const first = utf16CodeUnitAt(text, 0);
       if (first >= LOW_SURROGATE_START && first <= LOW_SURROGATE_END) {
-        this.#addOtherBytes(4);
+        this.#addUnit(4, false, false);
         index = 1;
       } else {
-        this.#addOtherBytes(3);
+        this.#addUnit(3, false, false);
       }
       this.#pendingHighSurrogate = false;
     }
@@ -103,23 +133,23 @@ class RecordByteLimit {
       const code = utf16CodeUnitAt(text, index);
       index += 1;
       if (code <= 0x7f) {
-        this.#addByte(code);
+        this.#addUnit(1, code === LF, code === CR);
       } else if (code <= 0x7ff) {
-        this.#addOtherBytes(2);
+        this.#addUnit(2, false, false);
       } else if (code >= HIGH_SURROGATE_START && code <= HIGH_SURROGATE_END) {
         if (index === text.length) {
-          this.#pendingHighSurrogate = true;
+          this.#deferHighSurrogate();
         } else {
           const next = utf16CodeUnitAt(text, index);
           if (next >= LOW_SURROGATE_START && next <= LOW_SURROGATE_END) {
             index += 1;
-            this.#addOtherBytes(4);
+            this.#addUnit(4, false, false);
           } else {
-            this.#addOtherBytes(3);
+            this.#addUnit(3, false, false);
           }
         }
       } else {
-        this.#addOtherBytes(3);
+        this.#addUnit(3, false, false);
       }
     }
   }
@@ -133,34 +163,38 @@ class RecordByteLimit {
   #resolveHighSurrogate(): void {
     if (this.#pendingHighSurrogate) {
       this.#pendingHighSurrogate = false;
-      this.#addOtherBytes(3);
+      this.#addUnit(3, false, false);
     }
   }
 
-  #addByte(byte: number): void {
+  #deferHighSurrogate(): void {
+    this.#resolvePendingCrAsPayload();
+    this.#pendingHighSurrogate = true;
+  }
+
+  #resolvePendingCrAsPayload(): void {
     if (this.#pendingCr) {
       this.#pendingCr = false;
-      if (byte === LF) {
+      this.#addCount(1);
+    }
+  }
+
+  #addUnit(size: number, isLf: boolean, isCr: boolean): void {
+    if (this.#pendingCr) {
+      this.#pendingCr = false;
+      if (isLf) {
         this.#count = 0;
         return;
       }
       this.#addCount(1);
     }
-    if (byte === LF) {
+    if (isLf) {
       this.#count = 0;
-    } else if (byte === CR) {
+    } else if (isCr) {
       this.#pendingCr = true;
     } else {
-      this.#addCount(1);
+      this.#addCount(size);
     }
-  }
-
-  #addOtherBytes(count: number): void {
-    if (this.#pendingCr) {
-      this.#pendingCr = false;
-      this.#addCount(1);
-    }
-    this.#addCount(count);
   }
 
   #addCount(count: number): void {
@@ -179,7 +213,8 @@ class RecordByteLimit {
  */
 export class JsonlDecoder {
   #decoder = new TextDecoder();
-  #buffer = "";
+  #tail = "";
+  #pendingHighSurrogate: string | undefined;
   readonly #limit: RecordByteLimit;
   #failure: JsonlLimitError | undefined;
 
@@ -203,9 +238,14 @@ export class JsonlDecoder {
       this.#poisonOnLimitError(error);
       throw error;
     }
-    this.#buffer +=
-      typeof chunk === "string" ? chunk : this.#decoder.decode(chunk, { stream: true });
-    return this.#drain(false);
+
+    const records: unknown[] = [];
+    if (typeof chunk === "string") {
+      this.#pushText(chunk, records);
+    } else {
+      this.#pushBytes(chunk, records);
+    }
+    return records;
   }
 
   /** Flushes pending bytes and returns remaining records, including an unterminated tail. */
@@ -217,8 +257,75 @@ export class JsonlDecoder {
       this.#poisonOnLimitError(error);
       throw error;
     }
-    this.#buffer += this.#decoder.decode();
-    return this.#drain(true);
+
+    const records: unknown[] = [];
+    this.#acceptFragment(this.#decoder.decode(), records);
+    if (this.#pendingHighSurrogate !== undefined) {
+      this.#pendingHighSurrogate = undefined;
+      this.#acceptFragment("\uFFFD", records);
+    }
+    if (this.#tail.trim() !== "") {
+      records.push(parseRecord(this.#tail));
+    }
+    this.#tail = "";
+    return records;
+  }
+
+  #pushText(input: string, records: unknown[]): void {
+    let prefix = this.#decoder.decode();
+    if (input.length === 0) {
+      this.#acceptFragment(prefix, records);
+      return;
+    }
+
+    let rest = input;
+    if (this.#pendingHighSurrogate !== undefined) {
+      const first = utf16CodeUnitAt(rest, 0);
+      if (first >= LOW_SURROGATE_START && first <= LOW_SURROGATE_END) {
+        prefix += this.#pendingHighSurrogate + rest.slice(0, 1);
+        rest = rest.slice(1);
+      } else {
+        prefix += "\uFFFD";
+      }
+      this.#pendingHighSurrogate = undefined;
+    }
+
+    if (rest.length > 0) {
+      const last = utf16CodeUnitAt(rest, rest.length - 1);
+      if (last >= HIGH_SURROGATE_START && last <= HIGH_SURROGATE_END) {
+        this.#pendingHighSurrogate = rest.slice(-1);
+        rest = rest.slice(0, -1);
+      }
+    }
+    this.#acceptFragment(prefix, records);
+    this.#acceptFragment(replaceUnpairedSurrogates(rest), records);
+  }
+
+  #pushBytes(bytes: Uint8Array, records: unknown[]): void {
+    if (this.#pendingHighSurrogate !== undefined) {
+      this.#pendingHighSurrogate = undefined;
+      this.#acceptFragment("\uFFFD", records);
+    }
+    if (bytes.length > 0) {
+      this.#acceptFragment(this.#decoder.decode(bytes, { stream: true }), records);
+    }
+  }
+
+  #acceptFragment(fragment: string, records: unknown[]): void {
+    let start = 0;
+    for (;;) {
+      const nl = fragment.indexOf("\n", start);
+      if (nl === -1) {
+        break;
+      }
+      const raw = this.#tail + fragment.slice(start, nl);
+      if (raw.trim() !== "") {
+        records.push(parseRecord(raw));
+      }
+      this.#tail = "";
+      start = nl + 1;
+    }
+    this.#tail += fragment.slice(start);
   }
 
   #throwIfFailed(): void {
@@ -230,30 +337,9 @@ export class JsonlDecoder {
   #poisonOnLimitError(error: unknown): void {
     if (error instanceof JsonlLimitError) {
       this.#failure = error;
-      this.#buffer = "";
+      this.#tail = "";
+      this.#pendingHighSurrogate = undefined;
       this.#decoder = new TextDecoder();
     }
-  }
-
-  #drain(flush: boolean): unknown[] {
-    const records: unknown[] = [];
-    let start = 0;
-    for (;;) {
-      const nl = this.#buffer.indexOf("\n", start);
-      if (nl === -1) {
-        break;
-      }
-      const raw = this.#buffer.slice(start, nl);
-      if (raw.trim() !== "") {
-        records.push(parseRecord(raw));
-      }
-      start = nl + 1;
-    }
-    this.#buffer = this.#buffer.slice(start);
-    if (flush && this.#buffer.trim() !== "") {
-      records.push(parseRecord(this.#buffer));
-      this.#buffer = "";
-    }
-    return records;
   }
 }
