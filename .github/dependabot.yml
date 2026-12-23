@@ -25,6 +25,11 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    ignore:
+      # unicode-normalization is pinned so Rust's normalization tables
+      # match the pinned Node runtime that generates the parity vectors.
+      # Move it only in a deliberate Node/vector regeneration lane.
+      - dependency-name: "unicode-normalization"
     groups:
       cargo-minor-patch:
         patterns: ["*"]
