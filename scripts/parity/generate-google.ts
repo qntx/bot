@@ -371,6 +371,23 @@ const CASES: TestCase[] = [
     payloadPatch: { set: { contents: "replacement" }, delete: [] },
   },
   {
+    name: "onPayload-null-config-fields",
+    model: BUDGET_MODEL,
+    context: ctx([user("hello")]),
+    options: BASE_OPTIONS,
+    payloadPatch: {
+      set: { config: { systemInstruction: null, temperature: null, toolConfig: null } },
+      delete: [],
+    },
+  },
+  {
+    name: "onPayload-null-config",
+    model: BUDGET_MODEL,
+    context: ctx([user("hello")]),
+    options: BASE_OPTIONS,
+    payloadPatch: { set: { config: null }, delete: [] },
+  },
+  {
     name: "onPayload-undefined",
     model: BUDGET_MODEL,
     context: ctx([user("hello")]),

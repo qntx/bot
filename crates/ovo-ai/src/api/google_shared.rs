@@ -1351,6 +1351,11 @@ pub mod wire {
                 _ => {}
             }
             let Some(value) = map.get(key) else { continue };
+            // Ordinary converter fields test `!= null`: JSON null is skipped,
+            // while the forbidden fields above still error by presence.
+            if value.is_null() {
+                continue;
+            }
             let value = match key {
                 "systemInstruction" => transform_content(&t_content(value)?, variant)?,
                 "toolConfig" => transform_tool_config(value, variant),
@@ -1385,7 +1390,7 @@ pub mod wire {
             }
             body.insert("contents".into(), Value::from(transformed));
         }
-        if let Some(config) = params.get("config") {
+        if let Some(config) = params.get("config").filter(|value| !value.is_null()) {
             let generation = transform_config(config, &mut body, variant)?;
             body.insert("generationConfig".into(), Value::Object(generation));
         }
