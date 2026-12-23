@@ -30,6 +30,10 @@ updates:
       # match the pinned Node runtime that generates the parity vectors.
       # Move it only in a deliberate Node/vector regeneration lane.
       - dependency-name: "unicode-normalization"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
     groups:
       cargo-minor-patch:
         patterns: ["*"]
