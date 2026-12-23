@@ -5,8 +5,8 @@ use std::io::IsTerminal;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
 use ovo_ai::types::model::Model;
@@ -341,22 +341,18 @@ async fn run_print(
     let host = host_options(args, &cwd, agent, build_sources(frozen_ms), frozen_ms);
     let host_executor: Arc<dyn ovo_tools::Executor> =
         Arc::<ovo_tools::LocalExecutor>::clone(&executor);
-    // Host errors are diagnostics, but their rendering depends on the typed
-    // error returned at the end of startup (missing session cwds stay bare).
-    // Buffer them so each is rendered exactly once after that type is known.
-    let reported_errors: SharedStartupErrors = Arc::new(Mutex::new(Vec::new()));
-    let callback_errors = Arc::clone(&reported_errors);
+    // The callback owns warnings. Terminal errors are also the returned
+    // value, so print that value once after startup fails.
     let started = ovo_host::start(host, host_executor, move |diagnostic| {
-        report_startup_diagnostic(&callback_errors, diagnostic);
+        if diagnostic.kind == ovo_harness::diagnostics::DiagnosticKind::Warning {
+            report_diagnostic(&diagnostic);
+        }
     })
     .await;
     let runtime = match started {
-        Ok(runtime) => {
-            flush_startup_errors(&reported_errors);
-            runtime
-        }
+        Ok(runtime) => runtime,
         Err(error) => {
-            render_startup_error(&reported_errors, &error);
+            print_host_error(&error);
             return Ok(ExitCode::from(1));
         }
     };
@@ -470,54 +466,13 @@ fn report_diagnostic(diagnostic: &ovo_harness::diagnostics::Diagnostic) {
     stderr_line(&format!("{prefix}: {}", diagnostic.message));
 }
 
-type SharedStartupErrors = Arc<Mutex<Vec<String>>>;
-
-fn take_startup_errors(errors: &SharedStartupErrors) -> Vec<String> {
-    std::mem::take(
-        &mut *errors
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner),
-    )
-}
-
-fn report_startup_diagnostic(
-    errors: &SharedStartupErrors,
-    diagnostic: ovo_harness::diagnostics::Diagnostic,
-) {
-    if diagnostic.kind == ovo_harness::diagnostics::DiagnosticKind::Error {
-        errors
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(diagnostic.message);
+/// Print the typed startup failure once. Missing session cwds keep
+/// upstream's bare text; every other host error carries the fatal prefix.
+fn print_host_error(error: &ovo_host::HostError) {
+    if matches!(error, ovo_host::HostError::MissingSessionCwd(_)) {
+        stderr_line(&error.to_string());
     } else {
-        report_diagnostic(&diagnostic);
-    }
-}
-
-fn flush_startup_errors(errors: &SharedStartupErrors) {
-    for message in take_startup_errors(errors) {
-        stderr_line(&format!("Error: {message}"));
-    }
-}
-
-/// Render the host's terminal startup failure once. Missing session cwds
-/// keep upstream's bare text; every other host error carries the `Error: `
-/// prefix of the former fatal path.
-fn render_startup_error(errors: &SharedStartupErrors, error: &ovo_host::HostError) {
-    let mut reported = take_startup_errors(errors);
-    if reported.is_empty() {
-        reported.push(error.to_string());
-    }
-    let bare = match error {
-        ovo_host::HostError::MissingSessionCwd(missing) => Some(missing.to_string()),
-        _ => None,
-    };
-    for message in reported {
-        if bare.as_deref() == Some(message.as_str()) {
-            stderr_line(&message);
-        } else {
-            stderr_line(&format!("Error: {message}"));
-        }
+        stderr_line(&format!("Error: {error}"));
     }
 }
 
