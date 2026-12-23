@@ -1853,6 +1853,8 @@
         "trusted": true,
         "cliSkills": [],
         "cliPrompts": [],
+        "cliExtensions": [],
+        "extensionCommands": [],
         "settings": {}
       },
       "expected": {
@@ -1883,6 +1885,8 @@
         "cliPrompts": [
           "$ROOT/cli/cliprompt.md"
         ],
+        "cliExtensions": [],
+        "extensionCommands": [],
         "settings": {
           "global": {
             "skills": [
@@ -2025,6 +2029,74 @@
       "classes": []
     },
     {
+      "name": "slash-commands/extension-mixed",
+      "input": {
+        "files": {
+          "extensions/probe.js": "export default function probe(pi) {\n  pi.registerCommand(\"probe\", {\n    handler: async () => {},\n  });\n}\n",
+          "agent/prompts/userprompt.md": "---\ndescription: User prompt.\n---\nBody.\n",
+          "agent/skills/userskill/SKILL.md": "---\nname: userskill\ndescription: User skill.\n---\nBody of userskill.\n"
+        },
+        "links": {},
+        "trusted": true,
+        "cliSkills": [],
+        "cliPrompts": [],
+        "cliExtensions": [
+          "$ROOT/extensions/probe.js"
+        ],
+        "extensionCommands": [
+          {
+            "invocationName": "probe",
+            "sourceInfo": {
+              "path": "$ROOT/extensions/probe.js",
+              "source": "cli",
+              "scope": "temporary",
+              "origin": "top-level"
+            }
+          }
+        ],
+        "settings": {}
+      },
+      "expected": {
+        "commands": [
+          {
+            "name": "probe",
+            "source": "extension",
+            "sourceInfo": {
+              "path": "$ROOT/extensions/probe.js",
+              "source": "cli",
+              "scope": "temporary",
+              "origin": "top-level"
+            }
+          },
+          {
+            "name": "userprompt",
+            "description": "User prompt.",
+            "source": "prompt",
+            "sourceInfo": {
+              "path": "$ROOT/agent/prompts/userprompt.md",
+              "source": "auto",
+              "scope": "user",
+              "origin": "top-level",
+              "baseDir": "$ROOT/agent"
+            }
+          },
+          {
+            "name": "skill:userskill",
+            "description": "User skill.",
+            "source": "skill",
+            "sourceInfo": {
+              "path": "$ROOT/agent/skills/userskill/SKILL.md",
+              "source": "auto",
+              "scope": "user",
+              "origin": "top-level",
+              "baseDir": "$ROOT/agent"
+            }
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
       "name": "slash-commands/untrusted",
       "input": {
         "files": {
@@ -2036,6 +2108,8 @@
         "trusted": false,
         "cliSkills": [],
         "cliPrompts": [],
+        "cliExtensions": [],
+        "extensionCommands": [],
         "settings": {
           "project": {
             "skills": [
@@ -2076,6 +2150,8 @@
         "trusted": true,
         "cliSkills": [],
         "cliPrompts": [],
+        "cliExtensions": [],
+        "extensionCommands": [],
         "settings": {}
       },
       "expected": {

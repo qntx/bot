@@ -38,6 +38,30 @@ fn assert_json_eq(name: &str, actual: &Value, expected: &Value) {
     );
 }
 
+fn vector_source_info(
+    value: &Value,
+    materialise: &dyn Fn(&str) -> String,
+) -> ovo_harness::resources::source_info::SourceInfo {
+    use ovo_harness::resources::source_info::{SourceInfo, SourceScope};
+    let scope = match value["scope"].as_str().expect("sourceInfo scope") {
+        "user" => SourceScope::User,
+        "project" => SourceScope::Project,
+        "temporary" => SourceScope::Temporary,
+        scope => panic!("unknown sourceInfo scope {scope}"),
+    };
+    let path = materialise(value["path"].as_str().expect("sourceInfo path"));
+    let base_dir = value["baseDir"]
+        .as_str()
+        .map(|dir| std::path::PathBuf::from(materialise(dir)));
+    let mut info = SourceInfo::local(std::path::Path::new(&path), scope, base_dir.as_deref());
+    value["source"]
+        .as_str()
+        .expect("sourceInfo source")
+        .clone_into(&mut info.source);
+    info.changelog_path = value["changelogPath"].as_str().map(&materialise);
+    info
+}
+
 fn replay_frontmatter(name: &str, case: &Value) {
     let content = case["input"]["content"].as_str().expect("content");
     let parsed = parse_frontmatter(content);
@@ -492,8 +516,29 @@ fn replay_slash_commands(name: &str, case: &Value) {
         ovo_harness::resources::load_resources(&options),
     );
     let resources = loader.resources();
+    let extension_commands: Vec<ovo_harness::resources::slash::ExtensionCommand> = input
+        .get("extensionCommands")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |commands| {
+            commands
+                .iter()
+                .map(|command| {
+                    ovo_harness::resources::slash::ExtensionCommand::new(
+                        command["invocationName"]
+                            .as_str()
+                            .expect("extension command name")
+                            .to_owned(),
+                        command
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        vector_source_info(&command["sourceInfo"], &materialise),
+                    )
+                })
+                .collect()
+        });
     let commands = ovo_harness::resources::slash::assemble_rpc_commands(
-        &[],
+        &extension_commands,
         &resources.templates,
         &resources.skills,
     );

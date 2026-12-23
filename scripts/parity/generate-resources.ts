@@ -501,6 +501,7 @@ type SlashFixture = {
   trusted: boolean;
   cliSkills?: string[];
   cliPrompts?: string[];
+  cliExtensions?: string[];
   settings?: {
     global?: { skills?: string[]; prompts?: string[] };
     project?: { skills?: string[]; prompts?: string[] };
@@ -620,6 +621,19 @@ function slashFixtures(): SlashFixture[] {
       },
     },
     {
+      name: "extension-mixed",
+      tree: {
+        files: {
+          "extensions/probe.js":
+            'export default function probe(pi) {\n  pi.registerCommand("probe", {\n    handler: async () => {},\n  });\n}\n',
+          "agent/prompts/userprompt.md": promptMd("User prompt."),
+          "agent/skills/userskill/SKILL.md": skillMd("userskill", "User skill."),
+        },
+      },
+      trusted: true,
+      cliExtensions: ["$ROOT/extensions/probe.js"],
+    },
+    {
       name: "untrusted",
       tree: {
         files: {
@@ -647,6 +661,31 @@ function slashFixtures(): SlashFixture[] {
       trusted: true,
     },
   ];
+}
+
+/** The replay inputs of the extension commands upstream actually registered. */
+function extensionCommandInputs(commands: Json): Json {
+  if (!Array.isArray(commands)) {
+    return [];
+  }
+  const inputs: Json[] = [];
+  for (const command of commands) {
+    if (command === null || typeof command !== "object" || Array.isArray(command)) {
+      continue;
+    }
+    if (command["source"] !== "extension") {
+      continue;
+    }
+    const input: Record<string, Json> = {
+      invocationName: command["name"] ?? null,
+      sourceInfo: command["sourceInfo"] ?? null,
+    };
+    if ("description" in command) {
+      input["description"] = command["description"] ?? null;
+    }
+    inputs.push(input);
+  }
+  return inputs;
 }
 
 async function slashCases(): Promise<Case[]> {
@@ -698,9 +737,11 @@ async function slashCases(): Promise<Case[]> {
       const argv = [
         ...(fixture.cliSkills ?? []).flatMap((path) => ["--skill", materialize(path)]),
         ...(fixture.cliPrompts ?? []).flatMap((path) => ["--prompt-template", materialize(path)]),
+        ...(fixture.cliExtensions ?? []).flatMap((path) => ["--extension", materialize(path)]),
       ];
       // oxlint-disable-next-line no-await-in-loop -- one upstream binary at a time: parallel runs share nothing but the machine, and serial capture keeps the failure output attributable
       const commands = await rpcGetCommands(root, argv);
+      const expected = asJsonObject(normalize(toJson({ commands }), root));
       casesOut.push({
         name: `slash-commands/${fixture.name}`,
         input: asJsonObject(
@@ -710,10 +751,12 @@ async function slashCases(): Promise<Case[]> {
             trusted: fixture.trusted,
             cliSkills: fixture.cliSkills ?? [],
             cliPrompts: fixture.cliPrompts ?? [],
+            cliExtensions: fixture.cliExtensions ?? [],
+            extensionCommands: extensionCommandInputs(expected["commands"] ?? []),
             settings: settings ?? {},
           }),
         ),
-        expected: asJsonObject(normalize(toJson({ commands }), root)),
+        expected,
         classes: [],
       });
     } finally {

@@ -230,6 +230,23 @@ pub struct ExtensionCommand {
     pub source_info: SourceInfo,
 }
 
+impl ExtensionCommand {
+    /// One registered extension command with the provenance of its owning
+    /// extension resource.
+    #[must_use]
+    pub const fn new(
+        invocation_name: String,
+        description: Option<String>,
+        source_info: SourceInfo,
+    ) -> Self {
+        Self {
+            invocation_name,
+            description,
+            source_info,
+        }
+    }
+}
+
 /// The `get_commands` assembly (rpc-mode.ts L694-L718).
 ///
 /// Extension commands first, then prompt templates, then skills as
