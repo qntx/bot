@@ -259,19 +259,6 @@ fn is_api_version_segment(segment: &str) -> bool {
     beta_digits.chars().all(|c| c.is_ascii_digit())
 }
 
-/// The two URL shapes, byte-frozen from the SDK:
-///
-/// - ADC: `<host>/<version>/projects/<project>/locations/<location>/<modelPath>`
-/// - API key or custom-COLLECTION: `<base>/<version>/<modelPath>`
-///
-/// where `<version>` is empty when the custom base already carries one
-/// (`apiVersion: ""`). The full url appends `:streamGenerateContent?alt=sse`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VertexUrl {
-    /// The url up to (excluding) `<modelPath>:streamGenerateContent`.
-    pub url_base: String,
-}
-
 /// The host the SDK picks for `location` when no custom base applies.
 #[must_use]
 pub fn vertex_host(location: &str) -> String {
@@ -284,15 +271,22 @@ pub fn vertex_host(location: &str) -> String {
     }
 }
 
-/// Build the vertex url base. `auth_is_key` selects the API-key shape (no
-/// project path — `createClientWithApiKey` never passes project/location
-/// to the SDK, so the project prefix never applies to key auth).
+/// Build the vertex url base, byte-frozen from the SDK:
+///
+/// - ADC: `<host>/<version>/projects/<project>/locations/<location>`
+/// - API key or custom-COLLECTION: `<base>/<version>`
+///
+/// where `<version>` is empty when the custom base already carries one
+/// (`apiVersion: ""`). `auth_is_key` selects the API-key shape because
+/// `createClientWithApiKey` never passes project/location to the SDK. An
+/// ADC model path already scoped with `projects/` is not prefixed again.
 #[must_use]
 pub fn vertex_url_base(
     model: &Model,
     auth_is_key: bool,
     project: Option<&str>,
     location: Option<&str>,
+    model_path: &str,
 ) -> String {
     let custom = resolve_custom_base_url(&model.base_url);
     let (host, version, prepend) = match &custom {
@@ -314,7 +308,11 @@ pub fn vertex_url_base(
         None => {
             let location = location.unwrap_or("global");
             let host = vertex_host(location);
-            (host, API_VERSION, project.is_some() && !auth_is_key)
+            (
+                host,
+                API_VERSION,
+                project.is_some() && !auth_is_key && !model_path.starts_with("projects/"),
+            )
         }
     };
     let mut base = host;
@@ -374,7 +372,11 @@ pub fn build_request(
         options.tool_choice.as_deref(),
         options.thinking.as_ref(),
     )?;
-    let (url_base, headers) = request_metadata(model, options, bearer);
+    let model_path = wire::t_model(
+        params.get("model").unwrap_or(&Value::Null),
+        wire::Variant::Vertex,
+    )?;
+    let (url_base, headers) = request_metadata(model, options, bearer, &model_path);
     Ok(VertexRequest {
         url_base,
         headers,
@@ -389,6 +391,7 @@ fn request_metadata(
     model: &Model,
     options: &GoogleVertexOptions,
     bearer: Option<&str>,
+    model_path: &str,
 ) -> (String, Map<String, Value>) {
     let api_key = resolve_api_key(options);
     let url_base = vertex_url_base(
@@ -396,6 +399,7 @@ fn request_metadata(
         api_key.is_some(),
         options.project.as_deref(),
         options.location.as_deref(),
+        model_path,
     );
     let headers = request_headers(model, &options.base, api_key.as_deref(), bearer);
     (url_base, headers)
@@ -618,7 +622,8 @@ mod stream {
                 .map_err(|error| error.to_string())?,
             )
         };
-        let (url_base, headers) = request_metadata(model, &scoped, bearer.as_deref());
+        let (url_base, headers) =
+            request_metadata(model, &scoped, bearer.as_deref(), &transformed.model_path);
         let url = format!(
             "{}/{}:streamGenerateContent?alt=sse",
             url_base.trim_end_matches('/'),

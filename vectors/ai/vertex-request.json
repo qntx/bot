@@ -486,6 +486,7 @@
       "kind": "sdkUrl",
       "name": "adc-regional",
       "location": "us-central1",
+      "model": "gemini-3-pro-preview",
       "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
       "request": {
         "url": "https://us-central1-aiplatform.googleapis.com/v1/projects/probe-project/locations/us-central1/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
@@ -502,6 +503,7 @@
       "kind": "sdkUrl",
       "name": "adc-multi-regional-us",
       "location": "us",
+      "model": "gemini-3-pro-preview",
       "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
       "request": {
         "url": "https://aiplatform.us.rep.googleapis.com/v1/projects/probe-project/locations/us/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
@@ -518,6 +520,7 @@
       "kind": "sdkUrl",
       "name": "adc-multi-regional-eu",
       "location": "eu",
+      "model": "gemini-3-pro-preview",
       "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
       "request": {
         "url": "https://aiplatform.eu.rep.googleapis.com/v1/projects/probe-project/locations/eu/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
@@ -534,9 +537,27 @@
       "kind": "sdkUrl",
       "name": "adc-global-location",
       "location": "global",
+      "model": "gemini-3-pro-preview",
       "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
       "request": {
         "url": "https://aiplatform.googleapis.com/v1/projects/probe-project/locations/global/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+        "method": "POST",
+        "headers": {
+          "content-type": "application/json",
+          "user-agent": "google-genai-sdk/3.6.1 gl-node/v26.13.0",
+          "x-goog-api-key": "vertex-test-key"
+        },
+        "body": "{\"contents\":[{\"parts\":[{\"text\":\"hello\"}],\"role\":\"user\"}]}"
+      }
+    },
+    {
+      "kind": "sdkUrl",
+      "name": "adc-project-scoped-model",
+      "location": "us-central1",
+      "model": "projects/other/locations/x/publishers/google/models/foo",
+      "drivenBy": "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
+      "request": {
+        "url": "https://us-central1-aiplatform.googleapis.com/v1/projects/other/locations/x/publishers/google/models/foo:streamGenerateContent?alt=sse",
         "method": "POST",
         "headers": {
           "content-type": "application/json",

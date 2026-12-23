@@ -265,11 +265,16 @@ const sdkUrls: Array<Record<string, unknown>> = [];
 if (genaiModule !== null && typeof genaiModule === "object" && "GoogleGenAI" in genaiModule) {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the presence check above narrows
   const { GoogleGenAI } = genaiModule as GenaiModule;
-  const SDK_URL_CASES = [
+  const SDK_URL_CASES: Array<{ name: string; location: string; model?: string }> = [
     { name: "adc-regional", location: "us-central1" },
     { name: "adc-multi-regional-us", location: "us" },
     { name: "adc-multi-regional-eu", location: "eu" },
     { name: "adc-global-location", location: "global" },
+    {
+      name: "adc-project-scoped-model",
+      location: "us-central1",
+      model: "projects/other/locations/x/publishers/google/models/foo",
+    },
   ];
   for (const urlCase of SDK_URL_CASES) {
     const recorded: CapturedRequest[] = [];
@@ -285,7 +290,7 @@ if (genaiModule !== null && typeof genaiModule === "object" && "GoogleGenAI" in 
       });
       // oxlint-disable-next-line no-await-in-loop -- sequential by design
       const stream = await client.models.generateContentStream({
-        model: "gemini-3-pro-preview",
+        model: urlCase.model ?? "gemini-3-pro-preview",
         contents: [{ role: "user", parts: [{ text: "hello" }] }],
       });
       const drained: unknown[] = [];
@@ -298,6 +303,7 @@ if (genaiModule !== null && typeof genaiModule === "object" && "GoogleGenAI" in 
     }
     sdkUrls.push({
       ...urlCase,
+      model: urlCase.model ?? "gemini-3-pro-preview",
       drivenBy: "sdk-direct (apiKey+project+location — the URL shape does not depend on auth)",
       request: recorded[0] ?? { error: "no request was sent" },
     });

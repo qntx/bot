@@ -151,16 +151,23 @@ fn vertex_adc_url_matrix() {
         .unwrap_or_else(|| panic!("no request case for the model template"));
     for case in &cases {
         let name = case["name"].as_str().unwrap_or("?");
-        let model = parse_model(&template);
+        let mut model = parse_model(&template);
+        model.id = case["model"].as_str().unwrap_or_default().to_owned();
         let location = case["location"].as_str().unwrap_or_default();
+        let model_path = ovo_ai::api::google_shared::wire::t_model(
+            &Value::from(model.id.as_str()),
+            ovo_ai::api::google_shared::wire::Variant::Vertex,
+        )
+        .unwrap_or_else(|error| panic!("{name}: model path: {error}"));
         let url_base = ovo_ai::api::google_vertex::vertex_url_base(
             &model,
             false,
             Some("probe-project"),
             Some(location),
+            &model_path,
         );
         let url = format!(
-            "{}/publishers/google/models/gemini-3-pro-preview:streamGenerateContent?alt=sse",
+            "{}/{model_path}:streamGenerateContent?alt=sse",
             url_base.trim_end_matches('/')
         );
         assert_eq!(
