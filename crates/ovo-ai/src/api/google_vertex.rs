@@ -8,8 +8,8 @@
 use serde_json::{Map, Value};
 
 use super::google_shared::{
-    GoogleThinking, build_params, get_google_budget, resolve_google_thinking_level,
-    to_google_thinking_level, uses_google_thinking_level,
+    GoogleThinking, get_google_budget, resolve_google_thinking_level, to_google_thinking_level,
+    uses_google_thinking_level,
 };
 use crate::auth::env::{Env, env_get};
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -351,6 +351,7 @@ impl std::fmt::Debug for VertexRequest {
 /// The auth-dependent request metadata: URL base and headers. This is
 /// separate from payload construction because the SDK lazily acquires an
 /// ADC token only after the payload has been built, hooked and transformed.
+#[cfg(feature = "http")]
 fn request_metadata(
     model: &Model,
     options: &GoogleVertexOptions,
@@ -371,6 +372,7 @@ fn request_metadata(
 
 /// pi's merged headers plus the SDK's: `content-type` and the auth —
 /// `x-goog-api-key` for key auth, `Authorization: Bearer` for ADC.
+#[cfg(feature = "http")]
 fn request_headers(
     model: &Model,
     base: &StreamOptions,
@@ -429,6 +431,7 @@ mod stream {
         GoogleVertexOptions, VertexRequest, request_metadata, resolve_api_key, resolve_location,
         resolve_project,
     };
+    use crate::api::google_shared::build_params;
     use crate::api::stream_support::{STREAM_CAPACITY, finish, initial_message};
     use crate::auth::env::Env;
     use crate::http::client::HttpClient;
@@ -494,7 +497,7 @@ mod stream {
             // The SDK validates and transforms the payload before its lazy auth
             // token acquisition. Keep that order here: request-shape and abort
             // errors win over credential-file and token-exchange errors.
-            let params_map = super::build_params(
+            let params_map = build_params(
                 model,
                 &normalized,
                 &scoped.base,
