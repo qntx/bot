@@ -387,7 +387,7 @@
         "maxRetries": 0
       },
       "request": {
-        "error": "ENOENT: no such file or directory, open '/Users/xu/Desktop/qntx/lane-work/ovoai/bot/undefined'"
+        "error": "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options."
       }
     },
     {
@@ -433,7 +433,7 @@
         "maxRetries": 0
       },
       "request": {
-        "error": "ENOENT: no such file or directory, open '/Users/xu/Desktop/qntx/lane-work/ovoai/bot/undefined'"
+        "error": "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options."
       }
     },
     {
@@ -479,7 +479,7 @@
         "maxRetries": 0
       },
       "request": {
-        "error": "ENOENT: no such file or directory, open '/Users/xu/Desktop/qntx/lane-work/ovoai/bot/undefined'"
+        "error": "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options."
       }
     },
     {

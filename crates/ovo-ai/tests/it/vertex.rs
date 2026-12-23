@@ -68,13 +68,21 @@ fn vertex_request() {
         let options = vertex_options(&case["options"]);
         if case["request"]["error"].is_string() {
             // The ADC fallback cases: the key is rejected (placeholder,
-            // marker, whitespace-only), so auth resolution falls to ADC —
-            // which fails before any request is built. The upstream error
-            // text is a node filesystem message embedding the machine's
-            // cwd, so what is pinned here is the resolution semantics.
+            // marker, whitespace-only), so auth resolution falls to ADC.
+            // With the ADC environment absent, project resolution fails
+            // before any credential file is touched; the upstream error is
+            // deterministic and pinned byte-for-byte.
             assert!(
                 ovo_ai::api::google_vertex::resolve_api_key(&options).is_none(),
                 "{name}: key should be rejected"
+            );
+            let ambient = ovo_ai::auth::MapEnv::default();
+            let error =
+                ovo_ai::api::google_vertex::resolve_project(&options, &ambient).unwrap_err();
+            assert_eq!(
+                error,
+                case["request"]["error"].as_str().unwrap_or_default(),
+                "{name}: ADC fallback error"
             );
             continue;
         }

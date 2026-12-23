@@ -209,7 +209,8 @@ for (const testCase of REQUEST_CASES) {
   if (testCase["isolateEnv"] === true) {
     for (const name of ADC_ENV_NAMES) {
       savedEnv.set(name, process.env[name]);
-      process.env[name] = undefined;
+      // oxlint-disable-next-line typescript/no-dynamic-delete -- assigning undefined writes the string "undefined"
+      delete process.env[name];
     }
   }
   try {
@@ -230,7 +231,12 @@ for (const testCase of REQUEST_CASES) {
   } finally {
     globalThis.fetch = origFetch;
     for (const [name, value] of savedEnv) {
-      process.env[name] = value;
+      if (value === undefined) {
+        // oxlint-disable-next-line typescript/no-dynamic-delete -- assigning undefined writes the string "undefined"
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
     }
   }
   const { isolateEnv: _isolate, ...record } = testCase;
