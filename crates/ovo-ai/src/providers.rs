@@ -15,6 +15,7 @@ use crate::api::google_vertex::GoogleVertexApi;
 use crate::api::openai_completions::OpenAiCompletionsApi;
 use crate::api::openai_responses::OpenAiResponsesApi;
 use crate::auth::env::{Env, env_get};
+use crate::auth::file_read::FileRead;
 use crate::auth::resolve::ApiKeyAuth;
 use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth};
 use crate::http::client::HttpClient;
@@ -28,12 +29,16 @@ use crate::provider::{
 ///
 /// # Errors
 /// Returns a `model_source` error when an embedded catalog does not parse.
-pub fn builtin_providers(http: &Arc<HttpClient>) -> Result<Vec<SpecProvider>, ModelsError> {
+pub fn builtin_providers(
+    http: &Arc<HttpClient>,
+    env: &Arc<dyn Env>,
+    file_read: &Arc<dyn FileRead>,
+) -> Result<Vec<SpecProvider>, ModelsError> {
     Ok(vec![
         anthropic(http)?,
         deepseek(http)?,
         google(http)?,
-        google_vertex(http)?,
+        google_vertex(http, env, file_read)?,
         groq(http)?,
         openai(http)?,
         openrouter(http)?,
@@ -50,7 +55,7 @@ pub fn builtin_models(
     http: &Arc<HttpClient>,
 ) -> Result<Arc<Models>, ModelsError> {
     let models = create_models(options);
-    for provider in builtin_providers(http)? {
+    for provider in builtin_providers(http, models.auth_env(), models.file_read())? {
         models.set_provider(Arc::new(provider));
     }
     Ok(models)
@@ -185,7 +190,11 @@ pub fn google(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
 ///
 /// # Errors
 /// As [`builtin_providers`].
-pub fn google_vertex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+pub fn google_vertex(
+    http: &Arc<HttpClient>,
+    env: &Arc<dyn Env>,
+    file_read: &Arc<dyn FileRead>,
+) -> Result<SpecProvider, ModelsError> {
     create_provider(ProviderSpec {
         id: String::from("google-vertex"),
         name: Some(String::from("Google Vertex AI")),
@@ -201,6 +210,8 @@ pub fn google_vertex(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError
         models: crate::catalog::models("google-vertex", ModelType::Chat)?,
         api: Some(ApiDispatch::Single(Arc::new(GoogleVertexApi::new(
             Arc::clone(http),
+            Arc::clone(env),
+            Arc::clone(file_read),
         )))),
         images: std::collections::BTreeMap::new(),
         classifiers: std::collections::BTreeMap::new(),

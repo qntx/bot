@@ -11,6 +11,7 @@ use super::google_shared::{
     GoogleThinking, build_params, get_google_budget, resolve_google_thinking_level,
     to_google_thinking_level, uses_google_thinking_level, wire,
 };
+use crate::auth::env::{Env, env_get};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::transcript::TranscriptContext;
 use crate::types::model::Model;
@@ -39,8 +40,6 @@ pub struct GoogleVertexOptions {
     pub project: Option<String>,
     /// `location` — wins over the env var.
     pub location: Option<String>,
-    /// `env` — provider env overrides consulted before the process env.
-    pub env: Option<Map<String, Value>>,
 }
 
 impl std::fmt::Debug for GoogleVertexOptions {
@@ -148,9 +147,14 @@ fn is_placeholder(key: &str) -> bool {
         && !key[1..key.len() - 1].contains('>')
 }
 
-/// `getProviderEnvValue` — the option env first, then the process env.
+/// `getProviderEnvValue` — the option env first, then the injected
+/// ambient env. Library code never reads the process environment itself.
 #[must_use]
-pub fn env_value(name: &str, env: Option<&Map<String, Value>>) -> Option<String> {
+pub fn env_value(
+    name: &str,
+    env: Option<&Map<String, Value>>,
+    ambient_env: &dyn Env,
+) -> Option<String> {
     if let Some(value) = env
         .and_then(|env| env.get(name))
         .and_then(Value::as_str)
@@ -158,7 +162,7 @@ pub fn env_value(name: &str, env: Option<&Map<String, Value>>) -> Option<String>
     {
         return Some(value.to_owned());
     }
-    std::env::var(name).ok().filter(|value| !value.is_empty())
+    env_get(ambient_env, name)
 }
 
 /// `resolveProject` — option, then `GOOGLE_CLOUD_PROJECT`, then
@@ -166,13 +170,22 @@ pub fn env_value(name: &str, env: Option<&Map<String, Value>>) -> Option<String>
 ///
 /// # Errors
 /// Upstream's error when no project resolves.
-pub fn resolve_project(options: &GoogleVertexOptions) -> Result<String, String> {
+pub fn resolve_project(
+    options: &GoogleVertexOptions,
+    ambient_env: &dyn Env,
+) -> Result<String, String> {
     let project = options
         .project
         .clone()
         .filter(|project| !project.is_empty())
-        .or_else(|| env_value("GOOGLE_CLOUD_PROJECT", options.env.as_ref()))
-        .or_else(|| env_value("GCLOUD_PROJECT", options.env.as_ref()));
+        .or_else(|| {
+            env_value(
+                "GOOGLE_CLOUD_PROJECT",
+                options.base.env.as_ref(),
+                ambient_env,
+            )
+        })
+        .or_else(|| env_value("GCLOUD_PROJECT", options.base.env.as_ref(), ambient_env));
     project.ok_or_else(|| {
         String::from(
             "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options.",
@@ -184,12 +197,21 @@ pub fn resolve_project(options: &GoogleVertexOptions) -> Result<String, String> 
 ///
 /// # Errors
 /// Upstream's error when no location resolves.
-pub fn resolve_location(options: &GoogleVertexOptions) -> Result<String, String> {
+pub fn resolve_location(
+    options: &GoogleVertexOptions,
+    ambient_env: &dyn Env,
+) -> Result<String, String> {
     let location = options
         .location
         .clone()
         .filter(|location| !location.is_empty())
-        .or_else(|| env_value("GOOGLE_CLOUD_LOCATION", options.env.as_ref()));
+        .or_else(|| {
+            env_value(
+                "GOOGLE_CLOUD_LOCATION",
+                options.base.env.as_ref(),
+                ambient_env,
+            )
+        });
     location.ok_or_else(|| {
         String::from(
             "Vertex AI requires a location. Set GOOGLE_CLOUD_LOCATION or pass location in options.",
@@ -310,7 +332,7 @@ pub fn vertex_url_base(
 }
 
 /// One request to `streamGenerateContent`, ready to send.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct VertexRequest {
     /// The url without the model path.
     pub url_base: String,
@@ -319,6 +341,16 @@ pub struct VertexRequest {
     /// pi's `GenerateContentParameters` — `onPayload` sees and may replace
     /// these before the SDK transformation.
     pub params: Map<String, Value>,
+}
+
+impl std::fmt::Debug for VertexRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("VertexRequest")
+            .field("url_base", &self.url_base)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("params", &self.params.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// `buildParams` + the client's url/headers for Vertex.
@@ -423,6 +455,7 @@ pub fn wire_request(url_base: &str, params: &Value) -> Result<(String, Vec<u8>),
 #[cfg(feature = "http")]
 mod stream {
     use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
 
     use serde_json::Value;
 
@@ -431,6 +464,7 @@ mod stream {
         wire_request,
     };
     use crate::api::stream_support::{STREAM_CAPACITY, finish, initial_message};
+    use crate::auth::env::Env;
     use crate::http::client::HttpClient;
     use crate::options::{SimpleStreamOptions, StreamOptions};
     use crate::provider::ChatApi;
@@ -443,15 +477,25 @@ mod stream {
     pub struct GoogleVertexApi {
         http: Arc<HttpClient>,
         tokens: Arc<crate::auth::gcp::TokenCache>,
+        env: Arc<dyn Env>,
+        file_read: Arc<dyn crate::auth::file_read::FileRead>,
+        tool_counter: Arc<AtomicU64>,
     }
 
     impl GoogleVertexApi {
         /// An adapter sending requests through the shared `http` pool.
         #[must_use]
-        pub fn new(http: Arc<HttpClient>) -> Self {
+        pub fn new(
+            http: Arc<HttpClient>,
+            env: Arc<dyn Env>,
+            file_read: Arc<dyn crate::auth::file_read::FileRead>,
+        ) -> Self {
             Self {
                 http,
                 tokens: Arc::new(crate::auth::gcp::TokenCache::new()),
+                env,
+                file_read,
+                tool_counter: Arc::new(AtomicU64::new(0)),
             }
         }
 
@@ -465,12 +509,11 @@ mod stream {
         ) -> AssistantStream {
             let base = initial_message(model);
             let model = model.clone();
-            let http = Arc::clone(&self.http);
-            let tokens = Arc::clone(&self.tokens);
+            let api = self.clone();
             let fallback = base.clone();
             AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
                 let signal = options.base.signal.clone().unwrap_or_default();
-                let outcome = run(&http, &tokens, &model, &context, &options, &mut sender).await;
+                let outcome = run(&api, &model, &context, &options, &mut sender).await;
                 finish(sender, outcome, signal.is_cancelled()).await;
             })
             .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
@@ -505,8 +548,7 @@ mod stream {
 
     /// Resolve auth, build the request, hand it to the shared fold.
     async fn run(
-        http: &Arc<HttpClient>,
-        tokens: &Arc<crate::auth::gcp::TokenCache>,
+        api: &GoogleVertexApi,
         model: &Model,
         context: &TranscriptContext,
         options: &GoogleVertexOptions,
@@ -519,17 +561,28 @@ mod stream {
         // surface before any request is built.
         let mut scoped = options.clone();
         if key.is_none() {
-            if scoped.project.is_none() {
-                scoped.project = Some(resolve_project(options)?);
+            if scoped.project.as_deref().is_none_or(str::is_empty) {
+                scoped.project = Some(resolve_project(options, api.env.as_ref())?);
             }
-            if scoped.location.is_none() {
-                scoped.location = Some(resolve_location(options)?);
+            if scoped.location.as_deref().is_none_or(str::is_empty) {
+                scoped.location = Some(resolve_location(options, api.env.as_ref())?);
             }
         }
         let bearer = if key.is_some() {
             None
         } else {
-            Some(crate::auth::gcp::access_token(http, tokens, &scoped, &signal).await?)
+            Some(
+                crate::auth::gcp::access_token(
+                    &api.http,
+                    &api.tokens,
+                    scoped.base.env.as_ref(),
+                    &api.env,
+                    &api.file_read,
+                    &signal,
+                )
+                .await
+                .map_err(|error| error.to_string())?,
+            )
         };
         let normalized = crate::transcript::collapse_system_messages(context);
         let request = build_request(model, &normalized, &scoped, bearer.as_deref())?;
@@ -543,7 +596,7 @@ mod stream {
         }
         let (url, body) = wire_request(&request.url_base, &params)?;
         crate::api::google_shared::stream::send_and_fold(
-            http,
+            &api.http,
             crate::api::google_shared::stream::PreparedRequest {
                 url: &url,
                 headers: &request.headers,
@@ -554,6 +607,7 @@ mod stream {
                 base,
                 label: "Google Vertex",
                 variant: crate::api::google_shared::wire::Variant::Vertex,
+                tool_counter: api.tool_counter.as_ref(),
             },
             &signal,
             sender,

@@ -4,7 +4,9 @@
 use std::sync::Arc;
 
 use futures::StreamExt;
-use ovo_ai::auth::env::MapEnv;
+use ovo_ai::auth::env::{Env, MapEnv};
+use ovo_ai::auth::file_exists::MapFileExists;
+use ovo_ai::auth::file_read::{FileRead, MapFileRead, NoFileRead};
 use ovo_ai::auth::types::{ApiKeyCredential, AuthResult};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::models::CreateModelsOptions;
@@ -23,6 +25,14 @@ fn vectors() -> Vec<Value> {
 
 fn http() -> Arc<HttpClient> {
     Arc::new(HttpClient::new(HttpClientConfig::default()))
+}
+
+fn empty_env() -> Arc<dyn Env> {
+    Arc::new(MapEnv::new([]))
+}
+
+fn no_files() -> Arc<dyn FileRead> {
+    Arc::new(NoFileRead)
 }
 
 fn credential(value: &Value) -> Option<ApiKeyCredential> {
@@ -64,7 +74,8 @@ fn recorded(result: Option<&AuthResult>) -> Value {
 /// parity: AI-PROVIDERS-CORE
 #[tokio::test]
 async fn builtin_providers_match_upstream() {
-    let providers = builtin_providers(&http()).unwrap_or_else(|e| panic!("providers: {e}"));
+    let providers = builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"));
     let cases = vectors();
     let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
     let wanted: Vec<&str> = cases
@@ -100,7 +111,7 @@ async fn builtin_providers_match_upstream() {
                     |(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()),
                 ));
             let stored = credential(&resolution["credential"]);
-            let files = ovo_ai::auth::file_exists::MapFileExists::new(
+            let files = MapFileExists::new(
                 resolution["files"]
                     .as_array()
                     .into_iter()
@@ -147,7 +158,9 @@ async fn builtin_providers_dispatch_every_api() {
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
     .unwrap_or_else(|e| panic!("context: {e}"));
-    for provider in builtin_providers(&http()).unwrap_or_else(|e| panic!("providers: {e}")) {
+    for provider in builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"))
+    {
         let id = provider.id().to_owned();
         let mut apis: Vec<String> = Vec::new();
         for model in provider.get_models().iter() {
@@ -217,4 +230,54 @@ fn builtin_models_registers_every_provider() {
         ]
     );
     assert!(models.get_model("openai", "gpt-5").is_some());
+}
+
+/// Vertex ADC reaches the adapter through the host-injected ambient env
+/// and file capabilities: auth resolution probes `file_exists`, then the
+/// token path reads the same credential file through `file_read`. The
+/// malformed PEM stops the flow locally before any network exchange.
+#[tokio::test]
+async fn vertex_adc_uses_injected_env_and_file_capabilities() {
+    let path = "/virtual/application_default_credentials.json";
+    let env = MapEnv::new([
+        (
+            String::from("GOOGLE_CLOUD_PROJECT"),
+            String::from("ambient-project"),
+        ),
+        (
+            String::from("GOOGLE_CLOUD_LOCATION"),
+            String::from("us-central1"),
+        ),
+        (
+            String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+            String::from(path),
+        ),
+    ]);
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(Arc::new(env));
+    create.file_exists = Some(Arc::new(MapFileExists::new([String::from(path)])));
+    create.file_read = Some(Arc::new(MapFileRead::new([(
+        String::from(path),
+        br#"{"type":"service_account","client_email":"svc@example.test","private_key":"not-a-pem"}"#
+            .to_vec(),
+    )])));
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let model = models
+        .get_model("google-vertex", "gemini-3-flash-preview")
+        .unwrap_or_else(|| panic!("vertex model"));
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+
+    let message = models.stream(&model, &context, None).result().await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Invalid service account private key"),
+        "expected the injected credential file to reach key parsing, got: {error}"
+    );
+    assert!(
+        !error.contains("not-a-pem"),
+        "credential material leaked into the stream error: {error}"
+    );
 }

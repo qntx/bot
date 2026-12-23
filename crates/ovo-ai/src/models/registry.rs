@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, RwLock};
 use tokio_util::sync::CancellationToken;
 
 use crate::auth::env::Env;
+#[cfg(feature = "http")]
+use crate::auth::file_read::FileRead;
 use crate::auth::store::CredentialStore;
 use crate::http::headers::ProviderHeaders;
 use crate::identity::{ClientIdentity, merge_client_identity};
@@ -138,6 +140,10 @@ pub struct CreateModelsOptions {
     /// `fileExists` — host-injected filesystem probe for auth
     /// resolution (Vertex ADC); defaults to nothing exists.
     pub file_exists: Option<Arc<dyn crate::auth::file_exists::FileExists>>,
+    /// Host-injected file-content access for auth credential files
+    /// (Vertex ADC); defaults to no readable files.
+    #[cfg(feature = "http")]
+    pub file_read: Option<Arc<dyn FileRead>>,
     /// `identity` — the default identity for every request.
     pub identity: Option<ClientIdentity>,
 }
@@ -160,6 +166,9 @@ pub(super) struct Registry {
     pub(super) env: Arc<dyn Env>,
     /// `fileExists`.
     pub(super) file_exists: Arc<dyn crate::auth::file_exists::FileExists>,
+    /// Credential-file reads.
+    #[cfg(feature = "http")]
+    pub(super) file_read: Arc<dyn FileRead>,
     /// Per-provider refresh generation — a supersede bumps it.
     pub(super) refresh_generations: Mutex<HashMap<String, u64>>,
     /// Per-provider linked `AbortSignal.any` tokens.
@@ -202,6 +211,8 @@ pub fn create_models(options: CreateModelsOptions) -> Arc<Models> {
             file_exists: options
                 .file_exists
                 .map_or_else(default_file_exists, Arc::from),
+            #[cfg(feature = "http")]
+            file_read: options.file_read.map_or_else(default_file_read, Arc::from),
             refresh_generations: Mutex::new(HashMap::new()),
             refresh_controllers: Mutex::new(HashMap::new()),
             publication_chains: Mutex::new(HashMap::new()),
@@ -224,6 +235,13 @@ fn default_env() -> Arc<dyn Env> {
 fn default_file_exists() -> Arc<dyn crate::auth::file_exists::FileExists> {
     Arc::new(crate::auth::file_exists::MapFileExists::new([]))
 }
+
+/// Without a host reader no file can be read — the conservative default,
+/// mirroring the empty `MapEnv`.
+#[cfg(feature = "http")]
+fn default_file_read() -> Arc<dyn FileRead> {
+    Arc::new(crate::auth::file_read::NoFileRead)
+}
 /// `withClientIdentity(models, identity)` — a wrapper sharing the
 /// same `Registry`.
 ///
@@ -243,6 +261,20 @@ pub fn with_client_identity(models: &Models, identity: ClientIdentity) -> Arc<Mo
 }
 
 impl Models {
+    /// The registry's ambient auth environment, for built-in providers
+    /// whose adapters continue auth resolution after dispatch.
+    #[cfg(feature = "http")]
+    pub(crate) fn auth_env(&self) -> &Arc<dyn Env> {
+        &self.registry.env
+    }
+
+    /// The registry's credential-file reader, for built-in providers whose
+    /// adapters load host credentials after dispatch.
+    #[cfg(feature = "http")]
+    pub(crate) fn file_read(&self) -> &Arc<dyn FileRead> {
+        &self.registry.file_read
+    }
+
     /// `setProvider` — upsert/replace by `provider.id`.
     pub fn set_provider(&self, provider: Arc<dyn Provider>) {
         self.supersede_provider_refresh(provider.id());

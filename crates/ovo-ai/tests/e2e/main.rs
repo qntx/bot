@@ -19,6 +19,7 @@
 use std::sync::Arc;
 
 use ovo_ai::auth::env::ProcessEnv;
+use ovo_ai::auth::file_exists::ProcessFileExists;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::models::{CreateModelsOptions, Models};
 use ovo_ai::options::SimpleStreamOptions;
@@ -63,6 +64,8 @@ fn models() -> Arc<Models> {
         {
             let mut value = CreateModelsOptions::default();
             value.env = Some(Arc::new(ProcessEnv));
+            value.file_exists = Some(Arc::new(ProcessFileExists));
+            value.file_read = Some(Arc::new(ProcessFileExists));
             value
         },
         &http,

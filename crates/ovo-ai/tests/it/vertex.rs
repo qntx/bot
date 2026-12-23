@@ -29,7 +29,7 @@ fn vertex_options(options: &Value) -> ovo_ai::api::google_vertex::GoogleVertexOp
     value.base.max_tokens = options["maxTokens"].as_u64();
     value.base.session_id = options["sessionId"].as_str().map(str::to_owned);
     value.base.headers = options["headers"].as_object().cloned();
-    value.env = options["env"].as_object().cloned();
+    value.base.env = options["env"].as_object().cloned();
     value.project = options["project"].as_str().map(str::to_owned);
     value.location = options["location"].as_str().map(str::to_owned);
     value.tool_choice = options["toolChoice"].as_str().map(str::to_owned);

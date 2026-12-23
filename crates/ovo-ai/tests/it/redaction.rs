@@ -2,6 +2,7 @@
 //! fields, `AuthResult`, env snapshots and headers print names only.
 
 use ovo_ai::auth::env::MapEnv;
+use ovo_ai::auth::gcp::{CachedToken, GcpCredentials, TokenCache};
 use ovo_ai::auth::types::{AuthResult, ModelAuth};
 use ovo_ai::options::{RequestOptions, StreamOptions};
 use serde_json::json;
@@ -69,6 +70,112 @@ fn secrets_are_redacted_in_debug_output() {
         assert!(
             debug.contains("<redacted>") || debug.contains("[REDACTED]"),
             "{label} shows no redaction marker: {debug}"
+        );
+    }
+}
+
+#[test]
+fn gcp_credentials_and_tokens_are_redacted_in_debug_output() {
+    let private_key = "pem-private-key-secret";
+    let client_secret = "client-secret-value";
+    let refresh_token = "refresh-token-value";
+    let access_token = "access-token-value";
+
+    let client_email = "svc@example.test";
+    let client_id = "client-id";
+    let service_account = GcpCredentials::ServiceAccount {
+        client_email: String::from(client_email),
+        private_key: String::from(private_key),
+    };
+    let authorized_user = GcpCredentials::AuthorizedUser {
+        client_id: String::from(client_id),
+        client_secret: String::from(client_secret),
+        refresh_token: String::from(refresh_token),
+    };
+    let cache = TokenCache::new();
+    cache.insert(
+        "cache-key",
+        CachedToken {
+            access_token: String::from(access_token),
+            expires_at_ms: 1,
+        },
+    );
+
+    for (label, debug) in [
+        ("service account", format!("{service_account:?}")),
+        ("authorized user", format!("{authorized_user:?}")),
+        ("token cache", format!("{cache:?}")),
+    ] {
+        for secret in [
+            private_key,
+            client_secret,
+            refresh_token,
+            access_token,
+            client_email,
+            client_id,
+        ] {
+            assert!(
+                !debug.contains(secret),
+                "{label} leaked a credential or token: {debug}"
+            );
+        }
+    }
+}
+
+#[test]
+fn token_cache_does_not_reuse_a_token_inside_the_refresh_margin() {
+    let cache = TokenCache::new();
+    cache.insert(
+        "key",
+        CachedToken {
+            access_token: String::from("stale"),
+            expires_at_ms: 1_000,
+        },
+    );
+    assert_eq!(cache.get("key", 0, 1_000), None);
+    assert_eq!(cache.get("key", 0, 1_001), None);
+
+    cache.insert(
+        "key",
+        CachedToken {
+            access_token: String::from("fresh"),
+            expires_at_ms: 2_000,
+        },
+    );
+    assert_eq!(cache.get("key", 0, 999).as_deref(), Some("fresh"));
+}
+
+#[test]
+fn google_wire_requests_redact_auth_headers_in_debug_output() {
+    let api_key = "google-debug-key";
+    let bearer = "google-debug-token";
+    let headers = json!({
+        "x-goog-api-key": api_key,
+        "authorization": format!("Bearer {bearer}"),
+        "content-type": "application/json"
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_default();
+    let google = ovo_ai::api::google_generative_ai::GoogleRequest {
+        url_base: String::from("https://generativelanguage.googleapis.com/v1"),
+        headers: headers.clone(),
+        params: serde_json::Map::new(),
+    };
+    let vertex = ovo_ai::api::google_vertex::VertexRequest {
+        url_base: String::from("https://aiplatform.googleapis.com/v1"),
+        headers,
+        params: serde_json::Map::new(),
+    };
+
+    for (label, debug) in [
+        ("GoogleRequest", format!("{google:?}")),
+        ("VertexRequest", format!("{vertex:?}")),
+    ] {
+        assert!(!debug.contains(api_key), "{label} leaked the key: {debug}");
+        assert!(
+            !debug.contains(bearer),
+            "{label} leaked the bearer token: {debug}"
         );
     }
 }

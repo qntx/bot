@@ -10,7 +10,9 @@
 pub mod config_value;
 pub mod env;
 pub mod file_exists;
+pub mod file_read;
 pub mod gcp;
+pub(crate) mod redact;
 #[cfg(feature = "runtime")]
 pub mod resolve;
 #[cfg(feature = "runtime")]
@@ -19,6 +21,7 @@ pub mod types;
 
 pub use config_value::*;
 pub use env::*;
+pub use file_read::*;
 #[cfg(feature = "runtime")]
 pub use resolve::*;
 #[cfg(feature = "runtime")]

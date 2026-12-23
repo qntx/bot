@@ -8,18 +8,19 @@ vectors.
 
 ## Features
 
-| Feature   | Default | Effect                                                                                                                                                                                                                                                                      |
-| --------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `runtime` | yes     | Everything that needs an async runtime (tokio, futures): streams, providers, models registry, auth resolution, retries, HTTP. Without it only the runtime-free half remains: `types`, `json`, `text`, `transcript`, `cost`, `estimate`, `hash`, `identity`, `models_error`. |
-| `http`    | yes     | Implies `runtime`. HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs.                                                                                         |
-| `host`    | yes     | Implies `runtime`. Host-side capabilities: `auth::file` (file credential store) and `ProcessCommandRunner` for `!command` config values. Without it there is no default command runner — `!command` values resolve exactly as a failed command does.                        |
+| Feature   | Default | Effect                                                                                                                                                                                                                                                                                    |
+| --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `runtime` | yes     | Everything that needs an async runtime (tokio, futures): streams, providers, models registry, auth resolution, retries, HTTP. Without it only the runtime-free half remains: `types`, `json`, `text`, `transcript`, `cost`, `estimate`, `hash`, `identity`, `models_error`.               |
+| `http`    | yes     | Implies `runtime`. HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs.                                                                                                       |
+| `host`    | yes     | Implies `runtime`. Host-side capabilities: `ProcessFileExists`/`FileRead` for credential files and `ProcessCommandRunner` for `!command` config values. Without it there is no process filesystem or command implementation — `!command` values resolve exactly as a failed command does. |
 
 ## Providers and protocols
 
-M1 ships six built-in providers — `anthropic`, `openai`, `xai`, `deepseek`,
-`groq`, `openrouter` — over three API families: `anthropic-messages`,
-`openai-completions`, `openai-responses`. Model catalogs for every provider
-are embedded at `catalog/<provider>.json`.
+The crate ships eight built-in providers — `anthropic`, `openai`, `xai`,
+`deepseek`, `groq`, `openrouter`, `google` and `google-vertex` — over five
+API families: `anthropic-messages`, `openai-completions`,
+`openai-responses`, `google-generative-ai` and `google-vertex`. Model
+catalogs for every provider are embedded at `catalog/<provider>.json`.
 
 ## Quick start
 
@@ -28,6 +29,7 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use ovo_ai::auth::ProcessEnv;
+use ovo_ai::auth::file_exists::ProcessFileExists;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::models::CreateModelsOptions;
 use ovo_ai::providers::builtin_models;
@@ -42,6 +44,8 @@ let models = builtin_models(
     {
         let mut options = CreateModelsOptions::default();
         options.env = Some(Arc::new(ProcessEnv));
+        options.file_exists = Some(Arc::new(ProcessFileExists));
+        options.file_read = Some(Arc::new(ProcessFileExists));
         options
     },
     &http,
@@ -68,8 +72,11 @@ let message = stream.result().await;
 ```
 
 `ProcessEnv` reads API keys from the process environment
-(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …); it is the only place the crate
-touches `std::env`.
+(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, …). `ProcessFileExists` is the
+process filesystem capability: auth resolution uses it for file-existence
+checks and the Vertex ADC path uses its `FileRead` implementation to read
+the credentials file. Library code does not touch the process environment
+or filesystem without one of these injected capabilities.
 
 ## Tool calling
 

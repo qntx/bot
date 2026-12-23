@@ -241,3 +241,102 @@ async fn google_stream_replays_upstream_events() {
         );
     }
 }
+
+/// The registered upstream deviation: the tool-call id counter belongs to
+/// the adapter instance, so two streams through one adapter do not both
+/// mint `<name>_<ts>_1`.
+#[tokio::test]
+async fn tool_call_id_counter_is_per_adapter_instance() {
+    let vectors = vector("vectors/ai/google-stream.json");
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let case = vectors["cases"]
+        .as_array()
+        .and_then(|cases| {
+            cases
+                .iter()
+                .find(|case| case["name"].as_str() == Some("tool-call-without-id"))
+        })
+        .unwrap_or_else(|| panic!("missing tool-call-without-id case"));
+    let server = serve(case).await;
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = server.uri();
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let api = GoogleGenerativeAiApi::new(http);
+
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let mut google_options = ovo_ai::api::google_generative_ai::GoogleOptions::default();
+        google_options.base.api_key =
+            Some(secrecy::SecretString::from(String::from("google-test-key")));
+        google_options.base.max_retries = Some(0);
+        let mut stream = api.stream_with(&model, normalize_context(&context), google_options);
+        while stream.next().await.is_some() {}
+        let message = stream.result().await;
+        let id = message
+            .content
+            .iter()
+            .find_map(|block| match block {
+                ovo_ai::types::content::AssistantContentBlock::ToolCall(call) => {
+                    Some(call.id.clone())
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("stream produced no tool call"));
+        ids.push(id);
+    }
+
+    let counter = |id: &str| {
+        id.rsplit('_')
+            .next()
+            .and_then(|part| part.parse::<u64>().ok())
+            .unwrap_or_else(|| panic!("tool-call id has no counter: {id}"))
+    };
+    assert_eq!(
+        counter(&ids[1]),
+        counter(&ids[0]) + 1,
+        "adapter-instance counter did not advance: {ids:?}"
+    );
+}
+
+/// A provider-controlled error body can echo the request's credentials;
+/// the stream error must not carry them onward.
+#[tokio::test]
+async fn provider_error_redacts_auth_credentials() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/models/gemini-2.5-flash:streamGenerateContent"))
+        .and(query_param("alt", "sse"))
+        .respond_with(
+            ResponseTemplate::new(500)
+                .set_body_string("echo google-secret-key and bearer-access-token")
+                .insert_header("content-type", "text/plain"),
+        )
+        .mount(&server)
+        .await;
+    let vectors = vector("vectors/ai/google-stream.json");
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = server.uri();
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let api = GoogleGenerativeAiApi::new(http);
+    let mut google_options = ovo_ai::api::google_generative_ai::GoogleOptions::default();
+    google_options.base.api_key = Some(secrecy::SecretString::from(String::from(
+        "google-secret-key",
+    )));
+    google_options.base.max_retries = Some(0);
+    google_options.base.headers = Some(serde_json::Map::from_iter([(
+        String::from("authorization"),
+        Value::from("Bearer bearer-access-token"),
+    )]));
+    let mut stream = api.stream_with(&model, normalize_context(&context), google_options);
+    while stream.next().await.is_some() {}
+    let message = stream.result().await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(!error.is_empty(), "expected a stream error");
+    assert!(!error.contains("google-secret-key"), "{error}");
+    assert!(!error.contains("bearer-access-token"), "{error}");
+}

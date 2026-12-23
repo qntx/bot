@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use futures::StreamExt;
 use ovo_ai::api::google_vertex::GoogleVertexApi;
+use ovo_ai::auth::env::MapEnv;
+use ovo_ai::auth::file_read::NoFileRead;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::StreamOptions;
 use ovo_ai::stream::AssistantMessageEvent;
@@ -149,7 +151,7 @@ async fn vertex_stream_replays_upstream_events() {
             .unwrap_or_else(|e| panic!("model: {e}"));
         model.base_url = server.uri();
         let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
-        let api = GoogleVertexApi::new(http);
+        let api = GoogleVertexApi::new(http, Arc::new(MapEnv::new([])), Arc::new(NoFileRead));
         let mut options = {
             let mut value = StreamOptions::default();
             value.api_key = Some(secrecy::SecretString::from(String::from(
@@ -240,6 +242,35 @@ async fn vertex_stream_replays_upstream_events() {
         assert!(
             js_value_eq(&message, &expected_message),
             "{name}: message\n  got:  {message}\n  want: {expected_message}"
+        );
+    }
+}
+
+/// Empty `project`/`location` option strings are absent values in upstream's
+/// truthiness semantics: ADC resolution must reject them with its typed
+/// missing-configuration error instead of silently using them in the URL.
+#[tokio::test]
+async fn vertex_adc_empty_project_and_location_fall_through_to_resolution() {
+    let vectors = vector("vectors/ai/vertex-stream.json");
+    let model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    for (project, location, expected) in [
+        (Some(""), Some("us-central1"), "requires a project ID"),
+        (Some("probe-project"), Some(""), "requires a location"),
+    ] {
+        let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+        let api = GoogleVertexApi::new(http, Arc::new(MapEnv::new([])), Arc::new(NoFileRead));
+        let mut options = ovo_ai::api::google_vertex::GoogleVertexOptions::default();
+        options.project = project.map(str::to_owned);
+        options.location = location.map(str::to_owned);
+        let stream = api.stream_with(&model, normalize_context(&context), options);
+        let message = stream.result().await;
+        let error = message.error_message.unwrap_or_default();
+        assert!(
+            error.contains(expected),
+            "expected {expected}, got: {error}"
         );
     }
 }

@@ -1310,6 +1310,7 @@ pub mod wire {
 #[cfg(feature = "http")]
 pub(crate) mod stream {
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     use bytes::Buf as _;
     use bytes::Bytes;
@@ -1436,11 +1437,25 @@ pub(crate) mod stream {
         pub base: &'a StreamOptions,
         pub label: &'static str,
         pub variant: wire::Variant,
+        pub tool_counter: &'a AtomicU64,
     }
 
     /// Send the prepared request and process the SSE events; the error
-    /// string is the message upstream's `catch` records.
+    /// string is the message upstream's `catch` records, with request
+    /// authorization values redacted when a server echoes them back.
     pub(crate) async fn send_and_fold(
+        http: &Arc<HttpClient>,
+        request: PreparedRequest<'_>,
+        input: FoldInput<'_>,
+        signal: &CancellationToken,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<DoneReason, String> {
+        let headers = request.headers;
+        let outcome = send_and_fold_inner(http, request, input, signal, sender).await;
+        outcome.map_err(|error| redact_auth_header_values(&error, headers))
+    }
+
+    async fn send_and_fold_inner(
         http: &Arc<HttpClient>,
         request: PreparedRequest<'_>,
         input: FoldInput<'_>,
@@ -1453,6 +1468,7 @@ pub(crate) mod stream {
             base,
             label,
             variant,
+            tool_counter,
         } = input;
         let sent = http
             .post_json(
@@ -1499,7 +1515,7 @@ pub(crate) mod stream {
         sdk_http_response.insert("headers".into(), Value::Object(header_map));
         let sdk_http_response = Value::Object(sdk_http_response);
 
-        let mut state = StreamState::new(label);
+        let mut state = StreamState::new(label, tool_counter);
         // The SDK's own segmentation (`processStreamResponse`): records end
         // at the earliest of `\n\n`/`\r\r`/`\r\n\r\n` — ASCII bytes,
         // so scanning raw bytes is safe for split multibyte sequences —
@@ -1540,6 +1556,37 @@ pub(crate) mod stream {
         state.finish(sender).await
     }
 
+    fn push_authorization_secrets(value: &str, secrets: &mut Vec<String>) {
+        secrets.push(value.to_owned());
+        if let Some(prefix) = value.get(.."Bearer ".len())
+            && prefix.eq_ignore_ascii_case("Bearer ")
+            && value.len() > "Bearer ".len()
+        {
+            secrets.push(value["Bearer ".len()..].to_owned());
+        }
+    }
+
+    /// Redact the credential-bearing Google auth headers from provider-controlled
+    /// error text. Both the full `Authorization` field value and its bearer token
+    /// are secrets; `x-goog-api-key` is the Gemini key header.
+    fn redact_auth_header_values(error: &str, headers: &serde_json::Map<String, Value>) -> String {
+        let mut secrets = Vec::new();
+        for (name, value) in headers {
+            let Some(value) = value.as_str().filter(|value| !value.is_empty()) else {
+                continue;
+            };
+            if name.eq_ignore_ascii_case("x-goog-api-key") {
+                secrets.push(value.to_owned());
+            } else if name.eq_ignore_ascii_case("authorization") {
+                push_authorization_secrets(value, &mut secrets);
+            }
+        }
+        crate::auth::redact::redact_secret_values(
+            error.to_owned(),
+            secrets.iter().map(String::as_str),
+        )
+    }
+
     /// The earliest record delimiter of the SDK's segmentation
     /// (`['\n\n', '\r\r', '\r\n\r\n']` — lowest index wins, ties in
     /// list order): `(index, delimiter length)`.
@@ -1572,7 +1619,7 @@ pub(crate) mod stream {
         sdk_http_response: &Value,
         base: &StreamOptions,
         model: &Model,
-        state: &mut StreamState,
+        state: &mut StreamState<'_>,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         let text = String::from_utf8_lossy(segment);
@@ -1634,9 +1681,9 @@ pub(crate) mod stream {
     }
 
     /// The fold state upstream keeps on `output` plus the open block.
-    struct StreamState {
+    struct StreamState<'a> {
         current: Option<OpenBlock>,
-        tool_counter: u64,
+        tool_counter: &'a AtomicU64,
         tool_ids: Vec<String>,
         saw_tool_call: bool,
         stop_reason: StopReason,
@@ -1656,11 +1703,11 @@ pub(crate) mod stream {
         clippy::excessive_nesting,
         reason = "byte-parity port of upstream's stream fold; its branch depth mirrors the reference implementation so each divergence review maps one-to-one"
     )]
-    impl StreamState {
-        const fn new(label: &'static str) -> Self {
+    impl<'a> StreamState<'a> {
+        const fn new(label: &'static str, tool_counter: &'a AtomicU64) -> Self {
             Self {
                 current: None,
-                tool_counter: 0,
+                tool_counter,
                 tool_ids: Vec::new(),
                 saw_tool_call: false,
                 stop_reason: StopReason::Pending,
@@ -1821,12 +1868,11 @@ pub(crate) mod stream {
                     _ => true,
                 };
                 let id = if needs_new {
-                    self.tool_counter += 1;
-                    format!(
-                        "{name}_{}_{}",
-                        crate::stream::accumulator::wall_ms(),
-                        self.tool_counter
-                    )
+                    let counter = self
+                        .tool_counter
+                        .fetch_add(1, Ordering::Relaxed)
+                        .wrapping_add(1);
+                    format!("{name}_{}_{counter}", crate::stream::accumulator::wall_ms())
                 } else {
                     provided.unwrap_or_default().to_owned()
                 };

@@ -112,7 +112,7 @@ impl GoogleOptions {
 }
 
 /// One request to `streamGenerateContent`, ready to send.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct GoogleRequest {
     /// The url without the model path: `<baseUrl>` — the full url is
     /// `<url>/<modelPath>:streamGenerateContent?alt=sse` once the
@@ -123,6 +123,16 @@ pub struct GoogleRequest {
     /// pi's `GenerateContentParameters` — `onPayload` sees and may replace
     /// these before the SDK transformation.
     pub params: Map<String, Value>,
+}
+
+impl std::fmt::Debug for GoogleRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleRequest")
+            .field("url_base", &self.url_base)
+            .field("headers", &self.headers.keys().collect::<Vec<_>>())
+            .field("params", &self.params.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 /// `buildParams` + `createClient` for the Gemini Developer API.
@@ -214,6 +224,7 @@ pub fn wire_request(url_base: &str, params: &Value) -> Result<(String, Vec<u8>),
 #[cfg(feature = "http")]
 mod stream {
     use std::sync::Arc;
+    use std::sync::atomic::AtomicU64;
 
     use serde_json::Value;
 
@@ -234,13 +245,17 @@ mod stream {
     #[derive(Clone, Debug)]
     pub struct GoogleGenerativeAiApi {
         http: Arc<HttpClient>,
+        tool_counter: Arc<AtomicU64>,
     }
 
     impl GoogleGenerativeAiApi {
         /// An adapter sending requests through the shared `http` pool.
         #[must_use]
-        pub const fn new(http: Arc<HttpClient>) -> Self {
-            Self { http }
+        pub fn new(http: Arc<HttpClient>) -> Self {
+            Self {
+                http,
+                tool_counter: Arc::new(AtomicU64::new(0)),
+            }
         }
 
         /// `stream` with the google-specific options.
@@ -254,10 +269,19 @@ mod stream {
             let base = initial_message(model);
             let model = model.clone();
             let http = Arc::clone(&self.http);
+            let tool_counter = Arc::clone(&self.tool_counter);
             let fallback = base.clone();
             AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
                 let signal = options.base.signal.clone().unwrap_or_default();
-                let outcome = run(&http, &model, &context, &options, &mut sender).await;
+                let outcome = run(
+                    &http,
+                    tool_counter.as_ref(),
+                    &model,
+                    &context,
+                    &options,
+                    &mut sender,
+                )
+                .await;
                 finish(sender, outcome, signal.is_cancelled()).await;
             })
             .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
@@ -294,6 +318,7 @@ mod stream {
     /// is the message upstream's `catch` records.
     async fn run(
         http: &Arc<HttpClient>,
+        tool_counter: &AtomicU64,
         model: &Model,
         context: &TranscriptContext,
         options: &GoogleOptions,
@@ -332,6 +357,7 @@ mod stream {
                 base,
                 label: "Google",
                 variant: crate::api::google_shared::wire::Variant::Mldev,
+                tool_counter,
             },
             &signal,
             sender,

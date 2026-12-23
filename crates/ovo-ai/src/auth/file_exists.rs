@@ -55,9 +55,9 @@ impl FileExists for MapFileExists {
     }
 }
 
-/// `ProcessFileExists`: checks the real filesystem, expanding `~`
-/// against the process home directory. The only place the filesystem
-/// is probed inside the library — the host constructs this explicitly.
+/// `ProcessFileExists`: checks and reads the real filesystem, expanding
+/// `~` against the process home directory. The only filesystem
+/// implementation inside the library — the host constructs it explicitly.
 #[cfg(feature = "host")]
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ProcessFileExists;
@@ -74,5 +74,20 @@ impl FileExists for ProcessFileExists {
             path.to_owned()
         };
         std::fs::exists(resolved).unwrap_or(false)
+    }
+}
+
+#[cfg(feature = "host")]
+impl crate::auth::file_read::FileRead for ProcessFileExists {
+    fn read_file(&self, path: &str) -> std::io::Result<Vec<u8>> {
+        let resolved = if path.starts_with('~') {
+            std::env::home_dir().map_or_else(
+                || path.to_owned(),
+                |home| expand_tilde(path, &home.to_string_lossy()),
+            )
+        } else {
+            path.to_owned()
+        };
+        std::fs::read(resolved)
     }
 }
