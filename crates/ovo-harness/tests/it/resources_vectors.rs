@@ -58,7 +58,7 @@ fn vector_source_info(
         .as_str()
         .expect("sourceInfo source")
         .clone_into(&mut info.source);
-    info.changelog_path = value["changelogPath"].as_str().map(&materialise);
+    info.changelog_path = value["changelogPath"].as_str().map(materialise);
     info
 }
 
