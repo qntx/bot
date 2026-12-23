@@ -331,7 +331,11 @@ pub(crate) struct Shared {
     /// The one settings owner of the session. Runtime readers lock it at
     /// the moment upstream reads `this.settingsManager`, so a reload is
     /// visible to the next decision rather than to copies baked at creation.
-    settings: Mutex<ovo_config::SettingsManager>,
+    /// The handle is shared of its own right: the stream closure captures
+    /// exactly this Arc, never the enclosing `Shared`, because `Shared`
+    /// stores the closure and a strong reference would keep both alive
+    /// forever.
+    settings: Arc<Mutex<ovo_config::SettingsManager>>,
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
     base_stream_options: Mutex<Option<SimpleStreamOptions>>,
@@ -1282,6 +1286,50 @@ fn stream_retry_values(settings: &ovo_config::SettingsManager) -> (u64, Option<u
     )
 }
 
+/// The stream closure of the session. It captures the settings handle and
+/// the models only — never `Shared`, which itself stores the closure, so a
+/// strong capture would keep both alive forever.
+fn build_stream_fn(
+    shared: &Arc<Shared>,
+    models: &Arc<ovo_ai::models::Models>,
+) -> Arc<dyn ovo_agent::StreamFn> {
+    let settings = Arc::clone(&shared.settings);
+    let models = Arc::clone(models);
+    Arc::new(
+        move |model: &Model,
+              context: ovo_ai::transcript::TranscriptContext,
+              mut per_call_options: SimpleStreamOptions| {
+            // sdk.ts `buildRequestOptions` runs inside the stream function, so
+            // these settings are request-time reads rather than creation-time
+            // copies. Explicit per-call values win exactly as upstream's `??`.
+            {
+                let (timeout_ms, max_retries, max_retry_delay_ms) = stream_retry_values(
+                    &settings
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                per_call_options.base.timeout_ms.get_or_insert(timeout_ms);
+                if per_call_options.base.max_retries.is_none() {
+                    per_call_options.base.max_retries = max_retries;
+                }
+                per_call_options
+                    .base
+                    .max_retry_delay_ms
+                    .get_or_insert(max_retry_delay_ms);
+            }
+            models.stream_simple(
+                model,
+                &ovo_ai::types::context::Context {
+                    system_prompt: None,
+                    messages: context.into_messages(),
+                    tools: None,
+                },
+                Some(per_call_options),
+            )
+        },
+    )
+}
+
 /// Construct the agent with the stream function, initial state, hooks, and
 /// listener wired to the shared runtime state.
 fn build_agent(
@@ -1306,37 +1354,7 @@ fn build_agent(
             .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
     }
     stream_options.base.session_id = Some(snapshot.session_id.clone());
-    let models = Arc::clone(&options.models);
-    let shared_for_stream = Arc::clone(shared);
-    let stream_fn = move |model: &Model,
-                          context: ovo_ai::transcript::TranscriptContext,
-                          mut per_call_options: SimpleStreamOptions| {
-        // sdk.ts `buildRequestOptions` runs inside the stream function, so
-        // these settings are request-time reads rather than creation-time
-        // copies. Explicit per-call values win exactly as upstream's `??`.
-        {
-            let (timeout_ms, max_retries, max_retry_delay_ms) =
-                stream_retry_values(&shared_for_stream.settings());
-            per_call_options.base.timeout_ms.get_or_insert(timeout_ms);
-            if per_call_options.base.max_retries.is_none() {
-                per_call_options.base.max_retries = max_retries;
-            }
-            per_call_options
-                .base
-                .max_retry_delay_ms
-                .get_or_insert(max_retry_delay_ms);
-        }
-        models.stream_simple(
-            model,
-            &ovo_ai::types::context::Context {
-                system_prompt: None,
-                messages: context.into_messages(),
-                tools: None,
-            },
-            Some(per_call_options),
-        )
-    };
-    let stream_fn: Arc<dyn ovo_agent::StreamFn> = Arc::new(stream_fn);
+    let stream_fn = build_stream_fn(shared, &options.models);
     *shared
         .stream_fn
         .lock()
@@ -1455,7 +1473,7 @@ impl AgentSession {
             state: Mutex::new(MutableState::default()),
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
-            settings: Mutex::new(settings),
+            settings: Arc::new(Mutex::new(settings)),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
@@ -2313,6 +2331,65 @@ async fn finish_post_run(
     )]
     let _ = settled.send(());
     drop(sender);
+}
+
+#[cfg(test)]
+mod stream_closure_retention {
+    use std::sync::{Arc, Mutex};
+
+    use super::{MutableState, Shared, build_stream_fn};
+    use crate::writer::SessionWriter;
+
+    fn test_shared(settings: &Arc<Mutex<ovo_config::SettingsManager>>) -> Arc<Shared> {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.keep();
+        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
+        let store = ovo_session::SessionStore::new(root.join("agent"), Arc::clone(&sources));
+        let session = store
+            .create(
+                &root.join("work").to_string_lossy(),
+                ovo_session::CreateOptions::default(),
+            )
+            .expect("session");
+        let writer = Arc::new(SessionWriter::spawn(session).expect("writer"));
+        Arc::new(Shared {
+            writer,
+            state: Mutex::new(MutableState::default()),
+            agent: Mutex::new(None),
+            context_window: 0,
+            settings: Arc::clone(settings),
+            current_model: Mutex::new(None),
+            stream_fn: Mutex::new(None),
+            base_stream_options: Mutex::new(None),
+            sources,
+        })
+    }
+
+    /// The stream closure must capture the settings handle and nothing of the
+    /// enclosing `Shared`: `Shared` stores the closure itself, so a strong
+    /// capture would keep both alive forever.
+    #[test]
+    fn stream_closure_captures_settings_not_shared() {
+        let settings = Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
+            serde_json::Map::new(),
+        )));
+        let shared = test_shared(&settings);
+        let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
+        let shared_before = Arc::strong_count(&shared);
+        let settings_before = Arc::strong_count(&settings);
+        let closure = build_stream_fn(&shared, &models);
+        assert_eq!(
+            Arc::strong_count(&settings),
+            settings_before + 1,
+            "the closure holds exactly one settings handle"
+        );
+        assert_eq!(
+            Arc::strong_count(&shared),
+            shared_before,
+            "the closure must not hold a strong reference to Shared"
+        );
+        drop(closure);
+    }
 }
 
 #[cfg(test)]
