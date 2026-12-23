@@ -374,6 +374,22 @@ pub fn build_request(
         options.tool_choice.as_deref(),
         options.thinking.as_ref(),
     )?;
+    let (url_base, headers) = request_metadata(model, options, bearer);
+    Ok(VertexRequest {
+        url_base,
+        headers,
+        params,
+    })
+}
+
+/// The auth-dependent request metadata: URL base and headers. This is
+/// separate from payload construction because the SDK lazily acquires an
+/// ADC token only after the payload has been built, hooked and transformed.
+fn request_metadata(
+    model: &Model,
+    options: &GoogleVertexOptions,
+    bearer: Option<&str>,
+) -> (String, Map<String, Value>) {
     let api_key = resolve_api_key(options);
     let url_base = vertex_url_base(
         model,
@@ -382,11 +398,7 @@ pub fn build_request(
         options.location.as_deref(),
     );
     let headers = request_headers(model, &options.base, api_key.as_deref(), bearer);
-    Ok(VertexRequest {
-        url_base,
-        headers,
-        params,
-    })
+    (url_base, headers)
 }
 
 /// pi's merged headers plus the SDK's: `content-type` and the auth —
@@ -460,8 +472,7 @@ mod stream {
     use serde_json::Value;
 
     use super::{
-        GoogleVertexOptions, build_request, resolve_api_key, resolve_location, resolve_project,
-        wire_request,
+        GoogleVertexOptions, request_metadata, resolve_api_key, resolve_location, resolve_project,
     };
     use crate::api::stream_support::{STREAM_CAPACITY, finish, initial_message};
     use crate::auth::env::Env;
@@ -568,6 +579,29 @@ mod stream {
                 scoped.location = Some(resolve_location(options, api.env.as_ref())?);
             }
         }
+        let normalized = crate::transcript::collapse_system_messages(context);
+        // The SDK validates and transforms the payload before its lazy auth
+        // token acquisition. Keep that order here: request-shape and abort
+        // errors win over credential-file and token-exchange errors.
+        let params_map = super::build_params(
+            model,
+            &normalized,
+            &scoped.base,
+            scoped.tool_choice.as_deref(),
+            scoped.thinking.as_ref(),
+        )?;
+        // `onPayload` at upstream's call site: the hook's replacement
+        // becomes the params whole.
+        let mut params = Value::Object(params_map);
+        if let Some(hook) = &base.on_payload
+            && let Some(next) = hook(&params, model).await
+        {
+            params = next;
+        }
+        let transformed = crate::api::google_shared::wire::transform(
+            &params,
+            crate::api::google_shared::wire::Variant::Vertex,
+        )?;
         let bearer = if key.is_some() {
             None
         } else {
@@ -584,23 +618,18 @@ mod stream {
                 .map_err(|error| error.to_string())?,
             )
         };
-        let normalized = crate::transcript::collapse_system_messages(context);
-        let request = build_request(model, &normalized, &scoped, bearer.as_deref())?;
-        // `onPayload` at upstream's call site: the hook's replacement
-        // becomes the params whole.
-        let mut params = Value::Object(request.params.clone());
-        if let Some(hook) = &base.on_payload
-            && let Some(next) = hook(&params, model).await
-        {
-            params = next;
-        }
-        let (url, body) = wire_request(&request.url_base, &params)?;
+        let (url_base, headers) = request_metadata(model, &scoped, bearer.as_deref());
+        let url = format!(
+            "{}/{}:streamGenerateContent?alt=sse",
+            url_base.trim_end_matches('/'),
+            transformed.model_path
+        );
         crate::api::google_shared::stream::send_and_fold(
             &api.http,
             crate::api::google_shared::stream::PreparedRequest {
                 url: &url,
-                headers: &request.headers,
-                body,
+                headers: &headers,
+                body: transformed.body,
             },
             crate::api::google_shared::stream::FoldInput {
                 model,

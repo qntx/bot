@@ -246,6 +246,29 @@ async fn vertex_stream_replays_upstream_events() {
     }
 }
 
+/// Upstream builds the request payload before the SDK lazily acquires an
+/// ADC token: a request whose signal already fired must fail as aborted
+/// before credential-file I/O can surface its own error.
+#[tokio::test]
+async fn vertex_adc_aborted_request_fails_before_credentials_io() {
+    let vectors = vector("vectors/ai/vertex-stream.json");
+    let model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let api = GoogleVertexApi::new(http, Arc::new(MapEnv::new([])), Arc::new(NoFileRead));
+    let mut options = ovo_ai::api::google_vertex::GoogleVertexOptions::default();
+    options.project = Some(String::from("probe-project"));
+    options.location = Some(String::from("us-central1"));
+    let signal = tokio_util::sync::CancellationToken::new();
+    signal.cancel();
+    options.base.signal = Some(signal);
+    let stream = api.stream_with(&model, normalize_context(&context), options);
+    let message = stream.result().await;
+    assert_eq!(message.error_message.as_deref(), Some("Request aborted"));
+}
+
 /// Empty `project`/`location` option strings are absent values in upstream's
 /// truthiness semantics: ADC resolution must reject them with its typed
 /// missing-configuration error instead of silently using them in the URL.
