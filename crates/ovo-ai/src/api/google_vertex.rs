@@ -355,7 +355,7 @@ impl std::fmt::Debug for VertexRequest {
 fn request_metadata(
     model: &Model,
     options: &GoogleVertexOptions,
-    bearer: Option<&str>,
+    adc: Option<&crate::auth::gcp::AdcAuth>,
     model_path: &str,
 ) -> (String, Map<String, Value>) {
     let api_key = resolve_api_key(options);
@@ -366,7 +366,7 @@ fn request_metadata(
         options.location.as_deref(),
         model_path,
     );
-    let headers = request_headers(model, &options.base, api_key.as_deref(), bearer);
+    let headers = request_headers(model, &options.base, api_key.as_deref(), adc);
     (url_base, headers)
 }
 
@@ -377,7 +377,7 @@ fn request_headers(
     model: &Model,
     base: &StreamOptions,
     api_key: Option<&str>,
-    bearer: Option<&str>,
+    adc: Option<&crate::auth::gcp::AdcAuth>,
 ) -> Map<String, Value> {
     let target = crate::identity::ClientIdentityTarget {
         provider: model.provider.as_str().to_owned(),
@@ -406,14 +406,23 @@ fn request_headers(
         if !key.is_empty() && !key_present {
             merged.insert("x-goog-api-key".into(), Value::from(key));
         }
-    } else if let Some(token) = bearer {
+    } else if let Some(auth) = adc {
         let auth_present = merged
             .keys()
             .any(|name| name.eq_ignore_ascii_case("authorization"));
         if !auth_present {
             merged.insert(
                 "authorization".into(),
-                Value::from(format!("Bearer {token}")),
+                Value::from(format!("Bearer {}", auth.access_token)),
+            );
+        }
+        let quota_present = merged
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("x-goog-user-project"));
+        if !quota_present && let Some(quota_project) = &auth.quota_project {
+            merged.insert(
+                "x-goog-user-project".into(),
+                Value::from(quota_project.as_str()),
             );
         }
     }
@@ -516,11 +525,11 @@ mod stream {
                 &params,
                 crate::api::google_shared::wire::Variant::Vertex,
             )?;
-            let bearer = if key.is_some() {
+            let adc = if key.is_some() {
                 None
             } else {
                 Some(
-                    crate::auth::gcp::access_token(
+                    crate::auth::gcp::resolve_adc(
                         &self.http,
                         &self.tokens,
                         scoped.base.env.as_ref(),
@@ -533,7 +542,7 @@ mod stream {
                 )
             };
             let (url_base, headers) =
-                request_metadata(model, &scoped, bearer.as_deref(), &transformed.model_path);
+                request_metadata(model, &scoped, adc.as_ref(), &transformed.model_path);
             let url = crate::api::google_shared::stream_generate_content_url(
                 &url_base,
                 &transformed.model_path,
@@ -651,6 +660,260 @@ mod stream {
         use crate::types::content::StopReason;
         use crate::types::context::Context;
         use crate::types::model::Model;
+
+        fn user_transcript() -> crate::transcript::TranscriptContext {
+            let context: Context = serde_json::from_value(json!({
+                "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+            }))
+            .unwrap_or_else(|error| panic!("context: {error}"));
+            normalize_context(&context)
+        }
+
+        fn flash_model() -> Model {
+            serde_json::from_value(json!({
+                "id": "gemini-2.5-flash",
+                "name": "Flash",
+                "api": "google-vertex",
+                "provider": "google-vertex",
+                "baseUrl": "https://{location}-aiplatform.googleapis.com",
+                "input": ["text"],
+                "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+                "reasoning": false,
+                "contextWindow": 1000,
+                "maxTokens": 1000
+            }))
+            .unwrap_or_else(|error| panic!("model: {error}"))
+        }
+
+        fn authorized_user_credential() -> serde_json::Value {
+            json!({
+                "type": "authorized_user",
+                "client_id": "probe-client-id.apps.googleusercontent.com",
+                "client_secret": "probe-client-secret",
+                "refresh_token": "probe-refresh-token",
+            })
+        }
+
+        fn adc_api(
+            credential_path: &str,
+            credential_json: &serde_json::Value,
+            mut env_entries: Vec<(String, String)>,
+        ) -> GoogleVertexApi {
+            let parsed = parse_credentials(credential_json)
+                .unwrap_or_else(|error| panic!("credentials: {error}"));
+            let cache = TokenCache::new();
+            cache.insert(
+                &crate::auth::gcp::acquire::cache_key(&parsed),
+                CachedToken {
+                    access_token: String::from("fixture-access-token"),
+                    expires_at_ms: crate::stream::accumulator::wall_ms() + 3_600_000,
+                },
+            );
+            env_entries.push((
+                String::from("GOOGLE_CLOUD_PROJECT"),
+                String::from("probe-project"),
+            ));
+            env_entries.push((
+                String::from("GOOGLE_CLOUD_LOCATION"),
+                String::from("us-central1"),
+            ));
+            GoogleVertexApi {
+                http: Arc::new(HttpClient::new(HttpClientConfig::default())),
+                tokens: Arc::new(cache),
+                env: Arc::new(MapEnv::new(env_entries)),
+                file_read: Arc::new(MapFileRead::new([(
+                    String::from(credential_path),
+                    credential_json.to_string().into_bytes(),
+                )])),
+                tool_counter: Arc::new(AtomicU64::new(0)),
+            }
+        }
+
+        /// parity: AI-API-VERTEX
+        ///
+        /// Replays the pinned google-auth-library quota-project vectors
+        /// through the production ADC preparation path. The token cache is
+        /// seeded per credential so no token request leaves the process.
+        #[tokio::test]
+        async fn vertex_quota_project_vectors() {
+            let vectors = ovo_testkit::support::vector("vectors/ai/vertex-request.json");
+            let cases: Vec<serde_json::Value> = vectors["cases"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|case| case["kind"].as_str() == Some("quotaProject"))
+                .collect();
+            assert_eq!(cases.len(), 7, "quotaProject cases");
+            for case in &cases {
+                let name = case["name"].as_str().unwrap_or("?");
+                let credential_path = format!("/virtual/{name}-adc.json");
+                let credential_type = case["file"]["type"].as_str().unwrap_or_default();
+                let mut credential_json = case["file"].clone();
+                if let Some(object) = credential_json.as_object_mut() {
+                    match credential_type {
+                        "authorized_user" => {
+                            object.insert(
+                                String::from("client_secret"),
+                                json!("probe-client-secret"),
+                            );
+                            object.insert(
+                                String::from("refresh_token"),
+                                json!("probe-refresh-token"),
+                            );
+                        }
+                        "service_account" => {
+                            object.insert(
+                                String::from("private_key"),
+                                vectors["serviceAccount"]["private_key"].clone(),
+                            );
+                        }
+                        other => panic!("{name}: unknown credential type {other}"),
+                    }
+                }
+                let mut env_entries = vec![(
+                    String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+                    credential_path.clone(),
+                )];
+                if !case["variable"].is_null() {
+                    env_entries.push((
+                        String::from("GOOGLE_CLOUD_QUOTA_PROJECT"),
+                        case["variable"].as_str().unwrap_or_default().to_owned(),
+                    ));
+                }
+                let api = adc_api(&credential_path, &credential_json, env_entries);
+                let prepared = api
+                    .prepare(
+                        &flash_model(),
+                        &user_transcript(),
+                        &crate::api::google_vertex::GoogleVertexOptions::default(),
+                    )
+                    .await
+                    .unwrap_or_else(|error| panic!("{name}: prepare: {error}"));
+                let sent: Vec<&str> = prepared
+                    .headers
+                    .iter()
+                    .filter(|(header, _)| header.eq_ignore_ascii_case("x-goog-user-project"))
+                    .filter_map(|(_, value)| value.as_str())
+                    .collect();
+                match case["header"].as_str() {
+                    Some(expected) => assert_eq!(sent, vec![expected], "{name}: quota header"),
+                    None => assert!(sent.is_empty(), "{name}: unexpected quota header {sent:?}"),
+                }
+            }
+        }
+
+        /// A caller-set quota project is upstream's user-set header: ADC does
+        /// not replace it, whatever letter case the caller used.
+        #[tokio::test]
+        async fn caller_quota_project_header_wins_case_insensitively() {
+            let credential_path = "/virtual/caller-quota-adc.json";
+            let mut credential_json = authorized_user_credential();
+            if let Some(object) = credential_json.as_object_mut() {
+                object.insert(String::from("quota_project_id"), json!("file-user-quota"));
+            }
+            let api = adc_api(
+                credential_path,
+                &credential_json,
+                vec![(
+                    String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+                    String::from(credential_path),
+                )],
+            );
+            let mut options = crate::api::google_vertex::GoogleVertexOptions::default();
+            let mut headers = serde_json::Map::new();
+            headers.insert(String::from("X-Goog-User-Project"), json!("caller-quota"));
+            options.base.headers = Some(headers);
+            let prepared = api
+                .prepare(&flash_model(), &user_transcript(), &options)
+                .await
+                .unwrap_or_else(|error| panic!("prepare: {error}"));
+            let sent: Vec<(&String, &serde_json::Value)> = prepared
+                .headers
+                .iter()
+                .filter(|(header, _)| header.eq_ignore_ascii_case("x-goog-user-project"))
+                .collect();
+            assert_eq!(sent.len(), 1, "expected exactly one quota header");
+            assert_eq!(sent[0].1.as_str(), Some("caller-quota"));
+        }
+
+        /// API-key auth never acquires ADC and never emits the ADC quota
+        /// header, even when the effective environment carries the variable.
+        #[tokio::test]
+        async fn api_key_mode_never_sends_quota_project() {
+            let credential_path = "/virtual/api-key-quota-adc.json";
+            let mut credential_json = authorized_user_credential();
+            if let Some(object) = credential_json.as_object_mut() {
+                object.insert(String::from("quota_project_id"), json!("file-user-quota"));
+            }
+            let api = adc_api(
+                credential_path,
+                &credential_json,
+                vec![
+                    (
+                        String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+                        String::from(credential_path),
+                    ),
+                    (
+                        String::from("GOOGLE_CLOUD_QUOTA_PROJECT"),
+                        String::from("env-user-quota"),
+                    ),
+                ],
+            );
+            let mut options = crate::api::google_vertex::GoogleVertexOptions::default();
+            options.base.api_key =
+                Some(secrecy::SecretString::from(String::from("vertex-test-key")));
+            let prepared = api
+                .prepare(&flash_model(), &user_transcript(), &options)
+                .await
+                .unwrap_or_else(|error| panic!("prepare: {error}"));
+            assert!(
+                !prepared
+                    .headers
+                    .keys()
+                    .any(|header| header.eq_ignore_ascii_case("x-goog-user-project"))
+            );
+        }
+
+        /// A malformed `quota_project_id` is absent, never a credential-file
+        /// error: empty and non-string values produce no quota header.
+        #[tokio::test]
+        async fn malformed_quota_project_fields_have_no_header() {
+            for (label, value) in [
+                ("empty", json!("")),
+                ("number", json!(7)),
+                ("null", serde_json::Value::Null),
+            ] {
+                let credential_path = format!("/virtual/{label}-quota-adc.json");
+                let mut credential_json = authorized_user_credential();
+                if let Some(object) = credential_json.as_object_mut() {
+                    object.insert(String::from("quota_project_id"), value);
+                }
+                let api = adc_api(
+                    &credential_path,
+                    &credential_json,
+                    vec![(
+                        String::from("GOOGLE_APPLICATION_CREDENTIALS"),
+                        credential_path.clone(),
+                    )],
+                );
+                let prepared = api
+                    .prepare(
+                        &flash_model(),
+                        &user_transcript(),
+                        &crate::api::google_vertex::GoogleVertexOptions::default(),
+                    )
+                    .await
+                    .unwrap_or_else(|error| panic!("{label}: prepare: {error}"));
+                assert!(
+                    !prepared
+                        .headers
+                        .keys()
+                        .any(|header| header.eq_ignore_ascii_case("x-goog-user-project")),
+                    "{label}: unexpected quota header"
+                );
+            }
+        }
 
         /// AI-API-VERTEX's successful ADC path: the request carries the cached
         /// bearer token, never an API-key header, at the project-scoped model

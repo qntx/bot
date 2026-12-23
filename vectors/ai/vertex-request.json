@@ -807,6 +807,91 @@
       "url": "https://oauth2.googleapis.com/token",
       "method": "POST",
       "body": "refresh_token=probe-refresh-token&client_id=probe-client-id.apps.googleusercontent.com&client_secret=probe-client-secret&grant_type=refresh_token"
+    },
+    {
+      "kind": "quotaProject",
+      "name": "user-file",
+      "file": {
+        "type": "authorized_user",
+        "client_id": "probe-client-id.apps.googleusercontent.com",
+        "quota_project_id": "file-user-quota"
+      },
+      "variable": null,
+      "header": "file-user-quota"
+    },
+    {
+      "kind": "quotaProject",
+      "name": "user-none",
+      "file": {
+        "type": "authorized_user",
+        "client_id": "probe-client-id.apps.googleusercontent.com"
+      },
+      "variable": null,
+      "header": null
+    },
+    {
+      "kind": "quotaProject",
+      "name": "user-env-over-file",
+      "file": {
+        "type": "authorized_user",
+        "client_id": "probe-client-id.apps.googleusercontent.com",
+        "quota_project_id": "file-user-quota"
+      },
+      "variable": "env-user-quota",
+      "header": "env-user-quota"
+    },
+    {
+      "kind": "quotaProject",
+      "name": "user-env-only",
+      "file": {
+        "type": "authorized_user",
+        "client_id": "probe-client-id.apps.googleusercontent.com"
+      },
+      "variable": "env-user-quota",
+      "header": "env-user-quota"
+    },
+    {
+      "kind": "quotaProject",
+      "name": "user-empty-env",
+      "file": {
+        "type": "authorized_user",
+        "client_id": "probe-client-id.apps.googleusercontent.com",
+        "quota_project_id": "file-user-quota"
+      },
+      "variable": "",
+      "header": "file-user-quota"
+    },
+    {
+      "kind": "quotaProject",
+      "name": "service-account-file",
+      "file": {
+        "type": "service_account",
+        "project_id": "probe-project",
+        "private_key_id": "kid1",
+        "client_email": "probe@probe-project.iam.gserviceaccount.com",
+        "client_id": "123",
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        "token_uri": "https://oauth2.googleapis.com/token",
+        "quota_project_id": "file-service-quota"
+      },
+      "variable": null,
+      "header": "file-service-quota"
+    },
+    {
+      "kind": "quotaProject",
+      "name": "service-account-env-over-file",
+      "file": {
+        "type": "service_account",
+        "project_id": "probe-project",
+        "private_key_id": "kid1",
+        "client_email": "probe@probe-project.iam.gserviceaccount.com",
+        "client_id": "123",
+        "auth_uri": "https://accounts.google.com/o/oauth2/auth",
+        "token_uri": "https://oauth2.googleapis.com/token",
+        "quota_project_id": "file-service-quota"
+      },
+      "variable": "env-service-quota",
+      "header": "env-service-quota"
     }
   ]
 }

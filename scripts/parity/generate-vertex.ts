@@ -1,5 +1,5 @@
 /**
- * `generate-vertex.ts` — vectors for `google-vertex` (AI-API-VERTEX). Three evidence classes:
+ * `generate-vertex.ts` — vectors for `google-vertex` (AI-API-VERTEX). Four evidence classes:
  *
  * 1. `requests` — pi's dist adapter driven with a capture-fetch answering a minimal valid SSE. Only
  *    API-key auth is capturable this way: the ADC token exchange runs on gaxios's own transport,
@@ -15,10 +15,13 @@
  *    decomposed (time-dependent claims scrubbed), plus a reference assertion for a fixed iat signed
  *    with node:crypto — RS256 PKCS1v15 is deterministic, so the Rust port's bytes for the same
  *    payload must equal the reference exactly.
+ * 4. `quotaProject` — the ADC `x-goog-user-project` resolution, captured through the pinned
+ *    google-auth-library's public `GoogleAuth` with a credential file and a stub transporter.
  */
 import { createSign } from "node:crypto";
-import { writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -412,6 +415,7 @@ const gtokenModule: unknown = await import(
 const oauthModule: unknown = await import(
   pathToFileURL(join(galDir, "build/src/auth/oauth2client.js")).href
 );
+const googleAuthModule: unknown = await import(pathToFileURL(galEntry).href);
 
 type TransporterCapture = {
   url: string;
@@ -555,6 +559,145 @@ if (
   }
 }
 
+// ---- quota-project vectors through the public GoogleAuth ----------------------
+
+type GoogleAuthConstructor = new (opts: {
+  scopes: string[];
+  clientOptions: Record<string, unknown>;
+}) => {
+  getRequestHeaders: (url: string) => Promise<Headers>;
+};
+
+type QuotaCaseDefinition = {
+  name: string;
+  credentialType: "authorized_user" | "service_account";
+  fileQuotaProject?: string;
+  variable?: string;
+};
+
+const QUOTA_CASES: QuotaCaseDefinition[] = [
+  {
+    name: "user-file",
+    credentialType: "authorized_user",
+    fileQuotaProject: "file-user-quota",
+  },
+  {
+    name: "user-none",
+    credentialType: "authorized_user",
+  },
+  {
+    name: "user-env-over-file",
+    credentialType: "authorized_user",
+    fileQuotaProject: "file-user-quota",
+    variable: "env-user-quota",
+  },
+  {
+    name: "user-env-only",
+    credentialType: "authorized_user",
+    variable: "env-user-quota",
+  },
+  {
+    name: "user-empty-env",
+    credentialType: "authorized_user",
+    fileQuotaProject: "file-user-quota",
+    variable: "",
+  },
+  {
+    name: "service-account-file",
+    credentialType: "service_account",
+    fileQuotaProject: "file-service-quota",
+  },
+  {
+    name: "service-account-env-over-file",
+    credentialType: "service_account",
+    fileQuotaProject: "file-service-quota",
+    variable: "env-service-quota",
+  },
+];
+
+const USER_CREDENTIAL_FILE = {
+  type: "authorized_user",
+  client_id: "probe-client-id.apps.googleusercontent.com",
+  client_secret: "probe-client-secret",
+  refresh_token: "probe-refresh-token",
+};
+
+function withoutKeyMaterial(credential: Record<string, unknown>): Record<string, unknown> {
+  const recorded = { ...credential };
+  delete recorded["private_key"];
+  delete recorded["client_secret"];
+  delete recorded["refresh_token"];
+  return recorded;
+}
+
+const quotaProjectCases: Array<Record<string, unknown>> = [];
+if (
+  typeof googleAuthModule === "object" &&
+  googleAuthModule !== null &&
+  "GoogleAuth" in googleAuthModule
+) {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the presence check above narrows
+  const { GoogleAuth } = googleAuthModule as { GoogleAuth: GoogleAuthConstructor };
+  const QUOTA_ENV_NAMES = [
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GOOGLE_CLOUD_QUOTA_PROJECT",
+    "GOOGLE_CLOUD_PROJECT",
+    "GCLOUD_PROJECT",
+  ] as const;
+  const savedEnv = new Map<string, string | undefined>();
+  for (const name of QUOTA_ENV_NAMES) {
+    savedEnv.set(name, process.env[name]);
+  }
+  const tempDir = mkdtempSync(join(tmpdir(), "ovo-vertex-quota-"));
+  try {
+    const credentialPath = join(tempDir, "application_default_credentials.json");
+    for (const testCase of QUOTA_CASES) {
+      const credential: Record<string, unknown> =
+        testCase.credentialType === "authorized_user"
+          ? { ...USER_CREDENTIAL_FILE }
+          : { ...SERVICE_ACCOUNT };
+      if (testCase.fileQuotaProject !== undefined) {
+        credential["quota_project_id"] = testCase.fileQuotaProject;
+      }
+      writeFileSync(credentialPath, JSON.stringify(credential));
+
+      process.env["GOOGLE_APPLICATION_CREDENTIALS"] = credentialPath;
+      // A fixed project keeps GoogleAuth's project probe away from gcloud and metadata.
+      process.env["GOOGLE_CLOUD_PROJECT"] = "probe-project";
+      delete process.env["GCLOUD_PROJECT"];
+      if (testCase.variable === undefined) {
+        delete process.env["GOOGLE_CLOUD_QUOTA_PROJECT"];
+      } else {
+        process.env["GOOGLE_CLOUD_QUOTA_PROJECT"] = testCase.variable;
+      }
+
+      const captures: TransporterCapture[] = [];
+      const auth = new GoogleAuth({
+        scopes: ["https://www.googleapis.com/auth/cloud-platform"],
+        clientOptions: { transporter: recordingTransporter(captures) },
+      });
+      // oxlint-disable-next-line no-await-in-loop -- sequential by design (process env mutation)
+      const headers = await auth.getRequestHeaders("https://aiplatform.googleapis.com/v1/probe");
+      quotaProjectCases.push({
+        name: testCase.name,
+        file: withoutKeyMaterial(credential),
+        variable: testCase.variable ?? null,
+        header: headers.get("x-goog-user-project"),
+      });
+    }
+  } finally {
+    for (const [name, value] of savedEnv) {
+      if (value === undefined) {
+        // oxlint-disable-next-line typescript/no-dynamic-delete -- assigning undefined writes the string "undefined"
+        delete process.env[name];
+      } else {
+        process.env[name] = value;
+      }
+    }
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 const document = {
   generator: {
     script: "scripts/parity/generate-vertex.ts",
@@ -574,10 +717,11 @@ const document = {
     ...results.map((entry) => ({ kind: "request", ...entry })),
     ...sdkUrls.map((entry) => ({ kind: "sdkUrl", ...entry })),
     ...authCases.map((entry) => ({ kind: "auth", ...entry })),
+    ...quotaProjectCases.map((entry) => ({ kind: "quotaProject", ...entry })),
   ],
 };
 const target = "vectors/ai/vertex-request.json";
 writeFileSync(target, `${JSON.stringify(document, null, 2)}\n`);
 console.log(
-  `${target}: ${results.length} request cases, ${sdkUrls.length} sdk urls, ${authCases.length} auth cases`,
+  `${target}: ${results.length} request cases, ${sdkUrls.length} sdk urls, ${authCases.length} auth cases, ${quotaProjectCases.length} quota cases`,
 );
