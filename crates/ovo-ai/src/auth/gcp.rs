@@ -432,31 +432,17 @@ pub mod acquire {
         path.to_owned()
     }
 
-    fn overlay_env_value(
-        name: &str,
-        provider_env: Option<&serde_json::Map<String, Value>>,
-    ) -> Option<String> {
-        provider_env
-            .and_then(|env| env.get(name))
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_owned)
-    }
-
-    /// The credential file path resolution: `GOOGLE_APPLICATION_CREDENTIALS`
-    /// (provider env first, then the injected ambient env), then the
-    /// well-known path.
+    /// The credential file path resolution from one effective environment:
+    /// `GOOGLE_APPLICATION_CREDENTIALS`, then the well-known path. Unlike
+    /// upstream — whose provider probes a fixed home path while its auth
+    /// library reads only the process environment — ovo deliberately resolves
+    /// one file for both the probe and the read.
     #[must_use]
-    pub fn resolve_credentials_path(
-        provider_env: Option<&serde_json::Map<String, Value>>,
-        ambient_env: &dyn Env,
-    ) -> Option<String> {
-        if let Some(path) = overlay_env_value("GOOGLE_APPLICATION_CREDENTIALS", provider_env)
-            .or_else(|| env_get(ambient_env, "GOOGLE_APPLICATION_CREDENTIALS"))
-        {
-            return Some(expand_tilde(&path, ambient_env));
+    pub fn resolve_credentials_path(env: &dyn Env) -> Option<String> {
+        if let Some(path) = env_get(env, "GOOGLE_APPLICATION_CREDENTIALS") {
+            return Some(expand_tilde(&path, env));
         }
-        well_known_adc_path(ambient_env)
+        well_known_adc_path(env)
     }
 
     /// Acquire an access token for the resolved ADC credentials: load and
@@ -473,8 +459,16 @@ pub mod acquire {
         file_read: &Arc<dyn FileRead>,
         signal: &CancellationToken,
     ) -> Result<String, GcpError> {
-        let path = resolve_credentials_path(provider_env, ambient_env.as_ref())
-            .ok_or(GcpError::CredentialsPathMissing)?;
+        let overlay;
+        let effective_env: &dyn Env = match provider_env {
+            Some(provider_env) => {
+                overlay = crate::auth::env::OverlayEnv::new(provider_env, ambient_env.as_ref());
+                &overlay
+            }
+            None => ambient_env.as_ref(),
+        };
+        let path =
+            resolve_credentials_path(effective_env).ok_or(GcpError::CredentialsPathMissing)?;
         let read_path = path.clone();
         let reader = Arc::clone(file_read);
         // Blocking file read inside `spawn_blocking` — the census rule's

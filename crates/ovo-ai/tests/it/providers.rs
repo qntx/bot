@@ -7,7 +7,8 @@ use futures::StreamExt;
 use ovo_ai::auth::env::{Env, MapEnv};
 use ovo_ai::auth::file_exists::MapFileExists;
 use ovo_ai::auth::file_read::{FileRead, MapFileRead, NoFileRead};
-use ovo_ai::auth::types::{ApiKeyCredential, AuthResult};
+use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
+use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, Credential};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::models::CreateModelsOptions;
 use ovo_ai::options::StreamOptions;
@@ -353,4 +354,102 @@ async fn vertex_adc_probe_uses_cloudsdk_config_path() {
         error.contains("Invalid service account private key"),
         "expected the CLOUDSDK_CONFIG credential file to reach key parsing, got: {error}"
     );
+}
+
+/// AI-API-VERTEX's single effective credential environment: a request
+/// overlay selects the same ADC file for the registry probe and the adapter's
+/// credential read, whether the overlay arrives on the request or in a stored
+/// credential.
+#[tokio::test]
+async fn vertex_request_env_selects_the_adc_file() {
+    let file_name = "application_default_credentials.json";
+    let request_dir = std::path::Path::new("/virtual/request-gcloud");
+    let registry_dir = std::path::Path::new("/virtual/registry-gcloud");
+    let request_path = request_dir.join(file_name).to_string_lossy().into_owned();
+    let registry_path = registry_dir.join(file_name).to_string_lossy().into_owned();
+    let request_credentials = br#"{"type":"request_adc_type"}"#.to_vec();
+    let registry_credentials = br#"{"type":"registry_adc_type"}"#.to_vec();
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+
+    let run = async |credential: Option<ApiKeyCredential>,
+                     request_env: Option<Map<String, Value>>| {
+        let ambient = MapEnv::new([
+            (
+                String::from("CLOUDSDK_CONFIG"),
+                registry_dir.to_string_lossy().into_owned(),
+            ),
+            (
+                String::from("GOOGLE_CLOUD_PROJECT"),
+                String::from("ambient-project"),
+            ),
+            (
+                String::from("GOOGLE_CLOUD_LOCATION"),
+                String::from("us-central1"),
+            ),
+        ]);
+        let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+        if let Some(credential) = credential {
+            credentials
+                .modify(
+                    "google-vertex",
+                    Box::new(move |_| {
+                        Box::pin(async move { Some(Credential::ApiKey(credential)) })
+                    }),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("store credential: {error}"));
+        }
+        let mut create = CreateModelsOptions::default();
+        create.env = Some(Arc::new(ambient));
+        create.credentials = Some(credentials);
+        create.file_exists = Some(Arc::new(MapFileExists::new([
+            request_path.clone(),
+            registry_path.clone(),
+        ])));
+        create.file_read = Some(Arc::new(MapFileRead::new([
+            (request_path.clone(), request_credentials.clone()),
+            (registry_path.clone(), registry_credentials.clone()),
+        ])));
+        let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+        let model = models
+            .get_model("google-vertex", "gemini-3-flash-preview")
+            .unwrap_or_else(|| panic!("vertex model"));
+        let mut options = StreamOptions::default();
+        options.env = request_env;
+        models
+            .stream(&model, &context, Some(options))
+            .result()
+            .await
+    };
+
+    let mut overlay = Map::new();
+    overlay.insert(
+        String::from("CLOUDSDK_CONFIG"),
+        Value::from(request_dir.to_string_lossy().into_owned()),
+    );
+    for (label, credential, request_env) in [
+        ("request overlay", None, Some(overlay.clone())),
+        (
+            "stored credential overlay",
+            Some(ApiKeyCredential {
+                key: None,
+                env: Some(overlay),
+            }),
+            None,
+        ),
+    ] {
+        let message = run(credential, request_env).await;
+        let error = message.error_message.unwrap_or_default();
+        assert!(
+            error.contains("Unsupported Google credential type: request_adc_type"),
+            "{label}: expected the request credential type, got: {error}"
+        );
+        assert!(
+            !error.contains("registry_adc_type"),
+            "{label}: the registry credential file was read: {error}"
+        );
+    }
 }
