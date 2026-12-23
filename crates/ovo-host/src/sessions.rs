@@ -124,8 +124,6 @@ pub(crate) fn select_session(
             manager: SessionManager::in_memory(session),
         });
     }
-    let mut open_options = OpenOptions::default();
-    open_options.session_dir = session_dir.map(Path::to_path_buf);
     if let SessionMode::Open(session_arg) = &options.mode {
         return open_session_arg(store, cwd, session_dir, session_arg);
     }

@@ -77,10 +77,6 @@ pub struct ToolSelection {
 }
 
 /// Resource selection options.
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "the shape mirrors the host's independent resource switches"
-)]
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct ResourceSelection {

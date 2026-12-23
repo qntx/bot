@@ -6,11 +6,10 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ovo_host::{custom_session_dir, load_startup_settings, resolve_session_arg};
 use ovo_session::{SessionInfo, SessionStore, SystemSources};
 
-use crate::app::{
-    custom_session_dir, load_startup_settings, resolve_session_arg, stderr_line, stdout_write,
-};
+use crate::app::{stderr_line, stdout_write};
 
 const USAGE: &str = "Usage: ovo sessions <list|delete> [options]";
 

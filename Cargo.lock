@@ -2851,6 +2851,7 @@ dependencies = [
  "ovo-ai",
  "ovo-config",
  "ovo-harness",
+ "ovo-host",
  "ovo-session",
  "ovo-testkit",
  "ovo-tools",

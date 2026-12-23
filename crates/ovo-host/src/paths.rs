@@ -9,11 +9,12 @@ pub fn home_dir() -> PathBuf {
     std::env::var_os("HOME").map_or_default(PathBuf::from)
 }
 
-/// Agent directory resolution: upstream applies `--agent-dir` by setting the
-/// variable to `resolve(expandTildePath(value))` — an absolute path, so the
-/// resume command does not depend on the directory it runs in — and the
-/// variable itself is fed through the env-value rules of
-/// `OVO_CODING_AGENT_DIR`.
+/// Agent directory resolution.
+///
+/// Upstream applies `--agent-dir` by setting the variable to
+/// `resolve(expandTildePath(value))` — an absolute path, so the resume
+/// command does not depend on the directory it runs in — and the variable
+/// itself is fed through the env-value rules of `OVO_CODING_AGENT_DIR`.
 #[must_use]
 pub fn resolve_agent_dir(flag: Option<&str>, cwd: &std::path::Path) -> ovo_config::AgentDir {
     let home = home_dir();
@@ -54,4 +55,21 @@ pub fn custom_session_dir(
         return Some(ovo_config::paths::normalize(&dir, &home_dir()));
     }
     settings.session_dir(&home_dir()).map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_dir_flag_resolves_to_an_absolute_path() {
+        // Upstream agent-dir-arg.test.ts `applyAgentDirArg`: "sets an
+        // absolute path, so a resume command does not depend on the
+        // directory it runs in".
+        let cwd = std::env::current_dir().expect("cwd");
+        let relative = resolve_agent_dir(Some("relative/agent"), &cwd);
+        assert_eq!(relative.path(), cwd.join("relative/agent"));
+        let tilde = resolve_agent_dir(Some("~/custom-agent"), &cwd);
+        assert_eq!(tilde.path(), home_dir().join("custom-agent"));
+    }
 }

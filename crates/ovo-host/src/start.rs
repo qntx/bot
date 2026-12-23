@@ -319,6 +319,12 @@ struct RuntimeParts<'a> {
 }
 
 fn create_session_error(error: ovo_harness::CreateError) -> HostError {
+    // Initial model availability is part of session construction upstream,
+    // but the typed model error is a startup failure of the host surface
+    // (in particular an authentication-store failure), not an opaque string.
+    if let ovo_harness::CreateError::Model(model) = error {
+        return HostError::Model(model);
+    }
     let message = match &error {
         ovo_harness::CreateError::Persist(write) => write.operator_detail(),
         other => other.to_string(),
@@ -391,7 +397,7 @@ fn runtime_start_error(error: ovo_harness::RuntimeError) -> HostError {
         ovo_harness::RuntimeError::MissingSessionCwd(missing) => missing.into(),
         ovo_harness::RuntimeError::Factory(factory) => match factory.downcast::<HostError>() {
             Ok(host) => *host,
-            Err(factory) => HostError::Factory(factory),
+            Err(factory) => HostError::Runtime(ovo_harness::RuntimeError::Factory(factory)),
         },
         other => HostError::Runtime(other),
     }
@@ -456,4 +462,34 @@ pub async fn start(
     }
 
     Ok(runtime)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_env_snapshot_fills_only_unset_proxy_variables() {
+        let snapshot = proxy_env_snapshot(
+            "http://proxy:8080",
+            &[("HTTP_PROXY".to_owned(), "http://process:1".to_owned())],
+        );
+        assert_eq!(
+            snapshot
+                .get("HTTP_PROXY")
+                .and_then(serde_json::Value::as_str),
+            Some("http://process:1")
+        );
+        assert_eq!(
+            snapshot
+                .get("HTTPS_PROXY")
+                .and_then(serde_json::Value::as_str),
+            Some("http://proxy:8080")
+        );
+        let empty = proxy_env_snapshot("http://proxy:8080", &[]);
+        assert_eq!(
+            empty.get("HTTP_PROXY").and_then(serde_json::Value::as_str),
+            Some("http://proxy:8080")
+        );
+    }
 }

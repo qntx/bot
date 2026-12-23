@@ -7,9 +7,10 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ovo_host::home_dir;
 use serde_json::Value;
 
-use crate::app::{home_dir, stderr_line, stdout_write};
+use crate::app::{stderr_line, stdout_write};
 
 /// Entry point; `import-pi` takes no options — unknown options print the
 /// parser's `Unknown option: <arg>`, anything else a short usage.

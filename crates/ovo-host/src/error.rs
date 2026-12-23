@@ -53,7 +53,4 @@ pub enum HostError {
     /// The harness runtime failed outside the session factory.
     #[error("{0}")]
     Runtime(#[from] ovo_harness::RuntimeError),
-    /// A session factory failed with a non-host error.
-    #[error("{0}")]
-    Factory(ovo_harness::FactoryError),
 }

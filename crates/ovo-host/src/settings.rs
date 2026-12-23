@@ -1,8 +1,10 @@
 //! Startup settings and project trust.
 
-/// The print path's startup-settings sequence, shared with the sessions
-/// subcommands: the untrusted bootstrap load yields the trust policy,
-/// project trust resolves against it, then the trusted cwd-scoped load.
+/// Startup settings for one working directory.
+///
+/// The print path's startup-settings sequence is shared with the sessions
+/// subcommands: the untrusted bootstrap load yields the trust policy, project
+/// trust resolves against it, then the trusted cwd-scoped load.
 #[derive(Debug)]
 #[non_exhaustive]
 pub struct StartupSettings {
