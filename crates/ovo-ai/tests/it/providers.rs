@@ -1,7 +1,7 @@
 //! `AI-PROVIDERS-CORE`: the built-in providers against pi's
 //! `builtinProviders()`.
 
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 use futures::StreamExt;
 use ovo_ai::auth::env::{Env, MapEnv};
@@ -20,8 +20,60 @@ use ovo_ai::types::context::Context;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value, json};
 
+const ADC_VECTOR_HOME: &str = "/home/vertex-adc";
+const ADC_VECTOR_DEFAULT: &str =
+    "/home/vertex-adc/.config/gcloud/application_default_credentials.json";
+const ADC_FILE_NAME: &str = "application_default_credentials.json";
+
 fn vectors() -> Vec<Value> {
     vector_cases("vectors/ai/providers.json")
+}
+
+/// The platform-native form of the frozen default-home ADC fixture. The
+/// frozen vector stays Unix-shaped; Windows replay maps that home root to
+/// `APPDATA`, whose well-known directory is `gcloud` rather than
+/// `.config/gcloud`.
+fn native_vector_adc_default() -> String {
+    let config = if cfg!(windows) {
+        Path::new(ADC_VECTOR_HOME).join("gcloud")
+    } else {
+        Path::new(ADC_VECTOR_HOME).join(".config").join("gcloud")
+    };
+    config.join(ADC_FILE_NAME).to_string_lossy().into_owned()
+}
+
+/// Build the replay environment and file fixture for one provider vector.
+/// Frozen default-home ADC cases pin `HOME`; on Windows the resolver uses
+/// `APPDATA` instead, so replay maps that root across before constructing
+/// the native path it expects to exist.
+fn resolution_env_and_files(resolution: &Value) -> (MapEnv, MapFileExists) {
+    let mut pairs: Vec<(String, String)> = resolution["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()))
+        .collect();
+    let frozen_default_home = pairs
+        .iter()
+        .any(|(key, value)| key == "HOME" && value == ADC_VECTOR_HOME);
+    if cfg!(windows) && frozen_default_home && !pairs.iter().any(|(key, _)| key == "APPDATA") {
+        pairs.push((String::from("APPDATA"), String::from(ADC_VECTOR_HOME)));
+    }
+
+    let native_default = native_vector_adc_default();
+    let files = resolution["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|path| path.as_str())
+        .map(|path| {
+            if path == ADC_VECTOR_DEFAULT {
+                native_default.clone()
+            } else {
+                path.to_owned()
+            }
+        });
+    (MapEnv::new(pairs), MapFileExists::new(files))
 }
 
 fn http() -> Arc<HttpClient> {
@@ -72,6 +124,25 @@ fn recorded(result: Option<&AuthResult>) -> Value {
     Value::Object(recorded)
 }
 
+/// The frozen ADC home fixture is replayed at the path shape the host
+/// platform's resolver constructs.
+#[test]
+fn adc_vector_fixture_paths_are_platform_native() {
+    let path = native_vector_adc_default();
+    if cfg!(windows) {
+        assert!(
+            path.ends_with("\\gcloud\\application_default_credentials.json"),
+            "Windows ADC fixture path: {path}"
+        );
+        assert!(
+            !path.contains(".config"),
+            "Windows ADC fixture path: {path}"
+        );
+    } else {
+        assert_eq!(path, ADC_VECTOR_DEFAULT);
+    }
+}
+
 /// parity: AI-PROVIDERS-CORE
 #[tokio::test]
 async fn builtin_providers_match_upstream() {
@@ -107,18 +178,8 @@ async fn builtin_providers_match_upstream() {
         assert!(auth.oauth.is_none(), "{id}: oauth");
         for resolution in case["resolutions"].as_array().into_iter().flatten() {
             let name = resolution["name"].as_str().unwrap_or("?");
-            let env =
-                MapEnv::new(resolution["env"].as_object().into_iter().flatten().map(
-                    |(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()),
-                ));
+            let (env, files) = resolution_env_and_files(resolution);
             let stored = credential(&resolution["credential"]);
-            let files = MapFileExists::new(
-                resolution["files"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|path| path.as_str().map(str::to_owned)),
-            );
             let result = (api_key.resolve)(ovo_ai::auth::resolve::ApiKeyResolveInput {
                 credential: stored.as_ref(),
                 env: &env,
@@ -288,11 +349,15 @@ async fn vertex_adc_uses_injected_env_and_file_capabilities() {
 /// platform, so the existence check must not probe the Unix default instead.
 #[tokio::test]
 async fn vertex_adc_probe_uses_cloudsdk_config_path() {
-    let path = "/virtual/gcloud-config/application_default_credentials.json";
+    let config_dir = Path::new("/virtual/gcloud-config");
+    let path = config_dir
+        .join("application_default_credentials.json")
+        .to_string_lossy()
+        .into_owned();
     let env = MapEnv::new([
         (
             String::from("CLOUDSDK_CONFIG"),
-            String::from("/virtual/gcloud-config"),
+            config_dir.to_string_lossy().into_owned(),
         ),
         (
             String::from("GOOGLE_CLOUD_PROJECT"),
@@ -303,7 +368,7 @@ async fn vertex_adc_probe_uses_cloudsdk_config_path() {
             String::from("us-central1"),
         ),
     ]);
-    let files = MapFileExists::new([String::from(path)]);
+    let files = MapFileExists::new([path.clone()]);
     let providers = builtin_providers(&http(), &empty_env(), &no_files())
         .unwrap_or_else(|e| panic!("providers: {e}"));
     let vertex = providers
@@ -336,7 +401,7 @@ async fn vertex_adc_probe_uses_cloudsdk_config_path() {
     create.env = Some(Arc::new(env));
     create.file_exists = Some(Arc::new(files));
     create.file_read = Some(Arc::new(MapFileRead::new([(
-        String::from(path),
+        path,
         br#"{"type":"service_account","client_email":"svc@example.test","private_key":"not-a-pem"}"#
             .to_vec(),
     )])));
@@ -363,8 +428,8 @@ async fn vertex_adc_probe_uses_cloudsdk_config_path() {
 #[tokio::test]
 async fn vertex_request_env_selects_the_adc_file() {
     let file_name = "application_default_credentials.json";
-    let request_dir = std::path::Path::new("/virtual/request-gcloud");
-    let registry_dir = std::path::Path::new("/virtual/registry-gcloud");
+    let request_dir = Path::new("/virtual/request-gcloud");
+    let registry_dir = Path::new("/virtual/registry-gcloud");
     let request_path = request_dir.join(file_name).to_string_lossy().into_owned();
     let registry_path = registry_dir.join(file_name).to_string_lossy().into_owned();
     let request_credentials = br#"{"type":"request_adc_type"}"#.to_vec();
