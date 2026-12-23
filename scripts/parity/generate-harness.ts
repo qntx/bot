@@ -4430,6 +4430,33 @@ function reloadScenarios(): Scenario[] {
       ],
     },
     {
+      // A wildcard in defaultTools is an exact, unregistered name for the
+      // activation path: only explicit `--tools` allowlists expand patterns.
+      name: "reload-tools-wildcard-exclusion",
+      upstreamTests: [],
+      settingsFiles: { project: { defaultTools: ["read"] } },
+      phases: [
+        {
+          create: { model: "faux-1", excludeTools: ["bash"] },
+          prompts: [
+            {
+              text: "Before reload.",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                {
+                  type: "write",
+                  path: "work/.pi/settings.json",
+                  content: `${JSON.stringify({ defaultTools: ["*"] }, null, 2)}\n`,
+                },
+                { type: "reload" },
+              ],
+            },
+            { text: "After reload.", responses: [reply([text("Two.")])] },
+          ],
+        },
+      ],
+    },
+    {
       // An explicit allowlist owns the session tools: project defaultTools do
       // not leak into it on reload, and excludeTools still wins over the list.
       name: "reload-tools-allowlist",

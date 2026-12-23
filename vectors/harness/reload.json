@@ -6739,7 +6739,7 @@
       ]
     },
     {
-      "name": "reload-tools-allowlist",
+      "name": "reload-tools-wildcard-exclusion",
       "input": {
         "upstreamTests": [],
         "t0": 1767323045678,
@@ -6751,17 +6751,19 @@
         ],
         "auth": true,
         "files": {},
-        "settingsFiles": {},
+        "settingsFiles": {
+          "project": {
+            "defaultTools": [
+              "read"
+            ]
+          }
+        },
         "phases": [
           {
             "create": {
               "model": "faux-1",
-              "tools": [
-                "read",
-                "grep"
-              ],
               "excludeTools": [
-                "grep"
+                "bash"
               ]
             },
             "prompts": [
@@ -6801,7 +6803,7 @@
                   {
                     "type": "write",
                     "path": "work/.pi/settings.json",
-                    "content": "{\n  \"defaultTools\": [\n    \"read\",\n    \"bash\",\n    \"edit\",\n    \"write\",\n    \"grep\"\n  ]\n}\n"
+                    "content": "{\n  \"defaultTools\": [\n    \"*\"\n  ]\n}\n"
                   },
                   {
                     "type": "reload"
@@ -7795,6 +7797,1062 @@
       ]
     },
     {
+      "name": "reload-tools-allowlist",
+      "input": {
+        "upstreamTests": [],
+        "t0": 1767323045678,
+        "packageDir": "/pi-package",
+        "models": [
+          {
+            "id": "faux-1"
+          }
+        ],
+        "auth": true,
+        "files": {},
+        "settingsFiles": {},
+        "phases": [
+          {
+            "create": {
+              "model": "faux-1",
+              "tools": [
+                "read",
+                "grep"
+              ],
+              "excludeTools": [
+                "grep"
+              ]
+            },
+            "prompts": [
+              {
+                "text": "Before reload.",
+                "responses": [
+                  {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "One."
+                      }
+                    ],
+                    "api": "faux",
+                    "provider": "faux",
+                    "model": "faux-1",
+                    "usage": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 0,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "stop",
+                    "timestamp": 1767323045678
+                  }
+                ],
+                "afterIdle": [
+                  {
+                    "type": "write",
+                    "path": "work/.pi/settings.json",
+                    "content": "{\n  \"defaultTools\": [\n    \"read\",\n    \"bash\",\n    \"edit\",\n    \"write\",\n    \"grep\"\n  ]\n}\n"
+                  },
+                  {
+                    "type": "reload"
+                  }
+                ]
+              },
+              {
+                "text": "After reload.",
+                "responses": [
+                  {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Two."
+                      }
+                    ],
+                    "api": "faux",
+                    "provider": "faux",
+                    "model": "faux-1",
+                    "usage": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 0,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "stop",
+                    "timestamp": 1767323045678
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "phases": [
+          {
+            "created": {
+              "model": "faux/faux-1",
+              "thinkingLevel": "off",
+              "activeTools": [
+                "read"
+              ],
+              "systemPrompt": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>\n\n<cwd>\n$ROOT/work\n</cwd>",
+              "modelFallbackMessage": null
+            },
+            "prompts": [
+              {
+                "actionResults": [
+                  {
+                    "written": "work/.pi/settings.json"
+                  },
+                  {
+                    "error": null,
+                    "state": {
+                      "steeringMode": "one-at-a-time",
+                      "followUpMode": "one-at-a-time",
+                      "activeTools": [
+                        "read"
+                      ],
+                      "systemPrompt": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>\n\n<cwd>\n$ROOT/work\n</cwd>"
+                    }
+                  }
+                ],
+                "unfiredActions": 0,
+                "requests": [
+                  {
+                    "context": {
+                      "messages": [
+                        {
+                          "role": "system",
+                          "content": "",
+                          "sections": {
+                            "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                            "tools": "<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>",
+                            "rules": "<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                            "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                            "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                            "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                          },
+                          "timestamp": 1767323045678,
+                          "toolsAdded": [
+                            {
+                              "name": "read",
+                              "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                              "parameters": {
+                                "type": "object",
+                                "required": [
+                                  "path"
+                                ],
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "description": "Path to the file to read (relative or absolute)"
+                                  },
+                                  "offset": {
+                                    "type": "number",
+                                    "description": "Line number to start reading from (1-indexed)"
+                                  },
+                                  "limit": {
+                                    "type": "number",
+                                    "description": "Maximum number of lines to read"
+                                  }
+                                }
+                              },
+                              "constrainedSampling": {
+                                "type": "json_schema",
+                                "strict": "prefer"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "role": "user",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Before reload."
+                            }
+                          ],
+                          "timestamp": 1767323045678
+                        }
+                      ]
+                    },
+                    "options": {
+                      "sessionId": "00000000-0000-7000-8000-000000000007"
+                    }
+                  }
+                ],
+                "events": [
+                  {
+                    "type": "agent_start"
+                  },
+                  {
+                    "type": "turn_start"
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "system",
+                      "content": "",
+                      "sections": {
+                        "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                        "tools": "<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>",
+                        "rules": "<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                        "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                        "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                        "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                      },
+                      "timestamp": 1767323045678,
+                      "toolsAdded": [
+                        {
+                          "name": "read",
+                          "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                          "parameters": {
+                            "type": "object",
+                            "required": [
+                              "path"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "description": "Path to the file to read (relative or absolute)"
+                              },
+                              "offset": {
+                                "type": "number",
+                                "description": "Line number to start reading from (1-indexed)"
+                              },
+                              "limit": {
+                                "type": "number",
+                                "description": "Maximum number of lines to read"
+                              }
+                            }
+                          },
+                          "constrainedSampling": {
+                            "type": "json_schema",
+                            "strict": "prefer"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "system",
+                      "content": "",
+                      "sections": {
+                        "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                        "tools": "<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>",
+                        "rules": "<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                        "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                        "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                        "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                      },
+                      "timestamp": 1767323045678,
+                      "toolsAdded": [
+                        {
+                          "name": "read",
+                          "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                          "parameters": {
+                            "type": "object",
+                            "required": [
+                              "path"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "description": "Path to the file to read (relative or absolute)"
+                              },
+                              "offset": {
+                                "type": "number",
+                                "description": "Line number to start reading from (1-indexed)"
+                              },
+                              "limit": {
+                                "type": "number",
+                                "description": "Maximum number of lines to read"
+                              }
+                            }
+                          },
+                          "constrainedSampling": {
+                            "type": "json_schema",
+                            "strict": "prefer"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Before reload."
+                        }
+                      ],
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Before reload."
+                        }
+                      ],
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "assistant",
+                      "content": [],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 1,
+                        "cacheRead": 0,
+                        "cacheWrite": 604,
+                        "totalTokens": 605,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "pending",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                      "type": "text_start",
+                      "contentIndex": 0
+                    }
+                  },
+                  {
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                      "type": "text_delta",
+                      "contentIndex": 0,
+                      "delta": "One."
+                    }
+                  },
+                  {
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                      "type": "text_end",
+                      "contentIndex": 0,
+                      "content": "One."
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "One."
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 1,
+                        "cacheRead": 0,
+                        "cacheWrite": 604,
+                        "totalTokens": 605,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 1767323045678,
+                      "durationMs": 0,
+                      "thinkingLevel": "off"
+                    }
+                  },
+                  {
+                    "type": "turn_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "One."
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 1,
+                        "cacheRead": 0,
+                        "cacheWrite": 604,
+                        "totalTokens": 605,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 1767323045678,
+                      "durationMs": 0,
+                      "thinkingLevel": "off"
+                    },
+                    "toolResults": []
+                  },
+                  {
+                    "type": "agent_end",
+                    "messages": [
+                      {
+                        "role": "system",
+                        "content": "",
+                        "sections": {
+                          "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                          "tools": "<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>",
+                          "rules": "<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                          "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                          "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                          "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                        },
+                        "timestamp": 1767323045678,
+                        "toolsAdded": [
+                          {
+                            "name": "read",
+                            "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                            "parameters": {
+                              "type": "object",
+                              "required": [
+                                "path"
+                              ],
+                              "properties": {
+                                "path": {
+                                  "type": "string",
+                                  "description": "Path to the file to read (relative or absolute)"
+                                },
+                                "offset": {
+                                  "type": "number",
+                                  "description": "Line number to start reading from (1-indexed)"
+                                },
+                                "limit": {
+                                  "type": "number",
+                                  "description": "Maximum number of lines to read"
+                                }
+                              }
+                            },
+                            "constrainedSampling": {
+                              "type": "json_schema",
+                              "strict": "prefer"
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "role": "user",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Before reload."
+                          }
+                        ],
+                        "timestamp": 1767323045678
+                      },
+                      {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "One."
+                          }
+                        ],
+                        "api": "faux-harness",
+                        "provider": "faux",
+                        "model": "faux-1",
+                        "usage": {
+                          "input": 0,
+                          "output": 1,
+                          "cacheRead": 0,
+                          "cacheWrite": 604,
+                          "totalTokens": 605,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "stop",
+                        "timestamp": 1767323045678,
+                        "durationMs": 0,
+                        "thinkingLevel": "off"
+                      }
+                    ],
+                    "willRetry": false
+                  },
+                  {
+                    "type": "agent_settled",
+                    "aborted": false
+                  }
+                ],
+                "error": null,
+                "print": {
+                  "stdout": "One.\n",
+                  "stderr": "",
+                  "exitCode": 0
+                },
+                "systemPrompt": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>\n\n<cwd>\n$ROOT/work\n</cwd>",
+                "activeTools": [
+                  "read"
+                ],
+                "pendingResponses": 0
+              },
+              {
+                "requests": [
+                  {
+                    "context": {
+                      "messages": [
+                        {
+                          "role": "system",
+                          "content": "",
+                          "sections": {
+                            "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                            "tools": "<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>",
+                            "rules": "<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                            "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                            "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                            "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                          },
+                          "timestamp": 1767323045678,
+                          "toolsAdded": [
+                            {
+                              "name": "read",
+                              "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                              "parameters": {
+                                "type": "object",
+                                "required": [
+                                  "path"
+                                ],
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "description": "Path to the file to read (relative or absolute)"
+                                  },
+                                  "offset": {
+                                    "type": "number",
+                                    "description": "Line number to start reading from (1-indexed)"
+                                  },
+                                  "limit": {
+                                    "type": "number",
+                                    "description": "Maximum number of lines to read"
+                                  }
+                                }
+                              },
+                              "constrainedSampling": {
+                                "type": "json_schema",
+                                "strict": "prefer"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "role": "user",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Before reload."
+                            }
+                          ],
+                          "timestamp": 1767323045678
+                        },
+                        {
+                          "role": "assistant",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "One."
+                            }
+                          ],
+                          "api": "faux-harness",
+                          "provider": "faux",
+                          "model": "faux-1",
+                          "usage": {
+                            "input": 0,
+                            "output": 1,
+                            "cacheRead": 0,
+                            "cacheWrite": 604,
+                            "totalTokens": 605,
+                            "cost": {
+                              "input": 0,
+                              "output": 0,
+                              "cacheRead": 0,
+                              "cacheWrite": 0,
+                              "total": 0
+                            }
+                          },
+                          "stopReason": "stop",
+                          "timestamp": 1767323045678,
+                          "durationMs": 0,
+                          "thinkingLevel": "off"
+                        },
+                        {
+                          "role": "user",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "After reload."
+                            }
+                          ],
+                          "timestamp": 1767323045678
+                        }
+                      ]
+                    },
+                    "options": {
+                      "sessionId": "00000000-0000-7000-8000-000000000007"
+                    }
+                  }
+                ],
+                "events": [
+                  {
+                    "type": "agent_start"
+                  },
+                  {
+                    "type": "turn_start"
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "After reload."
+                        }
+                      ],
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "After reload."
+                        }
+                      ],
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "assistant",
+                      "content": [],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 1,
+                        "cacheRead": 604,
+                        "cacheWrite": 9,
+                        "totalTokens": 614,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "pending",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                      "type": "text_start",
+                      "contentIndex": 0
+                    }
+                  },
+                  {
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                      "type": "text_delta",
+                      "contentIndex": 0,
+                      "delta": "Two."
+                    }
+                  },
+                  {
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                      "type": "text_end",
+                      "contentIndex": 0,
+                      "content": "Two."
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Two."
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 1,
+                        "cacheRead": 604,
+                        "cacheWrite": 9,
+                        "totalTokens": 614,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 1767323045678,
+                      "durationMs": 0,
+                      "thinkingLevel": "off"
+                    }
+                  },
+                  {
+                    "type": "turn_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Two."
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 1,
+                        "cacheRead": 604,
+                        "cacheWrite": 9,
+                        "totalTokens": 614,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 1767323045678,
+                      "durationMs": 0,
+                      "thinkingLevel": "off"
+                    },
+                    "toolResults": []
+                  },
+                  {
+                    "type": "agent_end",
+                    "messages": [
+                      {
+                        "role": "user",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "After reload."
+                          }
+                        ],
+                        "timestamp": 1767323045678
+                      },
+                      {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Two."
+                          }
+                        ],
+                        "api": "faux-harness",
+                        "provider": "faux",
+                        "model": "faux-1",
+                        "usage": {
+                          "input": 0,
+                          "output": 1,
+                          "cacheRead": 604,
+                          "cacheWrite": 9,
+                          "totalTokens": 614,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "stop",
+                        "timestamp": 1767323045678,
+                        "durationMs": 0,
+                        "thinkingLevel": "off"
+                      }
+                    ],
+                    "willRetry": false
+                  },
+                  {
+                    "type": "agent_settled",
+                    "aborted": false
+                  }
+                ],
+                "error": null,
+                "print": {
+                  "stdout": "Two.\n",
+                  "stderr": "",
+                  "exitCode": 0
+                },
+                "systemPrompt": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>\n\n<cwd>\n$ROOT/work\n</cwd>",
+                "activeTools": [
+                  "read"
+                ],
+                "pendingResponses": 0
+              }
+            ],
+            "sessionFiles": [
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000007.jsonl"
+            ],
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000007.jsonl",
+            "sessionLines": [
+              {
+                "type": "session",
+                "version": 3,
+                "id": "00000000-0000-7000-8000-000000000007",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "cwd": "$ROOT/work"
+              },
+              {
+                "type": "model_change",
+                "id": "00000001",
+                "parentId": null,
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "provider": "faux",
+                "modelId": "faux-1"
+              },
+              {
+                "type": "thinking_level_change",
+                "id": "00000002",
+                "parentId": "00000001",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "thinkingLevel": "off"
+              },
+              {
+                "type": "message",
+                "id": "00000003",
+                "parentId": "00000002",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "system",
+                  "content": "",
+                  "sections": {
+                    "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                    "tools": "<tools>\n- read: Read file contents\n\nAdditional tools may be available.\n</tools>",
+                    "rules": "<rules>\n- Use read to examine files instead of cat or sed.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                    "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                    "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                    "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                  },
+                  "timestamp": 1767323045678,
+                  "toolsAdded": [
+                    {
+                      "name": "read",
+                      "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                      "parameters": {
+                        "type": "object",
+                        "required": [
+                          "path"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "description": "Path to the file to read (relative or absolute)"
+                          },
+                          "offset": {
+                            "type": "number",
+                            "description": "Line number to start reading from (1-indexed)"
+                          },
+                          "limit": {
+                            "type": "number",
+                            "description": "Maximum number of lines to read"
+                          }
+                        }
+                      },
+                      "constrainedSampling": {
+                        "type": "json_schema",
+                        "strict": "prefer"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000004",
+                "parentId": "00000003",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Before reload."
+                    }
+                  ],
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000005",
+                "parentId": "00000004",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "One."
+                    }
+                  ],
+                  "api": "faux-harness",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 1,
+                    "cacheRead": 0,
+                    "cacheWrite": 604,
+                    "totalTokens": 605,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 1767323045678,
+                  "durationMs": 0,
+                  "thinkingLevel": "off"
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000006",
+                "parentId": "00000005",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "After reload."
+                    }
+                  ],
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000007",
+                "parentId": "00000006",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Two."
+                    }
+                  ],
+                  "api": "faux-harness",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 1,
+                    "cacheRead": 604,
+                    "cacheWrite": 9,
+                    "totalTokens": 614,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 1767323045678,
+                  "durationMs": 0,
+                  "thinkingLevel": "off"
+                }
+              }
+            ]
+          }
+        ],
+        "workFiles": {}
+      },
+      "classes": [
+        "wall-clock"
+      ]
+    },
+    {
       "name": "reload-templates",
       "input": {
         "upstreamTests": [],
@@ -8123,7 +9181,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000007"
+                      "sessionId": "00000000-0000-7000-8000-000000000008"
                     }
                   }
                 ],
@@ -8942,7 +10000,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000007"
+                      "sessionId": "00000000-0000-7000-8000-000000000008"
                     }
                   }
                 ],
@@ -9393,7 +10451,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000007"
+                      "sessionId": "00000000-0000-7000-8000-000000000008"
                     }
                   }
                 ],
@@ -9614,14 +10672,14 @@
               }
             ],
             "sessionFiles": [
-              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000007.jsonl"
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000008.jsonl"
             ],
-            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000007.jsonl",
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000008.jsonl",
             "sessionLines": [
               {
                 "type": "session",
                 "version": 3,
-                "id": "00000000-0000-7000-8000-000000000007",
+                "id": "00000000-0000-7000-8000-000000000008",
                 "timestamp": "2026-01-02T03:04:05.678Z",
                 "cwd": "$ROOT/work"
               },

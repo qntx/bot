@@ -137,14 +137,7 @@ impl AgentSession {
         if let ToolsOption::Allow(entries) = &self.tools_option {
             let allowed = crate::tools::create_tool_name_matcher(entries);
             next.retain(|name| allowed(name) && !excluded(name));
-            let additions = registry
-                .names()
-                .into_iter()
-                .filter(|registered| {
-                    allowed(registered) && !excluded(registered) && !next.contains(registered)
-                })
-                .collect::<Vec<_>>();
-            next.extend(additions);
+            next.extend(registry.allowlist_additions(entries, &next, &excluded));
         } else {
             next.retain(|name| !excluded(name));
         }

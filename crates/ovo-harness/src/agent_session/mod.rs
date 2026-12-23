@@ -1166,9 +1166,13 @@ fn build_tool_loadout(
     } else {
         (Vec::new(), selected)
     };
+    let excluded = crate::tools::create_tool_name_matcher(&options.exclude_tools);
+    let mut requested = requested;
+    if let ToolsOption::Allow(entries) = &options.tools {
+        requested.extend(registry.allowlist_additions(entries, &requested, &excluded));
+    }
     let mut active_tools_vec = registry.apply_tool_loadout(&current, &requested);
     if !options.exclude_tools.is_empty() {
-        let excluded = crate::tools::create_tool_name_matcher(&options.exclude_tools);
         active_tools_vec.retain(|tool| !excluded(&tool.tool().name));
     }
     let active_names = active_tools_vec
