@@ -668,6 +668,33 @@
       ]
     },
     {
+      "id": "RES-SLASH-COMMANDS",
+      "upstream": [
+        "packages/coding-agent/src/core/slash-commands.ts",
+        "packages/coding-agent/src/core/source-info.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-mode.ts"
+      ],
+      "vectors": ["vectors/harness/resources.json"],
+      "rust": ["crates/ovo-harness/tests/it/resources_vectors.rs"],
+      "classes": [
+        "config-dir-name",
+        "engine-error-text",
+        "lone-surrogates",
+        "untrusted-context-files",
+        "wall-clock"
+      ]
+    },
+    {
+      "id": "RES-RELOAD",
+      "upstream": [
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/settings-manager.ts"
+      ],
+      "vectors": ["vectors/harness/reload.json"],
+      "rust": ["crates/ovo-harness/tests/it/session_vectors.rs"],
+      "classes": ["config-dir-name", "key-order", "wall-clock"]
+    },
+    {
       "id": "HARNESS-COMPACTION",
       "upstream": [
         "packages/coding-agent/src/core/compaction/compaction.ts",

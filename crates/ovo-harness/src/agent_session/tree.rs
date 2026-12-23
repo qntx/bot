@@ -344,7 +344,7 @@ async fn summarize_navigation(
         .custom_instructions
         .clone_from(&context.options.custom_instructions);
     options.replace_instructions = context.options.replace_instructions;
-    options.reserve_tokens = Some(context.shared.branch_summary_reserve_tokens);
+    options.reserve_tokens = Some(context.shared.branch_summary_reserve_tokens());
     let result = generate_with_retry_events(&context.entries, options, &context.shared).await;
     if result.aborted {
         return Ok(NavigationSummary::Aborted);
@@ -532,6 +532,7 @@ impl AgentSession {
         target_id: &str,
         options: NavigateTreeOptions,
     ) -> NavigationRun {
+        let activity = self.activity_lock.read().await;
         let (run, events, outcome) = NavigationRun::channel();
         let (settled_sender, settled) = Settled::new();
         let token = CancellationToken::new();
@@ -550,6 +551,7 @@ impl AgentSession {
             state.navigation_sender = Some(events.clone());
             state.navigation_settled = Some(settled);
         }
+        drop(activity);
         let occupancy = NavigationOccupancy {
             shared: Arc::clone(&self.shared),
             settled: Some(settled_sender),
@@ -608,7 +610,7 @@ impl AgentSession {
         let context = NavigationContext {
             shared: Arc::clone(&self.shared),
             agent: Arc::clone(&self.agent),
-            registry: Arc::clone(&self.registry),
+            registry: self.registry(),
             exclude_tools: self.exclude_tools.clone(),
             active_tools: Arc::clone(&self.active_tools),
             target_id: target_id.to_owned(),

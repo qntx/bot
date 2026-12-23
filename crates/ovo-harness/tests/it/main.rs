@@ -31,6 +31,7 @@ mod compaction_properties;
 mod compaction_vectors;
 mod lifecycle_vectors;
 mod queue_vectors;
+mod reload;
 mod resources_trust;
 mod resources_vectors;
 mod runtime;

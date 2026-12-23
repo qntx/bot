@@ -5,6 +5,7 @@ pub mod compaction;
 pub mod events;
 pub mod queue;
 mod recovery;
+mod reload;
 pub mod stats;
 pub mod tree;
 
@@ -33,6 +34,7 @@ use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
 pub use queue::{ClearedQueues, StreamingBehavior};
+pub use reload::ReloadError;
 use serde_json::{Map, Value};
 pub use stats::{ContextUsage, SessionStats, TokenTotals};
 use tokio::sync::mpsc;
@@ -96,18 +98,9 @@ pub struct AgentSessionOptions {
     pub package_dir: PathBuf,
     /// Client identity for provider requests.
     pub identity: Option<ClientIdentity>,
-    /// Project context files for the system prompt.
-    pub context_files: Vec<crate::resources::context::ContextFile>,
-    /// Custom system prompt replacing the preamble (empty-none semantics
-    /// resolved by the resource loader already).
-    pub custom_prompt: Option<String>,
-    /// Append-system-prompt pieces joined with `\n\n`.
-    pub append_system_prompt: String,
-    /// Loaded skills: model-invocable ones render in the system prompt,
-    /// every one expands `/skill:<name>` commands.
-    pub skills: Vec<crate::resources::skills::Skill>,
-    /// Loaded prompt templates for `/template` expansion.
-    pub prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
+    /// The resource loader owning context files, system-prompt additions,
+    /// skills, and prompt templates (agent-session.ts `_resourceLoader`).
+    pub resource_loader: crate::resources::ResourceLoader,
 }
 
 impl std::fmt::Debug for AgentSessionOptions {
@@ -154,11 +147,7 @@ impl AgentSessionOptions {
             sources,
             package_dir,
             identity: None,
-            context_files: Vec::new(),
-            custom_prompt: None,
-            append_system_prompt: String::new(),
-            skills: Vec::new(),
-            prompt_templates: Vec::new(),
+            resource_loader: crate::resources::ResourceLoader::default(),
         }
     }
 }
@@ -339,12 +328,14 @@ pub(crate) struct Shared {
     state: Mutex<MutableState>,
     agent: Mutex<Option<Arc<Agent>>>,
     context_window: u64,
-    retry: recovery::RetryConfig,
-    summarization_retry: ovo_ai::retry::RetryPolicy,
-    branch_summary_reserve_tokens: u64,
-    compaction: crate::compaction::CompactionOptions,
-    /// The session's image auto-resize setting (`settingsManager.getImageAutoResize()`).
-    image_auto_resize: bool,
+    /// The one settings owner of the session. Runtime readers lock it at
+    /// the moment upstream reads `this.settingsManager`, so a reload is
+    /// visible to the next decision rather than to copies baked at creation.
+    /// The handle is shared of its own right: the stream closure captures
+    /// exactly this Arc, never the enclosing `Shared`, because `Shared`
+    /// stores the closure and a strong reference would keep both alive
+    /// forever.
+    settings: Arc<Mutex<ovo_config::SettingsManager>>,
     current_model: Mutex<Option<Model>>,
     stream_fn: Mutex<Option<Arc<dyn ovo_agent::StreamFn>>>,
     base_stream_options: Mutex<Option<SimpleStreamOptions>>,
@@ -356,6 +347,62 @@ impl Shared {
         self.state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(crate) fn settings(&self) -> std::sync::MutexGuard<'_, ovo_config::SettingsManager> {
+        self.settings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `settingsManager.getRetrySettings()` converted to the agent-turn
+    /// retry shape, read where upstream reads it.
+    pub(crate) fn retry_config(&self) -> recovery::RetryConfig {
+        let retry = self.settings().retry_settings();
+        recovery::RetryConfig {
+            enabled: retry.enabled,
+            max_retries: ovo_config::settings::json_number_as_u32(retry.max_retries),
+            base_delay_ms: ovo_config::settings::json_number_as_u64(retry.base_delay_ms),
+            max_agent_delay_ms: ovo_config::settings::json_number_as_u64(retry.max_agent_delay_ms),
+        }
+    }
+
+    /// `settingsManager.getRetrySettings()` converted to the stream retry
+    /// policy summarization calls receive where upstream passes it.
+    pub(crate) fn summarization_retry(&self) -> ovo_ai::retry::RetryPolicy {
+        let retry = self.settings().retry_settings();
+        let mut policy = ovo_ai::retry::RetryPolicy::default();
+        policy.enabled = retry.enabled;
+        policy.max_retries = ovo_config::settings::json_number_as_u32(retry.max_retries);
+        policy.base_delay_ms = retry.base_delay_ms;
+        policy.max_agent_delay_ms = Some(retry.max_agent_delay_ms);
+        policy
+    }
+
+    /// `settingsManager.getCompactionSettings(model)` at one compaction decision.
+    pub(crate) fn compaction_options(
+        &self,
+        model: Option<&Model>,
+    ) -> crate::compaction::CompactionOptions {
+        let settings = self.settings();
+        compaction_options_from_settings(&settings, model)
+    }
+
+    /// `settingsManager.getBranchSummarySettings().reserveTokens`.
+    pub(crate) fn branch_summary_reserve_tokens(&self) -> u64 {
+        ovo_config::settings::json_number_as_u64(
+            self.settings().branch_summary_settings().reserve_tokens,
+        )
+    }
+
+    /// `settingsManager.getImageAutoResize()`.
+    pub(crate) fn image_auto_resize(&self) -> bool {
+        self.settings().image_auto_resize()
+    }
+
+    /// `settingsManager.getBlockImages()`.
+    pub(crate) fn block_images(&self) -> bool {
+        self.settings().block_images()
     }
 
     async fn emit(&self, event: SessionEvent) {
@@ -541,7 +588,7 @@ impl Listener {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref(),
-            self.shared.image_auto_resize,
+            self.shared.image_auto_resize(),
         );
         if normalized == *message {
             return None;
@@ -606,7 +653,7 @@ impl Listener {
                 self.shared.context_window,
                 attempt,
                 aborted,
-                self.shared.retry,
+                self.shared.retry_config(),
             );
             self.shared
                 .emit(SessionEvent::AgentEnd {
@@ -726,17 +773,15 @@ pub struct AgentSession {
     package_dir: PathBuf,
     cwd: PathBuf,
     home: PathBuf,
-    settings: Mutex<ovo_config::SettingsManager>,
     executor: Arc<dyn Executor>,
-    shell_temp_dir: PathBuf,
-    shell_bin_dir: Option<PathBuf>,
-    shell_env_base: ovo_tools::EnvBase,
-    registry: Arc<ToolRegistry>,
+    shell_environment: Mutex<ShellEnvironment>,
+    registry: Mutex<Arc<ToolRegistry>>,
+    activity_lock: tokio::sync::RwLock<()>,
     exclude_tools: Vec<String>,
     active_tools: Arc<Mutex<Vec<String>>>,
     system_base: Mutex<SystemPromptOptions>,
-    skills: Vec<crate::resources::skills::Skill>,
-    prompt_templates: Vec<crate::resources::templates::PromptTemplate>,
+    resource_loader: Mutex<crate::resources::ResourceLoader>,
+    tools_option: ToolsOption,
     session_id: String,
     session_file: Option<PathBuf>,
     model_fallback_message: Option<String>,
@@ -1101,23 +1146,15 @@ fn build_tool_loadout(
     ),
     CreateError,
 > {
-    let mut tool_context = ToolContext::new(options.cwd.clone(), Arc::clone(&options.executor))?;
-    if let Some(temp_dir) = &options.shell_temp_dir {
-        tool_context = tool_context.with_temp_dir(temp_dir.clone());
-    }
-    if let Some(bin_dir) = &options.shell_bin_dir {
-        tool_context = tool_context.with_bin_dir(Some(bin_dir.clone()));
-    }
-    tool_context.images.auto_resize = options.settings.image_auto_resize();
-    let mut bash_options = ovo_tools::BashOptions::default();
-    bash_options.command_prefix = options.settings.shell_command_prefix();
-    // JavaScript's `if (customShellPath)` treats the empty string as absent.
-    bash_options.shell_path = options
-        .settings
-        .shell_path(&options.home)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
-    let registry = Arc::new(ToolRegistry::new(&tool_context, bash_options));
+    let (registry, shell_environment) = create_tool_registry(
+        &options.cwd,
+        &options.executor,
+        options.shell_temp_dir.as_ref(),
+        options.shell_bin_dir.as_ref(),
+        &options.settings,
+        &options.home,
+    )
+    .map_err(CreateError::ToolContext)?;
     let selected =
         selected_tool_names(&options.tools, options.settings.default_tools().as_deref())?;
     let (current, requested) = if uses_default_tools(&options.tools) && snapshot.has_existing {
@@ -1131,21 +1168,56 @@ fn build_tool_loadout(
     } else {
         (Vec::new(), selected)
     };
+    let excluded = crate::tools::create_tool_name_matcher(&options.exclude_tools);
+    let mut requested = requested;
+    if let ToolsOption::Allow(entries) = &options.tools {
+        requested.extend(registry.allowlist_additions(entries, &requested, &excluded));
+    }
     let mut active_tools_vec = registry.apply_tool_loadout(&current, &requested);
     if !options.exclude_tools.is_empty() {
-        let excluded = crate::tools::create_tool_name_matcher(&options.exclude_tools);
         active_tools_vec.retain(|tool| !excluded(&tool.tool().name));
     }
     let active_names = active_tools_vec
         .iter()
         .map(|tool| tool.tool().name.clone())
         .collect::<Vec<_>>();
+    Ok((registry, active_tools_vec, active_names, shell_environment))
+}
+
+/// The registry half of tool construction (`_buildRuntime`'s
+/// `createAllToolDefinitions`): a fresh registry over the current
+/// settings' shell and image values, plus the shell environment the
+/// context carries.
+fn create_tool_registry(
+    cwd: &std::path::Path,
+    executor: &Arc<dyn Executor>,
+    shell_temp_dir: Option<&PathBuf>,
+    shell_bin_dir: Option<&PathBuf>,
+    settings: &ovo_config::SettingsManager,
+    home: &std::path::Path,
+) -> Result<(Arc<ToolRegistry>, ShellEnvironment), ovo_tools::ToolContextError> {
+    let mut tool_context = ToolContext::new(cwd.to_path_buf(), Arc::clone(executor))?;
+    if let Some(temp_dir) = shell_temp_dir {
+        tool_context = tool_context.with_temp_dir(temp_dir.clone());
+    }
+    if let Some(bin_dir) = shell_bin_dir {
+        tool_context = tool_context.with_bin_dir(Some(bin_dir.clone()));
+    }
+    tool_context.images.auto_resize = settings.image_auto_resize();
+    let mut bash_options = ovo_tools::BashOptions::default();
+    bash_options.command_prefix = settings.shell_command_prefix();
+    // JavaScript's `if (customShellPath)` treats the empty string as absent.
+    bash_options.shell_path = settings
+        .shell_path(home)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let registry = Arc::new(ToolRegistry::new(&tool_context, bash_options));
     let shell_environment = ShellEnvironment {
         temp_dir: tool_context.temp_dir.clone(),
         bin_dir: tool_context.bin_dir.clone(),
         env_base: tool_context.env_base,
     };
-    Ok((registry, active_tools_vec, active_names, shell_environment))
+    Ok((registry, shell_environment))
 }
 
 /// Shell execution environment pieces shared by the bash tool and user
@@ -1194,6 +1266,70 @@ async fn persist_initial_state(
     Ok(())
 }
 
+/// `buildRequestOptions` (sdk.ts L193-L204): the request-time provider-retry
+/// and idle-timeout triple — the effective timeout, the retry count when the
+/// setting carries one, and the retry-delay ceiling.
+fn stream_retry_values(settings: &ovo_config::SettingsManager) -> (u64, Option<u32>, f64) {
+    let provider_retry = settings.provider_retry_settings();
+    let idle_ms = ovo_config::settings::json_number_as_u64(
+        settings.http_idle_timeout_ms().unwrap_or(300_000.0),
+    );
+    let idle_fallback = if idle_ms == 0 { 2_147_483_647 } else { idle_ms };
+    (
+        provider_retry
+            .timeout_ms
+            .map_or(idle_fallback, ovo_config::settings::json_number_as_u64),
+        provider_retry
+            .max_retries
+            .map(ovo_config::settings::json_number_as_u32),
+        provider_retry.max_retry_delay_ms,
+    )
+}
+
+/// The stream closure of the session. It captures the settings handle and
+/// the models only — never `Shared`, which itself stores the closure, so a
+/// strong capture would keep both alive forever.
+fn build_stream_fn(
+    shared: &Arc<Shared>,
+    models: &Arc<ovo_ai::models::Models>,
+) -> Arc<dyn ovo_agent::StreamFn> {
+    let settings = Arc::clone(&shared.settings);
+    let models = Arc::clone(models);
+    Arc::new(
+        move |model: &Model,
+              context: ovo_ai::transcript::TranscriptContext,
+              mut per_call_options: SimpleStreamOptions| {
+            // sdk.ts `buildRequestOptions` runs inside the stream function, so
+            // these settings are request-time reads rather than creation-time
+            // copies. Explicit per-call values win exactly as upstream's `??`.
+            {
+                let (timeout_ms, max_retries, max_retry_delay_ms) = stream_retry_values(
+                    &settings
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+                per_call_options.base.timeout_ms.get_or_insert(timeout_ms);
+                if per_call_options.base.max_retries.is_none() {
+                    per_call_options.base.max_retries = max_retries;
+                }
+                per_call_options
+                    .base
+                    .max_retry_delay_ms
+                    .get_or_insert(max_retry_delay_ms);
+            }
+            models.stream_simple(
+                model,
+                &ovo_ai::types::context::Context {
+                    system_prompt: None,
+                    messages: context.into_messages(),
+                    tools: None,
+                },
+                Some(per_call_options),
+            )
+        },
+    )
+}
+
 /// Construct the agent with the stream function, initial state, hooks, and
 /// listener wired to the shared runtime state.
 fn build_agent(
@@ -1211,42 +1347,14 @@ fn build_agent(
         .collect::<Vec<_>>();
     let mut stream_options = SimpleStreamOptions::default();
     stream_options.base.identity.clone_from(&options.identity);
-    let provider_retry = options.settings.provider_retry_settings();
-    stream_options.base.max_retry_delay_ms = Some(provider_retry.max_retry_delay_ms);
-    stream_options.base.max_retries = provider_retry
-        .max_retries
-        .map(ovo_config::settings::json_number_as_u32);
-    // sdk.ts L342-L346: the provider-retry timeout wins; otherwise the HTTP
-    // idle timeout applies, `0` meaning upstream's ceiling.
-    let idle_ms = ovo_config::settings::json_number_as_u64(
-        options.settings.http_idle_timeout_ms().unwrap_or(300_000.0),
-    );
-    let idle_fallback = if idle_ms == 0 { 2_147_483_647 } else { idle_ms };
-    stream_options.base.timeout_ms = Some(
-        provider_retry
-            .timeout_ms
-            .map_or(idle_fallback, ovo_config::settings::json_number_as_u64),
-    );
-    stream_options.thinking_budgets = options
-        .settings
-        .thinking_budgets()
-        .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
+    {
+        let settings = shared.settings();
+        stream_options.thinking_budgets = settings
+            .thinking_budgets()
+            .and_then(|budgets| thinking_budgets_from_raw(&budgets.raw));
+    }
     stream_options.base.session_id = Some(snapshot.session_id.clone());
-    let models = Arc::clone(&options.models);
-    let stream_fn = move |model: &Model,
-                          context: ovo_ai::transcript::TranscriptContext,
-                          per_call_options: SimpleStreamOptions| {
-        models.stream_simple(
-            model,
-            &ovo_ai::types::context::Context {
-                system_prompt: None,
-                messages: context.into_messages(),
-                tools: None,
-            },
-            Some(per_call_options),
-        )
-    };
-    let stream_fn: Arc<dyn ovo_agent::StreamFn> = Arc::new(stream_fn);
+    let stream_fn = build_stream_fn(shared, &options.models);
     *shared
         .stream_fn
         .lock()
@@ -1255,19 +1363,27 @@ fn build_agent(
         .base_stream_options
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stream_options.clone());
+    // sdk.js L287: the agent carries the `maxRetryDelayMs` of its creation on
+    // every loop config, so an ordinary request keeps this cap no matter what
+    // a reload changes; the `??` fallback inside the stream closure only ever
+    // fires for summary requests, which are built off `base_stream_options`
+    // stored above and therefore read the current cap.
+    stream_options.base.max_retry_delay_ms = Some(
+        shared
+            .settings()
+            .provider_retry_settings()
+            .max_retry_delay_ms,
+    );
     let mut agent_options = AgentOptions::new(stream_fn);
     agent_options.initial_state.system_prompt = None;
     agent_options.initial_state.model = selected_model;
     agent_options.initial_state.thinking_level = Some(thinking);
     agent_options.initial_state.tools = Vec::new();
     agent_options.initial_state.messages = messages;
-    agent_options.hooks = Arc::new(compaction::Hooks::new(
-        Arc::clone(shared),
-        options.settings.block_images(),
-    ));
+    agent_options.hooks = Arc::new(compaction::Hooks::new(Arc::clone(shared)));
     agent_options.stream_options = stream_options;
-    agent_options.steering_mode = queue_mode(options.settings.steering_mode());
-    agent_options.follow_up_mode = queue_mode(options.settings.follow_up_mode());
+    agent_options.steering_mode = queue_mode(shared.settings().steering_mode());
+    agent_options.follow_up_mode = queue_mode(shared.settings().follow_up_mode());
     agent_options.listener = Some(Arc::new(Listener {
         shared: Arc::clone(shared),
     }));
@@ -1282,20 +1398,16 @@ fn build_agent(
 /// Ill-typed values validate as settings errors upstream; treated as
 /// absent here, matching the documented settings-ill-typed behaviour.
 fn compaction_options_from_settings(
-    options: &AgentSessionOptions,
+    settings: &ovo_config::SettingsManager,
     model: Option<&Model>,
 ) -> crate::compaction::CompactionOptions {
     let key = model.map(|model| (model.provider.as_str(), model.id.as_str()));
-    let reserve = options
-        .settings
-        .compaction_reserve_tokens(key)
-        .unwrap_or(16_384);
-    let keep = options
-        .settings
+    let reserve = settings.compaction_reserve_tokens(key).unwrap_or(16_384);
+    let keep = settings
         .compaction_keep_recent_tokens(key)
         .unwrap_or(20_000);
     let mut compaction = crate::compaction::CompactionOptions::default();
-    compaction.settings.enabled = options.settings.compaction_enabled();
+    compaction.settings.enabled = settings.compaction_enabled();
     compaction.settings.reserve_tokens = reserve;
     compaction.settings.keep_recent_tokens = keep;
     compaction
@@ -1315,16 +1427,17 @@ fn build_system_prompt_base(
     prompt_options.selected_tools = active_names;
     prompt_options.tool_snippets = registry.snippets().to_vec();
     prompt_options.tool_guidelines = registry.guidelines().to_vec();
+    let resources = options.resource_loader.resources();
     prompt_options
         .custom_prompt
-        .clone_from(&options.custom_prompt);
+        .clone_from(&resources.custom_prompt);
     prompt_options
         .append_system_prompt
-        .clone_from(&options.append_system_prompt);
+        .clone_from(&resources.append_system_prompt);
     prompt_options
         .context_files
-        .clone_from(&options.context_files);
-    prompt_options.skills.clone_from(&options.skills);
+        .clone_from(&resources.context_files);
+    prompt_options.skills.clone_from(&resources.skills);
     prompt_options
 }
 
@@ -1335,7 +1448,7 @@ impl AgentSession {
     /// Returns [`CreateError`] for invalid tool context/selection, writer
     /// creation, initial persistence, or model availability failures.
     pub async fn new(
-        options: AgentSessionOptions,
+        mut options: AgentSessionOptions,
         session: SessionManager,
     ) -> Result<Self, CreateError> {
         let snapshot = SessionSnapshot::from(&session);
@@ -1347,37 +1460,20 @@ impl AgentSession {
         let (registry, active_tools_vec, active_names, shell_environment) =
             build_tool_loadout(&options, &snapshot)?;
         persist_initial_state(&writer, &snapshot, model.as_ref(), thinking).await?;
+        // Creation has finished reading the manager. Move that same owner
+        // into the shared runtime state; the in-memory placeholder left in
+        // `options` is never read and drops with the rest of the inputs.
+        let settings = std::mem::replace(
+            &mut options.settings,
+            ovo_config::SettingsManager::in_memory(Map::new()),
+        );
 
         let shared = Arc::new(Shared {
             writer: Arc::clone(&writer),
             state: Mutex::new(MutableState::default()),
             agent: Mutex::new(None),
             context_window: model.as_ref().map_or(0, |model| model.context_window),
-            retry: {
-                let retry = options.settings.retry_settings();
-                recovery::RetryConfig {
-                    enabled: retry.enabled,
-                    max_retries: ovo_config::settings::json_number_as_u32(retry.max_retries),
-                    base_delay_ms: ovo_config::settings::json_number_as_u64(retry.base_delay_ms),
-                    max_agent_delay_ms: ovo_config::settings::json_number_as_u64(
-                        retry.max_agent_delay_ms,
-                    ),
-                }
-            },
-            summarization_retry: {
-                let retry = options.settings.retry_settings();
-                let mut policy = ovo_ai::retry::RetryPolicy::default();
-                policy.enabled = retry.enabled;
-                policy.max_retries = ovo_config::settings::json_number_as_u32(retry.max_retries);
-                policy.base_delay_ms = retry.base_delay_ms;
-                policy.max_agent_delay_ms = Some(retry.max_agent_delay_ms);
-                policy
-            },
-            branch_summary_reserve_tokens: ovo_config::settings::json_number_as_u64(
-                options.settings.branch_summary_settings().reserve_tokens,
-            ),
-            compaction: compaction_options_from_settings(&options, model.as_ref()),
-            image_auto_resize: options.settings.image_auto_resize(),
+            settings: Arc::new(Mutex::new(settings)),
             current_model: Mutex::new(model.clone()),
             stream_fn: Mutex::new(None),
             base_stream_options: Mutex::new(None),
@@ -1395,21 +1491,19 @@ impl AgentSession {
         Ok(Self {
             agent,
             shared,
-            registry,
+            registry: Mutex::new(registry),
+            activity_lock: tokio::sync::RwLock::new(()),
             exclude_tools: options.exclude_tools.clone(),
-            skills: options.skills.clone(),
-            prompt_templates: options.prompt_templates.clone(),
+            resource_loader: Mutex::new(options.resource_loader),
+            tools_option: options.tools.clone(),
             models: options.models,
             spawner: options.spawner,
             sources: options.sources,
             package_dir: options.package_dir,
             cwd: options.cwd.clone(),
             home: options.home.clone(),
-            settings: Mutex::new(options.settings),
             executor: Arc::clone(&options.executor),
-            shell_temp_dir: shell_environment.temp_dir,
-            shell_bin_dir: shell_environment.bin_dir,
-            shell_env_base: shell_environment.env_base,
+            shell_environment: Mutex::new(shell_environment),
             active_tools: Arc::new(Mutex::new(prompt_options.selected_tools.clone())),
             system_base: Mutex::new(prompt_options),
             session_id: snapshot.session_id,
@@ -1455,6 +1549,32 @@ impl AgentSession {
             .clone()
     }
 
+    fn registry(&self) -> Arc<ToolRegistry> {
+        Arc::clone(
+            &self
+                .registry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
+    }
+
+    fn shell_environment(&self) -> ShellEnvironment {
+        self.shell_environment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// A snapshot of the currently loaded resources.
+    #[must_use]
+    pub fn resources(&self) -> crate::resources::Resources {
+        self.resource_loader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resources()
+            .clone()
+    }
+
     /// Session id.
     #[must_use]
     pub fn session_id(&self) -> String {
@@ -1471,6 +1591,23 @@ impl AgentSession {
     #[must_use]
     pub fn model_fallback_message(&self) -> Option<String> {
         self.model_fallback_message.clone()
+    }
+
+    /// `/skill:…` and `/template` expansion over the currently loaded
+    /// resources, in upstream order.
+    fn expand_command_text(
+        &self,
+        text: &str,
+    ) -> (String, Option<crate::resources::expand::ExpansionError>) {
+        let loader = self
+            .resource_loader
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let resources = loader.resources();
+        let (text, error) = crate::resources::expand::expand_skill_command(text, &resources.skills);
+        let text = crate::resources::templates::expand_prompt_template(&text, &resources.templates);
+        drop(loader);
+        (text, error)
     }
 
     fn prompt_options(&self) -> SystemPromptOptions {
@@ -1553,6 +1690,7 @@ impl AgentSession {
         text: String,
         options: PromptOptions,
     ) -> Result<PromptOutcome, PromptError> {
+        let activity = self.activity_lock.read().await;
         if let Some(error) = &self.shared.lock().persist_error {
             return Err(PromptError::Persist(error.clone()));
         }
@@ -1574,10 +1712,7 @@ impl AgentSession {
             images,
             streaming_behavior,
         } = options;
-        let (text, expansion_error) =
-            crate::resources::expand::expand_skill_command(&text, &self.skills);
-        let text =
-            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+        let (text, expansion_error) = self.expand_command_text(&text);
 
         if self.shared.lock().active {
             // Upstream decrements `_promptPreflightCount` in the `finally`
@@ -1630,6 +1765,7 @@ impl AgentSession {
             state.settled = Some(settled);
             state.active_sender = Some(sender.clone());
         }
+        drop(activity);
         if let Some(assistant) = compaction::run_last_assistant(&self.shared) {
             let _ = recovery::check_compaction(&self.shared, &assistant, false).await;
         }
@@ -1640,7 +1776,7 @@ impl AgentSession {
             starting.push(system);
         }
         let (images, hints) =
-            normalize_prompt_images(images, &model, self.shared.image_auto_resize);
+            normalize_prompt_images(images, &model, self.shared.image_auto_resize());
         let text = if hints.is_empty() {
             text
         } else {
@@ -1780,15 +1916,17 @@ impl AgentSession {
     /// error upstream reports through `extensionRunner.emitError`
     /// (agent-session.ts L2401-L2408) is the return value; the text enters
     /// the queue unexpanded either way.
+    ///
+    /// The returned expansion error is the only report of the failure —
+    /// RPC turns it into an `extension_error` record — so it must not be
+    /// dropped silently.
+    #[must_use]
     pub async fn steer(
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
-        let (text, expansion_error) =
-            crate::resources::expand::expand_skill_command(&text, &self.skills);
-        let text =
-            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+        let (text, expansion_error) = self.expand_command_text(&text);
         self.queue_steering(text, images).await;
         expansion_error
     }
@@ -1797,15 +1935,13 @@ impl AgentSession {
     /// L2464-L2474). Delivered when the agent has no more tool calls or
     /// steering messages. Same expansion and error contract as
     /// [`AgentSession::steer`].
+    #[must_use]
     pub async fn follow_up(
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
-        let (text, expansion_error) =
-            crate::resources::expand::expand_skill_command(&text, &self.skills);
-        let text =
-            crate::resources::templates::expand_prompt_template(&text, &self.prompt_templates);
+        let (text, expansion_error) = self.expand_command_text(&text);
         self.queue_follow_up(text, images).await;
         expansion_error
     }
@@ -1863,20 +1999,14 @@ impl AgentSession {
     /// so a write failure is dropped here as there.
     pub fn set_steering_mode(&self, mode: QueueMode) {
         self.agent.set_steering_mode(mode);
-        let mut settings = self
-            .settings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut settings = self.shared.settings();
         drop(settings.set_steering_mode(settings_queue_mode(mode)));
     }
 
     /// `setFollowUpMode` (agent-session.ts L2952-L2956).
     pub fn set_follow_up_mode(&self, mode: QueueMode) {
         self.agent.set_follow_up_mode(mode);
-        let mut settings = self
-            .settings
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut settings = self.shared.settings();
         drop(settings.set_follow_up_mode(settings_queue_mode(mode)));
     }
 
@@ -1924,10 +2054,7 @@ impl AgentSession {
         // The prefix and shell path read at call time (agent-session.ts
         // L4101-L4104); the recorded command is the unresolved one.
         let (prefix, shell_path) = {
-            let settings = self
-                .settings
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let settings = self.shared.settings();
             (
                 settings.shell_command_prefix(),
                 settings
@@ -1945,7 +2072,7 @@ impl AgentSession {
             shell_path,
             self.cwd.clone(),
             self.bash_exec_env(),
-            self.shell_temp_dir.clone(),
+            self.shell_environment().temp_dir,
             token.clone(),
         );
         let shared = Arc::clone(&self.shared);
@@ -1992,8 +2119,9 @@ impl AgentSession {
     /// manipulation; that is bash-tool surface only).
     fn bash_exec_env(&self) -> ovo_tools::ExecEnv {
         let mut environment = ovo_tools::ExecEnv::default();
-        environment.base = self.shell_env_base.clone();
-        environment.path_prepend.clone_from(&self.shell_bin_dir);
+        let shell = self.shell_environment();
+        environment.base = shell.env_base;
+        environment.path_prepend.clone_from(&shell.bin_dir);
         environment
     }
 
@@ -2022,6 +2150,7 @@ impl AgentSession {
     /// returned stream carries the compaction lifecycle events.
     #[must_use]
     pub async fn compact(&self, custom_instructions: Option<String>) -> CompactionRun {
+        let activity = self.activity_lock.read().await;
         self.abort().await;
         let (run, sender, outcome) = CompactionRun::channel();
         let (settled_sender, settled) = Settled::new();
@@ -2031,6 +2160,7 @@ impl AgentSession {
             state.manual_compaction_sender = Some(sender.clone());
             state.manual_compaction_settled = Some(settled);
         }
+        drop(activity);
         let shared = Arc::clone(&self.shared);
         let package_dir = self.package_dir.clone();
         self.spawner.spawn(Box::pin(async move {
@@ -2201,6 +2331,65 @@ async fn finish_post_run(
     )]
     let _ = settled.send(());
     drop(sender);
+}
+
+#[cfg(test)]
+mod stream_closure_retention {
+    use std::sync::{Arc, Mutex};
+
+    use super::{MutableState, Shared, build_stream_fn};
+    use crate::writer::SessionWriter;
+
+    fn test_shared(settings: &Arc<Mutex<ovo_config::SettingsManager>>) -> Arc<Shared> {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.keep();
+        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
+        let store = ovo_session::SessionStore::new(root.join("agent"), Arc::clone(&sources));
+        let session = store
+            .create(
+                &root.join("work").to_string_lossy(),
+                ovo_session::CreateOptions::default(),
+            )
+            .expect("session");
+        let writer = Arc::new(SessionWriter::spawn(session).expect("writer"));
+        Arc::new(Shared {
+            writer,
+            state: Mutex::new(MutableState::default()),
+            agent: Mutex::new(None),
+            context_window: 0,
+            settings: Arc::clone(settings),
+            current_model: Mutex::new(None),
+            stream_fn: Mutex::new(None),
+            base_stream_options: Mutex::new(None),
+            sources,
+        })
+    }
+
+    /// The stream closure must capture the settings handle and nothing of the
+    /// enclosing `Shared`: `Shared` stores the closure itself, so a strong
+    /// capture would keep both alive forever.
+    #[test]
+    fn stream_closure_captures_settings_not_shared() {
+        let settings = Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
+            serde_json::Map::new(),
+        )));
+        let shared = test_shared(&settings);
+        let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
+        let shared_before = Arc::strong_count(&shared);
+        let settings_before = Arc::strong_count(&settings);
+        let closure = build_stream_fn(&shared, &models);
+        assert_eq!(
+            Arc::strong_count(&settings),
+            settings_before + 1,
+            "the closure holds exactly one settings handle"
+        );
+        assert_eq!(
+            Arc::strong_count(&shared),
+            shared_before,
+            "the closure must not hold a strong reference to Shared"
+        );
+        drop(closure);
+    }
 }
 
 #[cfg(test)]

@@ -154,10 +154,37 @@ pub(super) fn thinking_wire(level: ModelThinkingLevel) -> String {
 static PI_BASH_LOG_NAME: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"pi-bash-[0-9a-f]{16}\.log").expect("pi bash log pattern"));
 
+/// The upstream `.pi` project directory read as ovo's `.ovo`: every `.pi`
+/// path component (bounded by a slash or a string edge on both sides)
+/// becomes `.ovo`; any other occurrence passes through. ovo never emits
+/// `.pi` itself, so applying the same substitution to both sides of a
+/// comparison changes equality only where the directory name is the
+/// documented divergence.
+pub(super) fn pi_to_ovo(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let mut search = 0usize;
+    while let Some(found) = text[search..].find(".pi") {
+        let index = search + found;
+        let before_ok = index == 0 || bytes[index - 1] == b'/';
+        let after_index = index + 3;
+        let after_ok = after_index == text.len() || bytes[after_index] == b'/';
+        if before_ok && after_ok {
+            out.push_str(&text[cursor..index]);
+            out.push_str(".ovo");
+            cursor = after_index;
+        }
+        search = after_index;
+    }
+    out.push_str(&text[cursor..]);
+    out
+}
+
 pub(super) fn normalize_root_text(text: &str, root: &str) -> String {
-    PI_BASH_LOG_NAME
-        .replace_all(&text.replace(root, "$ROOT"), "pi-bash-$$HEX.log")
-        .into_owned()
+    let rooted = text.replace(root, "$ROOT");
+    let replaced = PI_BASH_LOG_NAME.replace_all(&rooted, "pi-bash-$$HEX.log");
+    pi_to_ovo(&replaced)
 }
 
 pub(super) fn normalize_root(value: &Value, root: &str) -> Value {
@@ -420,6 +447,7 @@ pub(super) fn faux_for(input: &Value) -> FauxProvider {
 pub(super) fn request_recorder(
     responses: &[Value],
     requests: &Arc<Mutex<Vec<Value>>>,
+    record_retry_options: bool,
 ) -> Vec<FauxResponseStep> {
     responses
         .iter()
@@ -437,6 +465,14 @@ pub(super) fn request_recorder(
                 }
                 if let Some(session_id) = &options.base.session_id {
                     object.insert("sessionId".to_owned(), json!(session_id));
+                }
+                if record_retry_options {
+                    if let Some(max_retries) = options.base.max_retries {
+                        object.insert("maxRetries".to_owned(), json!(max_retries));
+                    }
+                    if let Some(max_retry_delay_ms) = options.base.max_retry_delay_ms {
+                        object.insert("maxRetryDelayMs".to_owned(), json!(max_retry_delay_ms));
+                    }
                 }
                 requests.lock().expect("requests").push(json!({
                     "context": {"messages": context.messages()},

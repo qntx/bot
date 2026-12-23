@@ -34,3 +34,12 @@ export declare function loadPromptTemplates(options: {
   promptPaths: string[];
   includeDefaults: boolean;
 }): { templates: LoadedTemplate[]; diagnostics: Diagnostic[] };
+
+/** One entry of the built-in slash-command catalog (`BuiltinSlashCommand`). */
+export type BuiltinSlashCommand = {
+  name: string;
+  description: string;
+  argumentHint?: string;
+};
+
+export declare const BUILTIN_SLASH_COMMANDS: ReadonlyArray<BuiltinSlashCommand>;

@@ -319,12 +319,11 @@ impl ToolRegistry {
         &self.guidelines
     }
 
-    /// Apply a loadout: active tools that remain requested keep their order;
-    /// newly active tools append in requested order. Plain unknown names are
-    /// ignored; patterns match registered tools. Upstream order
-    /// (`_refreshToolRegistry` + `_applyToolLoadout`): exact entries resolve
-    /// at their input positions — pattern strings never resolve — and
-    /// pattern-matched tools follow in registry order.
+    /// Apply a loadout (`_applyToolLoadout`): active tools that remain
+    /// requested keep their order; newly active exact names append in
+    /// requested order. Unknown names and pattern strings never resolve here —
+    /// upstream expands patterns only while refreshing a registry governed by
+    /// the explicit `--tools` allowlist.
     #[must_use]
     pub fn apply_tool_loadout(
         &self,
@@ -333,31 +332,32 @@ impl ToolRegistry {
     ) -> Vec<Arc<dyn AgentTool>> {
         let mut names = retained_exact_names(current, requested);
         self.append_exact_names(requested, &mut names);
-        self.append_wildcard_matches(requested, &mut names);
         names.iter().filter_map(|name| self.get(name)).collect()
+    }
+
+    /// The registry-order additions an explicit `--tools` allowlist
+    /// activates (`_refreshToolRegistry`): every registered name it matches,
+    /// including names matched through wildcard entries.
+    #[must_use]
+    pub fn allowlist_additions(
+        &self,
+        entries: &[String],
+        requested: &[String],
+        excluded: &dyn Fn(&str) -> bool,
+    ) -> Vec<String> {
+        let allowed = create_tool_name_matcher(entries);
+        self.names()
+            .into_iter()
+            .filter(|registered| {
+                allowed(registered) && !excluded(registered) && !requested.contains(registered)
+            })
+            .collect()
     }
 
     fn append_exact_names(&self, requested: &[String], names: &mut Vec<String>) {
         for entry in requested {
             if !entry.contains('*') && self.get(entry).is_some() && !names.contains(entry) {
                 names.push(entry.clone());
-            }
-        }
-    }
-
-    fn append_wildcard_matches(&self, requested: &[String], names: &mut Vec<String>) {
-        let patterns: Vec<String> = requested
-            .iter()
-            .filter(|entry| entry.contains('*'))
-            .cloned()
-            .collect();
-        if patterns.is_empty() {
-            return;
-        }
-        let matcher = create_tool_name_matcher(&patterns);
-        for registered in self.names() {
-            if matcher(&registered) && !names.contains(&registered) {
-                names.push(registered);
             }
         }
     }

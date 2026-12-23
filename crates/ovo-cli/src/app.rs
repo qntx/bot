@@ -669,23 +669,6 @@ pub(crate) fn project_trust(
     }
 }
 
-/// The string entries of a settings array key (`skills`/`prompts`):
-/// non-strings drop out like upstream's typed settings validation.
-fn settings_entries(
-    document: &serde_json::Map<String, serde_json::Value>,
-    key: &str,
-) -> Vec<String> {
-    document
-        .get(key)
-        .and_then(serde_json::Value::as_array)
-        .map_or_else(Vec::new, |entries| {
-            entries
-                .iter()
-                .filter_map(|entry| entry.as_str().map(str::to_owned))
-                .collect()
-        })
-}
-
 /// `collectSettingsDiagnostics` (settings-diagnostics.ts): the store's own
 /// Display already carries upstream's text.
 fn settings_diagnostics(
@@ -984,7 +967,7 @@ impl SessionFactory for CliSessionFactory {
         request: SessionRequest,
     ) -> futures::future::BoxFuture<'_, Result<CreatedSession, FactoryError>> {
         Box::pin(async move {
-            self.build(request).await.map_err(|error| {
+            Box::pin(self.build(request)).await.map_err(|error| {
                 let boxed: FactoryError = Box::new(error);
                 boxed
             })
@@ -1026,10 +1009,6 @@ impl CliSessionFactory {
             &home_dir(),
             session_trusted,
         );
-        resource_options.global_skills = settings_entries(settings.global_settings(), "skills");
-        resource_options.project_skills = settings_entries(settings.project_settings(), "skills");
-        resource_options.global_prompts = settings_entries(settings.global_settings(), "prompts");
-        resource_options.project_prompts = settings_entries(settings.project_settings(), "prompts");
         resource_options.no_context_files = args.no_context_files;
         resource_options
             .system_prompt
@@ -1043,7 +1022,8 @@ impl CliSessionFactory {
             .prompt_template_paths
             .clone_from(&args.prompt_template_paths);
         resource_options.no_prompt_templates = args.no_prompt_templates;
-        let resources = ovo_harness::resources::load_resources(&resource_options);
+        let resource_loader =
+            ovo_harness::resources::ResourceLoader::load(resource_options, &settings);
 
         validate_flag_combinations(args)?;
 
@@ -1090,7 +1070,7 @@ impl CliSessionFactory {
                 settings,
                 scoped_models,
                 runtime_credentials: &runtime_credentials,
-                resources: &resources,
+                resource_loader,
                 agent: &self.agent,
             },
         )
@@ -1119,7 +1099,7 @@ struct RuntimeParts<'a> {
     settings: ovo_config::SettingsManager,
     scoped_models: Vec<ovo_harness::model::ScopedModel>,
     runtime_credentials: &'a Arc<ovo_ai::auth::store::RuntimeCredentials>,
-    resources: &'a ovo_harness::resources::Resources,
+    resource_loader: ovo_harness::resources::ResourceLoader,
     agent: &'a ovo_config::AgentDir,
 }
 
@@ -1137,7 +1117,7 @@ async fn build_session(
         settings,
         scoped_models,
         runtime_credentials,
-        resources,
+        resource_loader,
         agent,
     } = parts;
     let tools = parse_tools_option(args.tools.clone(), args.no_tools)
@@ -1172,18 +1152,12 @@ async fn build_session(
             .await;
     }
 
-    options.context_files.clone_from(&resources.context_files);
-    options.custom_prompt.clone_from(&resources.custom_prompt);
-    options
-        .append_system_prompt
-        .clone_from(&resources.append_system_prompt);
-    options.skills.clone_from(&resources.skills);
-    options.prompt_templates.clone_from(&resources.templates);
     // Upstream's resource warnings print inside createAgentSession's
     // reload, before the diagnostics collected so far.
-    for warning in &resources.warnings {
+    for warning in &resource_loader.resources().warnings {
         stderr_line(&format!("Warning: {warning}"));
     }
+    options.resource_loader = resource_loader;
 
     let session = AgentSession::new(options, manager).await.map_err(|e| {
         fatal(match e {

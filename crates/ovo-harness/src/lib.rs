@@ -39,7 +39,7 @@ pub use agent_session::events::SessionEvent;
 pub use agent_session::{
     AgentSession, AgentSessionOptions, BashExecutionOptions, ClearedQueues, CompactError,
     CompactionRun, ContextUsage, CreateError, ForkMessage, NavigateTreeError, NavigateTreeOptions,
-    NavigationRun, PromptError, PromptOptions, PromptOutcome, PromptRun, SessionStats,
+    NavigationRun, PromptError, PromptOptions, PromptOutcome, PromptRun, ReloadError, SessionStats,
     StreamingBehavior, TokenTotals, TreeNavigation,
 };
 pub use runtime::{

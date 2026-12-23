@@ -177,10 +177,29 @@ const compatPath = compatExport?.import ?? compatExport?.default;
 if (compatPath === undefined) {
   throw new Error("generator: pi-ai has no ./compat export");
 }
+type FauxCore = {
+  api: NonNullable<ProviderConfigInput["api"]>;
+  provider: string;
+  models: Array<ChatModelConfig & { provider: string; baseUrl: string }>;
+  stream: unknown;
+  streamSimple: unknown;
+  setResponses: (responses: unknown[]) => void;
+  getPendingResponseCount: () => number;
+};
 type FauxModule = {
   registerFauxProvider: (
     options: JsonObject & { api?: string; provider?: string },
   ) => FauxRegistration;
+  createFauxCore: (options: JsonObject & { api?: string; provider?: string }) => FauxCore;
+  registerApiProvider: (
+    provider: {
+      api: NonNullable<ProviderConfigInput["api"]>;
+      stream: unknown;
+      streamSimple: unknown;
+    },
+    sourceId: string,
+  ) => void;
+  unregisterApiProviders: (sourceId: string) => void;
   fauxAssistantMessage: (content: Json, options: JsonObject) => JsonObject;
   fauxText: (text: string) => Json;
   fauxThinking: (text: string) => Json;
@@ -220,6 +239,7 @@ type Create = {
   model?: string;
   thinkingLevel?: ThinkingLevel;
   tools?: string[];
+  excludeTools?: string[];
   noTools?: "all";
 };
 type Abort =
@@ -236,12 +256,18 @@ type ActionOp =
   | { type: "executeBash"; command: string; excludeFromContext?: boolean }
   | { type: "abortBash" }
   | { type: "setSteeringMode"; mode: "all" | "one-at-a-time" }
-  | { type: "setFollowUpMode"; mode: "all" | "one-at-a-time" };
+  | { type: "setFollowUpMode"; mode: "all" | "one-at-a-time" }
+  | { type: "reload"; snapshotCommands?: true }
+  | { type: "write"; path: string; content: string }
+  | { type: "remove"; path: string };
 type Action = {
-  on: "text_delta" | "tool_execution_start" | "agent_end" | "bash_execution_update";
+  on:
+    | "text_delta"
+    | "tool_execution_start"
+    | "agent_end"
+    | "bash_execution_update"
+    | "compaction_start";
   op: ActionOp;
-  /** Real delay after the triggering event, for bash timing steps. */
-  delayMs?: number;
 };
 type Prompt = {
   /** The prompt text; absent for a manual `compact` step. */
@@ -279,6 +305,25 @@ type Scenario = {
   tmpMode?: number;
   /** In-memory settings (`SettingsManager.inMemory`), e.g. `{ compaction: {...} }`. */
   settings?: JsonObject;
+  /**
+   * File-backed settings: written as the agent/project settings.json before session creation and
+   * loaded through `SettingsManager.create`, so `reload` picks up external writes. Mutually
+   * exclusive with `settings`.
+   */
+  settingsFiles?: { agent?: JsonObject; project?: JsonObject };
+  /**
+   * Record `maxRetries` and `maxRetryDelayMs` of every provider request in the case, on top of the
+   * always-recorded keys. Off by default because pi sets the retry-delay cap on every ordinary
+   * request, so recording it unconditionally would rewrite every case.
+   */
+  recordRetryOptions?: true;
+  /**
+   * Enable skills, prompt templates and context files in the resource loader (all disabled by
+   * default).
+   */
+  resources?: true;
+  /** Files written into the agent directory before the first phase, keys relative to it. */
+  agentFiles?: Record<string, string>;
   /**
    * Entries written with upstream's SessionManager before the first phase, which then opens the
    * file; the resulting lines are recorded in the case input.
@@ -2228,6 +2273,35 @@ function sessionFiles(dir: string): string[] {
   }
 }
 
+function assembleRpcCommands(session: AgentSession): Json {
+  const commands: unknown[] = [];
+  for (const command of session.extensionRunner.getRegisteredCommands()) {
+    commands.push({
+      name: command.invocationName,
+      description: command.description,
+      source: "extension",
+      sourceInfo: command.sourceInfo,
+    });
+  }
+  for (const template of session.promptTemplates) {
+    commands.push({
+      name: template.name,
+      description: template.description,
+      source: "prompt",
+      sourceInfo: template.sourceInfo,
+    });
+  }
+  for (const skill of session.resourceLoader.getSkills().skills) {
+    commands.push({
+      name: `skill:${skill.name}`,
+      description: skill.description,
+      source: "skill",
+      sourceInfo: skill.sourceInfo,
+    });
+  }
+  return toJson(commands);
+}
+
 async function runScenario(scenario: Scenario): Promise<Case> {
   uuidCounter = 0;
   now = T0;
@@ -2245,7 +2319,12 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   process.env["TMPDIR"] = join(root, "tmp");
   process.env["PI_CODING_AGENT_DIR"] = agentDir;
   for (const [name, content] of Object.entries(scenario.files ?? {})) {
+    mkdirSync(dirname(join(cwd, name)), { recursive: true });
     writeFileSync(join(cwd, name), content);
+  }
+  for (const [name, content] of Object.entries(scenario.agentFiles ?? {})) {
+    mkdirSync(dirname(join(agentDir, name)), { recursive: true });
+    writeFileSync(join(agentDir, name), content);
   }
   if (scenario.noAuth !== true) {
     writeFileSync(
@@ -2255,7 +2334,11 @@ async function runScenario(scenario: Scenario): Promise<Case> {
   }
 
   const models = scenario.models ?? [{ id: "faux-1" }];
-  const registration = faux.registerFauxProvider({
+  // `createFauxCore` over `registerFauxProvider`: the same registration
+  // (`registerApiProvider` is exactly what registerFauxProvider does
+  // internally), but the core stays reachable so the reload scenarios can
+  // re-register it after upstream's `resetApiProviders` clears the registry.
+  const registration = faux.createFauxCore({
     api: "faux-harness",
     provider: "faux",
     models: toJson(models),
@@ -2264,394 +2347,480 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       ? {}
       : { tokensPerSecond: scenario.tokensPerSecond }),
   });
-  const modelRuntime = await ModelRuntime.create({
-    authPath: join(agentDir, "auth.json"),
-    modelsPath: null,
-    allowModelNetwork: false,
-  });
-  // Keys stay present with `undefined` values exactly as the upstream runtime
-  // objects carry them; `exactOptionalPropertyTypes` cannot express that, and
-  // the facade types the fields by the config's own indexed types.
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- upstream registration objects satisfy the config shape at runtime
-  const providerConfig = {
-    baseUrl: registration.models[0]?.baseUrl,
-    ...(scenario.noAuth === true ? {} : { apiKey: "faux-key" }),
-    api: registration.api,
-    models: registration.models.map((model) => ({
-      id: model.id,
-      name: model.name,
-      api: model.api,
-      reasoning: model.reasoning,
-      input: model.input,
-      inputLimits: model.inputLimits,
-      cost: model.cost,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-      baseUrl: model.baseUrl,
-      rank: model.rank,
-      label: model.label,
-    })),
-  } as ProviderConfigInput;
-  modelRuntime.registerProvider("faux", providerConfig);
+  const registerFauxApi = (): void => {
+    faux.registerApiProvider(
+      {
+        api: registration.api,
+        stream: registration.stream,
+        streamSimple: registration.streamSimple,
+      },
+      "faux-harness-generator",
+    );
+  };
+  try {
+    registerFauxApi();
+    const modelRuntime = await ModelRuntime.create({
+      authPath: join(agentDir, "auth.json"),
+      modelsPath: null,
+      allowModelNetwork: false,
+    });
+    // Keys stay present with `undefined` values exactly as the upstream runtime
+    // objects carry them; `exactOptionalPropertyTypes` cannot express that, and
+    // the facade types the fields by the config's own indexed types.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- upstream registration objects satisfy the config shape at runtime
+    const providerConfig = {
+      baseUrl: registration.models[0]?.baseUrl,
+      ...(scenario.noAuth === true ? {} : { apiKey: "faux-key" }),
+      api: registration.api,
+      models: registration.models.map((model) => ({
+        id: model.id,
+        name: model.name,
+        api: model.api,
+        reasoning: model.reasoning,
+        input: model.input,
+        inputLimits: model.inputLimits,
+        cost: model.cost,
+        contextWindow: model.contextWindow,
+        maxTokens: model.maxTokens,
+        baseUrl: model.baseUrl,
+        rank: model.rank,
+        label: model.label,
+      })),
+    } as ProviderConfigInput;
+    modelRuntime.registerProvider("faux", providerConfig);
 
-  const phases: Json[] = [];
-  let sessionFile: string | undefined;
-  let seed: JsonObject | undefined;
-  if (scenario.seed !== undefined) {
-    const manager = SessionManager.create(cwd, sessionDir);
-    scenario.seed(manager);
-    sessionFile = manager.getSessionFile();
-    if (sessionFile === undefined || !existsSync(sessionFile)) {
-      throw new Error(`generator: ${scenario.name} seed wrote no session file`);
+    const phases: Json[] = [];
+    let sessionFile: string | undefined;
+    let seed: JsonObject | undefined;
+    if (scenario.seed !== undefined) {
+      const manager = SessionManager.create(cwd, sessionDir);
+      scenario.seed(manager);
+      sessionFile = manager.getSessionFile();
+      if (sessionFile === undefined || !existsSync(sessionFile)) {
+        throw new Error(`generator: ${scenario.name} seed wrote no session file`);
+      }
+      // Seeds set their own entry times; the runtime starts again at T0.
+      now = T0;
+      seed = {
+        file: sessionFile.slice(sessionDir.length + 1),
+        lines: parseJsonLines(readFileSync(sessionFile, "utf8")),
+      };
     }
-    // Seeds set their own entry times; the runtime starts again at T0.
-    now = T0;
-    seed = {
-      file: sessionFile.slice(sessionDir.length + 1),
-      lines: parseJsonLines(readFileSync(sessionFile, "utf8")),
-    };
-  }
-  for (const phase of scenario.phases) {
-    const settingsManager = SettingsManager.inMemory(scenario.settings ?? {});
-    const resourceLoader = new DefaultResourceLoader({
-      cwd,
-      agentDir,
-      settingsManager,
-      noExtensions: true,
-      noSkills: true,
-      noPromptTemplates: true,
-      noThemes: true,
-      noContextFiles: true,
-    });
-    await resourceLoader.reload();
-    const sessionManager =
-      phase.open === true && sessionFile !== undefined
-        ? SessionManager.open(sessionFile, sessionDir)
-        : SessionManager.create(cwd, sessionDir);
-    const model =
-      phase.create.model === undefined
-        ? undefined
-        : modelRuntime.getModel("faux", phase.create.model);
-    const { session, modelFallbackMessage } = await createAgentSession({
-      cwd,
-      agentDir,
-      modelRuntime,
-      settingsManager,
-      resourceLoader,
-      sessionManager,
-      ...(model === undefined ? {} : { model }),
-      ...(phase.create.thinkingLevel === undefined
-        ? {}
-        : { thinkingLevel: phase.create.thinkingLevel }),
-      ...(phase.create.tools === undefined ? {} : { tools: phase.create.tools }),
-      ...(phase.create.noTools === undefined ? {} : { noTools: phase.create.noTools }),
-    });
-    const events: AgentSessionEvent[] = [];
-    const unsubscribe = session.subscribe((event) => {
-      events.push(event);
-    });
-    const created = {
-      model: session.model ? `${session.model.provider}/${session.model.id}` : null,
-      thinkingLevel: session.thinkingLevel,
-      activeTools: session.getActiveToolNames(),
-      systemPrompt: session.systemPrompt,
-      modelFallbackMessage: modelFallbackMessage ?? null,
-    };
-    const prompts: Json[] = [];
-    for (const prompt of phase.prompts) {
-      now = T0 + (prompt.at ?? 0);
-      const requests: Json[] = [];
-      registration.setResponses(
-        prompt.responses.map((message) => (context: unknown, options?: Record<string, unknown>) => {
-          requests.push({
-            context: toJson(context),
-            options: toJson({
-              reasoning: options?.["reasoning"],
-              sessionId: options?.["sessionId"],
-            }),
-          });
-          return structuredClone(message);
-        }),
-      );
-      events.length = 0;
-      let aborted = false;
-      let compaction: Promise<Json> | undefined;
-      const runCompact = async (customInstructions?: string): Promise<Json> => {
-        try {
-          return toJson({ result: await session.compact(customInstructions), error: null });
-        } catch (error_: unknown) {
-          return { error: error_ instanceof Error ? error_.message : String(error_) };
-        }
-      };
-      const abortListener = session.subscribe((event) => {
-        if (aborted || prompt.abort === undefined) {
-          return;
-        }
-        if (
-          prompt.abort.on === "text_delta" &&
-          event.type === "message_update" &&
-          event.assistantMessageEvent.type === "text_delta"
-        ) {
-          aborted = true;
-          if (prompt.abort.action === "compact") {
-            compaction = runCompact();
-          } else {
-            void session.abort();
-          }
-        } else if (prompt.abort.on === "compaction_start" && event.type === "compaction_start") {
-          aborted = true;
-          setTimeout(() => void session.abort(), prompt.abort.delayMs);
-        } else if (
-          prompt.abort.on === "tool_execution_start" &&
-          event.type === "tool_execution_start"
-        ) {
-          aborted = true;
-          setTimeout(() => void session.abort(), prompt.abort.delayMs);
-        }
+    if (scenario.settingsFiles !== undefined) {
+      if (scenario.settingsFiles.agent !== undefined) {
+        writeFileSync(
+          join(agentDir, "settings.json"),
+          `${JSON.stringify(scenario.settingsFiles.agent, null, 2)}\n`,
+        );
+      }
+      if (scenario.settingsFiles.project !== undefined) {
+        mkdirSync(join(cwd, ".pi"), { recursive: true });
+        writeFileSync(
+          join(cwd, ".pi", "settings.json"),
+          `${JSON.stringify(scenario.settingsFiles.project, null, 2)}\n`,
+        );
+      }
+    }
+    for (const phase of scenario.phases) {
+      const settingsManager =
+        scenario.settingsFiles === undefined
+          ? SettingsManager.inMemory(scenario.settings ?? {})
+          : SettingsManager.create(cwd, agentDir);
+      const resourceLoader = new DefaultResourceLoader({
+        cwd,
+        agentDir,
+        settingsManager,
+        noExtensions: true,
+        noSkills: scenario.resources !== true,
+        noPromptTemplates: scenario.resources !== true,
+        noThemes: true,
+        noContextFiles: scenario.resources !== true,
       });
-      // Queue and bash actions: each fires exactly once, on its triggering event or immediately,
-      // and its settled result is recorded in declaration order. Bash executions are awaited after
-      // the run settles; everything else settles synchronously with its call.
-      const actionResults: Array<Json | undefined> = (prompt.actions ?? []).map(() => undefined);
-      const pendingBash: Array<{ index: number; promise: Promise<unknown> }> = [];
-      const fired = new Set<number>();
-      const runAction = async (index: number, action: Action): Promise<void> => {
-        const { op } = action;
-        try {
-          switch (op.type) {
-            case "steer":
-              actionResults[index] = toJson({
-                disposition: await session.steer(op.text, op.images),
+      await resourceLoader.reload();
+      const sessionManager =
+        phase.open === true && sessionFile !== undefined
+          ? SessionManager.open(sessionFile, sessionDir)
+          : SessionManager.create(cwd, sessionDir);
+      const model =
+        phase.create.model === undefined
+          ? undefined
+          : modelRuntime.getModel("faux", phase.create.model);
+      const { session, modelFallbackMessage } = await createAgentSession({
+        cwd,
+        agentDir,
+        modelRuntime,
+        settingsManager,
+        resourceLoader,
+        sessionManager,
+        ...(model === undefined ? {} : { model }),
+        ...(phase.create.thinkingLevel === undefined
+          ? {}
+          : { thinkingLevel: phase.create.thinkingLevel }),
+        ...(phase.create.tools === undefined ? {} : { tools: phase.create.tools }),
+        ...(phase.create.excludeTools === undefined
+          ? {}
+          : { excludeTools: phase.create.excludeTools }),
+        ...(phase.create.noTools === undefined ? {} : { noTools: phase.create.noTools }),
+      });
+      const events: AgentSessionEvent[] = [];
+      const unsubscribe = session.subscribe((event) => {
+        events.push(event);
+      });
+      const created = {
+        model: session.model ? `${session.model.provider}/${session.model.id}` : null,
+        thinkingLevel: session.thinkingLevel,
+        activeTools: session.getActiveToolNames(),
+        systemPrompt: session.systemPrompt,
+        modelFallbackMessage: modelFallbackMessage ?? null,
+      };
+      const prompts: Json[] = [];
+      for (const prompt of phase.prompts) {
+        now = T0 + (prompt.at ?? 0);
+        const requests: Json[] = [];
+        registration.setResponses(
+          prompt.responses.map(
+            (message) => (context: unknown, options?: Record<string, unknown>) => {
+              requests.push({
+                context: toJson(context),
+                options: toJson({
+                  reasoning: options?.["reasoning"],
+                  sessionId: options?.["sessionId"],
+                  ...(scenario.recordRetryOptions === true
+                    ? {
+                        maxRetries: options?.["maxRetries"],
+                        maxRetryDelayMs: options?.["maxRetryDelayMs"],
+                      }
+                    : {}),
+                }),
               });
-              break;
-            case "followUp":
-              actionResults[index] = toJson({
-                disposition: await session.followUp(op.text, op.images),
-              });
-              break;
-            case "clearQueue":
-              actionResults[index] = toJson({ cleared: session.clearQueue() });
-              break;
-            case "prompt": {
-              let promptError: string | null = null;
-              try {
-                await session.prompt(
-                  op.text,
-                  op.streamingBehavior === undefined
-                    ? undefined
-                    : { streamingBehavior: op.streamingBehavior },
-                );
-              } catch (error_: unknown) {
-                promptError = error_ instanceof Error ? error_.message : String(error_);
-              }
-              actionResults[index] = toJson({ error: promptError });
-              break;
-            }
-            case "executeBash": {
-              const promise = session.executeBash(
-                op.command,
-                undefined,
-                op.excludeFromContext === undefined
-                  ? undefined
-                  : { excludeFromContext: op.excludeFromContext },
-              );
-              pendingBash.push({ index, promise });
-              break;
-            }
-            case "abortBash":
-              session.abortBash();
-              actionResults[index] = toJson({ aborted: true });
-              break;
-            case "setSteeringMode":
-              session.setSteeringMode(op.mode);
-              actionResults[index] = toJson({ steeringMode: session.steeringMode });
-              break;
-            case "setFollowUpMode":
-              session.setFollowUpMode(op.mode);
-              actionResults[index] = toJson({ followUpMode: session.followUpMode });
-              break;
+              return structuredClone(message);
+            },
+          ),
+        );
+        events.length = 0;
+        let aborted = false;
+        let compaction: Promise<Json> | undefined;
+        const runCompact = async (customInstructions?: string): Promise<Json> => {
+          try {
+            return toJson({ result: await session.compact(customInstructions), error: null });
+          } catch (error_: unknown) {
+            return { error: error_ instanceof Error ? error_.message : String(error_) };
           }
-        } catch (error_: unknown) {
-          actionResults[index] = toJson({
-            error: error_ instanceof Error ? error_.message : String(error_),
-          });
-        }
-      };
-      const settlePendingBash = async (pending: {
-        index: number;
-        promise: Promise<unknown>;
-      }): Promise<void> => {
-        if (actionResults[pending.index] !== undefined) {
-          return;
-        }
-        try {
-          actionResults[pending.index] = toJson({ result: await pending.promise });
-        } catch (error_: unknown) {
-          actionResults[pending.index] = toJson({
-            error: error_ instanceof Error ? error_.message : String(error_),
-          });
-        }
-      };
-      let actionChain: Promise<void> = Promise.resolve();
-      const fireAction = (index: number, action: Action): void => {
-        if (fired.has(index)) {
-          return;
-        }
-        fired.add(index);
-        const runActionStep = async (): Promise<void> => {
-          if (action.delayMs !== undefined) {
-            await new Promise<void>((resolve) => {
-              setTimeout(resolve, action.delayMs);
+        };
+        const abortListener = session.subscribe((event) => {
+          if (aborted || prompt.abort === undefined) {
+            return;
+          }
+          if (
+            prompt.abort.on === "text_delta" &&
+            event.type === "message_update" &&
+            event.assistantMessageEvent.type === "text_delta"
+          ) {
+            aborted = true;
+            if (prompt.abort.action === "compact") {
+              compaction = runCompact();
+            } else {
+              void session.abort();
+            }
+          } else if (prompt.abort.on === "compaction_start" && event.type === "compaction_start") {
+            aborted = true;
+            setTimeout(() => void session.abort(), prompt.abort.delayMs);
+          } else if (
+            prompt.abort.on === "tool_execution_start" &&
+            event.type === "tool_execution_start"
+          ) {
+            aborted = true;
+            setTimeout(() => void session.abort(), prompt.abort.delayMs);
+          }
+        });
+        // Queue and bash actions: each fires exactly once, on its triggering event or immediately,
+        // and its settled result is recorded in declaration order. Bash executions are awaited after
+        // the run settles; everything else settles synchronously with its call.
+        const actionResults: Array<Json | undefined> = (prompt.actions ?? []).map(() => undefined);
+        const pendingBash: Array<{ index: number; promise: Promise<unknown> }> = [];
+        const fired = new Set<number>();
+        const runAction = async (index: number, action: Action): Promise<void> => {
+          const { op } = action;
+          try {
+            switch (op.type) {
+              case "steer":
+                actionResults[index] = toJson({
+                  disposition: await session.steer(op.text, op.images),
+                });
+                break;
+              case "followUp":
+                actionResults[index] = toJson({
+                  disposition: await session.followUp(op.text, op.images),
+                });
+                break;
+              case "clearQueue":
+                actionResults[index] = toJson({ cleared: session.clearQueue() });
+                break;
+              case "prompt": {
+                let promptError: string | null = null;
+                try {
+                  await session.prompt(
+                    op.text,
+                    op.streamingBehavior === undefined
+                      ? undefined
+                      : { streamingBehavior: op.streamingBehavior },
+                  );
+                } catch (error_: unknown) {
+                  promptError = error_ instanceof Error ? error_.message : String(error_);
+                }
+                actionResults[index] = toJson({ error: promptError });
+                break;
+              }
+              case "executeBash": {
+                const promise = session.executeBash(
+                  op.command,
+                  undefined,
+                  op.excludeFromContext === undefined
+                    ? undefined
+                    : { excludeFromContext: op.excludeFromContext },
+                );
+                pendingBash.push({ index, promise });
+                break;
+              }
+              case "abortBash":
+                session.abortBash();
+                actionResults[index] = toJson({ aborted: true });
+                break;
+              case "setSteeringMode":
+                session.setSteeringMode(op.mode);
+                actionResults[index] = toJson({ steeringMode: session.steeringMode });
+                break;
+              case "setFollowUpMode":
+                session.setFollowUpMode(op.mode);
+                actionResults[index] = toJson({ followUpMode: session.followUpMode });
+                break;
+              case "reload": {
+                let reloadError: string | null = null;
+                try {
+                  await session.reload();
+                  // `resetApiProviders` clears the runtime-registered faux api;
+                  // the same core re-registers, exactly as upstream's tests
+                  // re-register after a reload.
+                  registerFauxApi();
+                } catch (error_: unknown) {
+                  reloadError = error_ instanceof Error ? error_.message : String(error_);
+                }
+                const state: JsonObject = {
+                  steeringMode: session.steeringMode,
+                  followUpMode: session.followUpMode,
+                  activeTools: session.getActiveToolNames(),
+                  systemPrompt: session.systemPrompt,
+                };
+                if (op.snapshotCommands === true) {
+                  state["commands"] = assembleRpcCommands(session);
+                }
+                actionResults[index] = toJson({
+                  error: reloadError,
+                  state,
+                });
+                break;
+              }
+              case "write": {
+                const target = join(root, op.path);
+                mkdirSync(dirname(target), { recursive: true });
+                writeFileSync(target, op.content.replaceAll("$ROOT", root));
+                actionResults[index] = toJson({ written: op.path });
+                break;
+              }
+              case "remove":
+                rmSync(join(root, op.path), { force: true });
+                actionResults[index] = toJson({ removed: op.path });
+                break;
+            }
+          } catch (error_: unknown) {
+            actionResults[index] = toJson({
+              error: error_ instanceof Error ? error_.message : String(error_),
             });
           }
-          await runAction(index, action);
         };
-        // oxlint-disable-next-line promise/prefer-await-to-then -- the synchronous event listener must append to the ordered action chain
-        actionChain = actionChain.then(runActionStep);
-      };
-      const actionListener = session.subscribe((event) => {
-        for (const [index, action] of (prompt.actions ?? []).entries()) {
-          const hit =
-            (action.on === "text_delta" &&
-              event.type === "message_update" &&
-              event.assistantMessageEvent.type === "text_delta") ||
-            (action.on === "tool_execution_start" && event.type === "tool_execution_start") ||
-            (action.on === "agent_end" && event.type === "agent_end") ||
-            (action.on === "bash_execution_update" && event.type === "bash_execution_update");
-          if (hit) {
-            fireAction(index, action);
+        const settlePendingBash = async (pending: {
+          index: number;
+          promise: Promise<unknown>;
+        }): Promise<void> => {
+          if (actionResults[pending.index] !== undefined) {
+            return;
           }
+          try {
+            actionResults[pending.index] = toJson({ result: await pending.promise });
+          } catch (error_: unknown) {
+            actionResults[pending.index] = toJson({
+              error: error_ instanceof Error ? error_.message : String(error_),
+            });
+          }
+        };
+        let actionChain: Promise<void> = Promise.resolve();
+        const fireAction = (index: number, action: Action): void => {
+          if (fired.has(index)) {
+            return;
+          }
+          fired.add(index);
+          const runActionStep = async (): Promise<void> => {
+            await runAction(index, action);
+          };
+          // oxlint-disable-next-line promise/prefer-await-to-then -- the synchronous event listener must append to the ordered action chain
+          actionChain = actionChain.then(runActionStep);
+        };
+        const actionListener = session.subscribe((event) => {
+          for (const [index, action] of (prompt.actions ?? []).entries()) {
+            const hit =
+              (action.on === "text_delta" &&
+                event.type === "message_update" &&
+                event.assistantMessageEvent.type === "text_delta") ||
+              (action.on === "tool_execution_start" && event.type === "tool_execution_start") ||
+              (action.on === "agent_end" && event.type === "agent_end") ||
+              (action.on === "bash_execution_update" && event.type === "bash_execution_update") ||
+              (action.on === "compaction_start" && event.type === "compaction_start");
+            if (hit) {
+              fireAction(index, action);
+            }
+          }
+        });
+        let error: string | null = null;
+        if (prompt.compact === undefined) {
+          try {
+            await session.prompt(prompt.text ?? "", {
+              ...(prompt.images === undefined ? {} : { images: prompt.images }),
+              ...(prompt.streamingBehavior === undefined
+                ? {}
+                : { streamingBehavior: prompt.streamingBehavior }),
+            });
+          } catch (error_: unknown) {
+            error = error_ instanceof Error ? error_.message : String(error_);
+          }
+        } else {
+          compaction = runCompact(prompt.compact.customInstructions);
         }
-      });
-      let error: string | null = null;
-      if (prompt.compact === undefined) {
-        try {
-          await session.prompt(prompt.text ?? "", {
-            ...(prompt.images === undefined ? {} : { images: prompt.images }),
-            ...(prompt.streamingBehavior === undefined
-              ? {}
-              : { streamingBehavior: prompt.streamingBehavior }),
-          });
-        } catch (error_: unknown) {
-          error = error_ instanceof Error ? error_.message : String(error_);
-        }
-      } else {
-        compaction = runCompact(prompt.compact.customInstructions);
-      }
-      const compacted = compaction === undefined ? undefined : await compaction;
-      await session.waitForIdle();
-      await actionChain;
-      for (const pending of pendingBash.splice(0)) {
-        await settlePendingBash(pending);
-      }
-      for (const op of prompt.afterIdle ?? []) {
-        const index = actionResults.length;
-        actionResults.push(undefined);
-        await runAction(index, { on: "agent_end", op });
-        // Idle steps are sequential orchestration: settle one shell execution
-        // before starting the next so chunk boundaries cannot interleave.
+        const compacted = compaction === undefined ? undefined : await compaction;
+        await session.waitForIdle();
+        await actionChain;
         for (const pending of pendingBash.splice(0)) {
           await settlePendingBash(pending);
         }
-      }
-      await actionChain;
-      // Delayed actions that never saw their event still fire nowhere; a scenario that ends with
-      // unfired actions is a generator authoring bug.
-      const unfired = (prompt.actions ?? []).filter((_, index) => !fired.has(index)).length;
-      actionListener();
-      abortListener();
-      prompts.push({
-        ...(compacted === undefined ? {} : { compact: compacted }),
-        ...(prompt.actions === undefined && prompt.afterIdle === undefined
-          ? {}
-          : {
-              actionResults: actionResults.map((result) => result ?? null),
-              unfiredActions: unfired,
-            }),
-        requests,
-        events: events.flatMap((event) => {
-          if (prompt.omitBashChunkEvents === true && event.type === "bash_execution_update") {
-            return [];
+        for (const op of prompt.afterIdle ?? []) {
+          const index = actionResults.length;
+          actionResults.push(undefined);
+          await runAction(index, { on: "agent_end", op });
+          // Idle steps are sequential orchestration: settle one shell execution
+          // before starting the next so chunk boundaries cannot interleave.
+          for (const pending of pendingBash.splice(0)) {
+            await settlePendingBash(pending);
           }
-          const recorded = recordEvent(event);
-          return recorded === undefined ? [] : [recorded];
-        }),
-        error,
-        print:
-          error === null
-            ? printOutcome(session)
-            : { stdout: "", stderr: `${error}\n`, exitCode: 1 },
-        systemPrompt: session.systemPrompt,
-        activeTools: session.getActiveToolNames(),
-        pendingResponses: registration.getPendingResponseCount(),
+        }
+        await actionChain;
+        // Delayed actions that never saw their event still fire nowhere; a scenario that ends with
+        // unfired actions is a generator authoring bug.
+        const unfired = (prompt.actions ?? []).filter((_, index) => !fired.has(index)).length;
+        actionListener();
+        abortListener();
+        prompts.push({
+          ...(compacted === undefined ? {} : { compact: compacted }),
+          ...(prompt.actions === undefined && prompt.afterIdle === undefined
+            ? {}
+            : {
+                actionResults: actionResults.map((result) => result ?? null),
+                unfiredActions: unfired,
+              }),
+          requests,
+          events: events.flatMap((event) => {
+            if (prompt.omitBashChunkEvents === true && event.type === "bash_execution_update") {
+              return [];
+            }
+            const recorded = recordEvent(event);
+            return recorded === undefined ? [] : [recorded];
+          }),
+          error,
+          print:
+            error === null
+              ? printOutcome(session)
+              : { stdout: "", stderr: `${error}\n`, exitCode: 1 },
+          systemPrompt: session.systemPrompt,
+          activeTools: session.getActiveToolNames(),
+          pendingResponses: registration.getPendingResponseCount(),
+        });
+      }
+      now = T0;
+      unsubscribe();
+      await session.abort();
+      session.dispose();
+      sessionFile = sessionManager.getSessionFile();
+      const files = sessionFiles(sessionDir);
+      const written =
+        sessionFile !== undefined && files.includes(sessionFile.slice(sessionDir.length + 1))
+          ? readFileSync(sessionFile, "utf8")
+          : null;
+      phases.push({
+        created,
+        prompts,
+        sessionFiles: files,
+        sessionFile: sessionFile === undefined ? null : sessionFile.slice(sessionDir.length + 1),
+        sessionLines: written === null ? null : parseJsonLines(written),
       });
     }
-    now = T0;
-    unsubscribe();
-    await session.abort();
-    session.dispose();
-    sessionFile = sessionManager.getSessionFile();
-    const files = sessionFiles(sessionDir);
-    const written =
-      sessionFile !== undefined && files.includes(sessionFile.slice(sessionDir.length + 1))
-        ? readFileSync(sessionFile, "utf8")
-        : null;
-    phases.push({
-      created,
-      prompts,
-      sessionFiles: files,
-      sessionFile: sessionFile === undefined ? null : sessionFile.slice(sessionDir.length + 1),
-      sessionLines: written === null ? null : parseJsonLines(written),
-    });
-  }
-  registration.unregister();
-  const workFiles: JsonObject = {};
-  for (const name of readdirSync(cwd).toSorted()) {
-    workFiles[name] = readFileSync(join(cwd, name), "utf8");
-  }
-  const tmpDir = join(root, "tmp");
-  const spillFiles: JsonObject = {};
-  for (const name of readdirSync(tmpDir).toSorted()) {
-    if (name.startsWith("pi-bash-") && name.endsWith(".log")) {
-      // Exactly one spill file per scenario is ever written; a second one would overwrite the
-      // key, which the vector diff would surface as a missing file.
-      spillFiles["pi-bash-$HEX.log"] = readFileSync(join(tmpDir, name), "utf8");
+    const workFiles: JsonObject = {};
+    for (const name of readdirSync(cwd).toSorted()) {
+      // Directories (a project `.pi` of the reload scenarios) are not files;
+      // nested mutations are observable through the reload state snapshots.
+      if (statSync(join(cwd, name)).isFile()) {
+        workFiles[name] = readFileSync(join(cwd, name), "utf8");
+      }
     }
-  }
-  if (scenario.tmpMode !== undefined) {
-    chmodSync(tmpDir, 0o755);
-  }
-  removeRoot(root);
-  const input: JsonObject = {
-    upstreamTests: scenario.upstreamTests,
-    t0: T0,
-    packageDir: PACKAGE_DIR,
-    models: toJson(models),
-    auth: scenario.noAuth !== true,
-    ...(scenario.tokensPerSecond === undefined
-      ? {}
-      : { tokensPerSecond: scenario.tokensPerSecond }),
-    ...(scenario.tmpMode === undefined ? {} : { tmpMode: scenario.tmpMode }),
-    files: toJson(scenario.files ?? {}),
-    ...(scenario.settings === undefined ? {} : { settings: scenario.settings }),
-    ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
-    phases: toJson(scenario.phases),
-  };
-  return {
-    name: scenario.name,
-    input,
-    expected: asJsonObject(
-      normalize(
-        {
-          phases,
-          workFiles,
-          ...(Object.keys(spillFiles).length === 0 ? {} : { spillFiles }),
-        },
-        root,
+    const tmpDir = join(root, "tmp");
+    const spillFiles: JsonObject = {};
+    for (const name of readdirSync(tmpDir).toSorted()) {
+      if (name.startsWith("pi-bash-") && name.endsWith(".log")) {
+        // Exactly one spill file per scenario is ever written; a second one would overwrite the
+        // key, which the vector diff would surface as a missing file.
+        spillFiles["pi-bash-$HEX.log"] = readFileSync(join(tmpDir, name), "utf8");
+      }
+    }
+    if (scenario.tmpMode !== undefined) {
+      chmodSync(tmpDir, 0o755);
+    }
+    removeRoot(root);
+    const input: JsonObject = {
+      upstreamTests: scenario.upstreamTests,
+      t0: T0,
+      packageDir: PACKAGE_DIR,
+      models: toJson(models),
+      auth: scenario.noAuth !== true,
+      ...(scenario.tokensPerSecond === undefined
+        ? {}
+        : { tokensPerSecond: scenario.tokensPerSecond }),
+      ...(scenario.tmpMode === undefined ? {} : { tmpMode: scenario.tmpMode }),
+      files: toJson(scenario.files ?? {}),
+      ...(scenario.settings === undefined ? {} : { settings: scenario.settings }),
+      ...(scenario.settingsFiles === undefined ? {} : { settingsFiles: scenario.settingsFiles }),
+      ...(scenario.recordRetryOptions === undefined
+        ? {}
+        : { recordRetryOptions: scenario.recordRetryOptions }),
+      ...(scenario.resources === undefined ? {} : { resources: scenario.resources }),
+      ...(scenario.agentFiles === undefined ? {} : { agentFiles: scenario.agentFiles }),
+      ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
+      phases: toJson(scenario.phases),
+    };
+    return {
+      name: scenario.name,
+      input,
+      expected: asJsonObject(
+        normalize(
+          {
+            phases,
+            workFiles,
+            ...(Object.keys(spillFiles).length === 0 ? {} : { spillFiles }),
+          },
+          root,
+        ),
       ),
-    ),
-    classes: ["wall-clock"],
-  };
+      classes: ["wall-clock"],
+    };
+  } finally {
+    faux.unregisterApiProviders("faux-harness-generator");
+  }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4154,6 +4323,314 @@ function renumberSessionIds(entries: Case[]): Case[] {
   }));
 }
 
+function reloadScenarios(): Scenario[] {
+  const settingsV1 = `${JSON.stringify(
+    {
+      steeringMode: "all",
+      followUpMode: "all",
+      defaultTools: ["read", "bash", "edit", "write", "grep"],
+    },
+    null,
+    2,
+  )}\n`;
+  const settingsV2 = `${JSON.stringify({ defaultTools: ["read", "bash", "edit", "write"] }, null, 2)}\n`;
+  const allowlistDefaultTools = `${JSON.stringify(
+    { defaultTools: ["read", "bash", "edit", "write", "grep"] },
+    null,
+    2,
+  )}\n`;
+  return [
+    {
+      // agent-session.ts L3907-L3949: settings reload syncs the queue modes and
+      // newly added default tools activate, removed ones stay active.
+      name: "reload-settings",
+      upstreamTests: ["packages/coding-agent/test/agent-session-dynamic-tools.test.ts"],
+      settingsFiles: {},
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Before reload.",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: settingsV1 },
+                { type: "reload" },
+              ],
+            },
+            {
+              text: "After first reload.",
+              responses: [reply([text("Two.")])],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: settingsV2 },
+                { type: "reload" },
+              ],
+            },
+            { text: "After second reload.", responses: [reply([text("Three.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // The validation errors are verbatim upstream: streaming first, then
+      // compacting; a failed reload leaves the session state untouched.
+      name: "reload-errors",
+      upstreamTests: [],
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Stream a little.",
+              responses: [reply([text("Streaming text.")])],
+              actions: [{ on: "text_delta", op: { type: "reload" } }],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      name: "reload-errors-compacting",
+      upstreamTests: [],
+      settings: { compaction: { keepRecentTokens: 1 } },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(1, 50),
+            {
+              compact: {},
+              at: 2000,
+              responses: [summaryAt(2000, "## Goal\nReload during compaction")],
+              actions: [{ on: "compaction_start", op: { type: "reload" } }],
+            },
+          ],
+        },
+      ],
+    },
+    {
+      // resourceLoader.reload(): mutated context files and skills rebuild the
+      // system prompt; the post-reload prompt proves the runtime still streams.
+      name: "reload-resources",
+      upstreamTests: [],
+      resources: true,
+      files: {
+        "AGENTS.md": "baseline context file\n",
+      },
+      agentFiles: {
+        "skills/reload-skill/SKILL.md":
+          "---\nname: reload-skill\ndescription: Skill present at creation.\n---\n\nBaseline skill body.\n",
+      },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Before reload.",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                { type: "write", path: "work/AGENTS.md", content: "mutated context file\n" },
+                {
+                  type: "write",
+                  path: "agent/skills/added-skill/SKILL.md",
+                  content:
+                    "---\nname: added-skill\ndescription: Skill added before the reload.\n---\n\nAdded skill body.\n",
+                },
+                { type: "reload", snapshotCommands: true },
+              ],
+            },
+            { text: "After reload.", responses: [reply([text("Two.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // A wildcard in defaultTools is an exact, unregistered name for the
+      // activation path: only explicit `--tools` allowlists expand patterns.
+      name: "reload-tools-wildcard-exclusion",
+      upstreamTests: [],
+      settingsFiles: { project: { defaultTools: ["read"] } },
+      phases: [
+        {
+          create: { model: "faux-1", excludeTools: ["bash"] },
+          prompts: [
+            {
+              text: "Before reload.",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                {
+                  type: "write",
+                  path: "work/.pi/settings.json",
+                  content: `${JSON.stringify({ defaultTools: ["*"] }, null, 2)}\n`,
+                },
+                { type: "reload" },
+              ],
+            },
+            { text: "After reload.", responses: [reply([text("Two.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // File-backed settings and file-backed resources meet in one reload:
+      // the replacement settings entry names a template discovery never saw,
+      // and the next slash prompt expands it.
+      name: "reload-settings-resource-template",
+      upstreamTests: [],
+      settingsFiles: { project: { prompts: ["../templates/before-template.md"] } },
+      resources: true,
+      files: {
+        "templates/before-template.md": markdown(
+          { description: "Before template." },
+          "Before template says $1.\n",
+        ),
+      },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "/before-template setup",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                {
+                  type: "write",
+                  path: "work/templates/after-template.md",
+                  content: markdown(
+                    { description: "After template." },
+                    "After template says $1.\n",
+                  ),
+                },
+                {
+                  type: "write",
+                  path: "work/.pi/settings.json",
+                  content: `${JSON.stringify({ prompts: ["../templates/after-template.md"] }, null, 2)}\n`,
+                },
+                { type: "reload", snapshotCommands: true },
+              ],
+            },
+            { text: "/after-template hello", responses: [reply([text("Two.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // An explicit allowlist owns the session tools: project defaultTools do
+      // not leak into it on reload, and excludeTools still wins over the list.
+      name: "reload-tools-allowlist",
+      upstreamTests: [],
+      settingsFiles: {},
+      phases: [
+        {
+          create: { model: "faux-1", tools: ["read", "grep"], excludeTools: ["grep"] },
+          prompts: [
+            {
+              text: "Before reload.",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: allowlistDefaultTools },
+                { type: "reload" },
+              ],
+            },
+            { text: "After reload.", responses: [reply([text("Two.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // Templates discovered between prompts join the expansion set only
+      // through resourceLoader.reload(); the slash prompts prove both scopes.
+      name: "reload-templates",
+      upstreamTests: [],
+      resources: true,
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Before templates.",
+              responses: [reply([text("One.")])],
+              afterIdle: [
+                {
+                  type: "write",
+                  path: "agent/prompts/agent-template.md",
+                  content: markdown(
+                    { description: "Agent template." },
+                    "Agent template says $1.\n",
+                  ),
+                },
+                {
+                  type: "write",
+                  path: "work/.pi/prompts/project-template.md",
+                  content: markdown(
+                    { description: "Project template." },
+                    "Project template says $1.\n",
+                  ),
+                },
+                { type: "reload" },
+              ],
+            },
+            { text: "/agent-template hello", responses: [reply([text("Two.")])] },
+            { text: "/project-template world", responses: [reply([text("Three.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // The agent keeps the retry-delay cap of its creation on every ordinary
+      // request while `maxRetries` follows the current settings; a summary
+      // request carries no creation override and reads both live.
+      name: "reload-provider-retry",
+      upstreamTests: [],
+      recordRetryOptions: true,
+      settingsFiles: {
+        project: {
+          retry: { provider: { maxRetryDelayMs: 11111, maxRetries: 2 } },
+          compaction: { keepRecentTokens: 1 },
+        },
+      },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            ...seedPrompts(2, 50),
+            { text: "Before reload.", at: 2500, responses: [replyAt(2500, [text("One.")])] },
+            {
+              text: "Trigger reload.",
+              at: 3000,
+              responses: [replyAt(3000, [text("Two.")])],
+              afterIdle: [
+                {
+                  type: "write",
+                  path: "work/.pi/settings.json",
+                  content: `${JSON.stringify(
+                    {
+                      retry: { provider: { maxRetryDelayMs: 22222, maxRetries: 4 } },
+                      compaction: { keepRecentTokens: 1 },
+                    },
+                    null,
+                    2,
+                  )}\n`,
+                },
+                { type: "reload" },
+              ],
+            },
+            { text: "After reload.", at: 3500, responses: [replyAt(3500, [text("Three.")])] },
+            {
+              compact: {},
+              at: 4000,
+              responses: [
+                summaryAt(4000, "## Goal\nRetry cap"),
+                summaryAt(4000, "## Original Request\nBefore reload"),
+              ],
+            },
+          ],
+        },
+      ],
+    },
+  ];
+}
+
 const sessionCases: Case[] = [];
 for (const scenario of scenarios()) {
   sessionCases.push(await runScenario(scenario));
@@ -4165,6 +4642,11 @@ for (const scenario of compactionScenarios()) {
   compactionCases.push(await runScenario(scenario));
 }
 writeVectors("vectors/harness/compaction-session.json", renumberSessionIds(compactionCases));
+const reloadCases: Case[] = [];
+for (const scenario of reloadScenarios()) {
+  reloadCases.push(await runScenario(scenario));
+}
+writeVectors("vectors/harness/reload.json", renumberSessionIds(reloadCases));
 const printCases: Case[] = [];
 for (const scenario of cliScenarios()) {
   printCases.push(await runCliScenario(scenario));

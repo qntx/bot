@@ -1,7 +1,20 @@
 //! `/// parity: HARNESS-RESOURCES` — replay the upstream resource vectors
-//! for frontmatter parsing, command-args splitting, argument substitution,
+//! `/// parity: RES-SLASH-COMMANDS` — the catalog snapshot and the RPC
+//! `get_commands` assembly cases of the same vector file.
+//!
+//! Frontmatter parsing, command-args splitting, argument substitution,
 //! prompt-template expansion, skill and template loading, and the system
 //! prompt sections. An unknown case prefix fails the replay.
+
+/// Expansion and system-prompt replays never read the provenance record;
+/// the slash-command vectors cover it.
+fn placeholder_source_info() -> ovo_harness::resources::source_info::SourceInfo {
+    ovo_harness::resources::source_info::SourceInfo::local(
+        std::path::Path::new("/placeholder"),
+        ovo_harness::resources::source_info::SourceScope::Temporary,
+        None,
+    )
+}
 
 use ovo_harness::resources::context::ContextFile;
 use ovo_harness::resources::frontmatter::parse_frontmatter;
@@ -16,11 +29,37 @@ use ovo_harness::system_prompt::{SystemPromptOptions, build_system_prompt_sectio
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::Value;
 
+use super::support::pi_to_ovo;
+
 fn assert_json_eq(name: &str, actual: &Value, expected: &Value) {
     assert!(
         js_value_eq(actual, expected),
         "{name}\nexpected {expected}\nactual   {actual}"
     );
+}
+
+fn vector_source_info(
+    value: &Value,
+    materialise: &dyn Fn(&str) -> String,
+) -> ovo_harness::resources::source_info::SourceInfo {
+    use ovo_harness::resources::source_info::{SourceInfo, SourceScope};
+    let scope = match value["scope"].as_str().expect("sourceInfo scope") {
+        "user" => SourceScope::User,
+        "project" => SourceScope::Project,
+        "temporary" => SourceScope::Temporary,
+        scope => panic!("unknown sourceInfo scope {scope}"),
+    };
+    let path = materialise(value["path"].as_str().expect("sourceInfo path"));
+    let base_dir = value["baseDir"]
+        .as_str()
+        .map(|dir| std::path::PathBuf::from(materialise(dir)));
+    let mut info = SourceInfo::local(std::path::Path::new(&path), scope, base_dir.as_deref());
+    value["source"]
+        .as_str()
+        .expect("sourceInfo source")
+        .clone_into(&mut info.source);
+    info.changelog_path = value["changelogPath"].as_str().map(materialise);
+    info
 }
 
 fn replay_frontmatter(name: &str, case: &Value) {
@@ -88,6 +127,7 @@ fn replay_expand(name: &str, case: &Value) {
                 template["argumentHint"].as_str().map(str::to_owned),
                 template["content"].as_str().expect("content").to_owned(),
                 template["filePath"].as_str().unwrap_or_default().into(),
+                placeholder_source_info(),
             )
         })
         .collect();
@@ -135,9 +175,7 @@ fn materialise_tree(tree: &Value) -> tempfile::TempDir {
 /// JSON value, so upstream paths read as ovo's `.ovo` paths.
 fn substitute_expected(value: &Value, root: &str) -> Value {
     match value {
-        Value::String(text) => {
-            Value::String(text.replace("$ROOT", root).replace("/.pi/", "/.ovo/"))
-        }
+        Value::String(text) => Value::String(pi_to_ovo(&text.replace("$ROOT", root))),
         Value::Array(items) => Value::Array(
             items
                 .iter()
@@ -377,6 +415,7 @@ fn replay_system_prompt(name: &str, case: &Value) {
                             skill["disableModelInvocation"]
                                 .as_bool()
                                 .unwrap_or_default(),
+                            placeholder_source_info(),
                         )
                     })
                     .collect()
@@ -399,6 +438,131 @@ fn replay_system_prompt(name: &str, case: &Value) {
     );
 }
 
+/// `slash-commands/catalog` compares the constant verbatim; every other
+/// case materialises the fixture, loads through `load_resources` the way
+/// the CLI options arrive (settings entries and `--skill`/`--prompt-template`
+/// paths), assembles, and compares the full wire shape.
+fn replay_slash_commands(name: &str, case: &Value) {
+    if name == "slash-commands/catalog" {
+        let actual = Value::Array(
+            ovo_harness::resources::slash::BUILTIN_SLASH_COMMANDS
+                .iter()
+                .map(|command| {
+                    let mut object = serde_json::Map::new();
+                    object.insert(
+                        String::from("name"),
+                        Value::String(String::from(command.name)),
+                    );
+                    object.insert(
+                        String::from("description"),
+                        Value::String(String::from(command.description)),
+                    );
+                    if let Some(hint) = command.argument_hint {
+                        object.insert(
+                            String::from("argumentHint"),
+                            Value::String(String::from(hint)),
+                        );
+                    }
+                    Value::Object(object)
+                })
+                .collect(),
+        );
+        assert_json_eq(name, &actual, &case["expected"]["commands"]);
+        return;
+    }
+    let input = &case["input"];
+    let tree = serde_json::json!({
+        "files": input["files"],
+        "links": input["links"],
+    });
+    let root = materialise_tree(&tree);
+    let root_text = root.path().to_string_lossy().into_owned();
+    let materialise = |path: &str| path.replace("$ROOT", &root_text);
+    let entries = |scope: &str, kind: &str| -> Vec<String> {
+        input["settings"][scope][kind]
+            .as_array()
+            .map_or_else(Vec::new, |entries| {
+                entries
+                    .iter()
+                    .map(|entry| materialise(entry.as_str().expect("entry")))
+                    .collect()
+            })
+    };
+    let cwd = root.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let mut options = ovo_harness::resources::ResourceOptions::new(
+        &cwd,
+        &root.path().join("agent"),
+        &root.path().join("home"),
+        input["trusted"].as_bool().expect("trusted"),
+    );
+    options.global_skills = entries("global", "skills");
+    options.project_skills = entries("project", "skills");
+    options.global_prompts = entries("global", "prompts");
+    options.project_prompts = entries("project", "prompts");
+    options.no_skills = input
+        .get("noSkills")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    options.no_prompt_templates = input
+        .get("noPromptTemplates")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    options.skill_paths = input["cliSkills"]
+        .as_array()
+        .expect("cliSkills")
+        .iter()
+        .map(|path| materialise(path.as_str().expect("path")))
+        .collect();
+    options.prompt_template_paths = input["cliPrompts"]
+        .as_array()
+        .expect("cliPrompts")
+        .iter()
+        .map(|path| materialise(path.as_str().expect("path")))
+        .collect();
+    let loader = ovo_harness::resources::ResourceLoader::fixed(
+        ovo_harness::resources::load_resources(&options),
+    );
+    let resources = loader.resources();
+    let extension_commands: Vec<ovo_harness::resources::slash::ExtensionCommand> = input
+        .get("extensionCommands")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |commands| {
+            commands
+                .iter()
+                .map(|command| {
+                    ovo_harness::resources::slash::ExtensionCommand::new(
+                        command["invocationName"]
+                            .as_str()
+                            .expect("extension command name")
+                            .to_owned(),
+                        command
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                        vector_source_info(&command["sourceInfo"], &materialise),
+                    )
+                })
+                .collect()
+        });
+    let commands = ovo_harness::resources::slash::assemble_rpc_commands(
+        &extension_commands,
+        &resources.templates,
+        &resources.skills,
+    );
+    let actual = Value::Array(
+        commands
+            .iter()
+            .map(|command| Value::Object(command.to_json()))
+            .collect(),
+    );
+    let expected = substitute_expected(&case["expected"]["commands"], &root_text);
+    assert!(
+        js_value_eq(&actual, &expected),
+        "{name}\nexpected {expected}\nactual   {actual}"
+    );
+}
+
 #[test]
 fn resources_vectors() {
     let mut failures = Vec::new();
@@ -412,6 +576,7 @@ fn resources_vectors() {
             Some("system-prompt") => replay_system_prompt(name, &case),
             Some("skills") => replay_skills(name, &case),
             Some("templates") => replay_templates_load(name, &case),
+            Some("slash-commands") => replay_slash_commands(name, &case),
             _ => panic!("{name}: unknown vector prefix"),
         });
         if outcome.is_err() {
