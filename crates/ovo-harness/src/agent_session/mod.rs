@@ -1509,6 +1509,7 @@ impl AgentSession {
         let resources = loader.resources();
         let (text, error) = crate::resources::expand::expand_skill_command(text, &resources.skills);
         let text = crate::resources::templates::expand_prompt_template(&text, &resources.templates);
+        drop(loader);
         (text, error)
     }
 

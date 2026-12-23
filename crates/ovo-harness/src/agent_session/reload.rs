@@ -61,20 +61,26 @@ impl AgentSession {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             settings.reload();
-            let modes = (
+            (
                 queue_mode(settings.steering_mode()),
                 queue_mode(settings.follow_up_mode()),
-            );
-            self.resource_loader
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .reload(&settings);
-            modes
+            )
         };
         // `syncQueueModesFromSettings`: the agent copies the modes; the
         // settings write-back of the setters does not happen here.
         self.agent.set_steering_mode(steering);
         self.agent.set_follow_up_mode(follow_up);
+
+        {
+            let settings = self
+                .settings
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.resource_loader
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .reload(&settings);
+        }
 
         let added_defaults = self
             .default_tool_set()
@@ -180,6 +186,7 @@ impl AgentSession {
                 .clone_from(&resources.append_system_prompt);
             base.context_files.clone_from(&resources.context_files);
             base.skills.clone_from(&resources.skills);
+            drop(loader);
         }
         *self
             .system_base

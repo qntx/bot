@@ -967,7 +967,7 @@ impl SessionFactory for CliSessionFactory {
         request: SessionRequest,
     ) -> futures::future::BoxFuture<'_, Result<CreatedSession, FactoryError>> {
         Box::pin(async move {
-            self.build(request).await.map_err(|error| {
+            Box::pin(self.build(request)).await.map_err(|error| {
                 let boxed: FactoryError = Box::new(error);
                 boxed
             })
