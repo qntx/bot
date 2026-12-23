@@ -549,6 +549,20 @@ async fn drain_prompt_events(
     }
 }
 
+fn set_tmp_mode(tmp: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        std::fs::set_permissions(tmp, std::fs::Permissions::from_mode(mode)).expect("chmod tmp");
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (tmp, mode);
+        panic!("tmpMode requires unix permissions");
+    }
+}
+
 fn spill_files_json(paths: &Arc<Mutex<BTreeSet<PathBuf>>>) -> Option<Value> {
     let paths = paths.lock().expect("spill paths").clone();
     if paths.is_empty() {
@@ -584,6 +598,10 @@ pub(super) async fn run_case(case: &Value) -> usize {
     let tmp = root.join("tmp");
     for dir in [&work, &agent, &sessions, &home, &tmp] {
         std::fs::create_dir_all(dir).expect("case dir");
+    }
+    if let Some(mode) = input.get("tmpMode").and_then(Value::as_u64) {
+        let mode = u32::try_from(mode).expect("tmp mode");
+        set_tmp_mode(&tmp, mode);
     }
     for (file, content) in input
         .get("files")
@@ -1049,6 +1067,9 @@ pub(super) async fn run_case(case: &Value) -> usize {
     let mut actual_object = Map::new();
     actual_object.insert("phases".to_owned(), json!(actual_phases));
     actual_object.insert("workFiles".to_owned(), work_files(&work));
+    if input.get("tmpMode").is_some() {
+        set_tmp_mode(&tmp, 0o755);
+    }
     if let Some(spill_files) = spill_files_json(&spill_paths) {
         actual_object.insert("spillFiles".to_owned(), spill_files);
     }
