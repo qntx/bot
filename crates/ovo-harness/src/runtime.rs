@@ -3,7 +3,7 @@
 //!
 //! Upstream's `{cancelled}` results only become true through extension
 //! `session_before_*` handlers; ovo has no extensions, so nothing returns
-//! them, and rebind/`withSession`/`beforeSessionInvalidate` plus the
+//! them, and `withSession`/`beforeSessionInvalidate` plus the
 //! `session_start`/`session_shutdown` extension events are not built.
 //! Upstream's "Persisted session is missing a session file" and "Failed to
 //! create forked session" errors are unreachable with ovo's types and have
@@ -22,6 +22,16 @@ use serde_json::Value;
 use crate::agent_session::tree::content_text;
 use crate::diagnostics::Diagnostic;
 use crate::{AgentSession, WriteError};
+
+/// Rebinds front-end state to the current session after a successful replacement.
+///
+/// The runtime awaits the rebind before the replacement method returns.
+/// Implementations must not start another session replacement from inside the
+/// callback.
+pub trait RebindSession: Send + Sync {
+    /// Rebind to `runtime`'s newly applied session.
+    fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()>;
+}
 
 /// What a factory builds a session for (`CreateAgentSessionRuntimeFactory`
 /// options).
@@ -176,6 +186,7 @@ pub struct AgentSessionRuntime {
     /// `kind\0message` of every diagnostic `take_unreported_diagnostics`
     /// returned so far.
     reported_diagnostic_keys: std::collections::HashSet<String>,
+    rebind_session: Option<Box<dyn RebindSession>>,
 }
 
 impl std::fmt::Debug for AgentSessionRuntime {
@@ -220,7 +231,15 @@ impl AgentSessionRuntime {
             cwd,
             diagnostics: created.diagnostics,
             reported_diagnostic_keys: std::collections::HashSet::new(),
+            rebind_session: None,
         })
+    }
+
+    /// Install the rebind callback used after every successful session
+    /// replacement. Installing or replacing the callback does not run it for
+    /// the already-current session; the owner performs that initial bind.
+    pub fn set_rebind_session<R: RebindSession + 'static>(&mut self, rebind: R) {
+        self.rebind_session = Some(Box::new(rebind));
     }
 
     /// The current session.
@@ -291,6 +310,10 @@ impl AgentSessionRuntime {
         self.session = Arc::new(created.session);
         self.diagnostics = created.diagnostics;
         self.cwd = request_cwd;
+        if let Some(mut rebind) = self.rebind_session.take() {
+            rebind.rebind(self).await;
+            self.rebind_session = Some(rebind);
+        }
         Ok(())
     }
 

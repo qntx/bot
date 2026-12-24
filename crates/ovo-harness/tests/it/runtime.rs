@@ -703,6 +703,51 @@ async fn unreported_diagnostics_are_returned_once() {
     runtime.dispose().await;
 }
 
+struct RebindProbe {
+    seen: Arc<Mutex<Vec<usize>>>,
+}
+
+impl ovo_harness::RebindSession for RebindProbe {
+    fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.seen
+                .lock()
+                .expect("seen")
+                .push(Arc::as_ptr(runtime.session()) as usize);
+        })
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn rebind_runs_once_after_a_successful_apply() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("work");
+    std::fs::create_dir_all(&cwd).expect("cwd");
+    let faux = provider();
+    let store = SessionStore::new(cwd.join("agent"), sources());
+    let session = ovo_session::Session::new(
+        &cwd.to_string_lossy(),
+        NewSessionOptions::default(),
+        sources(),
+    )
+    .expect("in-memory session");
+    let manager = SessionManager::in_memory(session);
+    let factory = TestFactory::plain(&faux, &cwd);
+    let mut runtime = start_runtime(store, Arc::clone(&factory), manager, &cwd).await;
+    let first = Arc::as_ptr(runtime.session()) as usize;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    runtime.set_rebind_session(RebindProbe {
+        seen: Arc::clone(&seen),
+    });
+
+    runtime.new_session(None).await.expect("new session");
+
+    let current = Arc::as_ptr(runtime.session()) as usize;
+    assert_ne!(current, first);
+    assert_eq!(seen.lock().expect("seen").as_slice(), [current]);
+    runtime.dispose().await;
+}
+
 /// parity: RUNTIME-STATS
 /// `getSessionStats` without a model has no `contextUsage` (upstream
 /// `agent-session-stats.test.ts`).

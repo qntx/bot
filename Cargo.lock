@@ -2883,6 +2883,7 @@ dependencies = [
  "ovo-config",
  "ovo-harness",
  "ovo-host",
+ "ovo-rpc",
  "ovo-session",
  "ovo-testkit",
  "ovo-tools",
@@ -2976,6 +2977,25 @@ dependencies = [
  "ovo-testkit",
  "ovo-tools",
  "secrecy",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "ovo-rpc"
+version = "0.10.0"
+dependencies = [
+ "futures",
+ "ovo-agent",
+ "ovo-ai",
+ "ovo-config",
+ "ovo-harness",
+ "ovo-session",
+ "ovo-testkit",
+ "ovo-tools",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",

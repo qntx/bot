@@ -60,7 +60,7 @@ jobs:
           tool: cargo-hack@0.6.46
       # Each feature alone, per package and without dev-dependencies, so
       # neither the workspace nor ovo-testkit unifies a feature back in.
-      - run: cargo hack clippy --each-feature --no-dev-deps -p ovo-ai -p ovo-schema -p ovo-agent -p ovo-session -p ovo-tools -p ovo-config -p ovo-host -p ovo-ext -- -D warnings
+      - run: cargo hack clippy --each-feature --no-dev-deps -p ovo-ai -p ovo-schema -p ovo-agent -p ovo-session -p ovo-tools -p ovo-config -p ovo-host -p ovo-rpc -p ovo-ext -- -D warnings
       - run: cargo test -p ovo-ai --no-default-features
       - run: cargo clippy -p ovo-ai --no-default-features --all-targets -- -D warnings
 

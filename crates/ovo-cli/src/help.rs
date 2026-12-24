@@ -17,6 +17,7 @@ pub(crate) fn help_text() -> String {
          \x20 --api-key <key>                API key (defaults to env vars)\n\
          \x20 --system-prompt <text>         System prompt (default: coding assistant prompt)\n\
          \x20 --append-system-prompt <text>  Append text or file contents to the system prompt (can be used multiple times)\n\
+         \x20 --mode <mode>                  Output mode: text (default), json, or rpc\n\
          \x20 --print, -p                    Non-interactive mode: process prompt and exit\n\
          \x20 --continue, -c                 Continue the most recent session for the current directory\n\
          \x20 --session <path|id>            Open a session by file path or full/partial ID\n\
@@ -48,8 +49,12 @@ pub(crate) fn help_text() -> String {
          \x20 import-pi                      Import a pi agent directory (never overwrites; auth.json,\n\
          \x20                                trust.json, extensions, packages, themes, and project .pi/ are not imported)\n\
          \n\
-         Not implemented yet: interactive mode, subcommands (install, remove, update, list,\n\
-         config, auth, mcp), and every other upstream flag; they are rejected when typed.\n\
+         JSON mode writes the session header, then every live session event as one JSON object\n\
+         per line on stdout; provider errors and aborts stay in that stream. Diagnostics go to\n\
+         stderr. RPC mode is not supported yet.\n\
+         \n\
+         Not implemented yet: interactive mode, RPC mode, subcommands (install, remove, update,\n\
+         list, config, auth, mcp), and every other upstream flag; they are rejected when typed.\n\
          \n\
          Environment:\n\
          \x20 {ENV_AGENT_DIR}           Config directory for auth and sessions (default ~/.ovo/agent)\n\

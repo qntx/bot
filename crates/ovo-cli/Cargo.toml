@@ -23,6 +23,7 @@ ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features =
 ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
 ovo-harness = { path = "../ovo-harness", version = "=0.10.0" }
 ovo-host    = { path = "../ovo-host", version = "=0.10.0" }
+ovo-rpc     = { path = "../ovo-rpc", version = "=0.10.0" }
 ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0", optional = true }
 futures     = { workspace = true }
@@ -41,6 +42,11 @@ path = "src/main.rs"
 [[test]]
 name              = "print_vectors"
 path              = "tests/print_vectors.rs"
+required-features = ["test-faux"]
+
+[[test]]
+name              = "json_vectors"
+path              = "tests/json_vectors.rs"
 required-features = ["test-faux"]
 
 [[test]]
