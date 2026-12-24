@@ -276,6 +276,8 @@ const COMMON_CASES: EnvCase[] = [
   ["empty-value", { KEY: "" }, undefined],
   ["env-key", { KEY: "from-env" }, undefined],
   ["stored-key", { KEY: "from-env" }, { type: "api_key", key: "stored", env: { REGION: "eu" } }],
+  ["stored-empty-key", { KEY: "from-env" }, { type: "api_key", key: "", env: { REGION: "eu" } }],
+  ["stored-empty-key-no-env", {}, { type: "api_key", key: "" }],
   ["stored-without-key", { KEY: "from-env" }, { type: "api_key" }],
 ];
 
