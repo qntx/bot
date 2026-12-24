@@ -567,6 +567,11 @@ struct ComposedCatalog {
     chat: Arc<[ovo_ai::types::model::Model]>,
 }
 
+type CatalogSnapshots = (
+    Arc<[ovo_ai::types::model::AnyModel]>,
+    Arc<[ovo_ai::types::model::Model]>,
+);
+
 /// A models.json composition over a base provider. The catalog is recomputed
 /// when the base provider publishes a replacement snapshot, so model overrides
 /// apply to restored and refreshed catalogs instead of freezing startup's list.
@@ -634,15 +639,7 @@ impl ModelsConfigProvider {
         })
     }
 
-    fn update_catalog(
-        &self,
-    ) -> Result<
-        (
-            Arc<[ovo_ai::types::model::AnyModel]>,
-            Arc<[ovo_ai::types::model::Model]>,
-        ),
-        String,
-    > {
+    fn update_catalog(&self) -> Result<CatalogSnapshots, String> {
         let mut catalog = self
             .catalog
             .lock()
@@ -654,29 +651,22 @@ impl ModelsConfigProvider {
         let next = Self::compose_snapshot(base_snapshot, &self.config, &self.provider_id)?;
         let pair = (Arc::clone(&next.all), Arc::clone(&next.chat));
         *catalog = next;
+        drop(catalog);
         Ok(pair)
     }
 
-    fn catalog(
-        &self,
-    ) -> (
-        Arc<[ovo_ai::types::model::AnyModel]>,
-        Arc<[ovo_ai::types::model::Model]>,
-    ) {
-        match self.update_catalog() {
-            Ok(pair) => pair,
-            Err(_) => {
-                // Provider accessors are infallible. Composition is validated
-                // at registration; a programmatic provider can still emit a
-                // value JSON cannot represent later, so keep the last valid
-                // snapshot here while `refresh` surfaces the failure.
-                let catalog = self
-                    .catalog
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                (Arc::clone(&catalog.all), Arc::clone(&catalog.chat))
-            }
-        }
+    fn catalog(&self) -> CatalogSnapshots {
+        self.update_catalog().unwrap_or_else(|_| {
+            // Provider accessors are infallible. Composition is validated
+            // at registration; a programmatic provider can still emit a
+            // value JSON cannot represent later, so keep the last valid
+            // snapshot here while `refresh` surfaces the failure.
+            let catalog = self
+                .catalog
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (Arc::clone(&catalog.all), Arc::clone(&catalog.chat))
+        })
     }
 }
 

@@ -768,7 +768,8 @@ mod tests {
         store.write("beta", &empty_entry()).unwrap();
 
         let after: Value = from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(after["alpha"], document["alpha"]);
+        let original_alpha = document.get("alpha").unwrap();
+        assert_eq!(after.get("alpha"), Some(original_alpha));
         assert!(after.get("beta").is_some());
     }
 
