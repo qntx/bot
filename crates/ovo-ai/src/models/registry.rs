@@ -20,7 +20,11 @@ use crate::types::model::{AnyModel, Model};
 /// provider id; `write`/`delete` mutate, `read` returns the last
 /// entry or `None`.
 pub trait ModelsStore: Send + Sync {
-    /// `read(providerId)`.
+    /// Store operations receive upstream's cancellation signal. An operation
+    /// that has not started its mutation must not perform it after
+    /// cancellation; an atomic commit already in progress finishes so the
+    /// publication order remains intact.
+    ///
     /// `read(providerId, { signal })`.
     fn read<'a>(
         &'a self,

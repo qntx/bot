@@ -646,6 +646,10 @@ impl ModelsConfigProvider {
             .catalog
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Provider accessors are infallible. Composition is validated at
+        // registration; a programmatic provider can still emit a value JSON
+        // cannot represent later, so keep the last valid snapshot here.
+        // `refresh` recomposes and surfaces that failure as model_validation.
         if !Arc::ptr_eq(&catalog.base_snapshot, &base_snapshot)
             && let Ok(next) = Self::compose_snapshot(&self.base, &self.config, &self.provider_id)
         {
