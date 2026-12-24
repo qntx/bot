@@ -36,8 +36,8 @@ pub use context::{ImageOptions, SessionContext, ToolContext, ToolContextError};
 pub use diff::{DiffString, generate_diff_string, generate_unified_patch};
 pub use exec::{
     CommandTransport, EnvBase, ExecCommand, ExecEnv, ExecError, ExecEvent, ExecExit, ExecPolicy,
-    ExecRequest, ExecRun, Executor, KillPolicy, LocalExecutor, OutputPolicy, Shell, ShellConfig,
-    ShellError, ShellExit, resolve_shell_config,
+    ExecRequest, ExecRun, Executor, KillPolicy, LocalExecutor, OutputPolicy, SandboxPolicy, Shell,
+    ShellConfig, ShellError, ShellExit, resolve_shell_config,
 };
 pub use image::{
     ProcessedImage, detect_supported_image_mime_type, detect_supported_image_mime_type_from_file,

@@ -752,6 +752,23 @@ impl SettingsManager {
         self.set_global_value("quietStartup", Some(quiet.as_value()))
     }
 
+    /// Whether session commands require a sandbox. Only global settings apply.
+    ///
+    /// # Errors
+    /// Returns an error if the global file failed to load or the value is not boolean.
+    pub fn process_sandbox(&self) -> Result<bool, SettingsValueError> {
+        match (
+            self.global_load_error,
+            self.global_settings().get("processSandbox"),
+        ) {
+            (false, None) => Ok(false),
+            (false, Some(Value::Bool(enabled))) => Ok(*enabled),
+            _ => Err(SettingsValueError::new(
+                "Cannot determine processSandbox from global settings. Command blocked.",
+            )),
+        }
+    }
+
     /// Default project trust, global-only.
     #[must_use]
     pub fn default_project_trust(&self) -> DefaultProjectTrust {

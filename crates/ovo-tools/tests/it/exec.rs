@@ -38,6 +38,285 @@ fn request(
     )
 }
 
+#[tokio::test]
+async fn sandbox_unavailable() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().canonicalize().expect("cwd");
+    let marker = cwd.join("marker");
+    let executor = LocalExecutor::new();
+    let mut req = request("touch marker", cwd.clone(), CancellationToken::new(), None);
+    req.policy.sandbox = Some(ovo_tools::SandboxPolicy::default());
+    #[cfg(not(target_os = "macos"))]
+    {
+        req.command = ExecCommand::Shell {
+            shell: Shell::PowerShell,
+            command: "echo x > marker".into(),
+        };
+        assert_unavailable(executor.exec(req.clone())).await;
+        req.command = ExecCommand::Shell {
+            shell: Shell::Bash {
+                path: Some(cwd.join("missing-shell")),
+            },
+            command: "touch marker".into(),
+        };
+        assert_unavailable(executor.exec(req.clone())).await;
+        req.command = ExecCommand::Program {
+            program: "touch".into(),
+            args: vec!["marker".into()],
+        };
+        assert_unavailable(executor.exec(req.clone())).await;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let file = cwd.join("file");
+        std::fs::write(&file, "").expect("file");
+        let changed = cwd.join("changed");
+        std::fs::create_dir(&changed).expect("root");
+        let mut policy = ovo_tools::SandboxPolicy {
+            writable_roots: vec![cwd.clone(), changed.canonicalize().expect("root")],
+            ..Default::default()
+        };
+        std::fs::remove_dir(&changed).expect("remove");
+        std::os::unix::fs::symlink(&cwd, &changed).expect("replace root");
+        req.policy.sandbox = Some(policy.clone());
+        assert_unavailable(executor.exec(req.clone())).await;
+        for root in [
+            PathBuf::from("/"),
+            ".".into(),
+            file,
+            cwd.join("missing"),
+            cwd.join("."),
+        ] {
+            policy.writable_roots = vec![root];
+            req.policy.sandbox = Some(policy.clone());
+            assert_unavailable(executor.exec(req.clone())).await;
+        }
+        req.policy.sandbox = Some(ovo_tools::SandboxPolicy::default());
+        req.policy.env.set.push(("INVALID".into(), "\0".into()));
+        assert_unavailable(executor.exec(req.clone())).await;
+    }
+    req.signal.cancel();
+    assert!(matches!(
+        drain(executor.exec(req)).await,
+        Err(ExecError::Aborted)
+    ));
+    assert!(!marker.exists());
+}
+
+async fn assert_unavailable(mut run: ovo_tools::ExecRun) {
+    let Some(ExecEvent::Exit(Err(error))) = run.next().await else {
+        panic!("expected a terminal error");
+    };
+    assert!(matches!(error, ExecError::SandboxUnavailable));
+    assert_eq!(
+        error.to_string(),
+        "Process sandbox unavailable. Command blocked."
+    );
+    assert!(run.next().await.is_none());
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test(start_paused = true)]
+async fn sandbox_tree_cleanup() {
+    for action in ["cancel", "timeout", "drop"] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let dir = temp.path().canonicalize().expect("cwd");
+        let token = CancellationToken::new();
+        let mut req = request(
+            &tree_command(&dir),
+            dir.clone(),
+            token.clone(),
+            (action == "timeout").then_some(Duration::from_millis(200)),
+        );
+        req.policy.sandbox = Some(ovo_tools::SandboxPolicy {
+            writable_roots: vec![dir.clone()],
+            ..Default::default()
+        });
+        let mut run = LocalExecutor::new().exec(req);
+        let shell = drive_until_file_pid(&mut run, &dir.join("shell.pid")).await;
+        let child = drive_until_file_pid(&mut run, &dir.join("child.pid")).await;
+        match action {
+            "cancel" => {
+                token.cancel();
+                assert!(matches!(drain(run).await, Err(ExecError::Aborted)));
+            }
+            "timeout" => assert!(matches!(drain(run).await, Err(ExecError::TimedOut { .. }))),
+            _ => drop(run),
+        }
+        wait_pid_gone(shell).await;
+        wait_pid_gone(child).await;
+    }
+}
+
+#[cfg(target_os = "macos")]
+async fn capture(req: ExecRequest) -> (i32, String, String) {
+    let mut run = LocalExecutor::new().exec(req);
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    loop {
+        match run.next().await.expect("terminal event") {
+            ExecEvent::Output(bytes) => out.extend(bytes),
+            ExecEvent::Stderr(bytes) => err.extend(bytes),
+            ExecEvent::Exit(status) => {
+                return (
+                    status.expect("launch").code.expect("exit code"),
+                    String::from_utf8(out).expect("stdout"),
+                    String::from_utf8(err).expect("stderr"),
+                );
+            }
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn sandbox_process_boundaries() {
+    use std::net::{TcpListener, TcpStream};
+    if let Ok(addr) = std::env::var("OVO_TEST_SANDBOX_ADDR") {
+        match TcpStream::connect_timeout(&addr.parse().expect("address"), Duration::from_secs(3)) {
+            Ok(_) => println!("probe connected"),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                println!("probe denied")
+            }
+            Err(error) => panic!("unexpected network error: {error}"),
+        }
+        return;
+    }
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let base = temp.path().canonicalize().expect("base");
+    let cwd = base.join("root '\" () $");
+    let sibling = base.join("root '\" () $-sibling");
+    let scratch = base.join("tmp");
+    std::fs::create_dir_all(cwd.join(".git/hooks")).expect("hooks");
+    std::fs::create_dir(&scratch).expect("scratch");
+    std::fs::create_dir(&sibling).expect("sibling");
+    let sentinel = sibling.join("sentinel");
+    std::os::unix::fs::symlink(&sibling, cwd.join("link")).expect("link");
+    let policy = ovo_tools::SandboxPolicy {
+        writable_roots: vec![cwd.clone(), scratch.clone()],
+        ..Default::default()
+    };
+    let command = r#"set -e
+cat "$OUTSIDE"
+cat >.git/hooks/test <<'EOF'
+$literal
+EOF
+mktemp "$TMPDIR/item.XXXXXX"
+echo ok >/dev/null
+echo redirected >/dev/stderr
+"#;
+    for direct in [false, true] {
+        let invocation = |script: &str| {
+            if direct {
+                ExecCommand::Program {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), script.into()],
+                }
+            } else {
+                ExecCommand::Shell {
+                    shell: Shell::Bash { path: None },
+                    command: script.into(),
+                }
+            }
+        };
+        for enabled in [false, true] {
+            let mut req = ExecRequest::new(
+                invocation(command),
+                ExecPolicy::new(cwd.clone()),
+                CancellationToken::new(),
+            );
+            req.policy.timeout = Some(EVENT_TIMEOUT);
+            req.policy.env.set = vec![
+                ("TMPDIR".into(), scratch.display().to_string()),
+                ("OUTSIDE".into(), sentinel.display().to_string()),
+            ];
+            req.policy.sandbox = enabled.then(|| policy.clone());
+            std::fs::write(&sentinel, "original\n").expect("sentinel");
+            let (code, out, err) = capture(req.clone()).await;
+            assert_eq!(code, 0, "{out} {err}");
+            assert!(out.contains("original\n"));
+            assert!(out.contains(&format!("{}/item.", scratch.display())));
+            assert!(if direct { &err } else { &out }.contains("redirected"));
+            assert_eq!(
+                std::fs::read_to_string(cwd.join(".git/hooks/test")).expect("hook"),
+                "$literal\n"
+            );
+            std::fs::remove_file(cwd.join(".git/hooks/test")).expect("remove");
+            for write in [
+                r#"sh -c 'echo changed > "$OUTSIDE"'"#,
+                "sh -c 'echo changed > link/sentinel'",
+            ] {
+                req.command = invocation(write);
+                let (code, out, err) = capture(req.clone()).await;
+                assert_eq!(code != 0, enabled, "{out} {err}");
+                if enabled {
+                    assert!(!if direct { err } else { out }.is_empty());
+                }
+                assert_eq!(
+                    std::fs::read_to_string(&sentinel).expect("sentinel"),
+                    if enabled { "original\n" } else { "changed\n" }
+                );
+            }
+        }
+    }
+
+    let mut req = request(
+        "touch denied",
+        cwd.clone(),
+        CancellationToken::new(),
+        Some(EVENT_TIMEOUT),
+    );
+    req.policy.sandbox = Some(ovo_tools::SandboxPolicy::default());
+    assert_ne!(capture(req.clone()).await.0, 0);
+    assert!(!cwd.join("denied").exists());
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+    let binary = std::env::current_exe().expect("test binary");
+    req.policy.env.set = vec![
+        (
+            "OVO_TEST_SANDBOX_ADDR".into(),
+            listener.local_addr().expect("address").to_string(),
+        ),
+        ("PROBE".into(), binary.display().to_string()),
+    ];
+    for allow_network in [false, true] {
+        req.policy.sandbox = Some(ovo_tools::SandboxPolicy {
+            allow_network,
+            ..policy.clone()
+        });
+        for command in [
+            ExecCommand::Program {
+                program: binary.clone(),
+                args: vec![
+                    "--exact".into(),
+                    "exec::sandbox_process_boundaries".into(),
+                    "--nocapture".into(),
+                ],
+            },
+            ExecCommand::Shell {
+                shell: Shell::Bash { path: None },
+                command:
+                    r#""$PROBE" --exact exec::sandbox_process_boundaries --nocapture; exit $?"#
+                        .into(),
+            },
+        ] {
+            req.command = command;
+            let (code, out, err) = capture(req.clone()).await;
+            assert_eq!(code, 0, "{out} {err}");
+            assert!(
+                out.contains(if allow_network {
+                    "probe connected"
+                } else {
+                    "probe denied"
+                }),
+                "{out} {err}"
+            );
+        }
+    }
+}
+
 fn pid_alive(pid: u32) -> bool {
     let Some(pid) = rustix::process::Pid::from_raw(pid.cast_signed()) else {
         return false;
