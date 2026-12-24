@@ -8,7 +8,7 @@ mod convert;
 use serde_json::{Map, Value, json};
 
 use crate::auth::env::{Env, env_value};
-use crate::options::{CacheRetention, SimpleStreamOptions, StreamOptions, resolve_cache_retention};
+use crate::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
 use crate::simple_options::{
     ThinkingBudgets, adjust_max_tokens_for_thinking, clamp_max_tokens_to_context,
 };
@@ -200,8 +200,11 @@ pub async fn prepare_payload(
     disable_preferred_strict_tools: bool,
 ) -> Result<BedrockPayload, String> {
     let normalized = crate::transcript::collapse_system_messages(context);
-    let cache_retention =
-        resolve_cache_retention(options.base.cache_retention, options.base.env.as_ref());
+    let cache_retention = resolve_bedrock_cache_retention(
+        options.base.cache_retention,
+        options.base.env.as_ref(),
+        ambient_env,
+    );
     let initial_prompt = crate::transcript::get_initial_system_message(normalized.messages())
         .map(crate::text::get_system_message_text);
     let tools = convert::convert_tool_config(
@@ -264,6 +267,22 @@ pub async fn prepare_payload(
         path: wire.path,
         body: wire.body,
         has_preferred_strict_tools: tools.has_preferred_strict_tools,
+    })
+}
+
+/// `resolveCacheRetention`: the option, else provider-env `PI_CACHE_RETENTION=long`,
+/// else short. As in pi, the scoped env falls back to the injected ambient env.
+fn resolve_bedrock_cache_retention(
+    cache_retention: Option<CacheRetention>,
+    env: Option<&Map<String, Value>>,
+    ambient_env: &dyn Env,
+) -> CacheRetention {
+    cache_retention.unwrap_or_else(|| {
+        if env_value("PI_CACHE_RETENTION", env, ambient_env).as_deref() == Some("long") {
+            CacheRetention::Long
+        } else {
+            CacheRetention::Short
+        }
     })
 }
 

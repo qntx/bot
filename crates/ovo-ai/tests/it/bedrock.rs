@@ -54,6 +54,18 @@ fn bedrock_options(options: &Value) -> BedrockOptions {
     value
 }
 
+/// The process environment a vector case establishes while pi runs.
+fn ambient_env(case: &Value) -> MapEnv {
+    let values = case
+        .get("processEnv")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
+        .collect::<Vec<_>>();
+    MapEnv::new(values)
+}
+
 /// `SimpleStreamOptions` from a vector case's options.
 fn simple_options(options: &Value) -> ovo_ai::options::SimpleStreamOptions {
     let mut value = ovo_ai::options::SimpleStreamOptions::default();
@@ -133,11 +145,12 @@ async fn bedrock_request() {
         };
         let seen = Arc::new(Mutex::new(Vec::new()));
         options.base.on_payload = Some(payload_hook(case, Arc::clone(&seen)));
+        let ambient_env = ambient_env(case);
         let prepared = prepare_payload(
             &model,
             &transcript,
             &options,
-            &MapEnv::default(),
+            &ambient_env,
             case["disablePreferredStrictTools"].as_bool() == Some(true),
         )
         .await;
@@ -212,6 +225,38 @@ async fn bedrock_rejects_malformed_hook_payload() {
         error.contains("$.messages") && error.contains("expected an array"),
         "unexpected error: {error}"
     );
+}
+
+#[tokio::test]
+async fn bedrock_rejects_invalid_request_metadata() {
+    let cases = vector_cases("vectors/ai/bedrock-request.json");
+    let case = &cases[0];
+    let model = parse_model(case);
+    let context: ovo_ai::types::context::Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = ovo_ai::transcript::normalize_context(&context);
+    let too_many =
+        Map::from_iter((0..51).map(|index| (format!("key-{index}"), Value::from("value"))));
+    let long_key = Map::from_iter([("k".repeat(65), Value::from("value"))]);
+    let reserved_key = Map::from_iter([("aws:account".to_owned(), Value::from("value"))]);
+    let long_value = Map::from_iter([("key".to_owned(), Value::from("v".repeat(257)))]);
+    for (metadata, expected) in [
+        (too_many, "at most 50 metadata pairs"),
+        (long_key, "at most 64 characters"),
+        (reserved_key, "without the aws: prefix"),
+        (long_value, "at most 256 characters"),
+    ] {
+        let mut options = BedrockOptions::default();
+        options.request_metadata = Some(metadata);
+        let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("invalid metadata prepared successfully"));
+        assert!(
+            error.contains("$.requestMetadata") && error.contains(expected),
+            "unexpected error: {error}"
+        );
+    }
 }
 
 #[test]

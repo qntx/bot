@@ -183,6 +183,17 @@ const tool = (name: string, constrainedSampling?: unknown) => ({
   },
   ...(constrainedSampling === undefined ? {} : { constrainedSampling }),
 });
+const emptyKeyTool = (name: string) => ({
+  ...tool(name),
+  parameters: {
+    type: "object",
+    properties: { path: { type: "string" } },
+    required: ["path"],
+    "": { nested: { "": 1 }, array: [{ "": 2, yes: true }] },
+    nested: { "": 3, inside: [{ "": 4 }] },
+  },
+});
+
 const assistant = (model: Record<string, unknown>, content: unknown[]) => ({
   role: "assistant",
   content,
@@ -258,6 +269,23 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
     model: CLAUDE_ADAPTIVE,
     context: ctx([user("think")]),
     options: { ...BASE_OPTIONS, region: "us-gov-west-1", reasoning: "high" },
+  },
+  {
+    name: "claude-adaptive-govcloud-ambient-region",
+    model: CLAUDE_ADAPTIVE,
+    context: ctx([user("think")]),
+    options: { ...BASE_OPTIONS, region: undefined, reasoning: "high" },
+    processEnv: { AWS_REGION: "us-gov-west-1" },
+  },
+  {
+    name: "claude-adaptive-profile-name-normalized",
+    model: {
+      ...CLAUDE_ADAPTIVE,
+      id: "arn:aws-bedrock:us-east-1:123456789012:application-inference-profile/profile-id",
+      name: "Custom  Claude_Opus.4.7",
+    },
+    context: ctx([user("profile")], "profile system"),
+    options: { ...BASE_OPTIONS, reasoning: "xhigh" },
   },
   {
     name: "simple-budget-claude",
@@ -348,29 +376,43 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
   {
     name: "history-tool-calls-and-results",
     model: CLAUDE_BUDGET,
-    context: ctx([
-      user("use the tool"),
-      {
-        ...assistant(CLAUDE_BUDGET, [
-          {
-            type: "toolCall",
-            id: `bad id/with🙂chars_${"x".repeat(80)}`,
-            name: "read",
-            arguments: {
-              path: "a",
-              "": { dropped: true },
-              nested: { "": 1, keep: [{ "": 2, yes: true }] },
+    context: ctx(
+      [
+        user("use the tool"),
+        {
+          ...assistant(CLAUDE_BUDGET, [
+            {
+              type: "toolCall",
+              id: `bad id/with🙂chars_${"x".repeat(80)}`,
+              name: "read",
+              arguments: {
+                path: "a",
+                "": { dropped: true },
+                nested: { "": 1, keep: [{ "": 2, yes: true }] },
+              },
             },
-          },
-        ]),
-        api: "openai-responses",
-        provider: "openai",
-        model: "gpt-5.2",
-      },
-      toolResult(`bad id/with🙂chars_${"x".repeat(80)}`, [text("result")]),
-      user("done"),
-    ]),
+            { type: "toolCall", id: "call-2", name: "read", arguments: { path: "b" } },
+          ]),
+          api: "openai-responses",
+          provider: "openai",
+          model: "gpt-5.2",
+        },
+        toolResult(`bad id/with🙂chars_${"x".repeat(80)}`, [text("result")]),
+        toolResult("call-2", [text("second result")]),
+        user("done"),
+      ],
+      undefined,
+      [emptyKeyTool("read")],
+    ),
     options: BASE_OPTIONS,
+    payloadPatch: {
+      set: {
+        additionalModelRequestFields: {
+          "": { nested: { "": 1 }, array: [{ "": 2, yes: true }] },
+          outer: { "": [{ "": 3 }], keep: "yes" },
+        },
+      },
+    },
   },
   {
     name: "claude-error-result-images",
@@ -399,7 +441,7 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
       assistant(CLAUDE_BUDGET, [
         { type: "thinking", thinking: "signed reasoning", thinkingSignature: "signature-opaque" },
         { type: "thinking", thinking: "unsigned reasoning" },
-        { type: "thinking", thinking: "", thinkingSignature: "AAEC", redacted: true },
+        { type: "thinking", thinking: "", thinkingSignature: "AAE", redacted: true },
         { type: "thinking", thinking: "", thinkingSignature: "not base64!", redacted: true },
       ]),
       user("continue"),
@@ -436,6 +478,20 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
     options: BASE_OPTIONS,
   },
   {
+    name: "user-image-formats",
+    model: CLAUDE_BUDGET,
+    context: ctx([
+      user([
+        image("image/jpeg"),
+        image("image/jpg"),
+        image("image/png"),
+        image("image/gif"),
+        image("image/webp"),
+      ]),
+    ]),
+    options: BASE_OPTIONS,
+  },
+  {
     name: "unsupported-image",
     model: CLAUDE_BUDGET,
     context: ctx([user([image("image/tiff")])]),
@@ -452,6 +508,30 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
     model: CLAUDE_BUDGET,
     context: ctx([user("cache")], "system prompt"),
     options: { ...BASE_OPTIONS, cacheRetention: "none" },
+  },
+  {
+    name: "cache-long-from-ambient-env",
+    model: CLAUDE_BUDGET,
+    context: ctx([user("cache")], "system prompt"),
+    options: BASE_OPTIONS,
+    processEnv: { PI_CACHE_RETENTION: "long" },
+  },
+  {
+    name: "cache-forced-from-ambient-env",
+    model: NOVA,
+    context: ctx([user("cache")], "system prompt"),
+    options: BASE_OPTIONS,
+    processEnv: { AWS_BEDROCK_FORCE_CACHE: "1" },
+  },
+  {
+    name: "cache-scoped-env-overrides-ambient",
+    model: NOVA,
+    context: ctx([user("cache")], "system prompt"),
+    options: {
+      ...BASE_OPTIONS,
+      env: { ...BASE_OPTIONS.env, AWS_BEDROCK_FORCE_CACHE: "0" },
+    },
+    processEnv: { AWS_BEDROCK_FORCE_CACHE: "1" },
   },
   {
     name: "cache-forced-nonclaude",
@@ -541,6 +621,15 @@ for (const testCase of REQUEST_CASES) {
   const patch = isPayloadPatch(patchValue) ? patchValue : undefined;
   const options = { ...requireRecord(testCase["options"], "case options") };
   const model = requireRecord(testCase["model"], "case model");
+  const processEnv = requireRecord(testCase["processEnv"] ?? {}, "case processEnv");
+  const previousProcessEnv = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(processEnv)) {
+    if (typeof value !== "string") {
+      throw new TypeError("case processEnv values must be strings");
+    }
+    previousProcessEnv.set(key, process.env[key]);
+    process.env[key] = value;
+  }
   try {
     if (testCase["disablePreferredStrictTools"] === true) {
       markStrictToolLimitsExceeded("bedrock-vector-strict-limit");
@@ -569,6 +658,15 @@ for (const testCase of REQUEST_CASES) {
     }
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
+  } finally {
+    for (const [key, value] of previousProcessEnv) {
+      if (value === undefined) {
+        // oxlint-disable-next-line typescript/no-dynamic-delete -- assigning undefined writes the string "undefined"
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
   }
   const [captured] = currentCapture;
   results.push({

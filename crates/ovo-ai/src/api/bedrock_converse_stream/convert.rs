@@ -488,13 +488,13 @@ static STRING_LIST: WireShape = WireShape::List(&STRING);
 
 static S3_LOCATION: WireShape = WireShape::Struct(&[("uri", &STRING), ("bucketOwner", &STRING)]);
 static ERROR_BLOCK: WireShape = WireShape::Struct(&[("message", &STRING)]);
-static IMAGE_SOURCE: WireShape = WireShape::Union(&[
-    ("bytes", &BLOB),
-    ("s3Location", &S3_LOCATION),
+static IMAGE_SOURCE: WireShape =
+    WireShape::Union(&[("bytes", &BLOB), ("s3Location", &S3_LOCATION)]);
+static IMAGE_BLOCK: WireShape = WireShape::Struct(&[
+    ("format", &STRING),
+    ("source", &IMAGE_SOURCE),
     ("error", &ERROR_BLOCK),
 ]);
-static IMAGE_BLOCK: WireShape =
-    WireShape::Struct(&[("format", &STRING), ("source", &IMAGE_SOURCE)]);
 static DOCUMENT_CONTENT_BLOCK: WireShape = WireShape::Union(&[("text", &STRING)]);
 static DOCUMENT_CONTENT_BLOCKS: WireShape = WireShape::List(&DOCUMENT_CONTENT_BLOCK);
 static DOCUMENT_SOURCE: WireShape = WireShape::Union(&[
@@ -517,8 +517,11 @@ static VIDEO_BLOCK: WireShape =
     WireShape::Struct(&[("format", &STRING), ("source", &VIDEO_SOURCE)]);
 static AUDIO_SOURCE: WireShape =
     WireShape::Union(&[("bytes", &BLOB), ("s3Location", &S3_LOCATION)]);
-static AUDIO_BLOCK: WireShape =
-    WireShape::Struct(&[("format", &STRING), ("source", &AUDIO_SOURCE)]);
+static AUDIO_BLOCK: WireShape = WireShape::Struct(&[
+    ("format", &STRING),
+    ("source", &AUDIO_SOURCE),
+    ("error", &ERROR_BLOCK),
+]);
 static TOOL_USE_BLOCK: WireShape = WireShape::Struct(&[
     ("toolUseId", &STRING),
     ("name", &STRING),
@@ -715,6 +718,36 @@ fn malformed(path: &str, expected: &str) -> String {
     format!("Malformed Bedrock payload at {path}: expected {expected}")
 }
 
+/// Validate the invocation-log metadata contract documented by pi. Values
+/// themselves are not included in errors: callers may put account or workload
+/// identifiers in them.
+fn validate_request_metadata(object: &Map<String, Value>) -> Result<(), String> {
+    const MAX_PAIRS: usize = 50;
+    const MAX_KEY_UTF16: usize = 64;
+    const MAX_VALUE_UTF16: usize = 256;
+    if object.len() > MAX_PAIRS {
+        return Err(malformed("$.requestMetadata", "at most 50 metadata pairs"));
+    }
+    for (key, value) in object {
+        if crate::text::js_len(key) > MAX_KEY_UTF16 || key.starts_with("aws:") {
+            return Err(malformed(
+                "$.requestMetadata",
+                "keys of at most 64 characters without the aws: prefix",
+            ));
+        }
+        let value = value
+            .as_str()
+            .ok_or_else(|| malformed("$.requestMetadata", "string values"))?;
+        if crate::text::js_len(value) > MAX_VALUE_UTF16 {
+            return Err(malformed(
+                "$.requestMetadata",
+                "values of at most 256 characters",
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn indexed_object_bytes(object: &Map<String, Value>, path: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::with_capacity(object.len());
     for index in 0..object.len() {
@@ -873,6 +906,13 @@ pub(super) fn serialize_command_input(input: &Value) -> Result<WireCommand, Stri
         .ok_or_else(|| "No value provided for input HTTP label: modelId.".to_owned())?;
     let body = convert_shape(&CONVERSE_STREAM_BODY, input, "$")?
         .ok_or_else(|| malformed("$", "a request object"))?;
+    if let Some(metadata) = body
+        .as_object()
+        .and_then(|body| body.get("requestMetadata"))
+        .and_then(Value::as_object)
+    {
+        validate_request_metadata(metadata)?;
+    }
     let body = crate::json::to_vec(&body).map_err(|error| error.to_string())?;
     Ok(WireCommand {
         path: format!(
