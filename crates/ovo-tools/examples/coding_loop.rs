@@ -91,7 +91,7 @@ async fn main() {
         move |request_model: &Model,
               transcript: TranscriptContext,
               options: SimpleStreamOptions| {
-            stream_provider.stream_simple(request_model, transcript, options)
+            Ok(stream_provider.stream_simple(request_model, transcript, options))
         },
     );
     let mut events = agent_loop(

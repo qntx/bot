@@ -108,8 +108,8 @@ async fn main() {
         move |model: &Model,
               context: TranscriptContext,
               options: SimpleStreamOptions|
-              -> ovo_ai::stream::AssistantStream {
-            provider.stream_simple(model, context, options)
+              -> Result<ovo_ai::stream::AssistantStream, ovo_agent::RunFailure> {
+            Ok(provider.stream_simple(model, context, options))
         },
     );
     let echo = Arc::new(EchoTool {

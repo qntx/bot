@@ -18,27 +18,37 @@ use tokio_util::sync::CancellationToken;
 use crate::message::AgentMessage;
 use crate::tool::{AgentTool, AgentToolResult, ToolExecutionMode};
 
+/// A failure that ends one run before the provider stream starts.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct RunFailure(pub String);
+
 /// Provider stream factory used by the loop.
 pub trait StreamFn: Send + Sync {
     /// Start streaming one assistant response.
+    ///
+    /// # Errors
+    /// Returns the failure that ends the run before the stream starts.
     fn stream(
         &self,
         model: &Model,
         context: TranscriptContext,
         options: SimpleStreamOptions,
-    ) -> AssistantStream;
+    ) -> Result<AssistantStream, RunFailure>;
 }
 
 impl<F> StreamFn for F
 where
-    F: Fn(&Model, TranscriptContext, SimpleStreamOptions) -> AssistantStream + Send + Sync,
+    F: Fn(&Model, TranscriptContext, SimpleStreamOptions) -> Result<AssistantStream, RunFailure>
+        + Send
+        + Sync,
 {
     fn stream(
         &self,
         model: &Model,
         context: TranscriptContext,
         options: SimpleStreamOptions,
-    ) -> AssistantStream {
+    ) -> Result<AssistantStream, RunFailure> {
         self(model, context, options)
     }
 }
@@ -116,8 +126,8 @@ pub trait AgentHooks: Send + Sync {
         &'a self,
         _turn: AgentTurnContext<'a>,
         _signal: &'a CancellationToken,
-    ) -> BoxFuture<'a, Option<AgentLoopTurnUpdate>> {
-        Box::pin(async { None })
+    ) -> BoxFuture<'a, Result<Option<AgentLoopTurnUpdate>, RunFailure>> {
+        Box::pin(async { Ok(None) })
     }
 }
 

@@ -95,7 +95,7 @@ async fn coding_tools_complete_an_end_to_end_agent_loop() {
         move |request_model: &Model,
               transcript: TranscriptContext,
               options: SimpleStreamOptions| {
-            stream_provider.stream_simple(request_model, transcript, options)
+            Ok(stream_provider.stream_simple(request_model, transcript, options))
         },
     );
     let mut events = agent_loop(
