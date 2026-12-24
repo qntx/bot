@@ -11,6 +11,17 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES};
 
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+mod linux;
 mod local;
 #[cfg(target_os = "macos")]
 mod macos;

@@ -265,6 +265,18 @@
       "classes": []
     },
     {
+      "id": "AI-CATALOG-REMOTE",
+      "upstream": [
+        "packages/ai/src/models.ts",
+        "packages/coding-agent/src/core/models-store.ts",
+        "packages/coding-agent/src/core/remote-catalog-provider.ts",
+        "packages/coding-agent/src/core/agent-session-services.ts"
+      ],
+      "vectors": ["vectors/harness/catalog.json"],
+      "rust": ["crates/ovo-harness/tests/it/catalog.rs"],
+      "classes": ["key-order"]
+    },
+    {
       "id": "AI-PROVIDERS-ALL",
       "upstream": [
         "packages/ai/src/providers/all.ts",
@@ -736,6 +748,39 @@
       "classes": ["wall-clock", "key-order", "sigint-handled", "product-identity"]
     },
     {
+      "id": "JSON-EVENTS",
+      "upstream": [
+        "packages/coding-agent/src/modes/json-event.ts",
+        "packages/coding-agent/src/modes/print-mode.ts"
+      ],
+      "vectors": ["vectors/harness/json.json"],
+      "rust": [
+        "crates/ovo-rpc/src/event_json.rs",
+        "crates/ovo-cli/tests/json_vectors.rs",
+        "crates/ovo-cli/tests/common/mod.rs"
+      ],
+      "classes": ["wall-clock", "key-order"]
+    },
+    {
+      "id": "JSON-MODE",
+      "upstream": [
+        "packages/coding-agent/src/modes/print-mode.ts",
+        "packages/coding-agent/src/modes/output-guard.ts",
+        "packages/coding-agent/src/modes/diagnostics-stderr.ts",
+        "packages/coding-agent/src/main.ts",
+        "packages/coding-agent/src/cli/args.ts"
+      ],
+      "vectors": ["vectors/harness/json.json"],
+      "rust": [
+        "crates/ovo-rpc/src/print.rs",
+        "crates/ovo-rpc/src/output.rs",
+        "crates/ovo-cli/src/args.rs",
+        "crates/ovo-cli/tests/json_vectors.rs",
+        "crates/ovo-cli/tests/common/mod.rs"
+      ],
+      "classes": ["wall-clock", "key-order", "sigint-handled"]
+    },
+    {
       "id": "HARNESS-PRINT-CONFIG",
       "upstream": [
         "packages/coding-agent/src/main.ts",
@@ -1032,7 +1077,7 @@
     "settings-ill-typed": "JSON values of the wrong type are treated as absent by typed settings accessors; upstream often returns the raw value.",
     "auth-invalid-file": "ovo reports an unparseable auth.json as an error; upstream AuthStorage serves its last snapshot.",
     "schema-error-enumeration": "TypeBox's error enumeration under anyOf unions is not reproduced; ovo reports the error header, file line and its own per-path list.",
-    "models-store": "pi writes agent/models-store.json as its model catalog cache at startup; ovo has no catalog cache, so exactly that file is ignored in config file comparisons.",
+    "models-store": "pi's built-in providers are already remote-catalog dynamic at startup, so pi creates agent/models-store.json; ovo wires the same cache here, but the HTTP overlay that makes built-ins dynamic follows in #281, so exactly that empty file is ignored in config file comparisons.",
     "untrusted-project-settings": "upstream reads project settings before resolving project trust and warns about invalid files; ovo resolves trust first and never reads untrusted project settings, so the warning line is absent.",
     "missing-value-error": "upstream reports a missing option value as an unknown-flag parse artifact; ovo rejects it with a deliberate `--x requires a value` error naming the flag.",
     "minimatch-extglob": "minimatch extglob patterns (`*(a)`, `+(a)`, `?(a)`, `@(a)`, `!(a)`) are unsupported in ovo's globset-based model scope matching.",
@@ -1783,7 +1828,7 @@
     "packages/coding-agent/test/tools-manager.test.ts": {
       "excluded": "rg/fd download manager is not ported: ovo-tools opens no network connections; lookup order is tested with TOOLS-GREP/TOOLS-FIND"
     },
-    "packages/coding-agent/test/print-mode.test.ts": ["HARNESS-PRINT"],
+    "packages/coding-agent/test/print-mode.test.ts": ["HARNESS-PRINT", "JSON-MODE"],
     "packages/coding-agent/test/initial-message.test.ts": ["HARNESS-PRINT"],
     "packages/coding-agent/test/agent-dir-arg.test.ts": ["HARNESS-ARGS", "HARNESS-PRINT-CONFIG"],
     "packages/coding-agent/test/args.test.ts": ["HARNESS-ARGS"],
@@ -1869,6 +1914,8 @@
       "RUNTIME-LIFECYCLE"
     ],
     "packages/coding-agent/test/interactive-mode-resume-missing-cwd.test.ts": ["RUNTIME-LIFECYCLE"],
-    "packages/coding-agent/test/interactive-mode-import-command.test.ts": ["RUNTIME-LIFECYCLE"]
+    "packages/coding-agent/test/interactive-mode-import-command.test.ts": ["RUNTIME-LIFECYCLE"],
+    "packages/coding-agent/test/suite/regressions/7290-json-stream-linear.test.ts": ["JSON-EVENTS"],
+    "packages/coding-agent/test/suite/regressions/7911-json-stream-usage.test.ts": ["JSON-EVENTS"]
   }
 }

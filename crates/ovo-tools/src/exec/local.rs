@@ -298,7 +298,19 @@ async fn run_local(
     if request.signal.is_cancelled() {
         return Err(ExecError::Aborted);
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            target_endian = "little",
+            target_pointer_width = "64",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        )
+    )))]
     if request.policy.sandbox.is_some() {
         return Err(ExecError::SandboxUnavailable);
     }
@@ -392,28 +404,53 @@ async fn run_local(
     }
     #[cfg(unix)]
     process.process_group(0);
-    let mut child = match process.spawn() {
-        Ok(child) => child,
-        Err(_) if request.policy.sandbox.is_some() => return Err(ExecError::SandboxUnavailable),
-        Err(source) => {
-            return Err(ExecError::Spawn {
-                program: config.shell.clone(),
+    #[cfg(target_os = "macos")]
+    let wrapped = request.policy.sandbox.is_some();
+    let spawn = move || -> Result<_, ExecError> {
+        let child = process.spawn().map_err(|source| {
+            #[cfg(target_os = "macos")]
+            if wrapped {
+                return ExecError::SandboxUnavailable;
+            }
+            ExecError::Spawn {
+                program: config.shell,
                 source,
-            });
-        }
+            }
+        })?;
+        let guard = child
+            .id()
+            .map(|pid| KillGuard::new(pid, request.policy.kill, tracked));
+        Ok((guard, child))
     };
+    #[cfg(all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    ))]
+    let (mut guard, mut child) = match request.policy.sandbox {
+        Some(policy) => super::linux::spawn(policy, request.signal.clone(), spawn).await?,
+        None => spawn()?,
+    };
+    #[cfg(not(all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    )))]
+    let (mut guard, mut child) = spawn()?;
 
     let stdin_pipe = child.stdin.take();
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();
-    let pid = child.id().unwrap_or(0);
-    let mut guard = (pid != 0).then(|| KillGuard::new(pid, request.policy.kill, tracked));
-    if let Some(active) = &guard {
-        // A stream dropped between spawn and this point is represented by the
-        // receiver being closed; the guard remains armed either way and kills
-        // the tree when this runner is dropped.
-        let _ = active;
-    }
 
     let write_command = command.clone();
     let mut stdin_write = Box::pin(async move {

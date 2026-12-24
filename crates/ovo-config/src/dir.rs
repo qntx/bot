@@ -82,6 +82,12 @@ impl AgentDir {
         self.path.join("models.json")
     }
 
+    /// `<agent>/models-store.json`.
+    #[must_use]
+    pub fn models_store_path(&self) -> PathBuf {
+        self.path.join("models-store.json")
+    }
+
     /// `<agent>/trust.json`.
     #[must_use]
     pub fn trust_path(&self) -> PathBuf {

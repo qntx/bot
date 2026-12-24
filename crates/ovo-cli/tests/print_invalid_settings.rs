@@ -160,27 +160,77 @@ fn print_invalid_timeout_single_prompt() {
 /// continues; the post-run compaction error rejects the prompt.
 #[test]
 fn print_invalid_settings_skip_later_prompts() {
-    let run = print_run(
-        r#"{"compaction":{"reserveTokens":-1}}"#,
-        &["First.", "Second."],
-        &[answer("One."), answer("Two.")],
-    );
-    assert_eq!(run.stdout, "", "stdout stays empty");
-    assert!(
-        run.stderr
-            .contains("Invalid compaction.reserveTokens setting"),
-        "stderr carries the error: {}",
-        run.stderr
-    );
-    assert_eq!(run.exit_code, Some(1), "exit code");
-    let dispatches = run.requests.lines().count();
-    assert_eq!(
-        dispatches, 1,
-        "the second prompt never dispatches: {}",
-        run.requests
-    );
-    assert_eq!(
-        run.user_messages, 1,
-        "only the first user message is persisted"
-    );
+    for mode in ["text", "json"] {
+        let run = print_run(
+            r#"{"compaction":{"reserveTokens":-1}}"#,
+            &["--mode", mode, "First.", "Second."],
+            &[answer("One."), answer("Two.")],
+        );
+        if mode == "text" {
+            assert_eq!(run.stdout, "", "stdout stays empty");
+        } else {
+            let records: Vec<serde_json::Value> = run
+                .stdout
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("record"))
+                .collect();
+            let types: Vec<_> = records
+                .iter()
+                .map(|event| {
+                    event
+                        .get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .expect("type")
+                })
+                .collect();
+            assert_eq!(
+                types,
+                [
+                    "session",
+                    "agent_start",
+                    "turn_start",
+                    "message_start",
+                    "message_end",
+                    "message_start",
+                    "message_end",
+                    "message_start",
+                    "message_update",
+                    "message_update",
+                    "message_update",
+                    "message_end",
+                    "turn_end",
+                    "agent_end",
+                    "agent_settled"
+                ]
+            );
+            let answer = records
+                .iter()
+                .rev()
+                .find(|record| {
+                    record.get("type").and_then(serde_json::Value::as_str) == Some("message_end")
+                })
+                .expect("assistant");
+            assert_eq!(
+                answer
+                    .pointer("/message/content/0/text")
+                    .and_then(serde_json::Value::as_str),
+                Some("One.")
+            );
+        }
+        assert_eq!(
+            run.stderr,
+            "Invalid compaction.reserveTokens setting: -1. Expected a non-negative safe integer.\n"
+        );
+        assert_eq!(run.exit_code, Some(1), "exit code");
+        let dispatches = run.requests.lines().count();
+        assert_eq!(
+            dispatches, 1,
+            "the second prompt never dispatches: {}",
+            run.requests
+        );
+        assert_eq!(
+            run.user_messages, 1,
+            "only the first user message is persisted"
+        );
+    }
 }

@@ -12,6 +12,7 @@
 //!   accessors and unknown-key-preserving writes.
 //! - [`AuthStore`] and the [`auth`] resolution types: `auth.json` credentials,
 //!   OAuth state, API-key resolution, and models.json/environment fallback.
+//! - [`CatalogStore`]: provider-keyed `models-store.json` catalog persistence.
 //! - [`ModelsConfig`] and [`models`]: JSONC-tolerant `models.json` loading,
 //!   schema diagnostics, and catalog composition over a provider's base
 //!   models.
@@ -37,6 +38,7 @@
 use tempfile as _;
 
 pub mod auth;
+pub mod catalog;
 mod dir;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
@@ -49,6 +51,7 @@ mod storage;
 pub mod trust;
 
 pub use auth::AuthStore;
+pub use catalog::CatalogStore;
 pub use dir::{
     APP_NAME, AgentDir, CONFIG_DIR_NAME, ENV_AGENT_DIR, ENV_SESSION_DIR, LegacyItem,
     LegacyLayoutError, project_config_dir,

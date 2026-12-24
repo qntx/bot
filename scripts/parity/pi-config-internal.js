@@ -7,6 +7,7 @@ export {
   readStoredCredential,
 } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
 export { ModelConfig } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/model-config.js";
+export { FileModelsStore } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/models-store.js";
 export {
   KEYBINDINGS,
   KeybindingsManager,

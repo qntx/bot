@@ -64,6 +64,9 @@ pub(crate) struct JsFormatter<F> {
     frames: Vec<(usize, usize)>,
     /// Offset of the first byte of the current key.
     key_start: usize,
+    /// Persisted-value mode: integers keep their exact decimal value instead
+    /// of ECMAScript's f64 rounding.
+    integers_exact: bool,
 }
 
 impl JsFormatter<CompactFormatter> {
@@ -75,6 +78,7 @@ impl JsFormatter<CompactFormatter> {
             entries: Vec::new(),
             frames: Vec::new(),
             key_start: 0,
+            integers_exact: false,
         }
     }
 }
@@ -88,7 +92,15 @@ impl<'a> JsFormatter<PrettyFormatter<'a>> {
             entries: Vec::new(),
             frames: Vec::new(),
             key_start: 0,
+            integers_exact: false,
         }
+    }
+
+    /// Create the exact-integer pretty formatter for persisted values.
+    pub(crate) fn pretty_exact(buffer: Rc<RefCell<Vec<u8>>>) -> Self {
+        let mut formatter = Self::pretty_with_indent(buffer, b"  ");
+        formatter.integers_exact = true;
+        formatter
     }
 }
 
@@ -344,7 +356,7 @@ impl<F: Formatter> Formatter for JsFormatter<F> {
     where
         W: ?Sized + Write,
     {
-        if value <= MAX_SAFE_INTEGER {
+        if self.integers_exact || value <= MAX_SAFE_INTEGER {
             self.inner.write_u64(writer, value)
         } else {
             self.write_f64(writer, value as f64)
@@ -355,7 +367,7 @@ impl<F: Formatter> Formatter for JsFormatter<F> {
     where
         W: ?Sized + Write,
     {
-        if value.unsigned_abs() <= MAX_SAFE_INTEGER {
+        if self.integers_exact || value.unsigned_abs() <= MAX_SAFE_INTEGER {
             self.inner.write_i64(writer, value)
         } else {
             self.write_f64(writer, value as f64)
@@ -366,7 +378,7 @@ impl<F: Formatter> Formatter for JsFormatter<F> {
     where
         W: ?Sized + Write,
     {
-        if value <= u128::from(MAX_SAFE_INTEGER) {
+        if self.integers_exact || value <= u128::from(MAX_SAFE_INTEGER) {
             self.inner.write_u128(writer, value)
         } else {
             self.write_f64(writer, value as f64)
@@ -377,7 +389,7 @@ impl<F: Formatter> Formatter for JsFormatter<F> {
     where
         W: ?Sized + Write,
     {
-        if value.unsigned_abs() <= u128::from(MAX_SAFE_INTEGER) {
+        if self.integers_exact || value.unsigned_abs() <= u128::from(MAX_SAFE_INTEGER) {
             self.inner.write_i128(writer, value)
         } else {
             self.write_f64(writer, value as f64)
