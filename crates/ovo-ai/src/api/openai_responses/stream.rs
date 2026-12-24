@@ -128,7 +128,15 @@ async fn run(
         Ok(response) => response,
         // `retryProviderRequest` replaces any failure of an aborted request.
         Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
-        Err(SendError::Provider(error)) => return Err(catch_message(&status_error(&error), model)),
+        Err(SendError::Provider(error)) => {
+            let sdk_error = status_error(&error);
+            if let Some(message) =
+                crate::http::client::retry_delay_cap_error_message(&error, &sdk_error.message)
+            {
+                return Err(message);
+            }
+            return Err(catch_message(&sdk_error, model));
+        }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
         Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
     };

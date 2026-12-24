@@ -16,6 +16,10 @@ for (const key of [
   "AZURE_OPENAI_BASE_URL",
   "AZURE_OPENAI_DEPLOYMENT_NAME_MAP",
   "AZURE_OPENAI_RESOURCE_NAME",
+  "OPENAI_BASE_URL",
+  "OPENAI_CUSTOM_HEADERS",
+  "OPENAI_ORG_ID",
+  "OPENAI_PROJECT_ID",
 ]) {
   Reflect.deleteProperty(process.env, key);
 }
@@ -193,7 +197,12 @@ const completionUsage = (usage: Json) =>
   });
 const completionsDone = "data: [DONE]\n\n";
 
-type ScriptedResponse = { status?: number; body?: string; sse?: string };
+type ScriptedResponse = {
+  status?: number;
+  body?: string;
+  sse?: string;
+  headers?: Record<string, string>;
+};
 type Case = {
   name: string;
   model: Json;
@@ -372,6 +381,22 @@ const CASES: Case[] = [
     ],
     { options: { maxRetries: 1 } },
   ),
+  responseCase(
+    "responses-retry-delay-over-cap",
+    [
+      {
+        status: 429,
+        body: JSON.stringify({ error: { message: "busy" } }),
+        headers: { "retry-after": "61" },
+      },
+    ],
+    { options: { maxRetries: 1 } },
+  ),
+  responseCase("responses-deployment-map-keeps-catalog-id", RESPONSE_TEXT, {
+    options: {
+      env: { AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "gpt-5-mini=my-gpt" },
+    },
+  }),
   responseCase("responses-missing-key", RESPONSE_TEXT, { missingKey: true }),
   responseCase("responses-simple-reasoning", RESPONSE_TEXT, {
     simple: true,
@@ -435,6 +460,18 @@ const CASES: Case[] = [
           completionUsage({ prompt_tokens: 11, completion_tokens: 3, total_tokens: 14 }),
           completionsDone,
         ),
+      },
+    ],
+    options: { maxRetries: 1 },
+  },
+  {
+    name: "completions-retry-delay-over-cap",
+    model: completionsModel(),
+    responses: [
+      {
+        status: 429,
+        body: JSON.stringify({ error: { message: "busy" } }),
+        headers: { "retry-after": "61" },
       },
     ],
     options: { maxRetries: 1 },
@@ -529,7 +566,7 @@ function respond(script: ScriptedResponse): Response {
   if (script.status !== undefined) {
     return new Response(script.body ?? "", {
       status: script.status,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...script.headers },
     });
   }
   return new Response(script.sse ?? "", {

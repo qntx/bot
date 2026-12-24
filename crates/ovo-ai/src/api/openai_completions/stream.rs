@@ -121,7 +121,11 @@ async fn run(
     // header; custom endpoints can echo it in their error bodies.
     if model.provider.as_str() == "azure" {
         outcome.map_err(|error| {
-            crate::auth::redact::redact_api_key_and_bearer_header_values(&error, &request.headers)
+            crate::auth::redact::redact_key_and_bearer_header_values(
+                &error,
+                &request.headers,
+                &["api-key"],
+            )
         })
     } else {
         outcome
@@ -153,7 +157,15 @@ async fn send_and_fold(
         Ok(response) => response,
         // `retryProviderRequest` replaces any failure of an aborted request.
         Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
-        Err(SendError::Provider(error)) => return Err(catch_message(&status_error(&error))),
+        Err(SendError::Provider(error)) => {
+            let sdk_error = status_error(&error);
+            if let Some(message) =
+                crate::http::client::retry_delay_cap_error_message(&error, &sdk_error.message)
+            {
+                return Err(message);
+            }
+            return Err(catch_message(&sdk_error));
+        }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
         Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
     };

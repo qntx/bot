@@ -22,6 +22,7 @@ use crate::api::openai_sdk::tool_choice_value;
 use crate::auth::env::{Env, env_value};
 use crate::options::{SimpleStreamOptions, StreamOptions, build_base_options};
 use crate::simple_options::resolve_sampling_params;
+use crate::text::js_trim;
 use crate::transcript::{TranscriptContext, get_declared_tools, resolve_transcript};
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevel, ThinkingLevelMapValue};
 
@@ -73,7 +74,13 @@ impl std::fmt::Debug for AzureOpenAiResponsesOptions {
             .field("reasoning_effort", &self.reasoning_effort)
             .field("reasoning_summary", &self.reasoning_summary)
             .field("tool_choice", &self.tool_choice)
-            .field("azure_base_url", &self.azure_base_url)
+            .field(
+                "azure_base_url",
+                &self
+                    .azure_base_url
+                    .as_deref()
+                    .map(redact_url_for_diagnostics),
+            )
             .field("azure_resource_name", &self.azure_resource_name)
             .field("azure_api_version", &self.azure_api_version)
             .field("azure_deployment_name", &self.azure_deployment_name)
@@ -135,7 +142,7 @@ impl std::fmt::Debug for AzureRequest {
     /// representation keeps only their names.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AzureRequest")
-            .field("url", &self.url)
+            .field("url", &redact_url_for_diagnostics(&self.url))
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .field("body", &format_args!("{} bytes", self.body.len()))
             .field(
@@ -146,16 +153,84 @@ impl std::fmt::Debug for AzureRequest {
     }
 }
 
+/// Remove URL components commonly used for credentials before a target is
+/// written to Debug output or a stored diagnostic. The transport URL itself
+/// is never rewritten here.
+fn redact_url_for_diagnostics(raw: &str) -> String {
+    if let Ok(mut url) = url::Url::parse(raw) {
+        url.set_query(None);
+        url.set_fragment(None);
+        let _username_result = url.set_username("");
+        let _password_result = url.set_password(None);
+        return url.to_string().trim_end_matches('/').to_owned();
+    }
+
+    let end = raw.find(['?', '#']).unwrap_or(raw.len());
+    let without_query = &raw[..end];
+    let authority_start = without_query.find("://").map_or(0, |scheme| scheme + 3);
+    let rest = &without_query[authority_start..];
+    let authority_len = rest.find('/').unwrap_or(rest.len());
+    let authority = &rest[..authority_len];
+    let Some(at) = authority.rfind('@') else {
+        return without_query.to_owned();
+    };
+    format!(
+        "{}{}{}",
+        &without_query[..authority_start],
+        &authority[at + 1..],
+        &rest[authority_len..]
+    )
+}
+
+/// The endpoint and deployment captured as one request snapshot. Keeping
+/// the resolution result in-band preserves upstream's stream errors while
+/// preventing later environment mutations from retargeting this request.
+#[derive(Clone, Debug)]
+struct AzureRequestTarget {
+    config: Result<AzureConfig, String>,
+    deployment_name: String,
+}
+
+/// Resolve the environment-dependent target once, in upstream's order:
+/// deployment first, then client configuration.
+fn resolve_request_target(
+    model: &Model,
+    overrides: AzureEndpointOverrides<'_>,
+    env: Option<&Map<String, Value>>,
+    ambient_env: &dyn Env,
+) -> AzureRequestTarget {
+    let deployment_name = resolve_deployment_name(model, overrides, env, ambient_env);
+    let config = resolve_azure_config(model, overrides, env, ambient_env);
+    AzureRequestTarget {
+        config,
+        deployment_name,
+    }
+}
+
 /// Endpoint fields shared by the direct adapter and the provider's
 /// completions wrapper. Rust's typed provider entry point carries only
 /// `StreamOptions`, so the explicit fields are present only on the direct
 /// Responses options.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct AzureEndpointOverrides<'a> {
     pub azure_base_url: Option<&'a str>,
     pub azure_resource_name: Option<&'a str>,
     pub azure_api_version: Option<&'a str>,
     pub azure_deployment_name: Option<&'a str>,
+}
+
+impl std::fmt::Debug for AzureEndpointOverrides<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AzureEndpointOverrides")
+            .field(
+                "azure_base_url",
+                &self.azure_base_url.map(redact_url_for_diagnostics),
+            )
+            .field("azure_resource_name", &self.azure_resource_name)
+            .field("azure_api_version", &self.azure_api_version)
+            .field("azure_deployment_name", &self.azure_deployment_name)
+            .finish()
+    }
 }
 
 impl<'a> AzureEndpointOverrides<'a> {
@@ -170,7 +245,7 @@ impl<'a> AzureEndpointOverrides<'a> {
 }
 
 /// The resolved Azure client configuration.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct AzureConfig {
     /// The normalized `baseURL` passed to the SDK.
     pub base_url: String,
@@ -199,7 +274,7 @@ fn parse_deployment_name_map(value: Option<&str>) -> HashMap<String, String> {
     let mut map = HashMap::new();
     let Some(value) = value else { return map };
     for entry in value.split(',') {
-        let trimmed = entry.trim();
+        let trimmed = js_trim(entry);
         if trimmed.is_empty() {
             continue;
         }
@@ -211,8 +286,8 @@ fn parse_deployment_name_map(value: Option<&str>) -> HashMap<String, String> {
             continue;
         }
         map.insert(
-            model_id.trim().to_owned(),
-            deployment_name.trim().to_owned(),
+            js_trim(model_id).to_owned(),
+            js_trim(deployment_name).to_owned(),
         );
     }
     map
@@ -246,9 +321,13 @@ pub(crate) fn resolve_deployment_name(
 /// endpoints on the three Azure host suffixes become `/openai/v1` and lose
 /// their query; every other base is preserved as the URL parses.
 fn normalize_azure_base_url(base_url: &str) -> Result<String, String> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    let mut url = url::Url::parse(trimmed)
-        .map_err(|_| format!("Invalid Azure OpenAI base URL: {base_url}"))?;
+    let trimmed = js_trim(base_url).trim_end_matches('/');
+    let mut url = url::Url::parse(trimmed).map_err(|_| {
+        format!(
+            "Invalid Azure OpenAI base URL: {}",
+            redact_url_for_diagnostics(base_url)
+        )
+    })?;
     let host = url.host_str().unwrap_or_default();
     let is_azure_host = host.ends_with(".openai.azure.com")
         || host.ends_with(".cognitiveservices.azure.com")
@@ -264,6 +343,15 @@ fn normalize_azure_base_url(base_url: &str) -> Result<String, String> {
         url.set_query(None);
     }
     Ok(url.to_string().trim_end_matches('/').to_owned())
+}
+
+impl std::fmt::Debug for AzureConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AzureConfig")
+            .field("base_url", &redact_url_for_diagnostics(&self.base_url))
+            .field("api_version", &self.api_version)
+            .finish()
+    }
 }
 
 /// `buildDefaultBaseUrl`.
@@ -283,12 +371,12 @@ pub(crate) fn resolve_azure_base_url(
     // whitespace-only override falls through exactly like upstream.
     let base_url = overrides
         .azure_base_url
-        .map(str::trim)
+        .map(js_trim)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .or_else(|| {
             env_value("AZURE_OPENAI_BASE_URL", env, ambient_env).and_then(|value| {
-                let trimmed = value.trim();
+                let trimmed = js_trim(&value);
                 (!trimmed.is_empty()).then(|| trimmed.to_owned())
             })
         });
@@ -542,13 +630,12 @@ fn azure_request_headers(
     .unwrap_or_default()
 }
 
-/// Build one request through upstream's single assembly path. The async
-/// `onPayload` replacement is already applied to [`AzureRequest::body`].
-async fn build_request(
+/// Build a request from the target captured when the stream or prepare future was created.
+async fn build_request_with_target(
     model: &Model,
     context: &TranscriptContext,
     options: &AzureOpenAiResponsesOptions,
-    ambient_env: &dyn Env,
+    target: &AzureRequestTarget,
 ) -> Result<AzureRequest, String> {
     let base = &options.base;
     let api_key = base
@@ -557,9 +644,8 @@ async fn build_request(
         .map(ExposeSecret::expose_secret)
         .filter(|key| !key.is_empty())
         .ok_or_else(|| format!("No API key for provider: {}", model.provider))?;
-    let overrides = AzureEndpointOverrides::of(options);
-    let config = resolve_azure_config(model, overrides, base.env.as_ref(), ambient_env)?;
-    let deployment_name = resolve_deployment_name(model, overrides, base.env.as_ref(), ambient_env);
+    let config = target.config.clone()?;
+    let deployment_name = target.deployment_name.clone();
     let compat = AzureResponsesCompat::of(model);
     let transcript = resolve_transcript(context, Some(compat.supports_mid_convo_system_messages));
     let grammar_tool_input_properties = create_grammar_tool_input_properties(

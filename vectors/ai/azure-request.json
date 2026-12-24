@@ -812,6 +812,63 @@
 			}
 		},
 		{
+			"name": "responses-base-url-bom-trim",
+			"model": {
+				"id": "gpt-4o-mini",
+				"name": "GPT-4o mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"reasoning": false,
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0.15,
+					"output": 0.6,
+					"cacheRead": 0.075,
+					"cacheWrite": 0
+				},
+				"contextWindow": 128000,
+				"maxTokens": 16384,
+				"inputLimits": {
+					"images": {
+						"resize": {
+							"maxWidth": 2000,
+							"maxHeight": 2000,
+							"maxBytes": 4718592,
+							"jpegQuality": 80
+						}
+					}
+				},
+				"type": "chat"
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "azure-test-key",
+				"maxRetries": 0,
+				"azureBaseUrl": "﻿https://my-resource.openai.azure.com﻿"
+			},
+			"request": {
+				"url": "https://my-resource.openai.azure.com/openai/v1/responses?api-version=v1",
+				"headers": {
+					"accept": "application/json",
+					"api-key": "azure-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"gpt-4o-mini\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false}"
+			}
+		},
+		{
 			"name": "responses-invalid-base-url",
 			"model": {
 				"id": "gpt-4o-mini",
@@ -1373,6 +1430,66 @@
 					"content-type": "application/json"
 				},
 				"body": "{\"model\":\"gpt-4o-mini\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false}"
+			}
+		},
+		{
+			"name": "responses-deployment-map-bom-trim",
+			"model": {
+				"id": "gpt-4o-mini",
+				"name": "GPT-4o mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"reasoning": false,
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0.15,
+					"output": 0.6,
+					"cacheRead": 0.075,
+					"cacheWrite": 0
+				},
+				"contextWindow": 128000,
+				"maxTokens": 16384,
+				"inputLimits": {
+					"images": {
+						"resize": {
+							"maxWidth": 2000,
+							"maxHeight": 2000,
+							"maxBytes": 4718592,
+							"jpegQuality": 80
+						}
+					}
+				},
+				"type": "chat"
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "azure-test-key",
+				"maxRetries": 0,
+				"azureBaseUrl": "https://my-resource.openai.azure.com",
+				"env": {
+					"AZURE_OPENAI_DEPLOYMENT_NAME_MAP": "﻿gpt-4o-mini=bom-deployment"
+				}
+			},
+			"request": {
+				"url": "https://my-resource.openai.azure.com/openai/v1/responses?api-version=v1",
+				"headers": {
+					"accept": "application/json",
+					"api-key": "azure-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"bom-deployment\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hello\"}]}],\"stream\":true,\"store\":false}"
 			}
 		},
 		{
@@ -4123,6 +4240,72 @@
 					"content-type": "application/json"
 				},
 				"body": "{\"model\":\"my-deepseek\",\"messages\":[{\"role\":\"system\",\"content\":\"sys\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":384000}"
+			}
+		},
+		{
+			"name": "completions-deployment-map-bom-trim",
+			"simple": true,
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"context": {
+				"systemPrompt": "sys",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "azure-test-key",
+				"maxRetries": 0,
+				"azureBaseUrl": "https://my-resource.openai.azure.com",
+				"env": {
+					"AZURE_OPENAI_DEPLOYMENT_NAME_MAP": "﻿deepseek-v4-pro=bom-deepseek"
+				}
+			},
+			"request": {
+				"url": "https://my-resource.openai.azure.com/openai/v1/chat/completions",
+				"headers": {
+					"accept": "application/json",
+					"authorization": "Bearer azure-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"bom-deepseek\",\"messages\":[{\"role\":\"system\",\"content\":\"sys\"},{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"store\":false,\"max_completion_tokens\":384000}"
 			}
 		},
 		{

@@ -55,7 +55,7 @@ async fn serve(case: &Value) -> MockServer {
     let server = MockServer::start().await;
     let scripts = case["responses"].as_array().cloned().unwrap_or_default();
     for (index, script) in scripts.iter().enumerate() {
-        let template = if let Some(status) = script["status"].as_u64() {
+        let mut template = if let Some(status) = script["status"].as_u64() {
             ResponseTemplate::new(u16::try_from(status).unwrap_or(500))
                 .insert_header("content-type", "application/json")
                 .set_body_string(script["body"].as_str().unwrap_or_default())
@@ -64,6 +64,13 @@ async fn serve(case: &Value) -> MockServer {
                 .insert_header("content-type", "text/event-stream")
                 .set_body_string(script["sse"].as_str().unwrap_or_default())
         };
+        if let Some(headers) = script["headers"].as_object() {
+            for (name, value) in headers {
+                if let Some(value) = value.as_str() {
+                    template = template.insert_header(name.as_str(), value);
+                }
+            }
+        }
         let mock = Mock::given(method("POST")).respond_with(template);
         // Every scripted response except the last is available once; the
         // last remains available so a retry bug is visible in the count.
@@ -101,6 +108,9 @@ fn stream_options(case: &Value) -> (StreamOptions, Capture) {
         .as_u64()
         .and_then(|count| u32::try_from(count).ok())
         .or(Some(0));
+    if let Some(env) = case["options"]["env"].as_object() {
+        options.env = Some(env.clone());
+    }
     let signal = CancellationToken::new();
     if case["abort"].as_str() == Some("before") {
         signal.cancel();
@@ -181,17 +191,14 @@ fn final_message(message: ovo_ai::types::message::AssistantMessage) -> Value {
 async fn azure_error_text_redacts_credentials_on_both_routes() {
     use wiremock::matchers::path;
 
-    let key = "azure secret%+";
+    let key = "azure secret%+ ";
+    let parsed_key = key.trim_end();
     for (model_id, route) in [
         ("gpt-4o-mini", "/openai/v1/responses"),
         ("deepseek-v4-pro", "/openai/v1/chat/completions"),
     ] {
         let server = MockServer::start().await;
-        let echoed = if route.ends_with("responses") {
-            key.to_owned()
-        } else {
-            format!("Bearer {key}")
-        };
+        let echoed = format!("parsed token only: {parsed_key}");
         let body = serde_json::json!({
             "error": { "message": format!("echoed {echoed}") }
         })
@@ -222,6 +229,16 @@ async fn azure_error_text_redacts_credentials_on_both_routes() {
         .unwrap_or_else(|e| panic!("context: {e}"));
         let mut options = StreamOptions::default();
         options.api_key = Some(secrecy::SecretString::from(String::from(key)));
+        if route.ends_with("chat/completions") {
+            options.headers = Some(
+                serde_json::json!({
+                    "authorization": format!("Bearer  {key}")
+                })
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            );
+        }
         options.max_retries = Some(0);
         let stream = provider.stream(model, normalize_context(&context), options);
         let message = stream.result().await;
@@ -231,7 +248,15 @@ async fn azure_error_text_redacts_credentials_on_both_routes() {
             "{model_id} leaked the credential: {error}"
         );
         assert!(
-            !error.contains(&format!("Bearer {key}")),
+            !error.contains(parsed_key),
+            "{model_id} leaked the parsed credential: {error}"
+        );
+        assert!(
+            error.contains("<redacted>"),
+            "{model_id} did not redact the echoed token: {error}"
+        );
+        assert!(
+            !error.contains(&format!("Bearer {parsed_key}")),
             "{model_id} leaked the bearer value: {error}"
         );
         assert!(
@@ -367,6 +392,179 @@ async fn azure_connect_failure_terminates_once_on_both_routes() {
     }
 }
 
+/// Endpoint and deployment resolution are request inputs: switching a
+/// mutable injected environment after `stream` returns must not retarget a
+/// request that was already created.
+#[tokio::test(flavor = "current_thread")]
+async fn azure_stream_snapshots_endpoint_and_deployment_at_creation() {
+    #[derive(Debug)]
+    struct MutableEnv {
+        values: std::sync::RwLock<std::collections::HashMap<String, String>>,
+    }
+
+    impl Env for MutableEnv {
+        fn get(&self, name: &str) -> Option<String> {
+            self.values
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(name)
+                .cloned()
+        }
+    }
+
+    impl MutableEnv {
+        fn set(&self, name: &str, value: String) {
+            self.values
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(name.to_owned(), value);
+        }
+    }
+
+    const SSE: &str = concat!(
+        "event: response.completed\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[]}}\n",
+        "\n"
+    );
+    let first = MockServer::start().await;
+    let second = MockServer::start().await;
+    for server in [&first, &second] {
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(SSE),
+            )
+            .mount(server)
+            .await;
+    }
+
+    let env = Arc::new(MutableEnv {
+        values: std::sync::RwLock::new(std::collections::HashMap::from([
+            (
+                String::from("AZURE_OPENAI_BASE_URL"),
+                format!("{}/openai/v1", first.uri()),
+            ),
+            (
+                String::from("AZURE_OPENAI_DEPLOYMENT_NAME_MAP"),
+                String::from("gpt-4o-mini=deployment-a"),
+            ),
+        ])),
+    });
+    let env_clone = Arc::clone(&env);
+    let env_dyn: Arc<dyn Env> = env_clone;
+    let provider = ovo_ai::providers::azure(
+        &Arc::new(HttpClient::new(HttpClientConfig::default())),
+        &env_dyn,
+    )
+    .unwrap_or_else(|e| panic!("provider: {e}"));
+    let models = provider.get_models();
+    let model = models
+        .iter()
+        .find(|model| model.id == "gpt-4o-mini")
+        .unwrap_or_else(|| panic!("missing gpt-4o-mini"));
+    let context: Context = serde_json::from_value(serde_json::json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut options = ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();
+    options.base.api_key = Some(secrecy::SecretString::from(String::from("key-a")));
+    let api = ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesApi::new(
+        Arc::new(HttpClient::new(HttpClientConfig::default())),
+        env_dyn,
+    );
+    let stream = api.stream_with(model, normalize_context(&context), options);
+    env.set(
+        "AZURE_OPENAI_BASE_URL",
+        format!("{}/openai/v1", second.uri()),
+    );
+    env.set(
+        "AZURE_OPENAI_DEPLOYMENT_NAME_MAP",
+        String::from("gpt-4o-mini=deployment-b"),
+    );
+    let message = stream.result().await;
+    assert_eq!(
+        message.stop_reason,
+        ovo_ai::types::content::StopReason::Stop,
+        "message: {message:?}"
+    );
+    let first_requests = first.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        first_requests.len(),
+        1,
+        "the original endpoint owns the request"
+    );
+    assert!(
+        second
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "the switched endpoint received the request"
+    );
+    let body: Value = serde_json::from_slice(&first_requests[0].body)
+        .unwrap_or_else(|e| panic!("request body: {e}"));
+    assert_eq!(body["model"].as_str(), Some("deployment-a"));
+}
+
+/// URLs can carry credentials in userinfo, query or fragment components.
+/// Diagnostics keep the transport target opaque there instead of storing
+/// those components in debug output or terminal errors.
+#[tokio::test]
+async fn azure_diagnostics_redact_sensitive_url_components() {
+    let secret = "private-signature";
+    let mut options = ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();
+    options.azure_base_url = Some(format!(
+        "https://user:password@proxy.example/v1?sig={secret}#fragment"
+    ));
+    let debug = format!("{options:?}");
+    assert!(!debug.contains(secret), "options debug: {debug}");
+    assert!(!debug.contains("password"), "options debug: {debug}");
+    assert!(!debug.contains("user@"), "options debug: {debug}");
+    assert!(!debug.contains("fragment"), "options debug: {debug}");
+
+    let request = ovo_ai::api::azure_openai_responses::AzureRequest {
+        url: format!("https://proxy.example/openai/v1/responses?sig={secret}"),
+        headers: serde_json::Map::new(),
+        body: Vec::new(),
+        grammar_tool_input_properties: std::collections::BTreeMap::new(),
+    };
+    let request_debug = format!("{request:?}");
+    assert!(
+        !request_debug.contains(secret),
+        "request debug: {request_debug}"
+    );
+
+    let env: Arc<dyn Env> = Arc::new(MapEnv::new([]));
+    let api = ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesApi::new(
+        Arc::new(HttpClient::new(HttpClientConfig::default())),
+        Arc::clone(&env),
+    );
+    let provider = ovo_ai::providers::azure(
+        &Arc::new(HttpClient::new(HttpClientConfig::default())),
+        &env,
+    )
+    .unwrap_or_else(|e| panic!("provider: {e}"));
+    let models = provider.get_models();
+    let model = models
+        .iter()
+        .find(|model| model.id == "gpt-4o-mini")
+        .unwrap_or_else(|| panic!("missing gpt-4o-mini"));
+    let context: Context = serde_json::from_value(serde_json::json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut invalid_options =
+        ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();
+    invalid_options.base.api_key = Some(secrecy::SecretString::from(String::from("key")));
+    invalid_options.azure_base_url = Some(format!("user:password@not-a-url?sig={secret}"));
+    let stream = api.stream_with(model, normalize_context(&context), invalid_options);
+    let message = stream.result().await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(!error.contains(secret), "stored error: {error}");
+    assert!(!error.contains("password"), "stored error: {error}");
+}
+
 /// parity: AI-API-AZURE
 #[tokio::test]
 async fn azure_stream_replays_upstream_events() {
@@ -450,6 +648,20 @@ async fn azure_stream_replays_upstream_events() {
             case["requestCount"].as_u64().unwrap_or_default() as usize,
             "{name}: requestCount"
         );
+        if name.ends_with("deployment-map-keeps-catalog-id") {
+            let expected = if name.starts_with("responses-") {
+                "my-gpt"
+            } else {
+                "my-deepseek"
+            };
+            let body: Value = serde_json::from_slice(&requests[0].body)
+                .unwrap_or_else(|e| panic!("{name}: request body: {e}"));
+            assert_eq!(
+                body["model"].as_str(),
+                Some(expected),
+                "{name}: outgoing deployment"
+            );
+        }
         assert!(
             js_value_eq(&message, &case["message"]),
             "{name}: message\n  got:  {message}\n  want: {}",

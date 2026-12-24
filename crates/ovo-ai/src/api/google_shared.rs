@@ -2041,7 +2041,13 @@ pub(crate) mod stream {
                 return Err(String::from("Request aborted"));
             }
             Err(crate::http::client::SendError::Provider(error)) => {
-                return Err(sdk_error_message(&error));
+                let sdk_message = sdk_error_message(&error);
+                if let Some(message) =
+                    crate::http::client::retry_delay_cap_error_message(&error, &sdk_message)
+                {
+                    return Err(message);
+                }
+                return Err(sdk_message);
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };
@@ -2108,34 +2114,14 @@ pub(crate) mod stream {
         state.finish(sender).await
     }
 
-    fn push_authorization_secrets(value: &str, secrets: &mut Vec<String>) {
-        secrets.push(value.to_owned());
-        if let Some(prefix) = value.get(.."Bearer ".len())
-            && prefix.eq_ignore_ascii_case("Bearer ")
-            && value.len() > "Bearer ".len()
-        {
-            secrets.push(value["Bearer ".len()..].to_owned());
-        }
-    }
-
     /// Redact the credential-bearing Google auth headers from provider-controlled
     /// error text. Both the full `Authorization` field value and its bearer token
     /// are secrets; `x-goog-api-key` is the Gemini key header.
     fn redact_auth_header_values(error: &str, headers: &serde_json::Map<String, Value>) -> String {
-        let mut secrets = Vec::new();
-        for (name, value) in headers {
-            let Some(value) = value.as_str().filter(|value| !value.is_empty()) else {
-                continue;
-            };
-            if name.eq_ignore_ascii_case("x-goog-api-key") {
-                secrets.push(value.to_owned());
-            } else if name.eq_ignore_ascii_case("authorization") {
-                push_authorization_secrets(value, &mut secrets);
-            }
-        }
-        crate::auth::redact::redact_secret_values(
-            error.to_owned(),
-            secrets.iter().map(String::as_str),
+        crate::auth::redact::redact_key_and_bearer_header_values(
+            error,
+            headers,
+            &["x-goog-api-key"],
         )
     }
 

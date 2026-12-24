@@ -182,21 +182,28 @@ async fn run(
             Ok(response) => break response,
             // `retryProviderRequest` replaces any failure of an aborted request.
             Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
-            Err(SendError::Provider(error))
+            Err(SendError::Provider(error)) => {
+                let message = sdk_error_message(&error);
+                if let Some(message) =
+                    crate::http::client::retry_delay_cap_error_message(&error, &message)
+                {
+                    return Err(message);
+                }
                 if !disable_preferred_strict_tools
                     && request.has_preferred_strict_tools
-                    && is_strict_tool_limit_rejection(&error) =>
-            {
-                // Only a rejected request is downgraded, never a started stream.
-                disable_preferred_strict_tools = true;
-                let message = sdk_error_message(&error);
-                send(
-                    sender,
-                    Metadata::Diagnostic(strict_fallback_diagnostic(message)),
-                )
-                .await?;
+                    && is_strict_tool_limit_rejection(&error)
+                {
+                    // Only a rejected request is downgraded, never a started stream.
+                    disable_preferred_strict_tools = true;
+                    send(
+                        sender,
+                        Metadata::Diagnostic(strict_fallback_diagnostic(message)),
+                    )
+                    .await?;
+                } else {
+                    return Err(message);
+                }
             }
-            Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }

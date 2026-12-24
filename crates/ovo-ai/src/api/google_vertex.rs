@@ -352,14 +352,6 @@ fn request_metadata(
     (url_base, headers)
 }
 
-/// The fetch `Headers` value normalization: strip leading and trailing
-/// HTTP whitespace (tab, line feed, carriage return and space), leaving
-/// the interior untouched.
-#[cfg(feature = "http")]
-fn trim_http_whitespace(value: &str) -> &str {
-    value.trim_matches(|ch| matches!(ch, '\t' | '\n' | '\r' | ' '))
-}
-
 /// pi's merged headers plus the SDK's: `content-type` and the auth —
 /// `x-goog-api-key` for key auth, `Authorization: Bearer` plus the
 /// optional quota project for ADC.
@@ -413,7 +405,7 @@ fn request_headers(
         if !quota_present && let Some(quota_project) = &auth.quota_project {
             merged.insert(
                 "x-goog-user-project".into(),
-                Value::from(trim_http_whitespace(quota_project)),
+                Value::from(crate::http::headers::trim_http_whitespace(quota_project)),
             );
         }
     }

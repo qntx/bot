@@ -195,24 +195,18 @@ fn upsert_query_value(pairs: &mut Vec<(String, String)>, key: &str, value: Strin
 /// JavaScript object key order: canonical array indices first in numeric
 /// order, then string keys in insertion order.
 fn js_object_key_order(pairs: &[(String, String)]) -> Vec<&(String, String)> {
-    fn array_index(key: &str) -> Option<u32> {
-        if key.is_empty() || (key.len() > 1 && key.starts_with('0')) {
-            return None;
-        }
-        key.parse::<u32>()
-            .ok()
-            .filter(|value| *value != u32::MAX && value.to_string() == key)
-    }
-
     let mut ordered: Vec<_> = pairs.iter().collect();
-    ordered.sort_by(
-        |(left, _), (right, _)| match (array_index(left), array_index(right)) {
+    ordered.sort_by(|(left, _), (right, _)| {
+        match (
+            crate::json::array_index(left),
+            crate::json::array_index(right),
+        ) {
             (Some(left), Some(right)) => left.cmp(&right),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
             (None, None) => std::cmp::Ordering::Equal,
-        },
-    );
+        }
+    });
     ordered
 }
 

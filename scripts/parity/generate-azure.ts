@@ -5,8 +5,10 @@
  * endpoint and substitutes the deployment before a caller's `onPayload`.
  *
  * The SDK's `x-stainless-*` telemetry and pi's machine-shaped default user-agent are stripped (the
- * `sdk-headers` divergence class). `ambientEnv` is installed in `process.env` for the one upstream
- * call, while `env` remains the request-scoped override.
+ * `sdk-headers` divergence class). The SDK also reads OpenAI organization, project, base-url and
+ * custom-header variables from the process environment; they are removed before import because ovo
+ * never reads them. `ambientEnv` is installed in `process.env` for the one upstream call, while
+ * `env` remains the request-scoped override.
  */
 import { writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -20,6 +22,10 @@ for (const key of [
   "AZURE_OPENAI_BASE_URL",
   "AZURE_OPENAI_DEPLOYMENT_NAME_MAP",
   "AZURE_OPENAI_RESOURCE_NAME",
+  "OPENAI_BASE_URL",
+  "OPENAI_CUSTOM_HEADERS",
+  "OPENAI_ORG_ID",
+  "OPENAI_PROJECT_ID",
   "PI_CACHE_RETENTION",
 ]) {
   Reflect.deleteProperty(process.env, key);
@@ -331,6 +337,12 @@ const CASES: TestCase[] = [
     }),
   },
   {
+    name: "responses-base-url-bom-trim",
+    model: responsesModel(),
+    context: ctx([user("hello")]),
+    options: baseOptions({ azureBaseUrl: `\uFEFF${AZURE_BASE}\uFEFF` }),
+  },
+  {
     name: "responses-invalid-base-url",
     model: responsesModel(),
     context: ctx([user("hello")]),
@@ -396,6 +408,14 @@ const CASES: TestCase[] = [
     context: ctx([user("hello")]),
     options: baseOptions({
       env: { AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "=no,gpt-4o-mini,other=" },
+    }),
+  },
+  {
+    name: "responses-deployment-map-bom-trim",
+    model: responsesModel(),
+    context: ctx([user("hello")]),
+    options: baseOptions({
+      env: { AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "\uFEFFgpt-4o-mini=bom-deployment" },
     }),
   },
   {
@@ -756,6 +776,15 @@ const CASES: TestCase[] = [
     context: ctx([user("hi")], "sys"),
     options: baseOptions({
       env: { AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "deepseek-v4-pro=my-deepseek" },
+    }),
+  },
+  {
+    name: "completions-deployment-map-bom-trim",
+    simple: true,
+    model: deepseekModel(),
+    context: ctx([user("hi")], "sys"),
+    options: baseOptions({
+      env: { AZURE_OPENAI_DEPLOYMENT_NAME_MAP: "\uFEFFdeepseek-v4-pro=bom-deepseek" },
     }),
   },
   {

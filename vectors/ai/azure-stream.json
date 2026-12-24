@@ -2525,6 +2525,266 @@
 			}
 		},
 		{
+			"name": "responses-retry-delay-over-cap",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 429,
+					"body": "{\"error\":{\"message\":\"busy\"}}",
+					"headers": {
+						"retry-after": "61"
+					}
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [
+				429
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Server requested 61s retry delay (max: 60s). 429 busy"
+			}
+		},
+		{
+			"name": "responses-deployment-map-keeps-catalog-id",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_azure\",\"status\":\"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"options": {
+				"env": {
+					"AZURE_OPENAI_DEPLOYMENT_NAME_MAP": "gpt-5-mini=my-gpt"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "Hello"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.created",
+					"response": {
+						"id": "resp_azure",
+						"status": "in_progress"
+					}
+				},
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Hello",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "Hello",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
 			"name": "responses-missing-key",
 			"model": {
 				"id": "gpt-5-mini",
@@ -3605,6 +3865,100 @@
 				"stopReason": "stop",
 				"responseId": "chatcmpl-1",
 				"rawStopReason": "stop"
+			}
+		},
+		{
+			"name": "completions-retry-delay-over-cap",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"status": 429,
+					"body": "{\"error\":{\"message\":\"busy\"}}",
+					"headers": {
+						"retry-after": "61"
+					}
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [
+				429
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Server requested 61s retry delay (max: 60s). 429 busy"
 			}
 		},
 		{

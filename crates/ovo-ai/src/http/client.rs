@@ -96,6 +96,15 @@ pub struct HttpClient {
     clients: Mutex<HashMap<(Option<String>, bool), reqwest::Client>>,
 }
 
+/// A server-requested retry delay rejected by `maxRetryDelayMs`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RetryDelayCap {
+    /// The delay the server requested.
+    pub requested_ms: f64,
+    /// The configured limit it exceeded.
+    pub max_ms: f64,
+}
+
 /// A normalized provider HTTP error.
 #[derive(Debug)]
 pub struct HttpError {
@@ -108,6 +117,9 @@ pub struct HttpError {
     /// The response's `content-type` — SDK error rendering branches on it
     /// (`@google/genai`'s `throwErrorIfNotOK`).
     pub content_type: Option<String>,
+    /// Set when this response failed because its requested retry delay
+    /// exceeded the cap; adapters render the plain upstream failover error.
+    pub retry_delay_cap: Option<RetryDelayCap>,
 }
 
 impl std::fmt::Display for HttpError {
@@ -117,6 +129,21 @@ impl std::fmt::Display for HttpError {
 }
 
 impl std::error::Error for HttpError {}
+
+/// The upstream failover message for a rejected server retry delay, using
+/// the SDK error message that carried the response.
+#[cfg(feature = "runtime")]
+pub(crate) fn retry_delay_cap_error_message(
+    error: &HttpError,
+    provider_error_message: &str,
+) -> Option<String> {
+    let cap = error.retry_delay_cap?;
+    Some(crate::http::retry::retry_delay_cap_message(
+        cap.requested_ms,
+        cap.max_ms,
+        provider_error_message,
+    ))
+}
 
 /// The error `post_json` surfaces.
 #[derive(Debug, thiserror::Error)]
@@ -202,7 +229,10 @@ struct Attempt {
 /// What the retry loop does after a failed attempt.
 enum Outcome {
     /// Give up or the cap was exceeded: normalize the response.
-    Error,
+    Error {
+        /// The rejected server-requested delay, when that caused the failure.
+        retry_delay_cap: Option<RetryDelayCap>,
+    },
     /// Sleep this many milliseconds, then send the next attempt.
     Wait(f64),
 }
@@ -321,7 +351,9 @@ impl HttpClient {
                 rand,
             );
             match outcome {
-                Outcome::Error => return Err(give_up(response, sent.failure).await),
+                Outcome::Error { retry_delay_cap } => {
+                    return Err(give_up(response, sent.failure, token, retry_delay_cap).await);
+                }
                 Outcome::Wait(delay_ms) => {
                     drop(response);
                     retries_remaining = retries_remaining.saturating_sub(1);
@@ -392,7 +424,18 @@ fn decide(
         rand,
     ) {
         RetryDecision::Retry { delay_ms } => Outcome::Wait(delay_ms),
-        RetryDecision::GiveUp | RetryDecision::FailOverCap { .. } => Outcome::Error,
+        RetryDecision::GiveUp => Outcome::Error {
+            retry_delay_cap: None,
+        },
+        RetryDecision::FailOverCap {
+            requested_ms,
+            max_ms,
+        } => Outcome::Error {
+            retry_delay_cap: Some(RetryDelayCap {
+                requested_ms,
+                max_ms,
+            }),
+        },
     }
 }
 
@@ -515,13 +558,22 @@ fn now_ms() -> f64 {
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// Read at most `cap` bytes of the response body, lossy-decoded.
-async fn read_capped_body(response: &mut reqwest::Response, cap: usize) -> String {
+async fn read_capped_body(
+    response: &mut reqwest::Response,
+    cap: usize,
+    token: &CancellationToken,
+) -> Result<String, SendError> {
     let mut out: Vec<u8> = Vec::new();
     loop {
         if out.len() >= cap {
             break;
         }
-        match response.chunk().await {
+        let next = tokio::select! {
+            biased;
+            () = token.cancelled() => return Err(SendError::Aborted),
+            next = response.chunk() => next,
+        };
+        match next {
             Ok(Some(chunk)) => {
                 let remaining = cap - out.len();
                 out.extend(chunk.iter().copied().take(remaining));
@@ -529,7 +581,7 @@ async fn read_capped_body(response: &mut reqwest::Response, cap: usize) -> Strin
             Ok(None) | Err(_) => break,
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// The typed transport error for a response-less attempt, when one was
@@ -547,25 +599,36 @@ fn transport_failure(failure: Option<AttemptFailure>) -> Option<SendError> {
 async fn give_up(
     response: Option<reqwest::Response>,
     failure: Option<AttemptFailure>,
+    token: &CancellationToken,
+    retry_delay_cap: Option<RetryDelayCap>,
 ) -> SendError {
     if response.is_none()
         && let Some(error) = transport_failure(failure)
     {
         return error;
     }
-    SendError::Provider(finish_error(response).await)
+    let mut error = match finish_error(response, token).await {
+        Ok(error) => error,
+        Err(error) => return error,
+    };
+    error.retry_delay_cap = retry_delay_cap;
+    SendError::Provider(error)
 }
 
 /// Normalize the final error response like upstream `error-body.ts`, or a
 /// bare transport message when no response arrived.
-async fn finish_error(response: Option<reqwest::Response>) -> HttpError {
+async fn finish_error(
+    response: Option<reqwest::Response>,
+    token: &CancellationToken,
+) -> Result<HttpError, SendError> {
     let Some(mut response) = response else {
-        return HttpError {
+        return Ok(HttpError {
             message: String::from("request failed"),
             status: None,
             body: None,
             content_type: None,
-        };
+            retry_delay_cap: None,
+        });
     };
     let status = response.status().as_u16();
     let content_type = response
@@ -573,13 +636,14 @@ async fn finish_error(response: Option<reqwest::Response>) -> HttpError {
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES).await;
+    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
-    HttpError {
+    Ok(HttpError {
         message: format_provider_error(&normalized, None),
         status: Some(status),
         body: Some(body),
         content_type,
-    }
+        retry_delay_cap: None,
+    })
 }

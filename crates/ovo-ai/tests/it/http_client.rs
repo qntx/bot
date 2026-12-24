@@ -246,6 +246,60 @@ async fn cancellation_during_backoff_aborts() {
     assert!(matches!(err, SendError::Aborted), "{err:?}");
 }
 
+/// Cancelling after the error headers arrived must also stop the final
+/// error-body read; otherwise a stalled body can hold the request open for
+/// the whole idle timeout (or forever when that timeout is disabled).
+#[tokio::test]
+async fn cancellation_aborts_a_stalled_error_body_read() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("listen: {e}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("addr: {e}"))
+        .port();
+    let serve = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = [0_u8; 1024];
+        let _read = socket.read(&mut buf).await;
+        let _ignored = socket
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n",
+            )
+            .await;
+        std::future::pending::<()>().await;
+    });
+    let token = CancellationToken::new();
+    let observer_token = token.clone();
+    let observer: ovo_ai::http::client::ErrorResponseObserver = std::sync::Arc::new(move |_, _| {
+        observer_token.cancel();
+        Box::pin(async move {})
+    });
+    let mut config = HttpClientConfig::default();
+    config.idle_timeout = None;
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        HttpClient::new(config).post_json_with_error_observer(
+            &format!("http://127.0.0.1:{port}/v1"),
+            &json_body(),
+            &[],
+            &policy(0, None),
+            &token,
+            &|| 0.5,
+            &observer,
+        ),
+    )
+    .await;
+    serve.abort();
+    let error = outcome
+        .unwrap_or_else(|_| panic!("stalled error body outlived cancellation"))
+        .err()
+        .unwrap_or_else(|| panic!("expected error"));
+    assert!(matches!(error, SendError::Aborted), "{error:?}");
+}
+
 #[tokio::test]
 async fn error_body_is_normalized() {
     let server = MockServer::start().await;
@@ -532,6 +586,7 @@ fn http_error_status_is_u16() {
         status: Some(429u16),
         body: None,
         content_type: None,
+        retry_delay_cap: None,
     };
     assert_eq!(error.status, Some(429));
 }
