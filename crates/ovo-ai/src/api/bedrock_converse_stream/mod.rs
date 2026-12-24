@@ -57,12 +57,9 @@ pub enum BedrockPrepareError {
     /// The payload hook returned a value outside the command schema.
     #[error(transparent)]
     MalformedPayload(#[from] MalformedBedrockPayload),
-    /// The serialized command has no nonempty string HTTP `modelId` label.
+    /// The serialized command has no string HTTP `modelId` label.
     #[error("No value provided for input HTTP label: modelId.")]
     MissingModelId,
-    /// Aggregate decoded blob data exceeds the local request budget.
-    #[error("Bedrock payload contains more than 15,000,000 blob bytes")]
-    BlobLimitExceeded,
     /// ECMAScript-byte serialization failed.
     #[error(transparent)]
     Json(#[from] crate::json::JsonError),
@@ -296,15 +293,13 @@ impl std::fmt::Debug for BedrockPayload {
 
 /// Prepare the command payload through pi's single request-construction path.
 ///
-/// When a payload hook is configured, it sees the pre-serialization command
-/// input with blob values represented as indexed JSON objects. A replacement
-/// is then converted with the pinned SDK's schema ordering. Without a hook,
-/// generated blobs remain compact base64 internally.
+/// Blobs are one canonical base64 string everywhere: in the converted
+/// messages, in what the payload hook sees and in what it returns. A
+/// replacement is converted with the pinned SDK's schema ordering.
 ///
 /// # Errors
 /// Upstream's unsupported-image, strict-tool, malformed-hook-payload and JSON
-/// serialization errors. Preparation also rejects aggregate decoded blob data
-/// over the local 15,000,000-byte request budget.
+/// serialization errors.
 pub async fn prepare_payload(
     model: &Model,
     context: &TranscriptContext,
@@ -326,20 +321,12 @@ pub async fn prepare_payload(
         supports_strict_mode(model),
         disable_preferred_strict_tools,
     )?;
-    let blob_representation = if options.base.on_payload.is_some() {
-        convert::BlobRepresentation::IndexedJson
-    } else {
-        convert::BlobRepresentation::CompactBase64
-    };
-    let mut blob_budget = convert::BlobBudget::new();
     let messages = convert::convert_messages(
         &normalized,
         model,
         cache_retention,
         options.base.env.as_ref(),
         ambient_env,
-        blob_representation,
-        &mut blob_budget,
     )?;
     let system = build_system_prompt(
         initial_prompt.as_deref(),
@@ -387,21 +374,12 @@ pub async fn prepare_payload(
     }
 
     let mut input = Value::Object(input);
-    let hook_replaced_payload = if let Some(hook) = &options.base.on_payload
+    if let Some(hook) = &options.base.on_payload
         && let Some(next) = hook(&input, model).await
     {
         input = next;
-        true
-    } else {
-        false
-    };
-    convert::serialize_command_input(
-        input,
-        blob_representation,
-        hook_replaced_payload,
-        blob_budget,
-    )
-    .map(|wire| BedrockPayload {
+    }
+    convert::serialize_command_input(input).map(|wire| BedrockPayload {
         path: wire.path,
         body: wire.body,
         has_preferred_strict_tools: tools.has_preferred_strict_tools,

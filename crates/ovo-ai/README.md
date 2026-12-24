@@ -44,9 +44,8 @@ With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
 builds a Bedrock `ConverseStream` path and body offline, including transcript
 conversion, reasoning controls, cache points, tool configuration and the
 payload hook. Request metadata is an insertion-ordered string map validated
-against pi's documented limits, and aggregate decoded blob data is capped at
-15,000,000 bytes during preparation. Transport, signing and provider
-registration are separate surfaces.
+against pi's documented limits. Transport, signing and provider registration
+are separate surfaces.
 
 ## Quick start
 

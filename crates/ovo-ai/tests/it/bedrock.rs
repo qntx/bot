@@ -121,9 +121,13 @@ fn simple_options(options: &Value) -> ovo_ai::options::SimpleStreamOptions {
 /// Build the vector case's `onPayload` callback and capture the exact input it sees.
 fn payload_hook(case: &Value, seen: Arc<Mutex<Vec<Value>>>) -> ovo_ai::options::OnPayload {
     let patch = case.get("payloadPatch").and_then(Value::as_object).cloned();
+    let replace = case.get("payloadReplace").cloned();
     Arc::new(move |params, _| {
         if let Ok(mut seen) = seen.lock() {
             seen.push(params.clone());
+        }
+        if let Some(replace) = replace.clone() {
+            return Box::pin(async move { Some(replace) });
         }
         let Some(patch) = patch.clone() else {
             return Box::pin(async move { None });
@@ -291,20 +295,87 @@ async fn bedrock_invalid_image_base64_error_is_typed() {
     let context: ovo_ai::types::context::Context =
         serde_json::from_value(context_json).unwrap_or_else(|e| panic!("context: {e}"));
     let transcript = ovo_ai::transcript::normalize_context(&context);
-    let error = prepare_payload(
-        &model,
-        &transcript,
-        &BedrockOptions::default(),
-        &MapEnv::default(),
-        false,
-    )
-    .await
-    .err()
-    .unwrap_or_else(|| panic!("invalid image base64 prepared successfully"));
+    let hook_ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let mut options = BedrockOptions::default();
+    let flag = Arc::clone(&hook_ran);
+    options.base.on_payload = Some(Arc::new(move |_, _| {
+        flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async move { None })
+    }));
+    let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("invalid image base64 prepared successfully"));
     assert!(
         matches!(error, BedrockPrepareError::InvalidBase64),
         "unexpected error kind: {error}"
     );
+    assert!(
+        !hook_ran.load(std::sync::atomic::Ordering::Relaxed),
+        "invalid image must fail before the payload hook runs"
+    );
+}
+
+/// The serializer's blob arm: hook replacements carry blobs as base64 strings,
+/// canonicalized like `atob`+`btoa`; anything else is malformed at its path.
+#[tokio::test]
+async fn bedrock_hook_blob_strings_are_canonicalized_or_rejected() {
+    let (model, transcript) = first_vector_model_transcript();
+    let image_block = |bytes: Value| {
+        serde_json::json!({
+            "role": "user",
+            "content": [{ "image": { "format": "png", "source": { "bytes": bytes } } }],
+        })
+    };
+    // Canonical and non-canonical-but-valid strings serialize to the canonical form.
+    for (input, canonical) in [
+        ("AAEC", "AAEC"),
+        ("AB==", "AA=="),       // trailing bits ignored
+        (" A A E C\n", "AAEC"), // ascii whitespace dropped
+        ("AAECAAAA", "AAECAAAA"),
+    ] {
+        let model_id = model.id.clone();
+        let block = image_block(Value::from(input));
+        let mut options = BedrockOptions::default();
+        options.base.on_payload = Some(Arc::new(move |_, _| {
+            let replacement = serde_json::json!({ "modelId": model_id, "messages": [block] });
+            Box::pin(async move { Some(replacement) })
+        }));
+        let payload = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+            .await
+            .unwrap_or_else(|error| panic!("{input}: valid base64 rejected: {error}"));
+        let body = String::from_utf8_lossy(&payload.body);
+        assert!(
+            body.contains(&format!("\"bytes\":\"{canonical}\"")),
+            "{input}: canonical form missing from body: {body}"
+        );
+    }
+    // Invalid base64 and the SDK's indexed byte objects are malformed at their path.
+    for bytes in [
+        Value::from("not base64!"),
+        serde_json::json!({ "0": 0, "1": 1, "2": 2 }),
+    ] {
+        let model_id = model.id.clone();
+        let block = image_block(bytes.clone());
+        let mut options = BedrockOptions::default();
+        options.base.on_payload = Some(Arc::new(move |_, _| {
+            let replacement = serde_json::json!({ "modelId": model_id, "messages": [block] });
+            Box::pin(async move { Some(replacement) })
+        }));
+        let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("{bytes}: malformed blob prepared successfully"));
+        assert!(
+            matches!(error, BedrockPrepareError::MalformedPayload(_)),
+            "{bytes}: unexpected error kind: {error}"
+        );
+        let error = error.to_string();
+        assert!(
+            error.contains("source.bytes"),
+            "{bytes}: error without the blob path: {error}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -330,31 +401,117 @@ async fn bedrock_rejects_hook_metadata_null_values_without_leaking_keys() {
 }
 
 #[tokio::test]
-async fn bedrock_rejects_hook_payload_missing_required_nested_member() {
-    let (model, transcript) = first_vector_model_transcript();
-    let mut options = BedrockOptions::default();
-    for tool_use in [
-        serde_json::json!({ "name": "read" }),
-        serde_json::json!({ "toolUseId": null, "name": "read" }),
-    ] {
-        let model_id = model.id.clone();
-        options.base.on_payload = Some(Arc::new(move |_, _| {
-            let replacement = serde_json::json!({
-                "modelId": model_id,
-                "messages": [{
-                    "role": "user",
-                    "content": [{ "toolUse": tool_use }]
-                }]
-            });
-            Box::pin(async move { Some(replacement) })
+async fn bedrock_required_members() {
+    let cases = vector_cases("vectors/ai/bedrock-request.json");
+    let mut checked = 0usize;
+    for case in &cases {
+        let name = case["name"].as_str().unwrap_or("?");
+        let Some(pointers) = case.get("requiredMemberPointers").and_then(Value::as_array) else {
+            continue;
+        };
+        let Some(replacement) = case.get("payloadReplace") else {
+            panic!("{name}: required-member case without a replacement payload");
+        };
+        let model = parse_model(case);
+        let context: ovo_ai::types::context::Context =
+            serde_json::from_value(case["context"].clone())
+                .unwrap_or_else(|e| panic!("{name}: context: {e}"));
+        let transcript = ovo_ai::transcript::normalize_context(&context);
+        // The recorded payload is accepted as-is before any mutation.
+        let mut accept_options = bedrock_options(&case["options"]);
+        let accepted = replacement.clone();
+        accept_options.base.on_payload = Some(Arc::new(move |_, _| {
+            let accepted = accepted.clone();
+            Box::pin(async move { Some(accepted) })
         }));
-        let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+        prepare_payload(&model, &transcript, &accept_options, &MapEnv::default(), false)
             .await
-            .err()
-            .unwrap_or_else(|| panic!("payload missing a required member prepared successfully"));
-        let error = error.to_string();
-        assert!(error.contains("toolUseId"), "{error}");
-        assert!(error.contains("required"), "{error}");
+            .unwrap_or_else(|error| panic!("{name}: recorded payload rejected: {error}"));
+        for pointer in pointers.iter().filter_map(Value::as_str) {
+            for null_instead_of_remove in [false, true] {
+                let mut mutated = replacement.clone();
+                mutate_pointer(&mut mutated, pointer, null_instead_of_remove);
+                let mut hook_options = bedrock_options(&case["options"]);
+                hook_options.base.on_payload = Some(Arc::new(move |_, _| {
+                    let mutated = mutated.clone();
+                    Box::pin(async move { Some(mutated) })
+                }));
+                let outcome = prepare_payload(
+                    &model,
+                    &transcript,
+                    &hook_options,
+                    &MapEnv::default(),
+                    false,
+                )
+                .await;
+                let mode = if null_instead_of_remove {
+                    "null"
+                } else {
+                    "removed"
+                };
+                let error = outcome.err().unwrap_or_else(|| {
+                    panic!("{name}: {pointer} {mode}: payload prepared successfully")
+                });
+                assert!(
+                    matches!(error, BedrockPrepareError::MalformedPayload(_)),
+                    "{name}: {pointer} {mode}: {error}"
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked > 0, "no required-member pointers recorded");
+}
+
+/// Apply the vector's JSON pointer mutation: object members by key, array items
+/// by index; either remove the target or overwrite it with null.
+fn mutate_pointer(target: &mut Value, pointer: &str, null_instead_of_remove: bool) {
+    let segments: Vec<String> = pointer
+        .trim_start_matches('/')
+        .split('/')
+        .map(|segment| segment.replace("~1", "/").replace("~0", "~"))
+        .collect();
+    mutate_segments(target, &segments, null_instead_of_remove);
+}
+
+fn mutate_segments(target: &mut Value, segments: &[String], null_instead_of_remove: bool) {
+    let [first, rest @ ..] = segments else {
+        return;
+    };
+    if rest.is_empty() {
+        match target {
+            Value::Object(object) => {
+                if null_instead_of_remove {
+                    object.insert(first.clone(), Value::Null);
+                } else {
+                    object.shift_remove(first);
+                }
+            }
+            Value::Array(items) => {
+                if let Ok(index) = first.parse::<usize>() {
+                    if null_instead_of_remove {
+                        if let Some(item) = items.get_mut(index) {
+                            *item = Value::Null;
+                        }
+                    } else if index < items.len() {
+                        items.remove(index);
+                    }
+                }
+            }
+            _ => {}
+        }
+        return;
+    }
+    let next = match target {
+        Value::Object(object) => object.get_mut(first),
+        Value::Array(items) => first
+            .parse::<usize>()
+            .ok()
+            .and_then(|index| items.get_mut(index)),
+        _ => None,
+    };
+    if let Some(next) = next {
+        mutate_segments(next, rest, null_instead_of_remove);
     }
 }
 
@@ -497,37 +654,6 @@ async fn bedrock_rejects_hook_metadata_limits_without_leaking_keys() {
             "metadata key leaked in error: {error}"
         );
     }
-}
-
-#[tokio::test]
-async fn bedrock_bounds_hook_blob_expansion() {
-    let (model, transcript) = first_vector_model_transcript();
-    let mut options = BedrockOptions::default();
-    options.base.on_payload = Some(Arc::new(|params, _| {
-        let mut next = params.as_object().cloned().unwrap_or_default();
-        let oversized = "a".repeat(15_000_001);
-        next.insert(
-            "messages".to_owned(),
-            serde_json::json!([{
-                "role": "user",
-                "content": [{
-                    "image": {
-                        "format": "png",
-                        "source": { "bytes": oversized }
-                    }
-                }]
-            }]),
-        );
-        Box::pin(async move { Some(Value::Object(next)) })
-    }));
-    let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
-        .await
-        .err()
-        .unwrap_or_else(|| panic!("oversized blob payload prepared successfully"));
-    assert!(
-        matches!(error, BedrockPrepareError::BlobLimitExceeded),
-        "unexpected error kind: {error}"
-    );
 }
 
 #[tokio::test]

@@ -2,12 +2,16 @@
  * `generate-bedrock.ts` — request-preparation vectors for `bedrock-converse-stream`
  * (AI-API-BEDROCK). pi's dist adapter is driven against an isolated loopback endpoint with a
  * synthetic bearer token; no custom fetch is installed. The hook-visible command input is recorded
- * exactly as JSON sees it (`Uint8Array` becomes an indexed object), while the pinned AWS SDK
- * supplies the real path and body bytes.
+ * with blobs as canonical base64 strings — the one blob form ovo exposes everywhere — while the
+ * pinned AWS SDK supplies the real path and body bytes. After the handwritten cases, the pinned SDK
+ * schema is walked from ConverseStreamRequest: for each reachable structure one replacement payload
+ * is recorded with only its required members filled, plus the JSON pointers of those members,
+ * proving the required-member contract against the schema itself.
  */
 import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -737,6 +741,288 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
   },
 ];
 
+// --- Required-member cases proven against the pinned SDK schema -----------------
+//
+// The smithy schema of every shape is exported from the SDK runtime as a compact
+// array: [kind, namespace, name, traits, members..., count]. For a structure
+// (kind 3) the members are the parallel arrays of names and type references at
+// indexes 4/5 and the trailing number counts the leading required members in
+// schema order. Type references are scalars (0 string, 1 numeric, 2 boolean,
+// 15 document, 21 blob; 64/128 are the list/map modifiers), thunks resolving to
+// nested schemas, or either of those wrapped as [reference, traits].
+const bedrockSdkRequire = createRequire(join(piAiDir, "package.json"));
+const bedrockSdk: unknown = bedrockSdkRequire("@aws-sdk/client-bedrock-runtime");
+const rootSchemaExport = requireRecord(bedrockSdk, "bedrock sdk exports")["ConverseStreamRequest$"];
+if (!Array.isArray(rootSchemaExport)) {
+  throw new TypeError("ConverseStreamRequest$ schema export missing");
+}
+const rootSchema: unknown[] = rootSchemaExport;
+
+const LIST_KIND = 1;
+const MAP_KIND = 2;
+const STRUCT_KIND = 3;
+const UNION_KIND = 4;
+const LIST_MODIFIER = 64;
+const MAP_MODIFIER = 128;
+
+type ResolvedType = { scalar: number } | { kind: number; schema: unknown[] };
+
+function resolveTypeRef(reference: unknown): ResolvedType | undefined {
+  let inner: unknown = reference;
+  while (Array.isArray(inner)) {
+    inner = inner.at(0);
+  }
+  if (typeof inner === "number") {
+    return { scalar: inner };
+  }
+  if (typeof inner === "function") {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- smithy schema thunks return the compact schema array
+    const schema = (inner as () => unknown[])();
+    if (Array.isArray(schema) && typeof schema[0] === "number") {
+      return { kind: schema[0], schema };
+    }
+  }
+  return undefined;
+}
+
+function memberTables(schema: unknown[]): { names: string[]; types: unknown[] } {
+  const names = schema.at(4);
+  const types = schema.at(5);
+  if (!Array.isArray(names) || !Array.isArray(types)) {
+    throw new TypeError("malformed schema member tables");
+  }
+  return {
+    names: names.map((name) => {
+      if (typeof name !== "string") {
+        throw new TypeError("schema member name is not a string");
+      }
+      return name;
+    }),
+    types,
+  };
+}
+
+function structRequiredCount(schema: unknown[]): number {
+  const count = schema.at(6);
+  return typeof count === "number" ? count : 0;
+}
+
+function containerEntry(schema: unknown[], index: number): unknown {
+  const entry = schema[index];
+  return Array.isArray(entry) ? entry[0] : entry;
+}
+
+function memberType(schema: unknown[], member: string): unknown {
+  const { names, types } = memberTables(schema);
+  const index = names.indexOf(member);
+  if (index === -1) {
+    throw new Error(`schema member ${member} missing`);
+  }
+  return types[index];
+}
+
+function hasModifier(tag: number, modifier: number): boolean {
+  return Math.floor(tag / modifier) % 2 === 1;
+}
+
+// The minimal type-valid value for a schema position: required structure
+// members filled recursively, empty containers and unions, scalar zero values.
+// Empty base64 is the canonical encoding of zero bytes, so "" is valid for
+// both strings and blobs.
+function fillerFor(reference: unknown, depth: number): unknown {
+  const resolved = resolveTypeRef(reference);
+  if (resolved === undefined) {
+    throw new Error("unresolvable schema type reference");
+  }
+  if ("scalar" in resolved) {
+    const tag = resolved.scalar;
+    if (hasModifier(tag, LIST_MODIFIER)) {
+      return [];
+    }
+    if (hasModifier(tag, MAP_MODIFIER)) {
+      return {};
+    }
+    if (tag === 2) {
+      return false;
+    }
+    if (tag === 15) {
+      return {};
+    }
+    if (tag === 0 || tag === 21) {
+      return "";
+    }
+    return 0;
+  }
+  if (resolved.kind === LIST_KIND) {
+    return [];
+  }
+  if (resolved.kind === MAP_KIND || resolved.kind === UNION_KIND) {
+    return {};
+  }
+  if (depth > 8) {
+    return {};
+  }
+  return minimalStructFill(resolved.schema, depth);
+}
+
+function minimalStructFill(schema: unknown[], depth: number): Record<string, unknown> {
+  const filled: Record<string, unknown> = {};
+  const { names, types } = memberTables(schema);
+  for (const [index, name] of names.entries()) {
+    if (index >= structRequiredCount(schema)) {
+      break;
+    }
+    filled[name] = fillerFor(types[index], depth + 1);
+  }
+  return filled;
+}
+
+// The minimal request payload containing an instance of the target structure
+// at the end of the member path: ancestors hold only their own required
+// members plus the chain member. Containers are transparent to the path: the
+// envelope descends through them even when the chain is fully consumed,
+// because the target structure itself can sit directly inside a list or map.
+function envelopeFor(reference: unknown, path: string[], depth: number): unknown {
+  const resolved = resolveTypeRef(reference);
+  if (resolved === undefined || "scalar" in resolved) {
+    throw new Error(`path ${path.join(".")} continues into a scalar`);
+  }
+  if (resolved.kind === LIST_KIND) {
+    return [envelopeFor(containerEntry(resolved.schema, 4), path, depth + 1)];
+  }
+  if (resolved.kind === MAP_KIND) {
+    return { k: envelopeFor(containerEntry(resolved.schema, 5), path, depth + 1) };
+  }
+  const [member, ...rest] = path;
+  const envelope: Record<string, unknown> =
+    resolved.kind === STRUCT_KIND ? minimalStructFill(resolved.schema, depth) : {};
+  if (member === undefined) {
+    return envelope;
+  }
+  envelope[member] = envelopeFor(memberType(resolved.schema, member), rest, depth + 1);
+  return envelope;
+}
+
+function escapePointer(segment: string): string {
+  return segment.replaceAll("~", "~0").replaceAll("/", "~1");
+}
+
+// The JSON pointer of the target structure inside the envelope. Containers
+// contribute their synthetic positions (index 0, key "k") the same way the
+// envelope produces them, including trailing wrappers around the target.
+function pointerBase(reference: unknown, path: string[]): string {
+  const segments: string[] = [];
+  let current = reference;
+  let index = 0;
+  for (;;) {
+    const resolved = resolveTypeRef(current);
+    if (resolved === undefined || "scalar" in resolved) {
+      throw new Error("pointer path continues into a scalar");
+    }
+    if (resolved.kind === LIST_KIND) {
+      segments.push("0");
+      current = containerEntry(resolved.schema, 4);
+      continue;
+    }
+    if (resolved.kind === MAP_KIND) {
+      segments.push("k");
+      current = containerEntry(resolved.schema, 5);
+      continue;
+    }
+    const member = path[index];
+    if (member === undefined) {
+      break;
+    }
+    segments.push(escapePointer(member));
+    current = memberType(resolved.schema, member);
+    index += 1;
+  }
+  return `/${segments.join("/")}`;
+}
+
+// Breadth-first from the request root; the first path reaching each structure
+// or union wins, which keeps the envelopes minimal and the output deterministic.
+const walked = new Map<string, { schema: unknown[]; kind: number; path: string[] }>();
+const queue: Array<{ reference: unknown; path: string[] }> = [
+  { reference: () => rootSchema, path: [] },
+];
+for (;;) {
+  const next = queue.shift();
+  if (next === undefined) {
+    break;
+  }
+  const resolved = resolveTypeRef(next.reference);
+  if (resolved === undefined || "scalar" in resolved) {
+    continue;
+  }
+  if (resolved.kind === LIST_KIND) {
+    queue.push({ reference: containerEntry(resolved.schema, 4), path: next.path });
+    continue;
+  }
+  if (resolved.kind === MAP_KIND) {
+    queue.push({ reference: containerEntry(resolved.schema, 5), path: next.path });
+    continue;
+  }
+  if (resolved.kind !== STRUCT_KIND && resolved.kind !== UNION_KIND) {
+    continue;
+  }
+  const key = `${String(resolved.schema.at(1))}#${String(resolved.schema.at(2))}`;
+  if (walked.has(key)) {
+    continue;
+  }
+  walked.set(key, { schema: resolved.schema, kind: resolved.kind, path: next.path });
+  const { names, types } = memberTables(resolved.schema);
+  for (const [memberIndex, member] of names.entries()) {
+    queue.push({ reference: types[memberIndex], path: [...next.path, member] });
+  }
+}
+
+for (const [key, walkedEntry] of walked) {
+  if (walkedEntry.kind !== STRUCT_KIND || key.endsWith("#ConverseStreamRequest")) {
+    continue;
+  }
+  const shapeName = key.split("#").pop();
+  if (shapeName === undefined) {
+    throw new Error("schema key without a shape name");
+  }
+  const payload = envelopeFor(() => rootSchema, walkedEntry.path, 0);
+  const base = pointerBase(() => rootSchema, walkedEntry.path);
+  const { names } = memberTables(walkedEntry.schema);
+  const pointers: string[] = [];
+  for (const [index, member] of names.entries()) {
+    if (index >= structRequiredCount(walkedEntry.schema)) {
+      break;
+    }
+    pointers.push(`${base}/${escapePointer(member)}`);
+  }
+  REQUEST_CASES.push({
+    name: `required-members-${shapeName.toLowerCase()}`,
+    model: CLAUDE_BUDGET,
+    context: ctx([user("schema")]),
+    options: BASE_OPTIONS,
+    payloadReplace: payload,
+    requiredMemberPointers: pointers,
+  });
+}
+
+// Blobs are one canonical base64 string everywhere in ovo: what the hook sees,
+// what it returns and what the serializer consumes. The recording converts the
+// SDK's Uint8Array values to that form so the vectors mirror ovo's hook input.
+function blobsToBase64(value: unknown): unknown {
+  if (value instanceof Uint8Array) {
+    return Buffer.from(value).toString("base64");
+  }
+  if (Array.isArray(value)) {
+    return value.map(blobsToBase64);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, blobsToBase64(item)]),
+    );
+  }
+  return value;
+}
+
 const results: Array<Record<string, unknown>> = [];
 for (const testCase of REQUEST_CASES) {
   currentCapture = [];
@@ -759,8 +1045,12 @@ for (const testCase of REQUEST_CASES) {
     if (testCase["disablePreferredStrictTools"] === true) {
       markStrictToolLimitsExceeded("bedrock-vector-strict-limit");
     }
+    const replace = testCase["payloadReplace"];
     const onPayload = (params: Record<string, unknown>) => {
-      hookPayload = structuredClone(params);
+      hookPayload = blobsToBase64(structuredClone(params));
+      if (replace !== undefined) {
+        return structuredClone(replace);
+      }
       if (!patch) {
         return undefined;
       }
