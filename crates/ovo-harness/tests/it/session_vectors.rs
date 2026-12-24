@@ -1068,6 +1068,12 @@ pub(super) async fn run_case(case: &Value) -> usize {
                             events.extend(compact_events);
                             compact = Some(outcome);
                         }
+                        // Upstream's `prompt` promise rejects when the post-run
+                        // compaction check throws; the runner's outcome channel
+                        // is that rejection.
+                        if let Err(outcome_error) = run.outcome().await {
+                            error = Some(outcome_error.to_string());
+                        }
                     }
                     Ok(_) => {}
                     Err(prompt_error) => error = Some(prompt_error.to_string()),

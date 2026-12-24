@@ -1489,6 +1489,18 @@ function seedAssistant(
   } as never);
 }
 
+const invalidDecisionPrompts = (firstResponses: JsonObject[]): Prompt[] => [
+  { text: "First turn.", at: 1000, responses: firstResponses },
+  { text: "Second turn.", at: 2000, responses: [] },
+];
+const invalidBetweenTurnsPrompts = (): Prompt[] => [
+  {
+    text: "Read note.txt.",
+    at: 1000,
+    responses: [toolUseAt(1000, call("read", { path: "note.txt" }, "call-read"))],
+  },
+];
+
 function compactionScenarios(): Scenario[] {
   const overflowError = (ms: number): JsonObject =>
     replyAt(ms, [], {
@@ -1496,7 +1508,66 @@ function compactionScenarios(): Scenario[] {
       errorMessage: "prompt is too long: 213462 tokens > 200000 maximum",
     });
   const smallThreshold = smallSettings(1500, 400);
+  const invalidReserve = { compaction: { reserveTokens: -1 } };
+  const invalidKeep = { compaction: { keepRecentTokens: -1 } };
+  const invalidOverride = {
+    compaction: { modelOverrides: { "faux/faux-1": -1 } },
+  };
+  const invalidCases = [
+    ["reserve", invalidReserve],
+    ["keep", invalidKeep],
+    ["override", invalidOverride],
+  ] as const;
   return [
+    ...invalidCases.flatMap(([label, settings]): Scenario[] => [
+      {
+        name: `invalid-compaction-${label}-manual`,
+        upstreamTests: [],
+        settings,
+        phases: [
+          {
+            create: { model: "faux-1" },
+            prompts: [{ compact: {}, responses: [] }],
+          },
+        ],
+      },
+      {
+        name: `invalid-compaction-${label}-after-and-before-prompt`,
+        upstreamTests: [],
+        settings,
+        phases: [
+          {
+            create: { model: "faux-1" },
+            prompts: invalidDecisionPrompts([replyAt(1000, [text("First answer.")])]),
+          },
+        ],
+      },
+      {
+        name: `invalid-compaction-${label}-between-turns`,
+        upstreamTests: [],
+        settings,
+        files: { "note.txt": "note\n" },
+        phases: [
+          {
+            create: { model: "faux-1" },
+            prompts: invalidBetweenTurnsPrompts(),
+          },
+        ],
+      },
+    ]),
+    {
+      name: "invalid-compaction-disabled-after-run",
+      upstreamTests: [],
+      settings: { compaction: { enabled: false, reserveTokens: -1 } },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            { text: "First turn.", at: 1000, responses: [replyAt(1000, [text("First answer.")])] },
+          ],
+        },
+      ],
+    },
     {
       name: "threshold-after-run",
       upstreamTests: [SUITE_COMPACTION, QUEUE_COMPACTION],
