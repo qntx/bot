@@ -584,7 +584,7 @@ pub(crate) fn make_stream_fn(
     let stream_fn = move |model: &Model,
                           context: TranscriptContext,
                           options: SimpleStreamOptions|
-          -> AssistantStream {
+          -> Result<AssistantStream, ovo_agent::RunFailure> {
         record(json!({"request":{
             "model":model.id,
             "messages":mask(serde_json::to_value(context.messages()).expect("messages")),
@@ -595,12 +595,12 @@ pub(crate) fn make_stream_fn(
         let index = call.fetch_add(1, Ordering::SeqCst);
         let spec = responses.get(index);
         if let Some(script) = spec.and_then(|spec| spec.get("script")) {
-            return script_stream(
+            return Ok(script_stream(
                 script,
                 model,
                 options.base.signal.clone(),
                 Arc::clone(&driver),
-            );
+            ));
         }
         match spec {
             None => faux_clone.set_responses(Vec::new()),
@@ -647,7 +647,7 @@ pub(crate) fn make_stream_fn(
             }
             Some(_) => faux_clone.set_responses(Vec::new()),
         }
-        faux_clone.provider.stream_simple(model, context, options)
+        Ok(faux_clone.provider.stream_simple(model, context, options))
     };
     FauxFixture {
         faux,
@@ -1019,10 +1019,10 @@ impl AgentHooks for VectorHooks {
         &'a self,
         turn: ovo_agent::AgentTurnContext<'a>,
         _signal: &'a CancellationToken,
-    ) -> BoxFuture<'a, Option<ovo_agent::AgentLoopTurnUpdate>> {
+    ) -> BoxFuture<'a, Result<Option<ovo_agent::AgentLoopTurnUpdate>, ovo_agent::RunFailure>> {
         Box::pin(async move {
             let Some(plan) = self.spec.get("prepareNextTurn").and_then(Value::as_array) else {
-                return None;
+                return Ok(None);
             };
             let index = self.count("prepareNextTurn");
             let spec = plan.get(index).cloned().unwrap_or(Value::Null);
@@ -1030,7 +1030,7 @@ impl AgentHooks for VectorHooks {
                 json!({"hook":"prepareNextTurn","toolResultIds":turn.tool_results.iter().map(|r|json!(r.tool_call_id)).collect::<Vec<_>>(),"contextRoles":roles(&turn.context.messages)}),
             );
             if spec.is_null() {
-                return None;
+                return Ok(None);
             }
             if let Some(message) = spec.get("steer") {
                 self.driver.steer(parse_message(message));
@@ -1058,7 +1058,7 @@ impl AgentHooks for VectorHooks {
                             serde_json::from_value::<ModelThinkingLevel>(json!(level))
                                 .expect("thinking")
                         });
-                Some(update)
+                Ok(Some(update))
             }
         })
     }

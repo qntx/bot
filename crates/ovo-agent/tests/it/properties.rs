@@ -153,12 +153,16 @@ impl Drop for ScriptTaskGuard {
     }
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the StreamFn closure shape requires the Result"
+)]
 fn scripted_stream(
     model: &Model,
     blocks: Vec<BlockSpec>,
     terminal: TerminalSpec,
     script_tasks: &Arc<AtomicUsize>,
-) -> AssistantStream {
+) -> Result<AssistantStream, ovo_agent::RunFailure> {
     let (mut sender, stream) = AssistantStream::channel(base_message(model), 64);
     script_tasks.fetch_add(1, Ordering::SeqCst);
     let guard = ScriptTaskGuard(Arc::clone(script_tasks));
@@ -230,10 +234,13 @@ fn scripted_stream(
             }
         }
     });
-    stream
+    Ok(stream)
 }
 
-fn final_text_stream(model: &Model, script_tasks: &Arc<AtomicUsize>) -> AssistantStream {
+fn final_text_stream(
+    model: &Model,
+    script_tasks: &Arc<AtomicUsize>,
+) -> Result<AssistantStream, ovo_agent::RunFailure> {
     scripted_stream(
         model,
         vec![BlockSpec::Text("done".to_owned())],

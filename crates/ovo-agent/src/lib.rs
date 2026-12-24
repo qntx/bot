@@ -49,7 +49,7 @@ pub use config::{
     AfterToolCallContext, AfterToolCallResult, AgentContext, AgentHooks, AgentLoopConfig,
     AgentLoopTurnUpdate, AgentRequestUpdate, AgentTurnContext, AgentTurnDecision,
     BeforeToolCallContext, BeforeToolCallResult, NoHooks, PrepareRequestContext, QueueMode,
-    StreamFn,
+    RunFailure, StreamFn,
 };
 #[cfg(feature = "runtime")]
 pub use event::AgentEvent;

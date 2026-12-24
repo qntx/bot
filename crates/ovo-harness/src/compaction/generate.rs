@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ovo_agent::StreamFn;
 use ovo_ai::options::{CacheRetention, SimpleStreamOptions};
-use ovo_ai::retry::{RetryCallbacks, RetryPolicy, retry_assistant_call};
+use ovo_ai::retry::{RetryCallbacks, RetryPolicy, retry_assistant_call_fallible};
 use ovo_ai::text::content_text_blocks;
 use ovo_ai::transcript::{TranscriptContext, normalize_context};
 use ovo_ai::types::content::{TextContent, TextOrBlocksWithImages, UserContentBlock};
@@ -102,11 +102,14 @@ fn request_options(request: &SummarizationRequest) -> SimpleStreamOptions {
 /// `completeSummarization`: one summarization stream wrapped in
 /// `retryAssistantCall`, with cache retention disabled and routing session id
 /// reused or freshly minted.
+///
+/// # Errors
+/// Returns the stream factory's pre-dispatch failure unchanged.
 pub async fn complete_summarization(
     request: &SummarizationRequest,
     context: &TranscriptContext,
     callbacks: &mut RetryCallbacks,
-) -> AssistantMessage {
+) -> Result<AssistantMessage, ovo_agent::RunFailure> {
     let options = request_options(request);
     let messages = context.messages().to_vec();
     let produce = || {
@@ -118,9 +121,14 @@ pub async fn complete_summarization(
         let stream = request
             .stream_fn
             .stream(&request.model, normalized, options.clone());
-        async move { stream.result().await }
+        async move {
+            match stream {
+                Ok(stream) => Ok(stream.result().await),
+                Err(error) => Err(error),
+            }
+        }
     };
-    retry_assistant_call(produce, request.retry.as_ref(), &request.signal, callbacks).await
+    retry_assistant_call_fallible(produce, request.retry.as_ref(), &request.signal, callbacks).await
 }
 
 pub(crate) fn summarization_context(prompt_text: String, timestamp: i64) -> TranscriptContext {
@@ -174,6 +182,9 @@ pub enum SummarizationError {
         /// Summarization label.
         label: String,
     },
+    /// The run failed before the summarization stream started.
+    #[error("{0}")]
+    Run(#[from] ovo_agent::RunFailure),
 }
 
 fn check_response(response: &AssistantMessage, label: &str) -> Result<(), SummarizationError> {
@@ -219,7 +230,7 @@ async fn generate_summary_with_usage(
     let conversation_text = serialize_conversation(&llm_messages);
     let prompt = history_prompt(&conversation_text, previous_summary, custom_instructions);
     let context = summarization_context(prompt, request.sources.now_ms());
-    let response = complete_summarization(request, &context, callbacks).await;
+    let response = complete_summarization(request, &context, callbacks).await?;
     check_response(&response, "Summarization")?;
     Ok((response_text(&response), response.usage))
 }
@@ -234,7 +245,7 @@ async fn generate_turn_prefix_summary(
     let conversation_text = serialize_conversation(&llm_messages);
     let prompt = turn_prefix_prompt(&conversation_text, custom_instructions);
     let context = summarization_context(prompt, request.sources.now_ms());
-    let response = complete_summarization(request, &context, callbacks).await;
+    let response = complete_summarization(request, &context, callbacks).await?;
     check_response(&response, "Turn prefix summarization")?;
     Ok((response_text(&response), response.usage))
 }
@@ -402,11 +413,13 @@ mod tests {
                     _ => DoneReason::Stop,
                 };
                 let base = response.clone();
-                AssistantStream::spawn(base, 4, move |mut sender| async move {
-                    sender.replace(response).await.ok();
-                    sender.done(reason).await.ok();
-                })
-                .unwrap_or_else(|error| panic!("spawn stream: {error}"))
+                Ok(
+                    AssistantStream::spawn(base, 4, move |mut sender| async move {
+                        sender.replace(response).await.ok();
+                        sender.done(reason).await.ok();
+                    })
+                    .unwrap_or_else(|error| panic!("spawn stream: {error}")),
+                )
             },
         )
     }
@@ -539,7 +552,9 @@ mod tests {
         request.session_id = Some("current-routing-session".to_owned());
         request.options.tool_choice = Some(ovo_ai::types::tool::ToolChoice::Auto);
         let context = summarization_context("Summarize".to_owned(), 1);
-        complete_summarization(&request, &context, &mut callbacks).await;
+        complete_summarization(&request, &context, &mut callbacks)
+            .await
+            .expect("summary");
         let records = records.lock().expect("records");
         let (_, options) = &records[2];
         assert_eq!(

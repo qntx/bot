@@ -356,6 +356,64 @@ function scenarios(): Scenario[] {
       ],
     },
     {
+      name: "invalid-http-idle-timeout-prompt",
+      upstreamTests: [],
+      settings: { httpIdleTimeoutMs: -1 },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [{ text: "Say hello.", responses: [] }],
+        },
+      ],
+    },
+    {
+      name: "invalid-websocket-connect-timeout-prompt",
+      upstreamTests: [],
+      settings: { websocketConnectTimeoutMs: -1 },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [{ text: "Say hello.", responses: [] }],
+        },
+      ],
+    },
+    {
+      name: "invalid-http-idle-timeout-summary",
+      upstreamTests: [],
+      settings: { httpIdleTimeoutMs: -1, compaction: { keepRecentTokens: 1 } },
+      seed: (manager) => {
+        seedUser(manager, `Seed 0: ${lorem("context", 50)}`, 0);
+        seedAssistant(manager, [text("Noted 0.")], 500);
+        seedUser(manager, `Seed 1: ${lorem("context", 50)}`, 1000);
+        seedAssistant(manager, [text("Noted 1.")], 1500);
+      },
+      phases: [
+        {
+          open: true,
+          create: { model: "faux-1" },
+          prompts: [{ compact: {}, at: 2000, responses: [] }],
+        },
+      ],
+    },
+    {
+      name: "invalid-websocket-connect-timeout-summary",
+      upstreamTests: [],
+      settings: { websocketConnectTimeoutMs: -1, compaction: { keepRecentTokens: 1 } },
+      seed: (manager) => {
+        seedUser(manager, `Seed 0: ${lorem("context", 50)}`, 0);
+        seedAssistant(manager, [text("Noted 0.")], 500);
+        seedUser(manager, `Seed 1: ${lorem("context", 50)}`, 1000);
+        seedAssistant(manager, [text("Noted 1.")], 1500);
+      },
+      phases: [
+        {
+          open: true,
+          create: { model: "faux-1" },
+          prompts: [{ compact: {}, at: 2000, responses: [] }],
+        },
+      ],
+    },
+    {
       name: "default-model-selection",
       upstreamTests: ["packages/coding-agent/test/sdk-session-manager.test.ts"],
       models: [{ id: "faux-1" }, { id: "faux-2" }],

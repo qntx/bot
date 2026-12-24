@@ -310,7 +310,7 @@ impl std::fmt::Debug for RetryCallbacks {
 /// `CancellationToken`). When `policy` is `None` or
 /// disabled the first response returns unchanged.
 pub async fn retry_assistant_call<F, Fut>(
-    mut produce: F,
+    produce: F,
     policy: Option<&RetryPolicy>,
     token: &tokio_util::sync::CancellationToken,
     callbacks: &mut RetryCallbacks,
@@ -318,6 +318,35 @@ pub async fn retry_assistant_call<F, Fut>(
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = AssistantMessage>,
+{
+    let mut produce = produce;
+    let fallible = move || {
+        let future = produce();
+        async move { Ok::<AssistantMessage, std::convert::Infallible>(future.await) }
+    };
+    match retry_assistant_call_fallible(fallible, policy, token, callbacks).await {
+        Ok(response) => response,
+        Err(infallible) => match infallible {},
+    }
+}
+
+/// [`retry_assistant_call`] with a fallible producer.
+///
+/// A failure before the response leaves the retry loop immediately, as an
+/// exception leaving upstream's `produce` does: no retry callbacks are emitted
+/// for it.
+///
+/// # Errors
+/// Returns the producer's pre-response failure unchanged.
+pub async fn retry_assistant_call_fallible<F, Fut, E>(
+    mut produce: F,
+    policy: Option<&RetryPolicy>,
+    token: &tokio_util::sync::CancellationToken,
+    callbacks: &mut RetryCallbacks,
+) -> Result<AssistantMessage, E>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<AssistantMessage, E>>,
 {
     let max_attempts = if policy.is_some_and(|p| p.enabled) {
         policy.map_or(0, |p| p.max_retries)
@@ -328,7 +357,10 @@ where
     let mut attempt = 0u32;
     let mut last_retry: Option<(u32, String)> = None;
     loop {
-        let response = produce().await;
+        let response = match produce().await {
+            Ok(response) => response,
+            Err(error) => return Err(error),
+        };
 
         // Abort: terminal but not successful. Never retry an aborted message.
         if response.stop_reason == StopReason::Aborted {
@@ -337,7 +369,7 @@ where
             {
                 cb(false, finished, None);
             }
-            return response;
+            return Ok(response);
         }
 
         // Success: non-error, non-abort responses return as-is.
@@ -347,7 +379,7 @@ where
             {
                 cb(true, finished, None);
             }
-            return response;
+            return Ok(response);
         }
 
         // Non-retryable, or budget exhausted: return the final error message.
@@ -357,7 +389,7 @@ where
             {
                 cb(false, finished, response.error_message.as_deref());
             }
-            return response;
+            return Ok(response);
         }
 
         attempt += 1;
@@ -390,7 +422,7 @@ where
                 let mut aborted = response;
                 aborted.stop_reason = StopReason::Aborted;
                 aborted.error_message = None;
-                return aborted;
+                return Ok(aborted);
             },
         }
         if let Some(cb) = callbacks.on_retry_attempt_start.as_deref_mut() {

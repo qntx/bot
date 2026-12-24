@@ -42,7 +42,14 @@ fn base_message(model: &Model) -> AssistantMessage {
     .expect("assistant base")
 }
 
-fn text_stream(model: &Model, text: &'static str) -> AssistantStream {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the StreamFn closure shape requires the Result"
+)]
+fn text_stream(
+    model: &Model,
+    text: &'static str,
+) -> Result<AssistantStream, ovo_agent::RunFailure> {
     let (mut sender, stream) = AssistantStream::channel(base_message(model), 16);
     tokio::spawn(async move {
         let _ = sender.start().await;
@@ -60,10 +67,17 @@ fn text_stream(model: &Model, text: &'static str) -> AssistantStream {
         }
         let _ = sender.done(DoneReason::Stop).await;
     });
-    stream
+    Ok(stream)
 }
 
-fn tool_call_stream(model: &Model, call: ToolCall) -> AssistantStream {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the StreamFn closure shape requires the Result"
+)]
+fn tool_call_stream(
+    model: &Model,
+    call: ToolCall,
+) -> Result<AssistantStream, ovo_agent::RunFailure> {
     let (mut sender, stream) = AssistantStream::channel(base_message(model), 16);
     tokio::spawn(async move {
         let _ = sender.start().await;
@@ -72,7 +86,7 @@ fn tool_call_stream(model: &Model, call: ToolCall) -> AssistantStream {
         }
         let _ = sender.done(DoneReason::ToolUse).await;
     });
-    stream
+    Ok(stream)
 }
 
 fn text_tool(_id: &str, name: &str) -> Tool {
@@ -234,7 +248,7 @@ async fn hooks_receive_the_run_signal() {
                     )
                     .await;
             });
-            stream
+            Ok(stream)
         },
     );
     let mut options = AgentOptions::new(stream_fn);
@@ -396,7 +410,7 @@ async fn agent_drop_aborts_driver_task() {
         move |model: &Model, _context: TranscriptContext, options: SimpleStreamOptions| {
             let (_sender, stream) = AssistantStream::channel(base_message(model), 4);
             let _ = options;
-            stream
+            Ok(stream)
         },
     );
     let mut options = AgentOptions::new(stream_fn);
@@ -489,7 +503,11 @@ async fn tool_duration_excludes_before_hook_and_blocked_calls_have_none() {
     assert_eq!(blocked.duration_ms, None);
 }
 
-fn two_tool_stream(model: &Model) -> AssistantStream {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the StreamFn closure shape requires the Result"
+)]
+fn two_tool_stream(model: &Model) -> Result<AssistantStream, ovo_agent::RunFailure> {
     let (mut sender, stream) = AssistantStream::channel(base_message(model), 32);
     tokio::spawn(async move {
         let _ = sender.start().await;
@@ -507,7 +525,7 @@ fn two_tool_stream(model: &Model) -> AssistantStream {
         }
         let _ = sender.done(DoneReason::ToolUse).await;
     });
-    stream
+    Ok(stream)
 }
 
 fn updating_tool(name: &str) -> Arc<dyn AgentTool> {
@@ -800,7 +818,7 @@ async fn every_waiter_wakes(waiters: usize) {
                 }
                 let _ = sender.done(DoneReason::Stop).await;
             });
-            stream
+            Ok(stream)
         },
     );
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
