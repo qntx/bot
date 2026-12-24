@@ -5,6 +5,7 @@
  * exactly as JSON sees it (`Uint8Array` becomes an indexed object), while the pinned AWS SDK
  * supplies the real path and body bytes.
  */
+import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
@@ -774,6 +775,4 @@ const output = {
   },
   cases: results,
 };
-await import("node:fs/promises").then(async ({ writeFile }) =>
-  writeFile("vectors/ai/bedrock-request.json", `${JSON.stringify(output, null, "\t")}\n`),
-);
+writeFileSync("vectors/ai/bedrock-request.json", `${JSON.stringify(output, null, "\t")}\n`);
