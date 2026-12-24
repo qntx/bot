@@ -168,8 +168,12 @@
         "packages/ai/src/env-api-keys.ts",
         "packages/coding-agent/src/core/resolve-config-value.ts"
       ],
-      "vectors": ["vectors/ai/auth-apikey.json", "vectors/ai/auth-config.json"],
-      "rust": ["crates/ovo-ai/tests/it/auth.rs"],
+      "vectors": [
+        "vectors/ai/auth-apikey.json",
+        "vectors/ai/auth-config.json",
+        "vectors/ai/providers.json"
+      ],
+      "rust": ["crates/ovo-ai/tests/it/auth.rs", "crates/ovo-ai/tests/it/providers.rs"],
       "classes": []
     },
     {
@@ -232,7 +236,7 @@
       "classes": []
     },
     {
-      "id": "AI-PROVIDERS-CORE",
+      "id": "AI-PROVIDERS-ALL",
       "upstream": [
         "packages/ai/src/providers/all.ts",
         "packages/ai/src/providers/anthropic.ts",
@@ -940,7 +944,7 @@
     "packages/ai/test/abort.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/anthropic-auth-token.test.ts": ["AI-API-ANTHROPIC", "AI-PROVIDERS-CORE"],
+    "packages/ai/test/anthropic-auth-token.test.ts": ["AI-API-ANTHROPIC", "AI-PROVIDERS-ALL"],
     "packages/ai/test/anthropic-cache-write-1h-cost.test.ts": ["AI-API-ANTHROPIC", "AI-COST"],
     "packages/ai/test/anthropic-claude-code-tool-names.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-eager-tool-input-compat.test.ts": ["AI-API-ANTHROPIC"],
@@ -1506,7 +1510,7 @@
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
     },
-    "packages/ai/test/xai-responses.test.ts": ["AI-API-OPENAI-RESPONSES", "AI-PROVIDERS-CORE"],
+    "packages/ai/test/xai-responses.test.ts": ["AI-API-OPENAI-RESPONSES", "AI-PROVIDERS-ALL"],
     "packages/ai/test/xhigh.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },

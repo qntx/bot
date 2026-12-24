@@ -1,5 +1,5 @@
 /**
- * `generate-providers.ts` — vectors for the built-in providers ovo registers (AI-PROVIDERS-CORE):
+ * `generate-providers.ts` — vectors for the built-in providers ovo registers (AI-PROVIDERS-ALL):
  * from pi's real `builtinProviders()`, each provider's id, name, base URL, headers, auth names, and
  * the result of its API-key `resolve` for a set of environments and stored credentials. Run with
  * `node scripts/parity/generate-providers.ts`.
@@ -185,7 +185,50 @@ const PRIMARY_KEY: Record<string, string> = {
   groq: "GROQ_API_KEY",
   openai: "OPENAI_API_KEY",
   openrouter: "OPENROUTER_API_KEY",
+  "qwen-token-plan": "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+  "qwen-token-plan-cn": "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+  "qwen-token-plan-individual": "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+  "qwen-token-plan-individual-cn": "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
   xai: "XAI_API_KEY",
+};
+
+/** Alias precedence cases for Qwen's specific-before-regional key lists. */
+const QWEN_ALIAS_CASES: Record<string, EnvCase[]> = {
+  "qwen-token-plan": [
+    [
+      "team-beats-regional",
+      { QWEN_TOKEN_PLAN_TEAM_API_KEY: "team", QWEN_TOKEN_PLAN_API_KEY: "regional" },
+      undefined,
+    ],
+    ["regional-fallback", { QWEN_TOKEN_PLAN_API_KEY: "regional" }, undefined],
+  ],
+  "qwen-token-plan-cn": [
+    [
+      "team-beats-regional",
+      { QWEN_TOKEN_PLAN_TEAM_CN_API_KEY: "team-cn", QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" },
+      undefined,
+    ],
+    ["regional-fallback", { QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" }, undefined],
+  ],
+  "qwen-token-plan-individual": [
+    [
+      "individual-beats-regional",
+      { QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY: "individual", QWEN_TOKEN_PLAN_API_KEY: "regional" },
+      undefined,
+    ],
+    ["regional-fallback", { QWEN_TOKEN_PLAN_API_KEY: "regional" }, undefined],
+  ],
+  "qwen-token-plan-individual-cn": [
+    [
+      "individual-beats-regional",
+      {
+        QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY: "individual-cn",
+        QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn",
+      },
+      undefined,
+    ],
+    ["regional-fallback", { QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" }, undefined],
+  ],
 };
 
 /** Replace the placeholder `KEY` with the provider's API key variable. */
@@ -207,6 +250,7 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
     ...COMMON_CASES,
     ...(provider.id === "anthropic" ? ANTHROPIC_CASES : []),
     ...(provider.id === "google-vertex" ? VERTEX_CASES : []),
+    ...(QWEN_ALIAS_CASES[provider.id] ?? []),
   ]) {
     const env = forProvider(rawEnv, provider.id);
     // oxlint-disable-next-line no-await-in-loop -- one resolution per case, in order

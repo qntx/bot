@@ -42,6 +42,10 @@ pub fn builtin_providers(
         groq(http)?,
         openai(http)?,
         openrouter(http)?,
+        qwen_token_plan(http)?,
+        qwen_token_plan_cn(http)?,
+        qwen_token_plan_individual(http)?,
+        qwen_token_plan_individual_cn(http)?,
         xai(http)?,
     ])
 }
@@ -153,6 +157,83 @@ pub fn openrouter(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
             ]
             .into(),
         ),
+    )
+}
+
+/// `qwenTokenPlanProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn qwen_token_plan(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "qwen-token-plan",
+        "Qwen Token Plan Team",
+        "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        ApiKeyAuth::env_api_key(
+            "Qwen Token Plan Team API key",
+            &["QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"],
+        ),
+        completions(http),
+    )
+}
+
+/// `qwenTokenPlanCnProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn qwen_token_plan_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "qwen-token-plan-cn",
+        "Qwen Token Plan Team CN",
+        "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+        ApiKeyAuth::env_api_key(
+            "Qwen Token Plan Team CN API key",
+            &[
+                "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+                "QWEN_TOKEN_PLAN_CN_API_KEY",
+            ],
+        ),
+        completions(http),
+    )
+}
+
+/// `qwenTokenPlanIndividualProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn qwen_token_plan_individual(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "qwen-token-plan-individual",
+        "Qwen Token Plan Individual",
+        "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        ApiKeyAuth::env_api_key(
+            "Qwen Token Plan Individual API key",
+            &[
+                "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+                "QWEN_TOKEN_PLAN_API_KEY",
+            ],
+        ),
+        completions(http),
+    )
+}
+
+/// `qwenTokenPlanIndividualCnProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn qwen_token_plan_individual_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "qwen-token-plan-individual-cn",
+        "Qwen Token Plan Individual CN",
+        "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+        ApiKeyAuth::env_api_key(
+            "Qwen Token Plan Individual CN API key",
+            &[
+                "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+                "QWEN_TOKEN_PLAN_CN_API_KEY",
+            ],
+        ),
+        completions(http),
     )
 }
 

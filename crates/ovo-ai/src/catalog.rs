@@ -18,7 +18,7 @@ use crate::types::model::AnyModel;
 pub const PIN: &str = include_str!("../catalog/PIN").trim_ascii();
 
 /// The embedded catalog files, by provider id.
-const CATALOGS: [(&str, &str); 8] = [
+const CATALOGS: [(&str, &str); 12] = [
     ("anthropic", include_str!("../catalog/anthropic.json")),
     ("deepseek", include_str!("../catalog/deepseek.json")),
     ("google", include_str!("../catalog/google.json")),
@@ -29,6 +29,22 @@ const CATALOGS: [(&str, &str); 8] = [
     ("groq", include_str!("../catalog/groq.json")),
     ("openai", include_str!("../catalog/openai.json")),
     ("openrouter", include_str!("../catalog/openrouter.json")),
+    (
+        "qwen-token-plan",
+        include_str!("../catalog/qwen-token-plan.json"),
+    ),
+    (
+        "qwen-token-plan-cn",
+        include_str!("../catalog/qwen-token-plan-cn.json"),
+    ),
+    (
+        "qwen-token-plan-individual",
+        include_str!("../catalog/qwen-token-plan-individual.json"),
+    ),
+    (
+        "qwen-token-plan-individual-cn",
+        include_str!("../catalog/qwen-token-plan-individual-cn.json"),
+    ),
     ("xai", include_str!("../catalog/xai.json")),
 ];
 

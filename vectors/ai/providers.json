@@ -811,6 +811,438 @@
       ]
     },
     {
+      "id": "qwen-token-plan",
+      "name": "Qwen Token Plan Team",
+      "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+      "headers": null,
+      "apiKeyAuth": "Qwen Token Plan Team API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "QWEN_TOKEN_PLAN_TEAM_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "QWEN_TOKEN_PLAN_TEAM_API_KEY"
+          }
+        },
+        {
+          "name": "team-beats-regional",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_API_KEY": "team",
+            "QWEN_TOKEN_PLAN_API_KEY": "regional"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "team"
+            },
+            "source": "QWEN_TOKEN_PLAN_TEAM_API_KEY"
+          }
+        },
+        {
+          "name": "regional-fallback",
+          "env": {
+            "QWEN_TOKEN_PLAN_API_KEY": "regional"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "regional"
+            },
+            "source": "QWEN_TOKEN_PLAN_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "qwen-token-plan-cn",
+      "name": "Qwen Token Plan Team CN",
+      "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+      "headers": null,
+      "apiKeyAuth": "Qwen Token Plan Team CN API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY"
+          }
+        },
+        {
+          "name": "team-beats-regional",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY": "team-cn",
+            "QWEN_TOKEN_PLAN_CN_API_KEY": "regional-cn"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "team-cn"
+            },
+            "source": "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY"
+          }
+        },
+        {
+          "name": "regional-fallback",
+          "env": {
+            "QWEN_TOKEN_PLAN_CN_API_KEY": "regional-cn"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "regional-cn"
+            },
+            "source": "QWEN_TOKEN_PLAN_CN_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "qwen-token-plan-individual",
+      "name": "Qwen Token Plan Individual",
+      "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+      "headers": null,
+      "apiKeyAuth": "Qwen Token Plan Individual API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY"
+          }
+        },
+        {
+          "name": "individual-beats-regional",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY": "individual",
+            "QWEN_TOKEN_PLAN_API_KEY": "regional"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "individual"
+            },
+            "source": "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY"
+          }
+        },
+        {
+          "name": "regional-fallback",
+          "env": {
+            "QWEN_TOKEN_PLAN_API_KEY": "regional"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "regional"
+            },
+            "source": "QWEN_TOKEN_PLAN_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "qwen-token-plan-individual-cn",
+      "name": "Qwen Token Plan Individual CN",
+      "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+      "headers": null,
+      "apiKeyAuth": "Qwen Token Plan Individual CN API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY"
+          }
+        },
+        {
+          "name": "individual-beats-regional",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY": "individual-cn",
+            "QWEN_TOKEN_PLAN_CN_API_KEY": "regional-cn"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "individual-cn"
+            },
+            "source": "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY"
+          }
+        },
+        {
+          "name": "regional-fallback",
+          "env": {
+            "QWEN_TOKEN_PLAN_CN_API_KEY": "regional-cn"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "regional-cn"
+            },
+            "source": "QWEN_TOKEN_PLAN_CN_API_KEY"
+          }
+        }
+      ]
+    },
+    {
       "id": "xai",
       "name": "xAI",
       "baseUrl": "https://api.x.ai/v1",

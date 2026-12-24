@@ -1,4 +1,4 @@
-//! `AI-PROVIDERS-CORE`: the built-in providers against pi's
+//! `AI-PROVIDERS-ALL`: the built-in providers against pi's
 //! `builtinProviders()`.
 
 use std::{path::Path, sync::Arc};
@@ -143,9 +143,9 @@ fn adc_vector_fixture_paths_are_platform_native() {
     }
 }
 
-/// parity: AI-PROVIDERS-CORE
+/// parity: AI-PROVIDERS-ALL
 #[tokio::test]
-async fn builtin_providers_match_upstream() {
+async fn static_chat_inventory() {
     let providers = builtin_providers(&http(), &empty_env(), &no_files())
         .unwrap_or_else(|e| panic!("providers: {e}"));
     let cases = vectors();
@@ -176,6 +176,29 @@ async fn builtin_providers_match_upstream() {
         assert_eq!(api_key.name, case["apiKeyAuth"], "{id}: API key auth name");
         // OAuth sign-in arrives with the OAuth flows (M5).
         assert!(auth.oauth.is_none(), "{id}: oauth");
+        let models = provider.get_models();
+        let catalog = ovo_ai::catalog::models(id, ModelType::Chat)
+            .unwrap_or_else(|e| panic!("{id}: catalog: {e}"));
+        let catalog_ids: Vec<&str> = catalog.iter().map(|model| model_ids(model).1).collect();
+        let model_ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
+        assert_eq!(model_ids, catalog_ids, "{id}: chat models");
+    }
+}
+
+/// parity: AI-AUTH-APIKEY
+/// Static key-backed providers resolve pinned aliases in pi's order; a
+/// request key enters the same resolution ahead of the stored credential.
+#[tokio::test]
+async fn static_chat_credentials() {
+    let providers = builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"));
+    for (provider, case) in providers.iter().zip(&vectors()) {
+        let id = provider.id();
+        let api_key = provider
+            .auth()
+            .api_key
+            .as_ref()
+            .unwrap_or_else(|| panic!("{id}: no API key auth"));
         for resolution in case["resolutions"].as_array().into_iter().flatten() {
             let name = resolution["name"].as_str().unwrap_or("?");
             let (env, files) = resolution_env_and_files(resolution);
@@ -203,13 +226,98 @@ async fn builtin_providers_match_upstream() {
                 resolution["result"]
             );
         }
-        let models = provider.get_models();
-        let catalog = ovo_ai::catalog::models(id, ModelType::Chat)
-            .unwrap_or_else(|e| panic!("{id}: catalog: {e}"));
-        let catalog_ids: Vec<&str> = catalog.iter().map(|model| model_ids(model).1).collect();
-        let model_ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
-        assert_eq!(model_ids, catalog_ids, "{id}: chat models");
     }
+
+    let qwen = providers
+        .iter()
+        .find(|provider| provider.id() == "qwen-token-plan")
+        .unwrap_or_else(|| panic!("qwen-token-plan provider"));
+    let env = MapEnv::new([
+        (
+            String::from("QWEN_TOKEN_PLAN_TEAM_API_KEY"),
+            String::from("team"),
+        ),
+        (
+            String::from("QWEN_TOKEN_PLAN_API_KEY"),
+            String::from("regional"),
+        ),
+    ]);
+    let resolve = &qwen
+        .auth()
+        .api_key
+        .as_ref()
+        .unwrap_or_else(|| panic!("qwen auth"))
+        .resolve;
+    let result = resolve(ovo_ai::auth::resolve::ApiKeyResolveInput {
+        credential: None,
+        env: &env,
+        file_exists: &MapFileExists::new([]),
+        signal: &tokio_util::sync::CancellationToken::new(),
+    })
+    .await
+    .unwrap_or_else(|error| panic!("qwen resolve: {error}"))
+    .unwrap_or_else(|| panic!("qwen team key did not resolve"));
+    assert_eq!(
+        result
+            .auth
+            .api_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("team")
+    );
+    assert_eq!(
+        result.source.as_deref(),
+        Some("QWEN_TOKEN_PLAN_TEAM_API_KEY")
+    );
+
+    let missing = resolve(ovo_ai::auth::resolve::ApiKeyResolveInput {
+        credential: None,
+        env: &MapEnv::new([]),
+        file_exists: &MapFileExists::new([]),
+        signal: &tokio_util::sync::CancellationToken::new(),
+    })
+    .await
+    .unwrap_or_else(|error| panic!("qwen missing resolve: {error}"));
+    assert!(missing.is_none(), "missing qwen keys resolve to None");
+
+    let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    credentials
+        .modify(
+            "qwen-token-plan",
+            Box::new(move |_| {
+                Box::pin(async move {
+                    Some(Credential::ApiKey(ApiKeyCredential {
+                        key: Some(secrecy::SecretString::from(String::from("stored"))),
+                        env: None,
+                    }))
+                })
+            }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("store qwen credential: {error}"));
+    let mut create = CreateModelsOptions::default();
+    create.credentials = Some(credentials);
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let auth = models
+        .get_auth(
+            ovo_ai::models::ProviderOrModel::Id("qwen-token-plan"),
+            &ovo_ai::auth::resolve::AuthResolutionOverrides {
+                api_key: Some(secrecy::SecretString::from(String::from("request"))),
+                env: None,
+                signal: None,
+            },
+        )
+        .await
+        .unwrap_or_else(|error| panic!("qwen request auth: {error}"))
+        .unwrap_or_else(|| panic!("qwen request auth missing"));
+    assert_eq!(
+        auth.auth
+            .api_key
+            .as_ref()
+            .map(secrecy::ExposeSecret::expose_secret),
+        Some("request"),
+        "request key beats stored key"
+    );
 }
 
 /// Every protocol a built-in provider serves dispatches to its adapter: a
