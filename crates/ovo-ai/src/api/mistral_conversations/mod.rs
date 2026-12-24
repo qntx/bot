@@ -16,7 +16,9 @@ use serde_json::{Map, Value};
 use crate::cost::clamp_thinking_level;
 use crate::hash::short_hash;
 use crate::http::client::HttpClient;
-use crate::http::headers::{ProviderHeaders, trim_http_whitespace};
+use crate::http::headers::{
+    ProviderHeaders, byte_string_error, normalized_header_value, validate_header_name,
+};
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
 use crate::json::is_truthy;
 use crate::options::{SimpleStreamOptions, StreamOptions, build_base_options};
@@ -276,60 +278,6 @@ fn chat_completions_url(base_url: &str) -> Result<String, String> {
     base.join("v1/chat/completions")
         .map(|url| url.to_string())
         .map_err(|_| "Invalid URL".to_owned())
-}
-
-fn byte_string_error(value: &str) -> Option<String> {
-    for (index, unit) in value.encode_utf16().enumerate() {
-        if unit > 0xff {
-            return Some(format!(
-                "Cannot convert argument to a ByteString because the character at index {index} has a value of {unit} which is greater than 255."
-            ));
-        }
-    }
-    None
-}
-
-const fn is_token_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || matches!(
-            byte,
-            b'!' | b'#'
-                | b'$'
-                | b'%'
-                | b'&'
-                | b'\''
-                | b'*'
-                | b'+'
-                | b'-'
-                | b'.'
-                | b'^'
-                | b'_'
-                | b'`'
-                | b'|'
-                | b'~'
-        )
-}
-
-fn validate_header_name(operation: &str, name: &str) -> Result<(), String> {
-    if name.is_empty() || !name.bytes().all(is_token_byte) {
-        return Err(format!(
-            "Headers.{operation}: \"{name}\" is an invalid header name."
-        ));
-    }
-    Ok(())
-}
-
-fn normalized_header_value(operation: &str, value: &str) -> Result<String, String> {
-    let normalized = trim_http_whitespace(value);
-    if normalized
-        .chars()
-        .any(|character| matches!(character, '\0' | '\r' | '\n'))
-    {
-        // Node's TypeError quotes the value. Do not copy that shape here:
-        // authorization and custom headers can carry credentials.
-        return Err(format!("Headers.{operation}: invalid header value."));
-    }
-    Ok(normalized.to_owned())
 }
 
 fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) -> Result<(), String> {

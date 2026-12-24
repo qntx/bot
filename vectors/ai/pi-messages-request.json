@@ -248,11 +248,11 @@
 					{
 						"role": "system",
 						"content": "first",
-						"timestamp": 0,
 						"sections": {
 							"one": "1",
 							"two": "2"
-						}
+						},
+						"timestamp": 0
 					},
 					{
 						"role": "user",
@@ -309,20 +309,20 @@
 								"text": "done"
 							}
 						],
-						"isError": false,
-						"timestamp": 0,
 						"details": {
 							"nested": true
-						}
+						},
+						"isError": false,
+						"timestamp": 0
 					},
 					{
 						"role": "system",
 						"content": "later",
-						"timestamp": 0,
 						"sections": {
 							"two": null,
 							"three": "3"
-						}
+						},
+						"timestamp": 0
 					},
 					{
 						"role": "user",
@@ -359,7 +359,7 @@
 					"authorization": "Bearer radius-test-key",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"system\",\"content\":\"base prompt\",\"toolsAdded\":[{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}],\"timestamp\":0},{\"role\":\"system\",\"content\":\"first\",\"timestamp\":0,\"sections\":{\"one\":\"1\",\"two\":\"2\"}},{\"role\":\"user\",\"content\":\"héllo 😀  \",\"timestamp\":0},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"思考\"},{\"type\":\"text\",\"text\":\"答\"},{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"read\",\"arguments\":{\"path\":\"a\"}}],\"api\":\"pi-messages\",\"provider\":\"radius\",\"model\":\"radius-large\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"toolUse\",\"timestamp\":0},{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}],\"isError\":false,\"timestamp\":0,\"details\":{\"nested\":true}},{\"role\":\"system\",\"content\":\"later\",\"timestamp\":0,\"sections\":{\"two\":null,\"three\":\"3\"}},{\"role\":\"user\",\"content\":\"again\",\"timestamp\":1}]},\"options\":{}}"
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"system\",\"content\":\"base prompt\",\"toolsAdded\":[{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}],\"timestamp\":0},{\"role\":\"system\",\"content\":\"first\",\"sections\":{\"one\":\"1\",\"two\":\"2\"},\"timestamp\":0},{\"role\":\"user\",\"content\":\"héllo 😀  \",\"timestamp\":0},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"思考\"},{\"type\":\"text\",\"text\":\"答\"},{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"read\",\"arguments\":{\"path\":\"a\"}}],\"api\":\"pi-messages\",\"provider\":\"radius\",\"model\":\"radius-large\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"toolUse\",\"timestamp\":0},{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}],\"details\":{\"nested\":true},\"isError\":false,\"timestamp\":0},{\"role\":\"system\",\"content\":\"later\",\"sections\":{\"two\":null,\"three\":\"3\"},\"timestamp\":0},{\"role\":\"user\",\"content\":\"again\",\"timestamp\":1}]},\"options\":{}}"
 			}
 		},
 		{
@@ -598,12 +598,11 @@
 				"temperature": 2,
 				"maxTokens": 999999,
 				"reasoning": "xhigh",
-				"toolChoice": "auto",
-				"debug": true
+				"toolChoice": "auto"
 			},
 			"request": {
 				"method": "POST",
-				"url": "https://radius.example.test/messages?debug=1",
+				"url": "https://radius.example.test/messages",
 				"headers": {
 					"accept": "text/event-stream",
 					"authorization": "Bearer radius-test-key",

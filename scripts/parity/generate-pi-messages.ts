@@ -109,8 +109,8 @@ const user = (content: unknown, timestamp = 0) => ({ role: "user", content, time
 const system = (content: string, extra: Json = {}) => ({
   role: "system",
   content,
-  timestamp: 0,
   ...extra,
+  timestamp: 0,
 });
 const assistant = (content: unknown[], extra: Json = {}) => ({
   role: "assistant",
@@ -128,9 +128,9 @@ const toolResult = (toolCallId: string, content: unknown[], extra: Json = {}) =>
   toolCallId,
   toolName: "read",
   content,
+  ...extra,
   isError: false,
   timestamp: 0,
-  ...extra,
 });
 const text = (value: string) => ({ type: "text", text: value });
 const thinking = (value: string) => ({ type: "thinking", thinking: value });
@@ -271,7 +271,6 @@ const SIMPLE: Case[] = [
       maxTokens: 999_999,
       reasoning: "xhigh",
       toolChoice: "auto",
-      debug: true,
     }),
   },
 ];

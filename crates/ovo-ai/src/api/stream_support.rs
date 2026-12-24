@@ -158,8 +158,11 @@ pub(super) fn closed() -> String {
 pub(super) enum PayloadMerge {
     /// `{ ...nextParams, stream: true }` — the Anthropic merge.
     Stream,
-    /// `params = nextParams` — the `OpenAI` adapters replace entirely.
+    /// `params = nextParams` — replace entirely.
     Replace,
+    /// Replace entirely, except that `null` fails before transport because
+    /// the OpenAI SDK reads `body.stream` while building the request.
+    ReplaceReadingStream,
 }
 
 /// `onPayload` at upstream's call site: `await onPayload(params,
@@ -187,14 +190,12 @@ pub(super) async fn on_payload_body(
             Value::Object(map)
         }
         (PayloadMerge::Stream, _) => serde_json::json!({"stream": true}),
-        // The OpenAI SDK reads `body.stream` before transport, so a null
-        // replacement never reaches the wire.
-        (PayloadMerge::Replace, Value::Null) => {
+        (PayloadMerge::ReplaceReadingStream, Value::Null) => {
             return Err(String::from(
                 "Cannot read properties of null (reading 'stream')",
             ));
         }
-        (PayloadMerge::Replace, value) => value,
+        (PayloadMerge::Replace | PayloadMerge::ReplaceReadingStream, value) => value,
     };
     if let (Some((name, field)), Value::Object(map)) = (appended, &mut value) {
         map.insert(String::from(name), field.clone());

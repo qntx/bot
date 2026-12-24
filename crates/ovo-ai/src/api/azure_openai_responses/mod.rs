@@ -659,7 +659,7 @@ async fn build_request_with_target(
         &params_value,
         &initial_body,
         model,
-        crate::api::stream_support::PayloadMerge::Replace,
+        crate::api::stream_support::PayloadMerge::ReplaceReadingStream,
         None,
     )
     .await?;
