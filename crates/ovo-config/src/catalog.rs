@@ -1,5 +1,6 @@
 //! Blocking `models-store.json` provider-catalog storage.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use ovo_ai::json::{from_str, to_string_pretty_exact};
@@ -162,26 +163,38 @@ fn decode_entry(provider: &str, value: &Value) -> Result<ModelsStoreEntry, Catal
     })
 }
 
-fn parse_document(path: &Path, bytes: &[u8]) -> Result<Map<String, Value>, CatalogStoreError> {
+struct Document {
+    raw: Map<String, Value>,
+    entries: HashMap<String, ModelsStoreEntry>,
+}
+
+fn parse_document(path: &Path, bytes: &[u8]) -> Result<Document, CatalogStoreError> {
     let json = |source| CatalogStoreError::Json {
         path: path.to_path_buf(),
         source,
     };
     if bytes.is_empty() {
-        return Ok(Map::new());
+        return Ok(Document {
+            raw: Map::new(),
+            entries: HashMap::new(),
+        });
     }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let text =
         String::from_utf8(bytes.to_vec()).map_err(|_| json(CatalogJsonError::InvalidUtf8))?;
     let value =
         from_str::<Value>(&text).map_err(|source| json(CatalogJsonError::Parse { source }))?;
-    let Value::Object(document) = value else {
+    let Value::Object(raw) = value else {
         return Err(json(CatalogJsonError::NotAnObject));
     };
-    for (provider, entry) in &document {
-        decode_entry(provider, entry).map_err(json)?;
+    let mut entries = HashMap::with_capacity(raw.len());
+    for (provider, entry) in &raw {
+        entries.insert(
+            provider.clone(),
+            decode_entry(provider, entry).map_err(json)?,
+        );
     }
-    Ok(document)
+    Ok(Document { raw, entries })
 }
 
 impl CatalogStore {
@@ -217,11 +230,7 @@ impl CatalogStore {
     }
 
     fn ensure_file(&self) -> Result<(), CatalogStoreError> {
-        if let Some(parent) = self
-            .path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
+        if let Some(parent) = self.path.parent() {
             ensure_dir(parent, DirMode::Private).map_err(|source| self.io(source))?;
         }
         if !self.path.exists() {
@@ -241,7 +250,7 @@ impl CatalogStore {
     fn load_locked_cancellable(
         &self,
         cancelled: Option<&dyn Fn() -> bool>,
-    ) -> Result<(Map<String, Value>, FileLock), CatalogStoreError> {
+    ) -> Result<(Document, FileLock), CatalogStoreError> {
         if cancelled.is_some_and(|cancelled| cancelled()) {
             return Err(self.cancelled());
         }
@@ -258,10 +267,19 @@ impl CatalogStore {
         Ok((document, lock))
     }
 
-    fn write_document(&self, document: &Map<String, Value>) -> Result<(), CatalogStoreError> {
-        let text = to_string_pretty_exact(&Value::Object(document.clone())).map_err(|error| {
+    fn mutate(
+        &self,
+        cancelled: Option<&dyn Fn() -> bool>,
+        edit: impl FnOnce(&mut Map<String, Value>),
+    ) -> Result<(), CatalogStoreError> {
+        let (mut document, _lock) = self.load_locked_cancellable(cancelled)?;
+        edit(&mut document.raw);
+        let text = to_string_pretty_exact(&document.raw).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
+        if cancelled.is_some_and(|cancelled| cancelled()) {
+            return Err(self.cancelled());
+        }
         write_atomic(&self.path, &text, Create::Private).map_err(|source| self.io(source))
     }
 
@@ -279,7 +297,7 @@ impl CatalogStore {
     ///
     /// # Errors
     /// Returns [`CatalogStoreError::Lock`] with lock cancellation when
-    /// cancellation arrives before the read completes.
+    /// cancellation arrives before or during lock acquisition.
     pub fn read_cancellable(
         &self,
         id: &str,
@@ -293,14 +311,8 @@ impl CatalogStore {
         id: &str,
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<Option<ModelsStoreEntry>, CatalogStoreError> {
-        let (document, _lock) = self.load_locked_cancellable(cancelled)?;
-        if cancelled.is_some_and(|cancelled| cancelled()) {
-            return Err(self.cancelled());
-        }
-        document
-            .get(id)
-            .map(|value| decode_entry(id, value).map_err(|source| self.json(source)))
-            .transpose()
+        let (mut document, _lock) = self.load_locked_cancellable(cancelled)?;
+        Ok(document.entries.remove(id))
     }
 
     /// Writes one provider catalog, preserving every other provider entry in
@@ -320,7 +332,7 @@ impl CatalogStore {
     ///
     /// # Errors
     /// Returns [`CatalogStoreError::Lock`] with lock cancellation when
-    /// cancellation arrives before the mutation starts.
+    /// cancellation arrives before the atomic replacement starts.
     pub fn write_cancellable(
         &self,
         id: &str,
@@ -338,13 +350,10 @@ impl CatalogStore {
     ) -> Result<(), CatalogStoreError> {
         let value = serde_json::to_value(entry)
             .map_err(|source| self.json(CatalogJsonError::Serialize { source }))?;
-        reject_credential_headers(id, &value).map_err(|source| self.json(source))?;
-        let (mut document, _lock) = self.load_locked_cancellable(cancelled)?;
-        document.insert(id.to_owned(), value);
-        if cancelled.is_some_and(|cancelled| cancelled()) {
-            return Err(self.cancelled());
-        }
-        self.write_document(&document)
+        decode_entry(id, &value).map_err(|source| self.json(source))?;
+        self.mutate(cancelled, |document| {
+            document.insert(id.to_owned(), value);
+        })
     }
 
     /// Deletes one provider catalog. Deleting an absent provider succeeds.
@@ -362,7 +371,7 @@ impl CatalogStore {
     ///
     /// # Errors
     /// Returns [`CatalogStoreError::Lock`] with lock cancellation when
-    /// cancellation arrives before the mutation starts.
+    /// cancellation arrives before the atomic replacement starts.
     pub fn delete_cancellable(
         &self,
         id: &str,
@@ -376,12 +385,9 @@ impl CatalogStore {
         id: &str,
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<(), CatalogStoreError> {
-        let (mut document, _lock) = self.load_locked_cancellable(cancelled)?;
-        document.shift_remove(id);
-        if cancelled.is_some_and(|cancelled| cancelled()) {
-            return Err(self.cancelled());
-        }
-        self.write_document(&document)
+        self.mutate(cancelled, |document| {
+            document.shift_remove(id);
+        })
     }
 }
 
@@ -549,24 +555,39 @@ mod tests {
 
     static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-    #[test]
-    fn bare_filename_uses_the_current_directory() {
+    fn with_working_directory(path: &Path, test: impl FnOnce()) {
         let _guard = CWD_LOCK
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let temp = tempfile::tempdir().unwrap();
         let original = std::env::current_dir().unwrap();
-        std::env::set_current_dir(temp.path()).unwrap();
-        let result = std::panic::catch_unwind(|| {
+        std::env::set_current_dir(path).unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(test));
+        std::env::set_current_dir(original).unwrap();
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    #[test]
+    fn bare_filename_uses_the_current_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        with_working_directory(temp.path(), || {
             std::fs::write("models-store.json", "{}").unwrap();
             let store = CatalogStore::new(Path::new("models-store.json"));
             store.write("alpha", &empty_entry()).unwrap();
             assert_eq!(store.read("alpha").unwrap(), Some(empty_entry()));
         });
-        std::env::set_current_dir(original).unwrap();
-        if let Err(payload) = result {
-            std::panic::resume_unwind(payload);
-        }
+    }
+
+    #[test]
+    fn missing_relative_parent_is_created() {
+        let temp = tempfile::tempdir().unwrap();
+        with_working_directory(temp.path(), || {
+            let store = CatalogStore::new(Path::new("agent/models-store.json"));
+            assert_eq!(store.read("alpha").unwrap(), None);
+            store.write("alpha", &empty_entry()).unwrap();
+            assert_eq!(store.read("alpha").unwrap(), Some(empty_entry()));
+        });
     }
 
     fn entry_with_headers(headers: Value) -> ModelsStoreEntry {
@@ -580,6 +601,47 @@ mod tests {
             "checkedAt": 1
         }))
         .unwrap()
+    }
+
+    fn entry_with_input_cost(input: f64) -> ModelsStoreEntry {
+        let mut entry: ModelsStoreEntry = serde_json::from_value(serde_json::json!({
+            "models": [chat_model_json("unloadable-cost")],
+            "checkedAt": 1
+        }))
+        .unwrap();
+        let model = entry.models.first_mut().expect("model");
+        assert!(
+            matches!(model, ovo_ai::types::model::AnyModel::Chat(_)),
+            "chat model"
+        );
+        if let ovo_ai::types::model::AnyModel::Chat(chat) = model {
+            chat.cost.input = input;
+        }
+        entry
+    }
+
+    #[test]
+    fn unloadable_entry_is_rejected_on_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        let store = CatalogStore::new(&path);
+        store.write("neighbor", &empty_entry()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        for cost in [f64::NAN, f64::INFINITY] {
+            let entry = entry_with_input_cost(cost);
+            let error = store.write("alpha", &entry).unwrap_err();
+            let schema = matches!(
+                &error,
+                CatalogStoreError::Json {
+                    source: CatalogJsonError::Schema { provider, .. },
+                    ..
+                } if provider == "alpha"
+            );
+            assert!(schema, "cost {cost}: not a schema error: {error}");
+            assert_eq!(std::fs::read(&path).unwrap(), before, "cost {cost}");
+            assert_eq!(store.read("neighbor").unwrap(), Some(empty_entry()));
+        }
     }
 
     #[test]
@@ -746,6 +808,22 @@ mod tests {
             );
         }
         assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        let anonymous = serde_json::json!({
+            "alpha": {
+                "models": [{
+                    "type": "video",
+                    "headers": {"Cookie": "cached-cookie-marker"}
+                }],
+                "checkedAt": 1
+            }
+        });
+        std::fs::write(&path, to_string_pretty_exact(&anonymous).unwrap()).unwrap();
+        let error = store.read("alpha").unwrap_err().to_string();
+        assert!(
+            error.contains("model \"#0\""),
+            "array-index model name missing: {error}"
+        );
     }
 
     #[test]
@@ -771,6 +849,64 @@ mod tests {
         let original_alpha = document.get("alpha").unwrap();
         assert_eq!(after.get("alpha"), Some(original_alpha));
         assert!(after.get("beta").is_some());
+    }
+
+    #[test]
+    fn cancellation_at_the_final_gate_keeps_the_bytes() {
+        #[derive(Clone, Copy)]
+        enum Operation {
+            Write,
+            Delete,
+        }
+
+        impl Operation {
+            fn run(
+                self,
+                store: &CatalogStore,
+                cancelled: impl Fn() -> bool,
+            ) -> Result<(), CatalogStoreError> {
+                match self {
+                    Self::Write => store.write_cancellable("alpha", &empty_entry(), cancelled),
+                    Self::Delete => store.delete_cancellable("alpha", cancelled),
+                }
+            }
+        }
+
+        for operation in [Operation::Write, Operation::Delete] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("models-store.json");
+            let store = CatalogStore::new(&path);
+            store.write("alpha", &empty_entry()).unwrap();
+            let before = std::fs::read(&path).unwrap();
+
+            let calls = std::cell::Cell::new(0_usize);
+            let result = operation.run(&store, || {
+                calls.set(calls.get() + 1);
+                false
+            });
+            assert!(result.is_ok(), "counting run failed: {result:?}");
+            let final_call = calls.get();
+            std::fs::write(&path, &before).unwrap();
+
+            let gate_calls = std::cell::Cell::new(0_usize);
+            let gated = operation.run(&store, || {
+                let call = gate_calls.get() + 1;
+                gate_calls.set(call);
+                call == final_call
+            });
+            let error = gated.unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    CatalogStoreError::Lock {
+                        source: LockError::Cancelled,
+                        ..
+                    }
+                ),
+                "not a cancellation error: {error}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), before);
+        }
     }
 
     #[test]

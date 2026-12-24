@@ -47,7 +47,7 @@ fn set_dir_mode(_path: &Path, _mode: DirMode) -> io::Result<()> {
 }
 
 pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
-    if path.is_dir() {
+    if path.as_os_str().is_empty() || path.is_dir() {
         return Ok(());
     }
     if path.exists() {
@@ -58,7 +58,7 @@ pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
     }
     let mut missing = Vec::new();
     let mut cursor = path;
-    while !cursor.exists() {
+    while !cursor.as_os_str().is_empty() && !cursor.exists() {
         missing.push(cursor);
         let Some(parent) = cursor.parent() else {
             break;
