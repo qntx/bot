@@ -19,20 +19,21 @@ use ovo_ai::models::{
 use ovo_ai::models_error::{ModelsError, ModelsErrorCode};
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::{
-    BoxFuture, ModelOverlay, ModelType, ModelsPublication, ModelsStoreEntry, PersistAction,
-    Provider, ProviderAuth, RefreshModelsContext, is_model_type, overlay_models,
+    BoxFuture, ModelOverlay, ModelType, ModelsPublication, PersistAction, Provider, ProviderAuth,
+    RefreshModelsContext, is_model_type, overlay_models,
 };
 use ovo_ai::stream::{AssistantStream, DoneReason};
 use ovo_ai::transcript::TranscriptContext;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::model::ModelThinkingLevel;
-use ovo_ai::types::model::{AnyModel, Model};
+use ovo_ai::types::model::{AnyModel, Model, ModelsStoreEntry};
 use ovo_testkit::faux::{
     FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
 };
 use secrecy::ExposeSecret;
 use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
 
 fn test_model(provider: &str, id: &str) -> Model {
     serde_json::from_value(json!({
@@ -202,7 +203,10 @@ impl Provider for Handwritten {
         self.faux.provider.auth()
     }
     fn get_models(&self) -> Arc<[Model]> {
-        self.faux.models().to_vec().into()
+        self.faux.provider.get_models()
+    }
+    fn get_all_models(&self) -> Arc<[AnyModel]> {
+        self.faux.provider.get_all_models()
     }
     fn stream(
         &self,
@@ -558,7 +562,9 @@ async fn persists_dynamic_catalogs_and_restores_them_without_network_access() {
             (context.publish)(ModelsPublication {
                 persist: PersistAction::Write(ModelsStoreEntry {
                     models: vec![AnyModel::Chat(Box::new(test_model("dynamic", "fetched")))],
-                    checked_at: 0,
+                    checked_at: Some(0),
+                    last_modified: None,
+                    etag: None,
                 }),
                 update: None,
             })
@@ -632,7 +638,7 @@ async fn always_gives_providers_a_concrete_signal() {
 
 #[tokio::test]
 async fn returns_aborted_state_without_reporting_cancellation_as_a_provider_error() {
-    let controller = tokio_util::sync::CancellationToken::new();
+    let controller = CancellationToken::new();
     let models = models();
     let mut provider = TestProvider::new("dynamic");
     let abort_token = controller.clone();
@@ -698,7 +704,7 @@ async fn pre_aborted_signal_never_reaches_the_provider() {
     let calls = Arc::clone(&provider.calls);
     provider.set(&models);
     let model = test_model("p1", "model-a");
-    let signal = tokio_util::sync::CancellationToken::new();
+    let signal = CancellationToken::new();
     signal.cancel();
     let mut options = SimpleStreamOptions::default();
     options.base.signal = Some(signal);
@@ -715,7 +721,7 @@ async fn pre_aborted_signal_never_reaches_the_provider() {
 }
 
 #[tokio::test]
-async fn work_through_a_handwritten_provider_without_get_all_models() {
+async fn work_through_a_handwritten_provider() {
     let faux = faux_provider(FauxOptions {
         provider: Some(String::from("handwritten")),
         ..FauxOptions::default()
@@ -978,6 +984,7 @@ impl ModelsStore for CellStore {
     fn read<'a>(
         &'a self,
         _id: &'a str,
+        _signal: Option<&'a CancellationToken>,
     ) -> Pin<Box<dyn Future<Output = Result<Option<ModelsStoreEntry>, ModelsError>> + Send + 'a>>
     {
         let entry = Arc::clone(&self.entry);
@@ -992,6 +999,7 @@ impl ModelsStore for CellStore {
         &'a self,
         _id: &'a str,
         entry: &'a ModelsStoreEntry,
+        _signal: Option<&'a CancellationToken>,
     ) -> Pin<Box<dyn Future<Output = Result<(), ModelsError>> + Send + 'a>> {
         let cell = Arc::clone(&self.entry);
         let entry = entry.clone();
@@ -1005,6 +1013,7 @@ impl ModelsStore for CellStore {
     fn delete<'a>(
         &'a self,
         _id: &'a str,
+        _signal: Option<&'a CancellationToken>,
     ) -> Pin<Box<dyn Future<Output = Result<(), ModelsError>> + Send + 'a>> {
         let cell = Arc::clone(&self.entry);
         Box::pin(async move {
@@ -1024,8 +1033,11 @@ async fn restores_cached_models_before_waiting_for_network_auth() {
         "dynamic",
         &ModelsStoreEntry {
             models: vec![AnyModel::Chat(Box::new(test_model("dynamic", "cached")))],
-            checked_at: 0,
+            checked_at: Some(0),
+            last_modified: None,
+            etag: None,
         },
+        None,
     )
     .await
     .unwrap_or_else(|error| panic!("seed store: {error}"));
@@ -1101,7 +1113,7 @@ async fn restores_cached_models_before_waiting_for_network_auth() {
         })
     }));
     models.set_provider(Arc::new(provider));
-    let controller = tokio_util::sync::CancellationToken::new();
+    let controller = CancellationToken::new();
     let models2 = Arc::clone(&models);
     let controller2 = controller.clone();
     let pending = tokio::spawn(async move {
@@ -1129,7 +1141,9 @@ async fn restores_cached_models_before_waiting_for_network_auth() {
 async fn lets_providers_choose_persistent_deletion_and_ephemeral_publication() {
     let entry = Arc::new(Mutex::new(Some(ModelsStoreEntry {
         models: vec![AnyModel::Chat(Box::new(test_model("dynamic", "stored")))],
-        checked_at: 0,
+        checked_at: Some(0),
+        last_modified: None,
+        etag: None,
     })));
     let store: Arc<dyn ModelsStore> = Arc::new(CellStore {
         entry: Arc::clone(&entry),
@@ -1267,7 +1281,9 @@ async fn rejects_late_publication_from_a_superseded_provider() {
                 (context.publish)(ModelsPublication {
                     persist: PersistAction::Write(ModelsStoreEntry {
                         models: vec![AnyModel::Chat(Box::new(test_model("dynamic", &value)))],
-                        checked_at: 0,
+                        checked_at: Some(0),
+                        last_modified: None,
+                        etag: None,
                     }),
                     update: Some(Box::new(move || {
                         *state
@@ -1309,7 +1325,7 @@ async fn rejects_late_publication_from_a_superseded_provider() {
             .as_str(),
         "generation-2"
     );
-    let stored = ModelsStore::read(store.as_ref(), "dynamic")
+    let stored = ModelsStore::read(store.as_ref(), "dynamic", None)
         .await
         .unwrap_or_else(|e| panic!("store: {e}"));
     let id = stored.and_then(|e| {
@@ -1323,7 +1339,7 @@ async fn rejects_late_publication_from_a_superseded_provider() {
 
 #[tokio::test]
 async fn stops_waiting_on_abort_when_a_provider_ignores_its_signal() {
-    let controller = tokio_util::sync::CancellationToken::new();
+    let controller = CancellationToken::new();
     let (started_tx, started) = tokio::sync::oneshot::channel::<()>();
     let models = models();
     let mut provider = TestProvider::new("dynamic");
@@ -2213,12 +2229,20 @@ async fn get_auth_merges_model_headers_per_kind() {
     }
 }
 
-/// B5 — `ModelsStoreEntry.models` drops unknown `type` elements and
-/// still errors on malformed known-type elements.
+/// B5 — `ModelsStoreEntry.models` decodes an omitted type as chat,
+/// drops unknown `type` elements, errors on malformed known-type
+/// elements, and round-trips the optional remote validators verbatim.
 #[test]
 fn store_entry_drops_unknown_model_types() {
     let entry: ModelsStoreEntry = serde_json::from_value(json!({
         "models": [
+            {
+                "id": "omitted", "name": "omitted", "api": "test",
+                "provider": "p", "baseUrl": "https://x.test",
+                "reasoning": false, "input": ["text"],
+                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                "contextWindow": 100, "maxTokens": 10,
+            },
             {
                 "type": "chat", "id": "c", "name": "c", "api": "test",
                 "provider": "p", "baseUrl": "https://x.test",
@@ -2227,12 +2251,38 @@ fn store_entry_drops_unknown_model_types() {
                 "contextWindow": 100, "maxTokens": 10,
             },
             {"type": "video", "id": "v", "name": "v"},
+            {"type": 7, "id": "n", "name": "n"},
         ],
-        "checkedAt": 0,
+        "checkedAt": -12,
+        "lastModified": 1_234_567_890_123_i64,
+        "etag": "\"W/quoted\"",
     }))
     .unwrap_or_else(|e| panic!("entry: {e}"));
-    assert_eq!(entry.models.len(), 1);
-    assert!(matches!(entry.models.first(), Some(AnyModel::Chat(_))));
+    assert_eq!(entry.models.len(), 2);
+    assert!(
+        entry
+            .models
+            .iter()
+            .all(|model| matches!(model, AnyModel::Chat(_)))
+    );
+    assert_eq!(entry.checked_at, Some(-12));
+    assert_eq!(entry.last_modified, Some(1_234_567_890_123));
+    assert_eq!(entry.etag.as_deref(), Some("\"W/quoted\""));
+
+    let roundtrip: ModelsStoreEntry = serde_json::from_str(
+        &ovo_ai::json::to_string(&entry).unwrap_or_else(|e| panic!("serialize: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("roundtrip: {e}"));
+    assert_eq!(roundtrip, entry);
+
+    let sparse: ModelsStoreEntry =
+        serde_json::from_value(json!({"models": []})).unwrap_or_else(|e| panic!("sparse: {e}"));
+    assert_eq!(sparse.checked_at, None);
+    assert_eq!(sparse.last_modified, None);
+    assert_eq!(sparse.etag, None);
+    let sparse_json =
+        ovo_ai::json::to_string(&sparse).unwrap_or_else(|e| panic!("sparse json: {e}"));
+    assert_eq!(sparse_json, r#"{"models":[]}"#);
 
     let malformed = serde_json::from_value::<ModelsStoreEntry>(json!({
         "models": [{"type": "chat"}],
@@ -2261,7 +2311,7 @@ async fn resolver_honors_overrides_signal() {
         oauth: None,
     };
     models.set_provider(Arc::new(provider));
-    let signal = tokio_util::sync::CancellationToken::new();
+    let signal = CancellationToken::new();
     let cancel = signal.clone();
     tokio::spawn(async move {
         tokio::task::yield_now().await;
@@ -2322,24 +2372,30 @@ async fn static_provider_skips_store_read() {
         fn read<'a>(
             &'a self,
             provider_id: &'a str,
+            signal: Option<&'a CancellationToken>,
         ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>> {
             Box::pin(async move {
                 *self
                     .reads
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
-                self.inner.read(provider_id).await
+                self.inner.read(provider_id, signal).await
             })
         }
         fn write<'a>(
             &'a self,
             provider_id: &'a str,
             entry: &'a ModelsStoreEntry,
+            signal: Option<&'a CancellationToken>,
         ) -> BoxFuture<'a, Result<(), ModelsError>> {
-            Box::pin(self.inner.write(provider_id, entry))
+            Box::pin(self.inner.write(provider_id, entry, signal))
         }
-        fn delete<'a>(&'a self, provider_id: &'a str) -> BoxFuture<'a, Result<(), ModelsError>> {
-            Box::pin(self.inner.delete(provider_id))
+        fn delete<'a>(
+            &'a self,
+            provider_id: &'a str,
+            signal: Option<&'a CancellationToken>,
+        ) -> BoxFuture<'a, Result<(), ModelsError>> {
+            Box::pin(self.inner.delete(provider_id, signal))
         }
     }
     let reads = Arc::new(Mutex::new(0usize));
@@ -2414,6 +2470,7 @@ async fn store_failures_surface_in_refresh_errors() {
                 fn read<'a>(
                     &'a self,
                     provider_id: &'a str,
+                    signal: Option<&'a CancellationToken>,
                 ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>> {
                     Box::pin(async move {
                         if self.fail == "read" {
@@ -2422,13 +2479,14 @@ async fn store_failures_surface_in_refresh_errors() {
                                 format!("{} failed", self.fail),
                             ));
                         }
-                        self.inner.read(provider_id).await
+                        self.inner.read(provider_id, signal).await
                     })
                 }
                 fn write<'a>(
                     &'a self,
                     provider_id: &'a str,
                     entry: &'a ModelsStoreEntry,
+                    signal: Option<&'a CancellationToken>,
                 ) -> BoxFuture<'a, Result<(), ModelsError>> {
                     Box::pin(async move {
                         if self.fail == "write" {
@@ -2437,12 +2495,13 @@ async fn store_failures_surface_in_refresh_errors() {
                                 format!("{} failed", self.fail),
                             ));
                         }
-                        self.inner.write(provider_id, entry).await
+                        self.inner.write(provider_id, entry, signal).await
                     })
                 }
                 fn delete<'a>(
                     &'a self,
                     provider_id: &'a str,
+                    signal: Option<&'a CancellationToken>,
                 ) -> BoxFuture<'a, Result<(), ModelsError>> {
                     Box::pin(async move {
                         if self.fail == "delete" {
@@ -2451,7 +2510,7 @@ async fn store_failures_surface_in_refresh_errors() {
                                 format!("{} failed", self.fail),
                             ));
                         }
-                        self.inner.delete(provider_id).await
+                        self.inner.delete(provider_id, signal).await
                     })
                 }
             }
@@ -2475,7 +2534,9 @@ async fn store_failures_surface_in_refresh_errors() {
                 let persist = match fail_action {
                     "write" => PersistAction::Write(ModelsStoreEntry {
                         models: vec![],
-                        checked_at: 0,
+                        checked_at: Some(0),
+                        last_modified: None,
+                        etag: None,
                     }),
                     "delete" => PersistAction::Delete,
                     _ => PersistAction::Unchanged,
@@ -2648,7 +2709,9 @@ async fn cancelled_refresh_leaves_no_controller_or_errors() {
                 (context.publish)(ModelsPublication {
                     persist: PersistAction::Write(ModelsStoreEntry {
                         models: vec![],
-                        checked_at: 0,
+                        checked_at: Some(0),
+                        last_modified: None,
+                        etag: None,
                     }),
                     update: Some(Box::new(move || {
                         *published
@@ -2662,7 +2725,7 @@ async fn cancelled_refresh_leaves_no_controller_or_errors() {
         }));
     }
     models.set_provider(Arc::new(provider));
-    let caller = tokio_util::sync::CancellationToken::new();
+    let caller = CancellationToken::new();
     let refresh = {
         let models = Arc::clone(&models);
         let caller = caller.clone();

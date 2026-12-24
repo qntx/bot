@@ -6,8 +6,11 @@
 prompt from the command line, piped stdin, and `@file` arguments, drives
 the configured model with the read/bash/edit/write tools, prints the
 final assistant text on stdout, and exits nonzero when the request fails.
-Sessions persist as JSONL under the agent directory and interoperate with
-pi's session files.
+With `--mode json` it instead writes the session header and live runtime
+events as strict LF-delimited JSON on stdout; diagnostics stay on stderr,
+in-band assistant errors remain JSON events, and every prompt drains before
+the next one starts. Sessions persist as JSONL under the agent directory
+and interoperate with pi's session files.
 
 ```sh
 ovo --provider anthropic --model claude-sonnet-4-5 -p "Summarize this repo."
@@ -27,9 +30,10 @@ shadowing), `SYSTEM.md`/`APPEND_SYSTEM.md` and the
 `--system-prompt`/`--append-system-prompt` flags, skills (`/skill:name`)
 and prompt templates (`/name args`), all trust-gated (stricter than pi:
 an untrusted project yields only the agent-dir context file) with a
-4 MiB per-file cap. Compaction, extensions, packages, themes, slash
-commands other than template/skill expansion, OAuth login/refresh and
-the interactive/JSON/RPC modes are not implemented yet.
+4 MiB per-file cap. Compaction is implemented (automatic threshold
+compaction and one overflow/truncation compact-and-retry); extensions,
+packages, themes, slash commands other than template/skill expansion,
+OAuth login/refresh and the interactive/RPC modes are not implemented yet.
 
 `ovo sessions list [--all]` prints the sessions of the current directory
 (or of every project) one per line, tab-separated; `ovo sessions delete

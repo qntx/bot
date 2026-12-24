@@ -152,6 +152,252 @@ async fn terminal_error_is_reported_after_earlier_warnings() {
     );
 }
 
+struct NoopChat;
+
+impl ovo_ai::provider::ChatApi for NoopChat {
+    fn stream(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        _context: ovo_ai::transcript::TranscriptContext,
+        _options: ovo_ai::options::StreamOptions,
+    ) -> ovo_ai::stream::AssistantStream {
+        ovo_ai::stream::AssistantStream::spawn(
+            ovo_ai::types::message::AssistantMessage::empty(model, 0),
+            8,
+            |sender| async move {
+                sender
+                    .error(ovo_ai::stream::ErrorReason::Error, String::from("noop"))
+                    .await
+                    .ok();
+            },
+        )
+        .expect("noop stream")
+    }
+}
+
+fn synthetic_model(provider: &str, id: &str) -> ovo_ai::types::model::Model {
+    serde_json::from_value(serde_json::json!({
+        "id": id,
+        "name": id,
+        "api": "synthetic-api",
+        "provider": provider,
+        "baseUrl": "https://catalog.test/v1",
+        "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "reasoning": false,
+        "contextWindow": 128_000,
+        "maxTokens": 16_384
+    }))
+    .expect("synthetic model")
+}
+
+fn register_synthetic_catalog_provider(
+    network_fetches: Arc<std::sync::atomic::AtomicUsize>,
+) -> ovo_host::ProviderRegistration {
+    Arc::new(move |models| {
+        let fetch_network = Arc::clone(&network_fetches);
+        let spec = ovo_ai::provider::ProviderSpec {
+            id: String::from("synthetic"),
+            name: None,
+            base_url: Some(String::from("https://catalog.test/v1")),
+            headers: None,
+            auth: ovo_ai::provider::ProviderAuth {
+                api_key: Some(ovo_ai::auth::resolve::ApiKeyAuth::custom(
+                    "Synthetic",
+                    Arc::new(|_| {
+                        Box::pin(async {
+                            Ok(Some(ovo_ai::auth::types::AuthResult {
+                                auth: ovo_ai::auth::types::ModelAuth::default(),
+                                env: None,
+                                source: None,
+                            }))
+                        })
+                    }),
+                )),
+                oauth: None,
+            },
+            models: vec![ovo_ai::types::model::AnyModel::Chat(Box::new(
+                synthetic_model("synthetic", "embedded-chat"),
+            ))],
+            api: Some(ovo_ai::provider::ApiDispatch::Single(Arc::new(NoopChat))),
+            images: std::collections::BTreeMap::new(),
+            classifiers: std::collections::BTreeMap::new(),
+            fetch_models: Some(Arc::new(move |_context| {
+                fetch_network.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    vec![ovo_ai::types::model::AnyModel::Chat(Box::new(
+                        synthetic_model("synthetic", "network-chat"),
+                    ))]
+                })
+            })),
+            filter_models: None,
+            filter_all_models: None,
+        };
+        let provider =
+            ovo_ai::provider::create_provider(spec).map_err(|error| error.to_string())?;
+        models.set_provider(Arc::new(provider));
+        Ok(())
+    })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn stored_catalog_is_restored_before_model_selection_without_network() {
+    let (_temp, work, agent) = fixture();
+    let store = ovo_config::CatalogStore::new(&agent.join("models-store.json"));
+    let mut remote_model = synthetic_model("synthetic", "remote-chat");
+    remote_model.context_window = 64_001;
+    let entry = ovo_ai::types::model::ModelsStoreEntry {
+        models: vec![ovo_ai::types::model::AnyModel::Chat(Box::new(remote_model))],
+        checked_at: Some(1_700_000_000_123),
+        last_modified: Some(1_699_999_999_999),
+        etag: Some(String::from("\"W/quoted\"")),
+    };
+    store.write("synthetic", &entry).expect("seed catalog");
+    std::fs::write(
+        agent.join("models.json"),
+        r#"{"providers":{"synthetic":{"apiKey":"configured-key","modelOverrides":{"remote-chat":{"contextWindow":65002}}}}}"#,
+    )
+    .expect("models.json");
+    let catalog_path = agent.join("models-store.json");
+    let before = std::fs::read(&catalog_path).expect("seed bytes");
+
+    let network_fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let diagnostics = Arc::new(Mutex::new(Vec::new()));
+    let mut options = in_memory_options(work, agent);
+    options.model.provider = Some("synthetic".to_owned());
+    options.model.pattern = Some("remote-chat".to_owned());
+    options
+        .providers
+        .push(register_synthetic_catalog_provider(Arc::clone(
+            &network_fetches,
+        )));
+
+    let runtime = start(
+        options,
+        Arc::new(ovo_tools::LocalExecutor::new()),
+        push_diag(&diagnostics),
+    )
+    .await
+    .expect("host session starts");
+    let selected = runtime.session().model().expect("selected model");
+    assert_eq!(selected.provider.as_str(), "synthetic");
+    assert_eq!(selected.id, "remote-chat");
+    assert_eq!(selected.context_window, 65_002);
+    runtime.dispose().await;
+
+    assert_eq!(
+        network_fetches.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "startup restore must not use the network"
+    );
+    assert_eq!(
+        std::fs::read(&catalog_path).expect("catalog bytes"),
+        before,
+        "offline restore must not rewrite the validators"
+    );
+    assert!(
+        diagnostics
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .all(|diagnostic| {
+                !diagnostic.message.contains("Model catalog restore failed")
+                    && !diagnostic.message.contains("Using custom model id")
+            }),
+        "unexpected restore or custom-id diagnostic"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn corrupt_catalog_reports_model_source_and_keeps_embedded_models() {
+    let (_temp, work, agent) = fixture();
+    let catalog_path = agent.join("models-store.json");
+    std::fs::write(&catalog_path, "{ not json").expect("corrupt catalog");
+    let before = std::fs::read(&catalog_path).expect("corrupt bytes");
+
+    let network_fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let diagnostics = Arc::new(Mutex::new(Vec::new()));
+    let mut options = in_memory_options(work, agent);
+    options.model.provider = Some("synthetic".to_owned());
+    options.model.pattern = Some("embedded-chat".to_owned());
+    options
+        .providers
+        .push(register_synthetic_catalog_provider(Arc::clone(
+            &network_fetches,
+        )));
+
+    let runtime = start(
+        options,
+        Arc::new(ovo_tools::LocalExecutor::new()),
+        push_diag(&diagnostics),
+    )
+    .await
+    .expect("embedded model survives a corrupt catalog");
+    assert_eq!(
+        runtime.session().model().expect("selected model").id,
+        "embedded-chat"
+    );
+    runtime.dispose().await;
+
+    let diagnostics = diagnostics
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|diagnostic| format!("{}: {}", diagnostic.kind.as_str(), diagnostic.message))
+        .collect::<Vec<_>>();
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .starts_with("warning: Model catalog restore failed for synthetic: Model catalog store read failed for synthetic:")),
+        "missing model-source restore diagnostic: {diagnostics:?}"
+    );
+    assert_eq!(network_fetches.load(std::sync::atomic::Ordering::SeqCst), 0);
+    assert_eq!(
+        std::fs::read(&catalog_path).expect("catalog bytes"),
+        before,
+        "a corrupt catalog must never be replaced"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn corrupt_catalog_warning_is_reported_when_model_selection_fails() {
+    let (_temp, work, agent) = fixture();
+    std::fs::write(agent.join("models-store.json"), "{ not json").expect("corrupt catalog");
+
+    let network_fetches = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let diagnostics = Arc::new(Mutex::new(Vec::new()));
+    let mut options = in_memory_options(work, agent);
+    options.model.pattern = Some("remote-chat".to_owned());
+    options
+        .providers
+        .push(register_synthetic_catalog_provider(Arc::clone(
+            &network_fetches,
+        )));
+
+    let error = start(
+        options,
+        Arc::new(ovo_tools::LocalExecutor::new()),
+        push_diag(&diagnostics),
+    )
+    .await
+    .expect_err("the catalog-only model is unavailable");
+    let diagnostics = diagnostics
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|diagnostic| format!("{}: {}", diagnostic.kind.as_str(), diagnostic.message))
+        .collect::<Vec<_>>();
+    let restore = diagnostics.iter().position(|diagnostic| {
+        diagnostic.starts_with("warning: Model catalog restore failed for synthetic:")
+    });
+    let failure = diagnostics
+        .iter()
+        .position(|diagnostic| diagnostic == &format!("error: {error}"));
+    assert!(
+        matches!((restore, failure), (Some(restore), Some(failure)) if restore < failure),
+        "restore warning must precede the selection failure: {diagnostics:?}"
+    );
+}
+
 struct RemoveDirOnDrop(std::path::PathBuf);
 
 impl Drop for RemoveDirOnDrop {
