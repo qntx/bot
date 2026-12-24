@@ -101,7 +101,20 @@ pub fn to_vec<T: ?Sized + Serialize>(value: &T) -> Result<Vec<u8>, JsonError> {
 /// # Errors
 /// Returns the `serde_json` error when serialization fails.
 pub fn to_string_pretty<T: ?Sized + Serialize>(value: &T) -> Result<String, JsonError> {
-    let bytes = to_vec_pretty(value)?;
+    to_string_pretty_with_indent(value, "  ")
+}
+
+/// Serialize `value` into the exact bytes `JSON.stringify(value, null, indent)`
+/// produces. As in JavaScript, only the first ten characters of a string
+/// indent are used.
+///
+/// # Errors
+/// Returns the `serde_json` error when serialization fails.
+pub fn to_string_pretty_with_indent<T: ?Sized + Serialize>(
+    value: &T,
+    indent: &str,
+) -> Result<String, JsonError> {
+    let bytes = to_vec_pretty_with_indent(value, indent)?;
     // serde_json only ever emits valid UTF-8.
     String::from_utf8(bytes).map_err(|error| {
         JsonError(serde_json::Error::io(io::Error::new(
@@ -111,10 +124,14 @@ pub fn to_string_pretty<T: ?Sized + Serialize>(value: &T) -> Result<String, Json
     })
 }
 
-fn to_vec_pretty<T: ?Sized + Serialize>(value: &T) -> Result<Vec<u8>, JsonError> {
+fn to_vec_pretty_with_indent<T: ?Sized + Serialize>(
+    value: &T,
+    indent: &str,
+) -> Result<Vec<u8>, JsonError> {
+    let indent = indent.chars().take(10).collect::<String>();
     let (writer, buffer) = SharedBuffer::pair();
     {
-        let formatter = JsFormatter::pretty(Rc::clone(&buffer));
+        let formatter = JsFormatter::pretty_with_indent(Rc::clone(&buffer), indent.as_bytes());
         let mut serializer = Serializer::with_formatter(writer, formatter);
         value.serialize(&mut serializer).map_err(JsonError)?;
     }

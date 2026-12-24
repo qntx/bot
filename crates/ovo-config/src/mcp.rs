@@ -11,7 +11,10 @@ use serde_json::{Map, Value};
 use url::Url;
 
 use crate::dir::{AgentDir, project_config_dir};
-use crate::storage::{LockError, read_text};
+use crate::storage::{
+    Create, DirMode, FileLock, LockError, ensure_dir, read_text, settings_lock_options,
+    write_atomic,
+};
 
 const DEFAULT_TIMEOUT_SECONDS: f64 = 60.0;
 const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
@@ -1073,6 +1076,344 @@ fn read_config_file(path: &Path, project: bool, state: &mut LoadState) {
     }
 }
 
+fn insert_field(object: &mut Map<String, Value>, key: &str, value: Value) {
+    object.insert(key.to_owned(), value);
+}
+
+fn oauth_json(oauth: &McpOAuth) -> Map<String, Value> {
+    use secrecy::ExposeSecret;
+
+    let mut object = Map::new();
+    if let Some(client_id) = &oauth.client_id {
+        insert_field(&mut object, "clientId", Value::String(client_id.clone()));
+    }
+    if let Some(client_secret) = &oauth.client_secret {
+        insert_field(
+            &mut object,
+            "clientSecret",
+            Value::String(client_secret.expose_secret().to_owned()),
+        );
+    }
+    if let Some(callback_port) = oauth.callback_port {
+        insert_field(
+            &mut object,
+            "callbackPort",
+            Value::Number(serde_json::Number::from(callback_port)),
+        );
+    }
+    if let Some(callback_url) = &oauth.callback_url {
+        insert_field(
+            &mut object,
+            "callbackUrl",
+            Value::String(callback_url.as_str().to_owned()),
+        );
+    }
+    if let Some(scope) = &oauth.scope {
+        insert_field(&mut object, "scope", Value::String(scope.clone()));
+    }
+    if let Some(client_name) = &oauth.client_name {
+        insert_field(
+            &mut object,
+            "clientName",
+            Value::String(client_name.clone()),
+        );
+    }
+    if oauth.client_registration != McpClientRegistration::Auto {
+        insert_field(
+            &mut object,
+            "clientRegistration",
+            Value::String(oauth.client_registration.as_str().to_owned()),
+        );
+    }
+    if let Some(metadata_url) = &oauth.auth_server_metadata_url {
+        insert_field(
+            &mut object,
+            "authServerMetadataUrl",
+            Value::String(metadata_url.as_str().to_owned()),
+        );
+    }
+    object
+}
+
+fn server_json(server: &McpServer) -> Result<Map<String, Value>, String> {
+    if server.timeout_seconds.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return Err(field_error(
+            &server.name,
+            "timeout must be a positive number of seconds",
+        ));
+    }
+    let mut object = Map::new();
+    match &server.transport {
+        McpTransport::Stdio {
+            command,
+            args,
+            env,
+            cwd,
+        } => {
+            insert_field(&mut object, "command", Value::String(command.clone()));
+            if !args.is_empty() {
+                insert_field(
+                    &mut object,
+                    "args",
+                    Value::Array(args.iter().cloned().map(Value::String).collect()),
+                );
+            }
+            if !env.is_empty() {
+                insert_field(&mut object, "env", Value::Object(env.clone()));
+            }
+            if let Some(cwd) = cwd {
+                let Some(cwd) = cwd.to_str() else {
+                    return Err(field_error(&server.name, "cwd must be valid Unicode"));
+                };
+                insert_field(&mut object, "cwd", Value::String(cwd.to_owned()));
+            }
+        }
+        McpTransport::Http {
+            url,
+            headers,
+            oauth,
+            auth_provider,
+        } => {
+            insert_field(&mut object, "url", Value::String(url.as_str().to_owned()));
+            if !headers.is_empty() {
+                insert_field(&mut object, "headers", Value::Object(headers.clone()));
+            }
+            if let Some(oauth) = oauth {
+                insert_field(&mut object, "oauth", Value::Object(oauth_json(oauth)));
+            }
+            if let Some(provider) = auth_provider {
+                let mut auth = Map::new();
+                insert_field(&mut auth, "provider", Value::String(provider.clone()));
+                insert_field(&mut object, "auth", Value::Object(auth));
+            }
+        }
+    }
+    if let Some(description) = &server.description {
+        insert_field(
+            &mut object,
+            "description",
+            Value::String(description.clone()),
+        );
+    }
+    if !server.enabled {
+        insert_field(&mut object, "enabled", Value::Bool(false));
+    }
+    if server.timeout_seconds != DEFAULT_TIMEOUT_SECONDS {
+        let Some(timeout) = serde_json::Number::from_f64(server.timeout_seconds) else {
+            return Err(field_error(
+                &server.name,
+                "timeout must be a positive number of seconds",
+            ));
+        };
+        insert_field(&mut object, "timeout", Value::Number(timeout));
+    }
+    if server.protocol != McpProtocol::Auto {
+        insert_field(
+            &mut object,
+            "protocol",
+            Value::String(server.protocol.as_str().to_owned()),
+        );
+    }
+    if server.exposure != Exposure::Codemode {
+        insert_field(
+            &mut object,
+            "exposure",
+            Value::String(server.exposure.as_str().to_owned()),
+        );
+    }
+    if !server.tool_exposure.is_empty() {
+        let mut tool_exposure = Map::new();
+        for (tool, exposure) in &server.tool_exposure {
+            if tool_exposure.contains_key(tool) {
+                return Err(field_error(
+                    &server.name,
+                    "toolExposure must not contain duplicate tool names",
+                ));
+            }
+            tool_exposure.insert(tool.clone(), Value::String(exposure.as_str().to_owned()));
+        }
+        insert_field(&mut object, "toolExposure", Value::Object(tool_exposure));
+    }
+    Ok(object)
+}
+
+fn validated_server_json(
+    path: &Path,
+    name: &str,
+    server: &McpServer,
+) -> Result<Value, McpConfigError> {
+    if server.name != name {
+        return Err(McpConfigError::invalid(
+            path,
+            format!(
+                "server \"{name}\" does not match the McpServer name \"{}\"",
+                server.name
+            ),
+        ));
+    }
+    let object = server_json(server).map_err(|message| McpConfigError::invalid(path, message))?;
+    let definition = Value::Object(object);
+    validate_server(name, &definition).map_err(|message| McpConfigError::invalid(path, message))?;
+    Ok(definition)
+}
+
+fn parse_edit_document(
+    path: &Path,
+    text: Option<&str>,
+) -> Result<Map<String, Value>, McpConfigError> {
+    let Some(text) = text else {
+        return Ok(Map::new());
+    };
+    let parsed = ovo_ai::json::from_str::<Value>(text)
+        .map_err(|error| McpConfigError::invalid(path, error.to_string()))?;
+    let Some(document) = parsed.as_object() else {
+        return Err(McpConfigError::invalid(
+            path,
+            "expected an object with an \"mcpServers\" object",
+        ));
+    };
+    if document
+        .get("mcpServers")
+        .is_some_and(|servers| !servers.is_object())
+    {
+        return Err(McpConfigError::invalid(
+            path,
+            "expected an object with an \"mcpServers\" object",
+        ));
+    }
+    Ok(document.clone())
+}
+
+fn detect_indent(text: Option<&str>) -> String {
+    if let Some(text) = text {
+        for line in text.lines() {
+            let end = line
+                .bytes()
+                .take_while(|byte| matches!(byte, b' ' | b'\t'))
+                .count();
+            if end != 0
+                && line[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(|character| !character.is_whitespace())
+            {
+                return line[..end].to_owned();
+            }
+        }
+    }
+    "  ".to_owned()
+}
+
+fn edit_file<T>(
+    path: &Path,
+    edit: impl FnOnce(&mut Map<String, Value>) -> Result<(bool, T), McpConfigError>,
+) -> Result<T, McpConfigError> {
+    if let Some(parent) = path.parent() {
+        ensure_dir(parent, DirMode::Default).map_err(|source| McpConfigError::io(path, source))?;
+    }
+    let _lock = FileLock::acquire(path, &settings_lock_options()).map_err(|source| {
+        McpConfigError::Lock {
+            path: path.to_path_buf(),
+            source,
+        }
+    })?;
+    let text = read_text(path).map_err(|source| McpConfigError::io(path, source))?;
+    let mut document = parse_edit_document(path, text.as_deref())?;
+    let (changed, output) = edit(&mut document)?;
+    if changed {
+        let indent = detect_indent(text.as_deref());
+        let mut serialized =
+            ovo_ai::json::to_string_pretty_with_indent(&Value::Object(document), &indent).map_err(
+                |error| McpConfigError::io(path, io::Error::new(io::ErrorKind::InvalidData, error)),
+            )?;
+        serialized.push('\n');
+        write_atomic(path, &serialized, Create::Default)
+            .map_err(|source| McpConfigError::io(path, source))?;
+    }
+    Ok(output)
+}
+
+fn server_entry_mut(
+    document: &mut Map<String, Value>,
+    create: bool,
+) -> Option<&mut Map<String, Value>> {
+    if create && !document.contains_key("mcpServers") {
+        document.insert("mcpServers".to_owned(), Value::Object(Map::new()));
+    }
+    document
+        .get_mut("mcpServers")
+        .and_then(Value::as_object_mut)
+}
+
+fn validate_patch_keys(path: &Path, patch: &Map<String, Value>) -> Result<(), McpConfigError> {
+    for key in patch.keys() {
+        if key != "enabled" && key != "exposure" {
+            return Err(McpConfigError::invalid(
+                path,
+                format!("update patch can only set enabled, exposure; got \"{key}\""),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn apply_enabled_patch(
+    path: &Path,
+    name: &str,
+    server: &mut Map<String, Value>,
+    patch: &Map<String, Value>,
+    keep_defaults: bool,
+) -> Result<(), McpConfigError> {
+    let Some(value) = patch.get("enabled") else {
+        return Ok(());
+    };
+    let Some(enabled) = value.as_bool() else {
+        return Err(McpConfigError::invalid(
+            path,
+            field_error(name, "enabled must be a boolean"),
+        ));
+    };
+    if enabled && !keep_defaults {
+        server.shift_remove("enabled");
+    } else {
+        server.insert("enabled".to_owned(), Value::Bool(enabled));
+    }
+    Ok(())
+}
+
+fn valid_patch_exposure(value: &Value) -> bool {
+    value
+        .as_str()
+        .is_some_and(|value| exposure(value).is_some() || value == "codemode-deferred")
+}
+
+fn apply_exposure_patch(
+    path: &Path,
+    name: &str,
+    server: &mut Map<String, Value>,
+    patch: &Map<String, Value>,
+    keep_defaults: bool,
+) -> Result<(), McpConfigError> {
+    let Some(value) = patch.get("exposure") else {
+        return Ok(());
+    };
+    if !valid_patch_exposure(value) {
+        return Err(McpConfigError::invalid(
+            path,
+            field_error(
+                name,
+                &format!("exposure must be one of {}", exposure_error_suffix()),
+            ),
+        ));
+    }
+    if value.as_str() == Some("codemode") && !keep_defaults {
+        server.shift_remove("exposure");
+    } else {
+        server.insert("exposure".to_owned(), value.clone());
+    }
+    Ok(())
+}
+
 impl McpConfig {
     /// Loads `<agent>/mcp.json` and, only when trusted, `<cwd>/.ovo/mcp.json`.
     ///
@@ -1099,5 +1440,91 @@ impl McpConfig {
             auto_enable_codemode: state.auto_enable_codemode,
             errors: state.errors,
         }
+    }
+
+    /// Adds or replaces one server in `path`, creating the file and parent
+    /// directories when needed. Returns `true` when an entry was replaced.
+    ///
+    /// The typed server is serialized with default fields omitted, validated
+    /// again while the file lock is held, and unrelated document content is
+    /// preserved. The file is rewritten with the indentation of its first
+    /// indented line, as pi does.
+    ///
+    /// # Errors
+    /// Returns a typed error for an invalid server or document, lock failure,
+    /// or file I/O failure.
+    pub fn add(path: &Path, name: &str, server: &McpServer) -> Result<bool, McpConfigError> {
+        edit_file(path, |document| {
+            let definition = validated_server_json(path, name, server)?;
+            let Some(servers) = server_entry_mut(document, true) else {
+                return Err(McpConfigError::invalid(
+                    path,
+                    "expected an object with an \"mcpServers\" object",
+                ));
+            };
+            let replaced = servers.contains_key(name);
+            servers.insert(name.to_owned(), definition);
+            Ok((true, replaced))
+        })
+    }
+
+    /// Removes one server from `path`. Returns `false` when the file or the
+    /// entry does not exist.
+    ///
+    /// # Errors
+    /// Returns a typed error for an invalid document, lock failure, or file
+    /// I/O failure.
+    pub fn remove(path: &Path, name: &str) -> Result<bool, McpConfigError> {
+        if !path.exists() {
+            return Ok(false);
+        }
+        edit_file(path, |document| {
+            let removed = server_entry_mut(document, false)
+                .is_some_and(|servers| servers.shift_remove(name).is_some());
+            Ok((removed, removed))
+        })
+    }
+
+    /// Applies pi's `/mcp` settings patch to one entry of `path`.
+    ///
+    /// Only `enabled` and `exposure` are patchable. In a full definition the
+    /// default values `true` and `"codemode"` remove the key; in a bare
+    /// project override they are written explicitly because removing them
+    /// would expose the global value again. Other content of the entry and
+    /// document is preserved.
+    ///
+    /// # Errors
+    /// Returns a typed error when the entry is absent or invalid, the patch
+    /// has an unknown key or invalid value, locking fails, or file I/O fails.
+    pub fn update(
+        path: &Path,
+        name: &str,
+        patch: &Map<String, Value>,
+    ) -> Result<(), McpConfigError> {
+        edit_file(path, |document| {
+            validate_patch_keys(path, patch)?;
+            let Some(server) =
+                server_entry_mut(document, false).and_then(|servers| servers.get_mut(name))
+            else {
+                return Err(McpConfigError::invalid(
+                    path,
+                    format!("does not define MCP server \"{name}\""),
+                ));
+            };
+            let Some(server) = server.as_object_mut() else {
+                return Err(McpConfigError::invalid(
+                    path,
+                    format!("does not define MCP server \"{name}\""),
+                ));
+            };
+            let keep_defaults = is_override_entry(server);
+            apply_enabled_patch(path, name, server, patch, keep_defaults)?;
+            apply_exposure_patch(path, name, server, patch, keep_defaults)?;
+            if !keep_defaults {
+                validate_server(name, &Value::Object(server.clone()))
+                    .map_err(|message| McpConfigError::invalid(path, message))?;
+            }
+            Ok((true, ()))
+        })
     }
 }
