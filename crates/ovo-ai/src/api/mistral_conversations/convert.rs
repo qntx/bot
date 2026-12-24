@@ -4,6 +4,7 @@
 
 use serde_json::{Map, Value};
 
+use super::MistralOptions;
 use crate::api::constrained_sampling::{
     json_schema_tool_parameters, resolve_json_schema_strict_sampling,
 };
@@ -17,8 +18,6 @@ use crate::types::message::{
     AssistantMessage, Message, SystemMessage, ToolResultMessage, UserMessage,
 };
 use crate::types::model::ModelInputModality;
-
-use super::MistralOptions;
 
 fn object(entries: impl IntoIterator<Item = (&'static str, Value)>) -> Value {
     let mut object = Map::new();
