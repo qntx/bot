@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
 
+use super::{BedrockPrepareError, MalformedBedrockPayload};
 use crate::api::constrained_sampling::{
     json_schema_tool_parameters, prefers_json_schema_strict_sampling,
     resolve_json_schema_strict_sampling,
@@ -18,6 +19,44 @@ use crate::types::model::Model;
 use crate::types::tool::Tool;
 
 const EMPTY_TEXT_PLACEHOLDER: &str = "<empty>";
+
+/// How generated blob bytes are held before schema conversion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BlobRepresentation {
+    /// Hook-visible indexed JSON objects; strings mean raw UTF-8 bytes, as in
+    /// the SDK after hook replacement.
+    IndexedJson,
+    /// Compact canonical base64 strings produced by the adapter itself. This
+    /// avoids one JSON property per byte when no payload hook can observe them.
+    CompactBase64,
+}
+
+/// Bedrock's documented 20 MB request ceiling implies at most 15,000,000
+/// decoded blob bytes once those bytes are base64-encoded for JSON. This is a
+/// resource budget for preparation, not a model-specific content validation.
+const MAX_AGGREGATE_BLOB_BYTES: usize = 15_000_000;
+
+/// Aggregate decoded-byte budget for generated and hook-supplied blobs.
+#[derive(Debug)]
+pub(super) struct BlobBudget {
+    remaining: usize,
+}
+
+impl BlobBudget {
+    pub(super) const fn new() -> Self {
+        Self {
+            remaining: MAX_AGGREGATE_BLOB_BYTES,
+        }
+    }
+
+    const fn charge(&mut self, bytes: usize) -> Result<(), BedrockPrepareError> {
+        if bytes > self.remaining {
+            return Err(BedrockPrepareError::BlobLimitExceeded);
+        }
+        self.remaining -= bytes;
+        Ok(())
+    }
+}
 
 /// The result of converting the current tools.
 pub(super) struct ToolConversion {
@@ -36,7 +75,7 @@ pub(super) fn convert_tool_config(
     tool_choice: Option<&Value>,
     supports_strict_mode: bool,
     disable_preferred_strict_tools: bool,
-) -> Result<ToolConversion, String> {
+) -> Result<ToolConversion, BedrockPrepareError> {
     if tools.is_empty() || tool_choice.and_then(Value::as_str) == Some("none") {
         return Ok(ToolConversion {
             tool_config: None,
@@ -50,14 +89,12 @@ pub(super) fn convert_tool_config(
         let strict = if disable_preferred_strict_tools && preferred {
             None
         } else {
-            resolve_json_schema_strict_sampling(tool, supports_strict_mode, None)
-                .map_err(|error| error.to_string())?
+            resolve_json_schema_strict_sampling(tool, supports_strict_mode, None)?
         };
         if strict == Some(true) && preferred {
             has_preferred_strict_tools = true;
         }
-        let parameters =
-            json_schema_tool_parameters(tool, strict).map_err(|error| error.to_string())?;
+        let parameters = json_schema_tool_parameters(tool, strict)?;
         let mut tool_spec = Map::new();
         tool_spec.insert("name".into(), Value::from(tool.name.clone()));
         tool_spec.insert("description".into(), Value::from(tool.description.clone()));
@@ -119,12 +156,21 @@ const fn is_ascii_base64_whitespace(byte: u8) -> bool {
     matches!(byte, b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
 }
 
+/// Node `atob` accepts nonzero unused trailing bits (`AB==` decodes as byte
+/// zero), unlike the base64 crate's canonical default engine.
+static JS_BASE64_ENGINE: base64::engine::general_purpose::GeneralPurpose =
+    base64::engine::general_purpose::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::general_purpose::GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true),
+    );
+
 /// `atob` semantics: ASCII whitespace is ignored, URL-safe characters are
 /// rejected, padding is strict when present, and unpadded lengths of mod 2/3
 /// are accepted.
-fn decode_js_base64(data: &str) -> Result<Vec<u8>, String> {
+fn decode_js_base64(data: &str) -> Result<Vec<u8>, BedrockPrepareError> {
     if !data.is_ascii() {
-        return Err("Invalid base64 data".into());
+        return Err(BedrockPrepareError::InvalidBase64);
     }
     let filtered: Vec<u8> = data
         .bytes()
@@ -142,25 +188,25 @@ fn decode_js_base64(data: &str) -> Result<Vec<u8>, String> {
         }
     });
     if invalid || filtered.len() - unpadded_len > 2 {
-        return Err("Invalid base64 data".into());
+        return Err(BedrockPrepareError::InvalidBase64);
     }
     let mut canonical: Vec<u8> = filtered.iter().take(unpadded_len).copied().collect();
     if unpadded_len == filtered.len() {
         if unpadded_len % 4 == 1 {
-            return Err("Invalid base64 data".into());
+            return Err(BedrockPrepareError::InvalidBase64);
         }
         while !canonical.len().is_multiple_of(4) {
             canonical.push(b'=');
         }
     } else {
         if !filtered.len().is_multiple_of(4) || unpadded_len % 4 == 1 {
-            return Err("Invalid base64 data".into());
+            return Err(BedrockPrepareError::InvalidBase64);
         }
         canonical.extend(filtered.iter().skip(unpadded_len).copied());
     }
-    base64::engine::general_purpose::STANDARD
+    JS_BASE64_ENGINE
         .decode(canonical)
-        .map_err(|_| "Invalid base64 data".into())
+        .map_err(|_| BedrockPrepareError::InvalidBase64)
 }
 
 fn indexed_bytes(bytes: &[u8]) -> Value {
@@ -173,17 +219,27 @@ fn indexed_bytes(bytes: &[u8]) -> Value {
 
 /// `createImageBlock`, returning the inner image object in upstream's key
 /// insertion order (`source` before `format`).
-fn create_image_block(mime_type: &str, data: &str) -> Result<Value, String> {
+fn create_image_block(
+    mime_type: &str,
+    data: &str,
+    blob_representation: BlobRepresentation,
+    blob_budget: &mut BlobBudget,
+) -> Result<Value, BedrockPrepareError> {
     let format = match mime_type {
         "image/jpeg" | "image/jpg" => "jpeg",
         "image/png" => "png",
         "image/gif" => "gif",
         "image/webp" => "webp",
-        _ => return Err(format!("Unknown image type: {mime_type}")),
+        _ => return Err(BedrockPrepareError::UnsupportedImage(mime_type.to_owned())),
     };
     let bytes = decode_js_base64(data)?;
+    blob_budget.charge(bytes.len())?;
+    let bytes = match blob_representation {
+        BlobRepresentation::IndexedJson => indexed_bytes(&bytes),
+        BlobRepresentation::CompactBase64 => Value::from(JS_BASE64_ENGINE.encode(&bytes)),
+    };
     let mut source = Map::new();
-    source.insert("bytes".into(), indexed_bytes(&bytes));
+    source.insert("bytes".into(), bytes);
     let mut image = Map::new();
     image.insert("source".into(), Value::Object(source));
     image.insert("format".into(), Value::from(format));
@@ -204,12 +260,16 @@ fn sanitize_bedrock_document(value: &Value) -> Value {
     }
 }
 
-fn convert_tool_result_content(content: &[UserContentBlock]) -> Result<Vec<Value>, String> {
+fn convert_tool_result_content(
+    content: &[UserContentBlock],
+    blob_representation: BlobRepresentation,
+    blob_budget: &mut BlobBudget,
+) -> Result<Vec<Value>, BedrockPrepareError> {
     let mut result = Vec::new();
     for block in content {
         match block {
             UserContentBlock::Image(image) => {
-                result.push(json!({ "image": create_image_block(&image.mime_type, &image.data)? }));
+                result.push(json!({ "image": create_image_block(&image.mime_type, &image.data, blob_representation, blob_budget)? }));
             }
             UserContentBlock::Text(text) => {
                 if let Some(text_block) = create_nonblank_text_block(&text.text) {
@@ -235,55 +295,71 @@ fn supports_reasoning_replay(model: &Model) -> bool {
 
 fn convert_redacted_thinking_block(
     thinking: &crate::types::content::ThinkingContent,
-) -> Option<Value> {
-    let signature = thinking.thinking_signature.as_deref()?;
-    let bytes = decode_js_base64(signature)
-        .ok()
-        .filter(|bytes| !bytes.is_empty())?;
+    blob_representation: BlobRepresentation,
+    blob_budget: &mut BlobBudget,
+) -> Result<Option<Value>, BedrockPrepareError> {
+    let Some(signature) = thinking.thinking_signature.as_deref() else {
+        return Ok(None);
+    };
+    let Ok(bytes) = decode_js_base64(signature) else {
+        return Ok(None);
+    };
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    blob_budget.charge(bytes.len())?;
+    let bytes = match blob_representation {
+        BlobRepresentation::IndexedJson => indexed_bytes(&bytes),
+        BlobRepresentation::CompactBase64 => Value::from(JS_BASE64_ENGINE.encode(&bytes)),
+    };
     let mut reasoning_content = Map::new();
-    reasoning_content.insert("redactedContent".into(), indexed_bytes(&bytes));
-    Some(json!({ "reasoningContent": reasoning_content }))
+    reasoning_content.insert("redactedContent".into(), bytes);
+    Ok(Some(json!({ "reasoningContent": reasoning_content })))
 }
 
 fn convert_thinking_block(
     thinking: &crate::types::content::ThinkingContent,
     model: &Model,
-) -> Option<Value> {
+    blob_representation: BlobRepresentation,
+    blob_budget: &mut BlobBudget,
+) -> Result<Option<Value>, BedrockPrepareError> {
     if !supports_reasoning_replay(model) {
-        return None;
+        return Ok(None);
     }
     if thinking.redacted == Some(true) {
-        return convert_redacted_thinking_block(thinking);
+        return convert_redacted_thinking_block(thinking, blob_representation, blob_budget);
     }
     let text = crate::text::sanitize_surrogates(&thinking.thinking);
     if crate::text::js_trim(text).is_empty() {
-        return None;
+        return Ok(None);
     }
     if !super::is_anthropic_claude_model(model) {
-        return Some(json!({
+        return Ok(Some(json!({
             "reasoningContent": {
                 "reasoningText": { "text": text },
             },
-        }));
+        })));
     }
     let signature = thinking.thinking_signature.as_deref();
     if signature.is_none_or(|signature| crate::text::js_trim(signature).is_empty()) {
-        return Some(json!({ "text": text }));
+        return Ok(Some(json!({ "text": text })));
     }
-    Some(json!({
+    Ok(Some(json!({
         "reasoningContent": {
             "reasoningText": {
                 "text": text,
                 "signature": signature.unwrap_or_default(),
             },
         },
-    }))
+    })))
 }
 
 fn convert_assistant_content(
     message: &crate::types::message::AssistantMessage,
     model: &Model,
-) -> Vec<Value> {
+    blob_representation: BlobRepresentation,
+    blob_budget: &mut BlobBudget,
+) -> Result<Vec<Value>, BedrockPrepareError> {
     let mut blocks = Vec::new();
     for content_block in &message.content {
         match content_block {
@@ -303,30 +379,38 @@ fn convert_assistant_content(
                 blocks.push(json!({ "toolUse": tool_use }));
             }
             AssistantContentBlock::Thinking(thinking) => {
-                if let Some(thinking_block) = convert_thinking_block(thinking, model) {
+                if let Some(thinking_block) =
+                    convert_thinking_block(thinking, model, blob_representation, blob_budget)?
+                {
                     blocks.push(thinking_block);
                 }
             }
         }
     }
-    blocks
+    Ok(blocks)
 }
 
-fn convert_user_content_block(block: &UserContentBlock) -> Result<Option<Value>, String> {
+fn convert_user_content_block(
+    block: &UserContentBlock,
+    blob_representation: BlobRepresentation,
+    blob_budget: &mut BlobBudget,
+) -> Result<Option<Value>, BedrockPrepareError> {
     match block {
         UserContentBlock::Text(text) => Ok(create_nonblank_text_block(&text.text)),
         UserContentBlock::Image(image) => Ok(Some(
-            json!({ "image": create_image_block(&image.mime_type, &image.data)? }),
+            json!({ "image": create_image_block(&image.mime_type, &image.data, blob_representation, blob_budget)? }),
         )),
     }
 }
 
 fn convert_error_images(
     split: &crate::transform::SplitErrorToolResult,
-) -> Result<Vec<Value>, String> {
+    blob_representation: BlobRepresentation,
+    blob_budget: &mut BlobBudget,
+) -> Result<Vec<Value>, BedrockPrepareError> {
     let mut blocks = vec![json!({ "text": split.caption })];
     for image in &split.images {
-        blocks.push(json!({ "image": create_image_block(&image.mime_type, &image.data)? }));
+        blocks.push(json!({ "image": create_image_block(&image.mime_type, &image.data, blob_representation, blob_budget)? }));
     }
     Ok(blocks)
 }
@@ -335,7 +419,9 @@ fn convert_tool_result_group(
     transformed: &[Message],
     start: usize,
     model: &Model,
-) -> Result<(Value, usize), String> {
+    blob_representation: BlobRepresentation,
+    blob_budget: &mut BlobBudget,
+) -> Result<(Value, usize), BedrockPrepareError> {
     let mut tool_results = Vec::new();
     let mut error_images: Vec<Value> = Vec::new();
     let mut end = start;
@@ -348,7 +434,8 @@ fn convert_tool_result_group(
         let content_source = split
             .as_ref()
             .map_or(&tool_result.content, |split| &split.content);
-        let content = convert_tool_result_content(content_source)?;
+        let content =
+            convert_tool_result_content(content_source, blob_representation, blob_budget)?;
         let mut converted = Map::new();
         converted.insert(
             "toolUseId".into(),
@@ -365,7 +452,11 @@ fn convert_tool_result_group(
         );
         tool_results.push(json!({ "toolResult": converted }));
         if let Some(split) = split {
-            error_images.extend(convert_error_images(&split)?);
+            error_images.extend(convert_error_images(
+                &split,
+                blob_representation,
+                blob_budget,
+            )?);
         }
         end += 1;
     }
@@ -396,7 +487,9 @@ pub(super) fn convert_messages(
     cache_retention: CacheRetention,
     env: Option<&Map<String, Value>>,
     ambient_env: &dyn Env,
-) -> Result<Vec<Value>, String> {
+    blob_representation: BlobRepresentation,
+    blob_budget: &mut BlobBudget,
+) -> Result<Vec<Value>, BedrockPrepareError> {
     let normalize =
         |id: &str, target_model: &Model, source: &crate::types::message::AssistantMessage| {
             normalize_tool_call_id(id, target_model, source)
@@ -418,7 +511,11 @@ pub(super) fn convert_messages(
                     }
                     TextOrBlocksWithImages::Blocks(blocks) => {
                         for content_block in blocks {
-                            if let Some(converted) = convert_user_content_block(content_block)? {
+                            if let Some(converted) = convert_user_content_block(
+                                content_block,
+                                blob_representation,
+                                blob_budget,
+                            )? {
                                 content.push(converted);
                             }
                         }
@@ -430,13 +527,20 @@ pub(super) fn convert_messages(
                 result.push(json!({ "role": "user", "content": content }));
             }
             Message::Assistant(assistant) => {
-                let content = convert_assistant_content(assistant, model);
+                let content =
+                    convert_assistant_content(assistant, model, blob_representation, blob_budget)?;
                 if !assistant.content.is_empty() && !content.is_empty() {
                     result.push(json!({ "role": "assistant", "content": content }));
                 }
             }
             Message::ToolResult(_) => {
-                let (grouped, end) = convert_tool_result_group(&transformed, index, model)?;
+                let (grouped, end) = convert_tool_result_group(
+                    &transformed,
+                    index,
+                    model,
+                    blob_representation,
+                    blob_budget,
+                )?;
                 result.push(grouped);
                 index = end - 1;
             }
@@ -476,6 +580,10 @@ enum WireShape {
     List(&'static Self),
     Map(&'static Self),
     Struct(&'static [(&'static str, &'static Self)]),
+    StructRequired(
+        &'static [(&'static str, &'static Self)],
+        &'static [&'static str],
+    ),
     Union(&'static [(&'static str, &'static Self)]),
 }
 
@@ -486,15 +594,19 @@ static DOCUMENT: WireShape = WireShape::Document;
 static BLOB: WireShape = WireShape::Blob;
 static STRING_LIST: WireShape = WireShape::List(&STRING);
 
-static S3_LOCATION: WireShape = WireShape::Struct(&[("uri", &STRING), ("bucketOwner", &STRING)]);
+static S3_LOCATION: WireShape =
+    WireShape::StructRequired(&[("uri", &STRING), ("bucketOwner", &STRING)], &["uri"]);
 static ERROR_BLOCK: WireShape = WireShape::Struct(&[("message", &STRING)]);
 static IMAGE_SOURCE: WireShape =
     WireShape::Union(&[("bytes", &BLOB), ("s3Location", &S3_LOCATION)]);
-static IMAGE_BLOCK: WireShape = WireShape::Struct(&[
-    ("format", &STRING),
-    ("source", &IMAGE_SOURCE),
-    ("error", &ERROR_BLOCK),
-]);
+static IMAGE_BLOCK: WireShape = WireShape::StructRequired(
+    &[
+        ("format", &STRING),
+        ("source", &IMAGE_SOURCE),
+        ("error", &ERROR_BLOCK),
+    ],
+    &["source"],
+);
 static DOCUMENT_CONTENT_BLOCK: WireShape = WireShape::Union(&[("text", &STRING)]);
 static DOCUMENT_CONTENT_BLOCKS: WireShape = WireShape::List(&DOCUMENT_CONTENT_BLOCK);
 static DOCUMENT_SOURCE: WireShape = WireShape::Union(&[
@@ -503,39 +615,55 @@ static DOCUMENT_SOURCE: WireShape = WireShape::Union(&[
     ("text", &STRING),
     ("content", &DOCUMENT_CONTENT_BLOCKS),
 ]);
-static CITATIONS_CONFIG: WireShape = WireShape::Struct(&[("enabled", &BOOLEAN)]);
-static DOCUMENT_BLOCK: WireShape = WireShape::Struct(&[
-    ("name", &STRING),
-    ("source", &DOCUMENT_SOURCE),
-    ("format", &STRING),
-    ("context", &STRING),
-    ("citations", &CITATIONS_CONFIG),
-]);
+static CITATIONS_CONFIG: WireShape =
+    WireShape::StructRequired(&[("enabled", &BOOLEAN)], &["enabled"]);
+static DOCUMENT_BLOCK: WireShape = WireShape::StructRequired(
+    &[
+        ("name", &STRING),
+        ("source", &DOCUMENT_SOURCE),
+        ("format", &STRING),
+        ("context", &STRING),
+        ("citations", &CITATIONS_CONFIG),
+    ],
+    &["source"],
+);
 static VIDEO_SOURCE: WireShape =
     WireShape::Union(&[("bytes", &BLOB), ("s3Location", &S3_LOCATION)]);
-static VIDEO_BLOCK: WireShape =
-    WireShape::Struct(&[("format", &STRING), ("source", &VIDEO_SOURCE)]);
+static VIDEO_BLOCK: WireShape = WireShape::StructRequired(
+    &[("format", &STRING), ("source", &VIDEO_SOURCE)],
+    &["source"],
+);
 static AUDIO_SOURCE: WireShape =
     WireShape::Union(&[("bytes", &BLOB), ("s3Location", &S3_LOCATION)]);
-static AUDIO_BLOCK: WireShape = WireShape::Struct(&[
-    ("format", &STRING),
-    ("source", &AUDIO_SOURCE),
-    ("error", &ERROR_BLOCK),
-]);
-static TOOL_USE_BLOCK: WireShape = WireShape::Struct(&[
-    ("toolUseId", &STRING),
-    ("name", &STRING),
-    ("input", &DOCUMENT),
-    ("type", &STRING),
-]);
-static SEARCH_RESULT_CONTENT_BLOCK: WireShape = WireShape::Struct(&[("text", &STRING)]);
+static AUDIO_BLOCK: WireShape = WireShape::StructRequired(
+    &[
+        ("format", &STRING),
+        ("source", &AUDIO_SOURCE),
+        ("error", &ERROR_BLOCK),
+    ],
+    &["source"],
+);
+static TOOL_USE_BLOCK: WireShape = WireShape::StructRequired(
+    &[
+        ("toolUseId", &STRING),
+        ("name", &STRING),
+        ("input", &DOCUMENT),
+        ("type", &STRING),
+    ],
+    &["toolUseId", "name"],
+);
+static SEARCH_RESULT_CONTENT_BLOCK: WireShape =
+    WireShape::StructRequired(&[("text", &STRING)], &["text"]);
 static SEARCH_RESULT_CONTENT_BLOCKS: WireShape = WireShape::List(&SEARCH_RESULT_CONTENT_BLOCK);
-static SEARCH_RESULT_BLOCK: WireShape = WireShape::Struct(&[
-    ("source", &STRING),
-    ("title", &STRING),
-    ("content", &SEARCH_RESULT_CONTENT_BLOCKS),
-    ("citations", &CITATIONS_CONFIG),
-]);
+static SEARCH_RESULT_BLOCK: WireShape = WireShape::StructRequired(
+    &[
+        ("source", &STRING),
+        ("title", &STRING),
+        ("content", &SEARCH_RESULT_CONTENT_BLOCKS),
+        ("citations", &CITATIONS_CONFIG),
+    ],
+    &["source", "title"],
+);
 static TOOL_RESULT_CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("json", &DOCUMENT),
     ("text", &STRING),
@@ -545,26 +673,35 @@ static TOOL_RESULT_CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("searchResult", &SEARCH_RESULT_BLOCK),
 ]);
 static TOOL_RESULT_CONTENT_BLOCKS: WireShape = WireShape::List(&TOOL_RESULT_CONTENT_BLOCK);
-static TOOL_RESULT_BLOCK: WireShape = WireShape::Struct(&[
-    ("toolUseId", &STRING),
-    ("content", &TOOL_RESULT_CONTENT_BLOCKS),
-    ("status", &STRING),
-    ("type", &STRING),
-]);
-static GUARDRAIL_CONVERSE_TEXT_BLOCK: WireShape =
-    WireShape::Struct(&[("text", &STRING), ("qualifiers", &STRING_LIST)]);
+static TOOL_RESULT_BLOCK: WireShape = WireShape::StructRequired(
+    &[
+        ("toolUseId", &STRING),
+        ("content", &TOOL_RESULT_CONTENT_BLOCKS),
+        ("status", &STRING),
+        ("type", &STRING),
+    ],
+    &["content"],
+);
+static GUARDRAIL_CONVERSE_TEXT_BLOCK: WireShape = WireShape::StructRequired(
+    &[("text", &STRING), ("qualifiers", &STRING_LIST)],
+    &["text"],
+);
 static GUARDRAIL_CONVERSE_IMAGE_SOURCE: WireShape = WireShape::Union(&[("bytes", &BLOB)]);
-static GUARDRAIL_CONVERSE_IMAGE_BLOCK: WireShape = WireShape::Struct(&[
-    ("format", &STRING),
-    ("source", &GUARDRAIL_CONVERSE_IMAGE_SOURCE),
-]);
+static GUARDRAIL_CONVERSE_IMAGE_BLOCK: WireShape = WireShape::StructRequired(
+    &[
+        ("format", &STRING),
+        ("source", &GUARDRAIL_CONVERSE_IMAGE_SOURCE),
+    ],
+    &["source"],
+);
 static GUARDRAIL_CONVERSE_CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("text", &GUARDRAIL_CONVERSE_TEXT_BLOCK),
     ("image", &GUARDRAIL_CONVERSE_IMAGE_BLOCK),
 ]);
-static CACHE_POINT_BLOCK: WireShape = WireShape::Struct(&[("type", &STRING), ("ttl", &STRING)]);
+static CACHE_POINT_BLOCK: WireShape =
+    WireShape::StructRequired(&[("type", &STRING), ("ttl", &STRING)], &["type"]);
 static REASONING_TEXT_BLOCK: WireShape =
-    WireShape::Struct(&[("text", &STRING), ("signature", &STRING)]);
+    WireShape::StructRequired(&[("text", &STRING), ("signature", &STRING)], &["text"]);
 static REASONING_CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("reasoningText", &REASONING_TEXT_BLOCK),
     ("redactedContent", &BLOB),
@@ -617,8 +754,10 @@ static TOOL_REFERENCE: WireShape = WireShape::Struct(&[
     ("name", &STRING),
     ("serverName", &STRING),
 ]);
-static TOOL_ADDITION_BLOCK: WireShape = WireShape::Struct(&[("tool", &TOOL_REFERENCE)]);
-static TOOL_REMOVAL_BLOCK: WireShape = WireShape::Struct(&[("tool", &TOOL_REFERENCE)]);
+static TOOL_ADDITION_BLOCK: WireShape =
+    WireShape::StructRequired(&[("tool", &TOOL_REFERENCE)], &["tool"]);
+static TOOL_REMOVAL_BLOCK: WireShape =
+    WireShape::StructRequired(&[("tool", &TOOL_REFERENCE)], &["tool"]);
 static CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("text", &STRING),
     ("image", &IMAGE_BLOCK),
@@ -636,7 +775,10 @@ static CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("toolRemoval", &TOOL_REMOVAL_BLOCK),
 ]);
 static CONTENT_BLOCKS: WireShape = WireShape::List(&CONTENT_BLOCK);
-static MESSAGE: WireShape = WireShape::Struct(&[("role", &STRING), ("content", &CONTENT_BLOCKS)]);
+static MESSAGE: WireShape = WireShape::StructRequired(
+    &[("role", &STRING), ("content", &CONTENT_BLOCKS)],
+    &["content"],
+);
 static MESSAGES: WireShape = WireShape::List(&MESSAGE);
 static SYSTEM_CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("text", &STRING),
@@ -651,13 +793,16 @@ static INFERENCE_CONFIGURATION: WireShape = WireShape::Struct(&[
     ("stopSequences", &STRING_LIST),
 ]);
 static TOOL_INPUT_SCHEMA: WireShape = WireShape::Union(&[("json", &DOCUMENT)]);
-static TOOL_SPECIFICATION: WireShape = WireShape::Struct(&[
-    ("name", &STRING),
-    ("inputSchema", &TOOL_INPUT_SCHEMA),
-    ("description", &STRING),
-    ("strict", &BOOLEAN),
-]);
-static SYSTEM_TOOL: WireShape = WireShape::Struct(&[("name", &STRING)]);
+static TOOL_SPECIFICATION: WireShape = WireShape::StructRequired(
+    &[
+        ("name", &STRING),
+        ("inputSchema", &TOOL_INPUT_SCHEMA),
+        ("description", &STRING),
+        ("strict", &BOOLEAN),
+    ],
+    &["inputSchema"],
+);
+static SYSTEM_TOOL: WireShape = WireShape::StructRequired(&[("name", &STRING)], &["name"]);
 static TOOL: WireShape = WireShape::Union(&[
     ("toolSpec", &TOOL_SPECIFICATION),
     ("systemTool", &SYSTEM_TOOL),
@@ -666,14 +811,16 @@ static TOOL: WireShape = WireShape::Union(&[
 static TOOLS: WireShape = WireShape::List(&TOOL);
 static AUTO_TOOL_CHOICE: WireShape = WireShape::Struct(&[]);
 static ANY_TOOL_CHOICE: WireShape = WireShape::Struct(&[]);
-static SPECIFIC_TOOL_CHOICE: WireShape = WireShape::Struct(&[("name", &STRING)]);
+static SPECIFIC_TOOL_CHOICE: WireShape = WireShape::StructRequired(&[("name", &STRING)], &["name"]);
 static TOOL_CHOICE: WireShape = WireShape::Union(&[
     ("auto", &AUTO_TOOL_CHOICE),
     ("any", &ANY_TOOL_CHOICE),
     ("tool", &SPECIFIC_TOOL_CHOICE),
 ]);
-static TOOL_CONFIGURATION: WireShape =
-    WireShape::Struct(&[("tools", &TOOLS), ("toolChoice", &TOOL_CHOICE)]);
+static TOOL_CONFIGURATION: WireShape = WireShape::StructRequired(
+    &[("tools", &TOOLS), ("toolChoice", &TOOL_CHOICE)],
+    &["tools"],
+);
 static GUARDRAIL_STREAM_CONFIGURATION: WireShape = WireShape::Struct(&[
     ("guardrailIdentifier", &STRING),
     ("guardrailVersion", &STRING),
@@ -684,16 +831,21 @@ static PROMPT_VARIABLE_VALUES: WireShape = WireShape::Union(&[("text", &STRING)]
 static PROMPT_VARIABLE_MAP: WireShape = WireShape::Map(&PROMPT_VARIABLE_VALUES);
 static REQUEST_METADATA: WireShape = WireShape::Map(&STRING);
 static PERFORMANCE_CONFIGURATION: WireShape = WireShape::Struct(&[("latency", &STRING)]);
-static SERVICE_TIER: WireShape = WireShape::Struct(&[("type", &STRING)]);
-static JSON_SCHEMA_DEFINITION: WireShape = WireShape::Struct(&[
-    ("schema", &STRING),
-    ("name", &STRING),
-    ("description", &STRING),
-]);
+static SERVICE_TIER: WireShape = WireShape::StructRequired(&[("type", &STRING)], &["type"]);
+static JSON_SCHEMA_DEFINITION: WireShape = WireShape::StructRequired(
+    &[
+        ("schema", &STRING),
+        ("name", &STRING),
+        ("description", &STRING),
+    ],
+    &["schema"],
+);
 static OUTPUT_FORMAT_STRUCTURE: WireShape =
     WireShape::Union(&[("jsonSchema", &JSON_SCHEMA_DEFINITION)]);
-static OUTPUT_FORMAT: WireShape =
-    WireShape::Struct(&[("type", &STRING), ("structure", &OUTPUT_FORMAT_STRUCTURE)]);
+static OUTPUT_FORMAT: WireShape = WireShape::StructRequired(
+    &[("type", &STRING), ("structure", &OUTPUT_FORMAT_STRUCTURE)],
+    &["structure"],
+);
 static OUTPUT_CONFIG: WireShape =
     WireShape::Struct(&[("textFormat", &OUTPUT_FORMAT), ("effort", &STRING)]);
 
@@ -714,14 +866,16 @@ static CONVERSE_STREAM_BODY: WireShape = WireShape::Struct(&[
     ("outputConfig", &OUTPUT_CONFIG),
 ]);
 
-fn malformed(path: &str, expected: &str) -> String {
-    format!("Malformed Bedrock payload at {path}: expected {expected}")
+fn malformed(path: &str, expected: &str) -> BedrockPrepareError {
+    MalformedBedrockPayload::new(path, expected).into()
 }
 
 /// Validate the invocation-log metadata contract documented by pi. Values
 /// themselves are not included in errors: callers may put account or workload
 /// identifiers in them.
-fn validate_request_metadata(object: &Map<String, Value>) -> Result<(), String> {
+pub(super) fn validate_request_metadata(
+    object: &Map<String, Value>,
+) -> Result<(), BedrockPrepareError> {
     const MAX_PAIRS: usize = 50;
     const MAX_KEY_UTF16: usize = 64;
     const MAX_VALUE_UTF16: usize = 256;
@@ -748,133 +902,255 @@ fn validate_request_metadata(object: &Map<String, Value>) -> Result<(), String> 
     Ok(())
 }
 
-fn indexed_object_bytes(object: &Map<String, Value>, path: &str) -> Result<Vec<u8>, String> {
+fn indexed_object_bytes(
+    object: &Map<String, Value>,
+    path: &str,
+) -> Result<Vec<u8>, BedrockPrepareError> {
     let mut bytes = Vec::with_capacity(object.len());
     for index in 0..object.len() {
         let byte = object
             .get(&index.to_string())
             .and_then(Value::as_u64)
-            .filter(|byte| u8::try_from(*byte).is_ok())
+            .and_then(|byte| u8::try_from(byte).ok())
             .ok_or_else(|| malformed(path, "a contiguous indexed byte object"))?;
-        bytes.push(u8::try_from(byte).map_err(|_| malformed(path, "bytes from 0 through 255"))?);
+        bytes.push(byte);
     }
     Ok(bytes)
 }
 
-fn convert_blob(value: &Value, path: &str) -> Result<Value, String> {
+fn convert_blob(
+    value: Value,
+    path: &str,
+    blob_representation: BlobRepresentation,
+    charge_hook_blobs: bool,
+    blob_budget: &mut BlobBudget,
+) -> Result<Value, BedrockPrepareError> {
+    if charge_hook_blobs {
+        let bytes = match &value {
+            Value::String(text) => text.len(),
+            Value::Object(object) => object.len(),
+            _ => 0,
+        };
+        blob_budget.charge(bytes)?;
+    }
     let bytes = match value {
-        Value::String(text) => text.as_bytes().to_vec(),
-        Value::Object(object) => indexed_object_bytes(object, path)?,
+        Value::String(text) if blob_representation == BlobRepresentation::CompactBase64 => {
+            decode_js_base64(&text)?
+        }
+        Value::String(text) => text.into_bytes(),
+        Value::Object(object) => indexed_object_bytes(&object, path)?,
         _ => return Err(malformed(path, "a blob byte object")),
     };
-    Ok(Value::from(
-        base64::engine::general_purpose::STANDARD.encode(bytes),
-    ))
+    Ok(Value::from(JS_BASE64_ENGINE.encode(bytes)))
 }
 
-#[expect(
-    clippy::excessive_nesting,
-    reason = "schema conversion mirrors the SDK serializer branch structure"
-)]
 fn convert_shape(
     shape: &'static WireShape,
-    value: &Value,
+    value: Value,
     path: &str,
-) -> Result<Option<Value>, String> {
+    blob_representation: BlobRepresentation,
+    charge_hook_blobs: bool,
+    blob_budget: &mut BlobBudget,
+) -> Result<Option<Value>, BedrockPrepareError> {
     if matches!(shape, WireShape::Document) {
-        return Ok(Some(value.clone()));
+        return Ok(Some(value));
     }
     if value.is_null() {
         return Ok(None);
     }
     match shape {
-        WireShape::String => value
-            .as_str()
-            .map(|text| Some(Value::from(text)))
-            .ok_or_else(|| malformed(path, "a string")),
-        WireShape::Number => value
-            .as_number()
-            .map(|number| Some(Value::Number(number.clone())))
-            .ok_or_else(|| malformed(path, "a number")),
-        WireShape::Boolean => value
-            .as_bool()
-            .map(|flag| Some(Value::from(flag)))
-            .ok_or_else(|| malformed(path, "a boolean")),
-        WireShape::Document => Ok(Some(value.clone())),
-        WireShape::Blob => convert_blob(value, path).map(Some),
-        WireShape::List(item_shape) => {
-            let items = value
-                .as_array()
-                .ok_or_else(|| malformed(path, "an array"))?;
-            let mut converted = Vec::with_capacity(items.len());
-            for (index, item) in items.iter().enumerate() {
-                if item.is_null() {
-                    continue;
-                }
-                if let Some(item) = convert_shape(item_shape, item, &format!("{path}[{index}]"))? {
-                    converted.push(item);
-                }
-            }
-            Ok(Some(Value::Array(converted)))
+        WireShape::String => match value {
+            Value::String(text) => Ok(Some(Value::String(text))),
+            _ => Err(malformed(path, "a string")),
+        },
+        WireShape::Number => match value {
+            Value::Number(number) => Ok(Some(Value::Number(number))),
+            _ => Err(malformed(path, "a number")),
+        },
+        WireShape::Boolean => match value {
+            Value::Bool(flag) => Ok(Some(Value::Bool(flag))),
+            _ => Err(malformed(path, "a boolean")),
+        },
+        WireShape::Document => Ok(Some(value)),
+        WireShape::Blob => convert_blob(
+            value,
+            path,
+            blob_representation,
+            charge_hook_blobs,
+            blob_budget,
+        )
+        .map(Some),
+        WireShape::List(item_shape) => convert_list(
+            item_shape,
+            value,
+            path,
+            blob_representation,
+            charge_hook_blobs,
+            blob_budget,
+        ),
+        WireShape::Map(value_shape) => convert_map(
+            value_shape,
+            value,
+            path,
+            blob_representation,
+            charge_hook_blobs,
+            blob_budget,
+        ),
+        WireShape::StructRequired(members, required) => convert_composite(
+            shape,
+            members,
+            required,
+            value,
+            path,
+            blob_representation,
+            charge_hook_blobs,
+            blob_budget,
+        ),
+        WireShape::Struct(members) | WireShape::Union(members) => convert_composite(
+            shape,
+            members,
+            &[],
+            value,
+            path,
+            blob_representation,
+            charge_hook_blobs,
+            blob_budget,
+        ),
+    }
+}
+
+fn convert_list(
+    item_shape: &'static WireShape,
+    value: Value,
+    path: &str,
+    blob_representation: BlobRepresentation,
+    charge_hook_blobs: bool,
+    blob_budget: &mut BlobBudget,
+) -> Result<Option<Value>, BedrockPrepareError> {
+    let Value::Array(items) = value else {
+        return Err(malformed(path, "an array"));
+    };
+    let mut converted = Vec::with_capacity(items.len());
+    for (index, item) in items.into_iter().enumerate() {
+        if item.is_null() {
+            continue;
         }
-        WireShape::Map(value_shape) => {
-            let object = value
-                .as_object()
-                .ok_or_else(|| malformed(path, "an object"))?;
-            let mut converted = Map::new();
-            for (key, item) in object {
-                if item.is_null() {
-                    continue;
-                }
-                if let Some(item) = convert_shape(value_shape, item, &format!("{path}.{key}"))? {
-                    converted.insert(key.clone(), item);
-                }
-            }
-            Ok(Some(Value::Object(converted)))
-        }
-        WireShape::Struct(members) | WireShape::Union(members) => {
-            let object = value
-                .as_object()
-                .ok_or_else(|| malformed(path, "an object"))?;
-            let mut converted = Map::new();
-            let mut written_schema_keys = std::collections::BTreeSet::new();
-            for (member, member_shape) in *members {
-                let Some(item) = object.get(*member) else {
-                    continue;
-                };
-                if item.is_null() {
-                    continue;
-                }
-                written_schema_keys.insert(*member);
-                if let Some(item) = convert_shape(member_shape, item, &format!("{path}.{member}"))?
-                {
-                    converted.insert((*member).to_owned(), item);
-                }
-            }
-            let has_type = object.get("__type").and_then(Value::as_str).is_some();
-            let unknown = object
-                .get("$unknown")
-                .and_then(Value::as_array)
-                .and_then(|unknown| Some((unknown.first()?.as_str()?, unknown.get(1)?)));
-            if converted.is_empty() && matches!(shape, WireShape::Union(_)) {
-                // The SDK's `else if` means `__type` passthrough does not run
-                // for an otherwise empty union, whether or not `$unknown` was usable.
-                if let Some((key, item)) = unknown {
-                    converted.insert(key.to_owned(), item.clone());
-                }
-            } else if has_type {
-                for (key, item) in object {
-                    if written_schema_keys.contains(key.as_str()) {
-                        continue;
-                    }
-                    if !converted.contains_key(key) {
-                        converted.insert(key.clone(), item.clone());
-                    }
-                }
-            }
-            Ok(Some(Value::Object(converted)))
+        if let Some(item) = convert_shape(
+            item_shape,
+            item,
+            &format!("{path}[{index}]"),
+            blob_representation,
+            charge_hook_blobs,
+            blob_budget,
+        )? {
+            converted.push(item);
         }
     }
+    Ok(Some(Value::Array(converted)))
+}
+
+fn convert_map(
+    value_shape: &'static WireShape,
+    value: Value,
+    path: &str,
+    blob_representation: BlobRepresentation,
+    charge_hook_blobs: bool,
+    blob_budget: &mut BlobBudget,
+) -> Result<Option<Value>, BedrockPrepareError> {
+    let Value::Object(object) = value else {
+        return Err(malformed(path, "an object"));
+    };
+    let mut converted = Map::new();
+    for (key, item) in object {
+        if item.is_null() {
+            continue;
+        }
+        if let Some(item) = convert_shape(
+            value_shape,
+            item,
+            &format!("{path}.{key}"),
+            blob_representation,
+            charge_hook_blobs,
+            blob_budget,
+        )? {
+            converted.insert(key, item);
+        }
+    }
+    Ok(Some(Value::Object(converted)))
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "schema conversion carries the shape, SDK blob mode and request budget together"
+)]
+fn convert_composite(
+    shape: &'static WireShape,
+    members: &'static [(&'static str, &'static WireShape)],
+    required: &'static [&'static str],
+    value: Value,
+    path: &str,
+    blob_representation: BlobRepresentation,
+    charge_hook_blobs: bool,
+    blob_budget: &mut BlobBudget,
+) -> Result<Option<Value>, BedrockPrepareError> {
+    let Value::Object(mut object) = value else {
+        return Err(malformed(path, "an object"));
+    };
+    for member in required {
+        if object.get(*member).is_none_or(Value::is_null) {
+            return Err(malformed(
+                &format!("{path}.{member}"),
+                "a value for a required member",
+            ));
+        }
+    }
+    let mut converted = Map::new();
+    for (member, member_shape) in members {
+        if object.get(*member).is_some_and(Value::is_null) {
+            // A null schema member is absent from the serializer output,
+            // but remains eligible for the SDK's `__type` overflow copy.
+            continue;
+        }
+        let Some(item) = object.shift_remove(*member) else {
+            continue;
+        };
+        if let Some(item) = convert_shape(
+            member_shape,
+            item,
+            &format!("{path}.{member}"),
+            blob_representation,
+            charge_hook_blobs,
+            blob_budget,
+        )? {
+            converted.insert((*member).to_owned(), item);
+        }
+    }
+    let has_type = object.get("__type").and_then(Value::as_str).is_some();
+    let unknown = object
+        .get("$unknown")
+        .and_then(Value::as_array)
+        .and_then(|unknown| Some((unknown.first()?.as_str()?, unknown.get(1)?)))
+        .map(|(key, item)| (key.to_owned(), item.clone()));
+    if converted.is_empty() && matches!(shape, WireShape::Union(_)) {
+        // The SDK's `else if` means `__type` passthrough does not run
+        // for an otherwise empty union, whether or not `$unknown` was usable.
+        if let Some((key, item)) = unknown {
+            converted.insert(key, item);
+        }
+    } else if has_type {
+        for (key, item) in object {
+            // `modelId` is an HTTP label only. The SDK's generic
+            // `__type` overflow would copy it into the body at the
+            // root; the slice contract reserves it for the path.
+            if path == "$" && key == "modelId" {
+                continue;
+            }
+            if !converted.contains_key(&key) {
+                converted.insert(key, item);
+            }
+        }
+    }
+    Ok(Some(Value::Object(converted)))
 }
 
 /// `extendedEncodeURIComponent`: `encodeURIComponent` plus the RFC 3986
@@ -896,29 +1172,41 @@ fn extended_encode_uri_component(text: &str) -> String {
 /// # Errors
 /// Malformed replacement shapes, a missing/non-string `modelId`, blob byte
 /// representation errors and JSON serialization errors.
-pub(super) fn serialize_command_input(input: &Value) -> Result<WireCommand, String> {
+pub(super) fn serialize_command_input(
+    input: Value,
+    blob_representation: BlobRepresentation,
+    charge_hook_blobs: bool,
+    blob_budget: &mut BlobBudget,
+) -> Result<WireCommand, BedrockPrepareError> {
     let object = input
         .as_object()
-        .ok_or_else(|| "No value provided for input HTTP label: modelId.".to_owned())?;
+        .ok_or(BedrockPrepareError::MissingModelId)?;
     let model_id = object
         .get("modelId")
         .and_then(Value::as_str)
         .filter(|model_id| !model_id.is_empty())
-        .ok_or_else(|| "No value provided for input HTTP label: modelId.".to_owned())?;
-    let body = convert_shape(&CONVERSE_STREAM_BODY, input, "$")?
-        .ok_or_else(|| malformed("$", "a request object"))?;
-    if let Some(metadata) = body
-        .as_object()
-        .and_then(|body| body.get("requestMetadata"))
-        .and_then(Value::as_object)
-    {
+        .ok_or(BedrockPrepareError::MissingModelId)?
+        .to_owned();
+    // Validate the raw replacement before schema conversion. Smithy maps drop
+    // null entries, which would otherwise hide invalid values and lower the
+    // pair count after the caller supplied them.
+    if let Some(metadata) = object.get("requestMetadata").and_then(Value::as_object) {
         validate_request_metadata(metadata)?;
     }
-    let body = crate::json::to_vec(&body).map_err(|error| error.to_string())?;
+    let body = convert_shape(
+        &CONVERSE_STREAM_BODY,
+        input,
+        "$",
+        blob_representation,
+        charge_hook_blobs,
+        blob_budget,
+    )?
+    .ok_or_else(|| malformed("$", "a request object"))?;
+    let body = crate::json::to_vec(&body)?;
     Ok(WireCommand {
         path: format!(
             "/model/{}/converse-stream",
-            extended_encode_uri_component(model_id)
+            extended_encode_uri_component(&model_id)
         ),
         body,
     })

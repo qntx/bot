@@ -7,6 +7,7 @@ mod convert;
 
 use serde_json::{Map, Value, json};
 
+use crate::api::constrained_sampling::{StrictSamplingRequired, UnsupportedStrictSchema};
 use crate::auth::env::{Env, env_value};
 use crate::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
 use crate::simple_options::{
@@ -17,6 +18,55 @@ use crate::types::model::{Model, ThinkingLevel, ThinkingLevelMapValue};
 
 /// The api identifier this adapter serves.
 pub const API: &str = "bedrock-converse-stream";
+
+/// A malformed hook-visible command payload. The path names schema members;
+/// metadata keys are deliberately not included because they can identify
+/// accounts, teams or workloads.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("Malformed Bedrock payload at {path}: expected {expected}")]
+pub struct MalformedBedrockPayload {
+    path: String,
+    expected: String,
+}
+
+impl MalformedBedrockPayload {
+    pub(crate) fn new(path: impl Into<String>, expected: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            expected: expected.into(),
+        }
+    }
+}
+
+/// Why Bedrock request preparation failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BedrockPrepareError {
+    /// pi rejected an image MIME type before building the command.
+    #[error("Unknown image type: {0}")]
+    UnsupportedImage(String),
+    /// Image or redacted-reasoning base64 data is invalid.
+    #[error("Invalid base64 data")]
+    InvalidBase64,
+    /// A tool requires strict constrained sampling that cannot be provided.
+    #[error(transparent)]
+    StrictSamplingRequired(#[from] StrictSamplingRequired),
+    /// A strict tool schema uses an unsupported construct.
+    #[error(transparent)]
+    UnsupportedStrictSchema(#[from] UnsupportedStrictSchema),
+    /// The payload hook returned a value outside the command schema.
+    #[error(transparent)]
+    MalformedPayload(#[from] MalformedBedrockPayload),
+    /// The serialized command has no nonempty string HTTP `modelId` label.
+    #[error("No value provided for input HTTP label: modelId.")]
+    MissingModelId,
+    /// Aggregate decoded blob data exceeds the local request budget.
+    #[error("Bedrock payload contains more than 15,000,000 blob bytes")]
+    BlobLimitExceeded,
+    /// ECMAScript-byte serialization failed.
+    #[error(transparent)]
+    Json(#[from] crate::json::JsonError),
+}
 
 /// Claude thinking display control (`BedrockThinkingDisplay`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +86,71 @@ impl BedrockThinkingDisplay {
             Self::Summarized => "summarized",
             Self::Omitted => "omitted",
         }
+    }
+}
+
+/// Insertion-ordered request-metadata pairs.
+///
+/// JavaScript object assignment keeps a repeated key in its first position and
+/// replaces its value; [`RequestMetadata::insert`] does the same. Keys and
+/// values are strings at the type level; pi's size, count and prefix limits
+/// are checked when the request is prepared.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct RequestMetadata {
+    pairs: indexmap::IndexMap<String, String>,
+}
+
+impl std::fmt::Debug for RequestMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RequestMetadata")
+            .field("pairs", &self.pairs.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RequestMetadata {
+    /// An empty metadata map.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            pairs: indexmap::IndexMap::new(),
+        }
+    }
+
+    /// Number of pairs.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.pairs.len()
+    }
+
+    /// Whether the map is empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.pairs.is_empty()
+    }
+
+    /// Pairs in JavaScript object insertion order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.pairs
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
+    /// Insert or replace a pair. A repeated key keeps its first position.
+    pub fn insert(&mut self, key: impl Into<String>, value: impl Into<String>) -> Option<String> {
+        let key = key.into();
+        let value = value.into();
+        self.pairs.insert(key, value)
+    }
+}
+
+impl FromIterator<(String, String)> for RequestMetadata {
+    fn from_iter<T: IntoIterator<Item = (String, String)>>(iter: T) -> Self {
+        let mut metadata = Self::new();
+        for (key, value) in iter {
+            metadata.insert(key, value);
+        }
+        metadata
     }
 }
 
@@ -64,15 +179,15 @@ pub struct BedrockOptions {
     /// Cost-allocation request metadata. pi's documented caller contract is
     /// at most 50 pairs, keys of at most 64 characters without an `aws:`
     /// prefix, and values of at most 256 characters.
-    pub request_metadata: Option<Map<String, Value>>,
+    pub request_metadata: Option<RequestMetadata>,
 }
 
 impl std::fmt::Debug for BedrockOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BedrockOptions")
             .field("base", &self.base)
-            .field("region", &self.region)
-            .field("profile", &self.profile)
+            .field("region", &self.region.as_ref().map(|_| "<set>"))
+            .field("profile", &self.profile.as_ref().map(|_| "<set>"))
             .field(
                 "bearer_token",
                 &self.bearer_token.as_ref().map(|_| "<redacted>"),
@@ -84,10 +199,7 @@ impl std::fmt::Debug for BedrockOptions {
             .field("thinking_display", &self.thinking_display)
             .field(
                 "request_metadata",
-                &self
-                    .request_metadata
-                    .as_ref()
-                    .map(|m| m.keys().collect::<Vec<_>>()),
+                &self.request_metadata.as_ref().map(RequestMetadata::len),
             )
             .finish()
     }
@@ -173,32 +285,33 @@ pub struct BedrockPayload {
 impl std::fmt::Debug for BedrockPayload {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BedrockPayload")
-            .field("path", &self.path)
             .field("body", &format_args!("{} bytes", self.body.len()))
             .field(
                 "has_preferred_strict_tools",
                 &self.has_preferred_strict_tools,
             )
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 /// Prepare the command payload through pi's single request-construction path.
 ///
-/// The payload hook sees the pre-serialization command input; blob values are
-/// represented as indexed JSON objects. A replacement is then converted with
-/// the pinned SDK's schema ordering.
+/// When a payload hook is configured, it sees the pre-serialization command
+/// input with blob values represented as indexed JSON objects. A replacement
+/// is then converted with the pinned SDK's schema ordering. Without a hook,
+/// generated blobs remain compact base64 internally.
 ///
 /// # Errors
 /// Upstream's unsupported-image, strict-tool, malformed-hook-payload and JSON
-/// serialization errors.
+/// serialization errors. Preparation also rejects aggregate decoded blob data
+/// over the local 15,000,000-byte request budget.
 pub async fn prepare_payload(
     model: &Model,
     context: &TranscriptContext,
     options: &BedrockOptions,
     ambient_env: &dyn Env,
     disable_preferred_strict_tools: bool,
-) -> Result<BedrockPayload, String> {
+) -> Result<BedrockPayload, BedrockPrepareError> {
     let normalized = crate::transcript::collapse_system_messages(context);
     let cache_retention = resolve_bedrock_cache_retention(
         options.base.cache_retention,
@@ -213,12 +326,20 @@ pub async fn prepare_payload(
         supports_strict_mode(model),
         disable_preferred_strict_tools,
     )?;
+    let blob_representation = if options.base.on_payload.is_some() {
+        convert::BlobRepresentation::IndexedJson
+    } else {
+        convert::BlobRepresentation::CompactBase64
+    };
+    let mut blob_budget = convert::BlobBudget::new();
     let messages = convert::convert_messages(
         &normalized,
         model,
         cache_retention,
         options.base.env.as_ref(),
         ambient_env,
+        blob_representation,
+        &mut blob_budget,
     )?;
     let system = build_system_prompt(
         initial_prompt.as_deref(),
@@ -254,16 +375,33 @@ pub async fn prepare_payload(
         input.insert("additionalModelRequestFields".into(), fields);
     }
     if let Some(metadata) = &options.request_metadata {
-        input.insert("requestMetadata".into(), Value::Object(metadata.clone()));
+        let metadata = metadata
+            .iter()
+            .map(|(key, value)| (key.to_owned(), Value::from(value)))
+            .collect::<Map<_, _>>();
+        // The caller contract is validated at the boundary, before any hook
+        // can drop or replace the pair; the hook replacement itself is
+        // validated in the serializer.
+        convert::validate_request_metadata(&metadata)?;
+        input.insert("requestMetadata".into(), Value::Object(metadata));
     }
 
     let mut input = Value::Object(input);
-    if let Some(hook) = &options.base.on_payload
+    let hook_replaced_payload = if let Some(hook) = &options.base.on_payload
         && let Some(next) = hook(&input, model).await
     {
         input = next;
-    }
-    convert::serialize_command_input(&input).map(|wire| BedrockPayload {
+        true
+    } else {
+        false
+    };
+    convert::serialize_command_input(
+        input,
+        blob_representation,
+        hook_replaced_payload,
+        &mut blob_budget,
+    )
+    .map(|wire| BedrockPayload {
         path: wire.path,
         body: wire.body,
         has_preferred_strict_tools: tools.has_preferred_strict_tools,

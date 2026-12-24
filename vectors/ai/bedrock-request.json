@@ -877,6 +877,126 @@
 			}
 		},
 		{
+			"name": "simple-high-usage-context-clamp",
+			"simple": true,
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "prior answer"
+							}
+						],
+						"api": "bedrock-converse-stream",
+						"provider": "amazon-bedrock",
+						"model": "anthropic.claude-sonnet-4-5-v1:0",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 129997,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "continue",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"apiKey": "synthetic-bedrock-token",
+				"reasoning": "high",
+				"thinkingBudgets": {
+					"high": 70000
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"text": "prior answer"
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "continue"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 50500
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "enabled",
+						"budget_tokens": 49476,
+						"display": "summarized"
+					},
+					"anthropic_beta": [
+						"interleaved-thinking-2025-05-14"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"text\":\"prior answer\"}]},{\"role\":\"user\",\"content\":[{\"text\":\"continue\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":50500},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":49476,\"display\":\"summarized\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
+			}
+		},
+		{
 			"name": "simple-adaptive-claude",
 			"simple": true,
 			"model": {
@@ -2590,6 +2710,127 @@
 			}
 		},
 		{
+			"name": "claude-redacted-noncanonical-base64",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "",
+								"thinkingSignature": "AB==",
+								"redacted": true
+							}
+						],
+						"api": "bedrock-converse-stream",
+						"provider": "amazon-bedrock",
+						"model": "anthropic.claude-sonnet-4-5-v1:0",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "continue",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "high"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"reasoningContent": {
+									"redactedContent": {
+										"0": 0
+									}
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "continue"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "enabled",
+						"budget_tokens": 16384,
+						"display": "summarized"
+					},
+					"anthropic_beta": [
+						"interleaved-thinking-2025-05-14"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"reasoningContent\":{\"redactedContent\":\"AA==\"}}]},{\"role\":\"user\",\"content\":[{\"text\":\"continue\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16384,\"display\":\"summarized\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
+			}
+		},
+		{
 			"name": "nonclaude-reasoning-replay",
 			"model": {
 				"id": "moonshotai.kimi-k3.1",
@@ -2917,6 +3158,87 @@
 			"request": {
 				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
 				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AAEC\"}}},{\"text\":\"after image\"}]},{\"role\":\"user\",\"content\":[{\"text\":\"<empty>\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "user-image-noncanonical-base64",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "image",
+								"mimeType": "image/png",
+								"data": "AB=="
+							}
+						],
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"image": {
+									"source": {
+										"bytes": {
+											"0": 0
+										}
+									},
+									"format": "png"
+								}
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AA==\"}}},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
 			}
 		},
 		{

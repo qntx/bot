@@ -3235,6 +3235,7 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "futures",
+ "indexmap 2.14.2",
  "jsonwebtoken",
  "ovo-testkit",
  "proptest",

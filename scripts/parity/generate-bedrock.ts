@@ -369,6 +369,24 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
     },
   },
   {
+    name: "simple-high-usage-context-clamp",
+    simple: true,
+    model: CLAUDE_BUDGET,
+    context: ctx([
+      {
+        ...assistant(CLAUDE_BUDGET, [text("prior answer")]),
+        usage: { ...usage, totalTokens: 129_997 },
+      },
+      user("continue"),
+    ]),
+    options: {
+      ...BASE_OPTIONS,
+      apiKey: "synthetic-bedrock-token",
+      reasoning: "high",
+      thinkingBudgets: { high: 70_000 },
+    },
+  },
+  {
     name: "simple-adaptive-claude",
     simple: true,
     model: CLAUDE_ADAPTIVE,
@@ -519,6 +537,17 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
     options: { ...BASE_OPTIONS, reasoning: "high" },
   },
   {
+    name: "claude-redacted-noncanonical-base64",
+    model: CLAUDE_BUDGET,
+    context: ctx([
+      assistant(CLAUDE_BUDGET, [
+        { type: "thinking", thinking: "", thinkingSignature: "AB==", redacted: true },
+      ]),
+      user("continue"),
+    ]),
+    options: { ...BASE_OPTIONS, reasoning: "high" },
+  },
+  {
     name: "nonclaude-reasoning-replay",
     model: KIMI,
     context: ctx([
@@ -545,6 +574,12 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
     name: "user-images-and-blanks",
     model: CLAUDE_BUDGET,
     context: ctx([user([text("   "), pngImage, text("after image")]), user("")]),
+    options: BASE_OPTIONS,
+  },
+  {
+    name: "user-image-noncanonical-base64",
+    model: CLAUDE_BUDGET,
+    context: ctx([user([image("image/png", "AB==")])]),
     options: BASE_OPTIONS,
   },
   {

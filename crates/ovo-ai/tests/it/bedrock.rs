@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 
 use ovo_ai::api::bedrock_converse_stream::{
-    BedrockOptions, BedrockThinkingDisplay, prepare_payload,
+    BedrockOptions, BedrockPrepareError, BedrockThinkingDisplay, RequestMetadata, prepare_payload,
 };
 use ovo_ai::auth::env::MapEnv;
 use ovo_testkit::support::vector_cases;
@@ -50,7 +50,20 @@ fn bedrock_options(options: &Value) -> BedrockOptions {
             "omitted" => BedrockThinkingDisplay::Omitted,
             other => panic!("unknown thinking display {other}"),
         });
-    value.request_metadata = options["requestMetadata"].as_object().cloned();
+    value.request_metadata = options["requestMetadata"].as_object().map(|metadata| {
+        metadata
+            .iter()
+            .map(|(key, metadata_value)| {
+                (
+                    key.clone(),
+                    metadata_value
+                        .as_str()
+                        .unwrap_or_else(|| panic!("vector metadata value must be a string"))
+                        .to_owned(),
+                )
+            })
+            .collect()
+    });
     value
 }
 
@@ -64,6 +77,20 @@ fn ambient_env(case: &Value) -> MapEnv {
         .filter_map(|(key, value)| value.as_str().map(|value| (key.clone(), value.to_owned())))
         .collect::<Vec<_>>();
     MapEnv::new(values)
+}
+
+/// The first vector case as a typed model and transcript.
+fn first_vector_model_transcript() -> (
+    ovo_ai::types::model::Model,
+    ovo_ai::transcript::TranscriptContext,
+) {
+    let cases = vector_cases("vectors/ai/bedrock-request.json");
+    let case = &cases[0];
+    let model = parse_model(case);
+    let context: ovo_ai::types::context::Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = ovo_ai::transcript::normalize_context(&context);
+    (model, transcript)
 }
 
 /// `SimpleStreamOptions` from a vector case's options.
@@ -175,8 +202,9 @@ async fn bedrock_request() {
             );
         }
         if let Some(expected_error) = case["request"]["error"].as_str() {
+            let actual_error = prepared.as_ref().err().map(ToString::to_string);
             assert_eq!(
-                prepared.err().as_deref(),
+                actual_error.as_deref(),
                 Some(expected_error),
                 "{name}: error"
             );
@@ -203,6 +231,305 @@ async fn bedrock_request() {
     }
 }
 
+#[test]
+fn bedrock_simple_clamps_thinking_to_pi_context_margin() {
+    let cases = vector_cases("vectors/ai/bedrock-request.json");
+    let case = cases
+        .iter()
+        .find(|case| case["name"].as_str() == Some("simple-budget-claude"))
+        .unwrap_or_else(|| panic!("simple-budget-claude case missing"));
+    let model = parse_model(case);
+    let usage = serde_json::json!({
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 129_997,
+        "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 }
+    });
+    let context: ovo_ai::types::context::Context = serde_json::from_value(serde_json::json!({
+        "messages": [
+            {
+                "role": "assistant",
+                "content": [{ "type": "text", "text": "prior answer" }],
+                "api": serde_json::to_value(&model.api).unwrap_or_else(|e| panic!("api: {e}")),
+                "provider": serde_json::to_value(&model.provider).unwrap_or_else(|e| panic!("provider: {e}")),
+                "model": model.id,
+                "usage": usage,
+                "stopReason": "stop",
+                "timestamp": 0
+            },
+            { "role": "user", "content": "continue", "timestamp": 0 }
+        ]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = ovo_ai::transcript::normalize_context(&context);
+    let mut simple = ovo_ai::options::SimpleStreamOptions::default();
+    simple.reasoning = Some(ovo_ai::types::model::ThinkingLevel::High);
+    simple.thinking_budgets = Some(ovo_ai::simple_options::ThinkingBudgets {
+        high: Some(70_000),
+        ..Default::default()
+    });
+    let options = BedrockOptions::from_simple(&model, &transcript, &simple);
+    assert_eq!(options.base.max_tokens, Some(50_500));
+    assert_eq!(
+        options.thinking_budgets.and_then(|budgets| budgets.high),
+        Some(49_476)
+    );
+}
+
+#[tokio::test]
+async fn bedrock_invalid_image_base64_error_is_typed() {
+    let cases = vector_cases("vectors/ai/bedrock-request.json");
+    let case = cases
+        .iter()
+        .find(|case| case["name"].as_str() == Some("user-image-noncanonical-base64"))
+        .unwrap_or_else(|| panic!("user-image-noncanonical-base64 case missing"));
+    let model = parse_model(case);
+    let mut context_json = case["context"].clone();
+    context_json["messages"][0]["content"][0]["data"] = Value::from("not base64!");
+    let context: ovo_ai::types::context::Context =
+        serde_json::from_value(context_json).unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = ovo_ai::transcript::normalize_context(&context);
+    let error = prepare_payload(
+        &model,
+        &transcript,
+        &BedrockOptions::default(),
+        &MapEnv::default(),
+        false,
+    )
+    .await
+    .err()
+    .unwrap_or_else(|| panic!("invalid image base64 prepared successfully"));
+    assert!(
+        matches!(error, BedrockPrepareError::InvalidBase64),
+        "unexpected error kind: {error}"
+    );
+}
+
+#[tokio::test]
+async fn bedrock_rejects_hook_metadata_null_values_without_leaking_keys() {
+    let (model, transcript) = first_vector_model_transcript();
+    let mut options = BedrockOptions::default();
+    options.base.on_payload = Some(Arc::new(|params, _| {
+        let mut next = params.as_object().cloned().unwrap_or_default();
+        next.insert(
+            "requestMetadata".to_owned(),
+            serde_json::json!({"team": null}),
+        );
+        Box::pin(async move { Some(Value::Object(next)) })
+    }));
+    let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("null metadata value prepared successfully"));
+    let error = error.to_string();
+    assert!(error.contains("$.requestMetadata"), "{error}");
+    assert!(error.contains("string values"), "{error}");
+    assert!(!error.contains("team"), "{error}");
+}
+
+#[tokio::test]
+async fn bedrock_rejects_hook_payload_missing_required_nested_member() {
+    let (model, transcript) = first_vector_model_transcript();
+    let mut options = BedrockOptions::default();
+    for tool_use in [
+        serde_json::json!({ "name": "read" }),
+        serde_json::json!({ "toolUseId": null, "name": "read" }),
+    ] {
+        let model_id = model.id.clone();
+        options.base.on_payload = Some(Arc::new(move |_, _| {
+            let replacement = serde_json::json!({
+                "modelId": model_id,
+                "messages": [{
+                    "role": "user",
+                    "content": [{ "toolUse": tool_use }]
+                }]
+            });
+            Box::pin(async move { Some(replacement) })
+        }));
+        let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("payload missing a required member prepared successfully"));
+        let error = error.to_string();
+        assert!(error.contains("toolUseId"), "{error}");
+        assert!(error.contains("required"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn bedrock_root_type_overflow_never_copies_model_id_into_body() {
+    let (model, transcript) = first_vector_model_transcript();
+    let mut options = BedrockOptions::default();
+    options.base.on_payload = Some(Arc::new(|params, _| {
+        let mut next = params.as_object().cloned().unwrap_or_default();
+        next.insert("__type".to_owned(), Value::from("hook.type"));
+        Box::pin(async move { Some(Value::Object(next)) })
+    }));
+    let payload = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+        .await
+        .unwrap_or_else(|error| panic!("prepare: {error}"));
+    let body = String::from_utf8_lossy(&payload.body);
+    assert!(!body.contains("modelId"), "{body}");
+    assert!(!body.contains(&model.id), "{body}");
+}
+
+#[tokio::test]
+async fn bedrock_accepts_noncanonical_base64_like_atob() {
+    let (model, _) = first_vector_model_transcript();
+    let context: ovo_ai::types::context::Context = serde_json::from_value(serde_json::json!({
+        "messages": [{
+            "role": "user",
+            "content": [{ "type": "image", "mimeType": "image/png", "data": "AB==" }],
+            "timestamp": 0
+        }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = ovo_ai::transcript::normalize_context(&context);
+    let payload = prepare_payload(
+        &model,
+        &transcript,
+        &BedrockOptions::default(),
+        &MapEnv::default(),
+        false,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("prepare: {error}"));
+    let body = String::from_utf8_lossy(&payload.body);
+    assert!(body.contains("AA=="), "{body}");
+
+    let redacted_context: ovo_ai::types::context::Context = serde_json::from_value(serde_json::json!({
+        "messages": [
+            {
+                "role": "assistant",
+                "content": [{
+                    "type": "thinking",
+                    "thinking": "",
+                    "thinkingSignature": "AB==",
+                    "redacted": true
+                }],
+                "api": serde_json::to_value(&model.api).unwrap_or_else(|e| panic!("api: {e}")),
+                "provider": serde_json::to_value(&model.provider).unwrap_or_else(|e| panic!("provider: {e}")),
+                "model": model.id.clone(),
+                "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 }
+                },
+                "stopReason": "stop",
+                "timestamp": 0
+            },
+            { "role": "user", "content": "continue", "timestamp": 0 }
+        ]
+    }))
+    .unwrap_or_else(|e| panic!("redacted context: {e}"));
+    let redacted_transcript = ovo_ai::transcript::normalize_context(&redacted_context);
+    let redacted = prepare_payload(
+        &model,
+        &redacted_transcript,
+        &BedrockOptions::default(),
+        &MapEnv::default(),
+        false,
+    )
+    .await
+    .unwrap_or_else(|error| panic!("redacted prepare: {error}"));
+    let redacted_body = String::from_utf8_lossy(&redacted.body);
+    assert!(redacted_body.contains("redactedContent"), "{redacted_body}");
+    assert!(redacted_body.contains("AA=="), "{redacted_body}");
+}
+
+#[tokio::test]
+async fn bedrock_rejects_hook_metadata_limits_without_leaking_keys() {
+    let long_key = "k".repeat(65);
+    let cases = [
+        (
+            Value::Object(
+                (0..51)
+                    .map(|index| (format!("key-{index}"), Value::from("value")))
+                    .collect::<Map<String, Value>>(),
+            ),
+            "at most 50 metadata pairs",
+            "key-50",
+        ),
+        (
+            Value::Object(Map::from_iter([(long_key.clone(), Value::from("value"))])),
+            "at most 64 characters",
+            long_key.as_str(),
+        ),
+        (
+            serde_json::json!({ "aws:account": "value" }),
+            "without the aws: prefix",
+            "aws:account",
+        ),
+        (
+            serde_json::json!({ "key": "v".repeat(257) }),
+            "at most 256 characters",
+            "key",
+        ),
+    ];
+    for (metadata, expected, forbidden_key) in cases {
+        let (model, transcript) = first_vector_model_transcript();
+        let mut options = BedrockOptions::default();
+        options.base.on_payload = Some(Arc::new(move |params, _| {
+            let mut next = params.as_object().cloned().unwrap_or_default();
+            next.insert("requestMetadata".to_owned(), metadata.clone());
+            Box::pin(async move { Some(Value::Object(next)) })
+        }));
+        let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("invalid hook metadata prepared successfully"));
+        assert!(
+            matches!(error, BedrockPrepareError::MalformedPayload(_)),
+            "unexpected error kind: {error}"
+        );
+        let error = error.to_string();
+        assert!(
+            error.contains("$.requestMetadata") && error.contains(expected),
+            "unexpected error: {error}"
+        );
+        assert!(
+            !error.contains(forbidden_key),
+            "metadata key leaked in error: {error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn bedrock_bounds_hook_blob_expansion() {
+    let (model, transcript) = first_vector_model_transcript();
+    let mut options = BedrockOptions::default();
+    options.base.on_payload = Some(Arc::new(|params, _| {
+        let mut next = params.as_object().cloned().unwrap_or_default();
+        let oversized = "a".repeat(15_000_001);
+        next.insert(
+            "messages".to_owned(),
+            serde_json::json!([{
+                "role": "user",
+                "content": [{
+                    "image": {
+                        "format": "png",
+                        "source": { "bytes": oversized }
+                    }
+                }]
+            }]),
+        );
+        Box::pin(async move { Some(Value::Object(next)) })
+    }));
+    let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("oversized blob payload prepared successfully"));
+    assert!(
+        matches!(error, BedrockPrepareError::BlobLimitExceeded),
+        "unexpected error kind: {error}"
+    );
+}
+
 #[tokio::test]
 async fn bedrock_rejects_malformed_hook_payload() {
     let cases = vector_cases("vectors/ai/bedrock-request.json");
@@ -222,8 +549,47 @@ async fn bedrock_rejects_malformed_hook_payload() {
         .err()
         .unwrap_or_else(|| panic!("malformed payload prepared successfully"));
     assert!(
+        matches!(error, BedrockPrepareError::MalformedPayload(_)),
+        "unexpected error kind: {error}"
+    );
+    let error = error.to_string();
+    assert!(
         error.contains("$.messages") && error.contains("expected an array"),
         "unexpected error: {error}"
+    );
+}
+
+#[test]
+fn bedrock_request_metadata_keeps_first_position_on_replace() {
+    let mut metadata = RequestMetadata::new();
+    assert_eq!(metadata.insert("first", "one"), None);
+    assert_eq!(metadata.insert("second", "two"), None);
+    assert_eq!(
+        metadata.insert("first", "replacement"),
+        Some("one".to_owned())
+    );
+    let pairs = metadata.iter().collect::<Vec<_>>();
+    assert_eq!(pairs, [("first", "replacement"), ("second", "two")]);
+}
+
+#[tokio::test]
+async fn bedrock_validates_caller_metadata_before_hook_replacement() {
+    let (model, transcript) = first_vector_model_transcript();
+    let mut options = BedrockOptions::default();
+    options.request_metadata =
+        Some(std::iter::once(("aws:account".to_owned(), "value".to_owned())).collect());
+    options.base.on_payload = Some(Arc::new(|params, _| {
+        let mut next = params.as_object().cloned().unwrap_or_default();
+        next.shift_remove("requestMetadata");
+        Box::pin(async move { Some(Value::Object(next)) })
+    }));
+    let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("invalid caller metadata prepared successfully"));
+    assert!(
+        matches!(error, BedrockPrepareError::MalformedPayload(_)),
+        "unexpected error kind: {error}"
     );
 }
 
@@ -235,11 +601,14 @@ async fn bedrock_rejects_invalid_request_metadata() {
     let context: ovo_ai::types::context::Context =
         serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
     let transcript = ovo_ai::transcript::normalize_context(&context);
-    let too_many =
-        Map::from_iter((0..51).map(|index| (format!("key-{index}"), Value::from("value"))));
-    let long_key = Map::from_iter([("k".repeat(65), Value::from("value"))]);
-    let reserved_key = Map::from_iter([("aws:account".to_owned(), Value::from("value"))]);
-    let long_value = Map::from_iter([("key".to_owned(), Value::from("v".repeat(257)))]);
+    let too_many: RequestMetadata = (0..51)
+        .map(|index| (format!("key-{index}"), "value".to_owned()))
+        .collect();
+    let long_key: RequestMetadata = std::iter::once(("k".repeat(65), "value".to_owned())).collect();
+    let reserved_key: RequestMetadata =
+        std::iter::once(("aws:account".to_owned(), "value".to_owned())).collect();
+    let long_value: RequestMetadata =
+        std::iter::once(("key".to_owned(), "v".repeat(257))).collect();
     for (metadata, expected) in [
         (too_many, "at most 50 metadata pairs"),
         (long_key, "at most 64 characters"),
@@ -253,32 +622,77 @@ async fn bedrock_rejects_invalid_request_metadata() {
             .err()
             .unwrap_or_else(|| panic!("invalid metadata prepared successfully"));
         assert!(
+            matches!(error, BedrockPrepareError::MalformedPayload(_)),
+            "unexpected error kind: {error}"
+        );
+        let error = error.to_string();
+        assert!(
             error.contains("$.requestMetadata") && error.contains(expected),
             "unexpected error: {error}"
         );
     }
 }
 
+#[tokio::test]
+async fn bedrock_required_strict_tool_error_is_typed() {
+    let cases = vector_cases("vectors/ai/bedrock-request.json");
+    let case = cases
+        .iter()
+        .find(|case| case["name"].as_str() == Some("tools-required-incompatible"))
+        .unwrap_or_else(|| panic!("tools-required-incompatible case missing"));
+    let model = parse_model(case);
+    let context: ovo_ai::types::context::Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = ovo_ai::transcript::normalize_context(&context);
+    let options = bedrock_options(&case["options"]);
+    let error = prepare_payload(&model, &transcript, &options, &MapEnv::default(), false)
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("incompatible strict tool prepared successfully"));
+    assert!(
+        matches!(error, BedrockPrepareError::StrictSamplingRequired(_)),
+        "unexpected error kind: {error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        case["request"]["error"].as_str().unwrap_or_default()
+    );
+}
+
 #[test]
 fn bedrock_options_debug_redacts_private_contents() {
     let mut options = BedrockOptions::default();
     options.bearer_token = Some(secrecy::SecretString::from("bedrock-secret".to_owned()));
-    options.request_metadata = Some(Map::from_iter([(
-        "team".to_owned(),
-        Value::from("metadata-secret"),
-    )]));
+    options.base.session_id = Some("session-private".to_owned());
+    options.profile = Some("aws-profile-private".to_owned());
+    options.request_metadata =
+        Some(std::iter::once(("team-private".to_owned(), "metadata-secret".to_owned())).collect());
     let debug = format!("{options:?}");
-    assert!(!debug.contains("bedrock-secret"), "{debug}");
-    assert!(!debug.contains("metadata-secret"), "{debug}");
+    for private in [
+        "bedrock-secret",
+        "metadata-secret",
+        "session-private",
+        "aws-profile-private",
+        "team-private",
+    ] {
+        assert!(!debug.contains(private), "{private} leaked in {debug}");
+    }
 
     let payload = ovo_ai::api::bedrock_converse_stream::BedrockPayload {
-        path: "/model/model-id/converse-stream".to_owned(),
+        path: "/model/arn%3Aaws-bedrock%3Aus-east-1%3A123456789012%3Aapplication-inference-profile%2Fprivate-profile/converse-stream".to_owned(),
         body: b"private prompt contents".to_vec(),
         has_preferred_strict_tools: false,
     };
     let payload_debug = format!("{payload:?}");
-    assert!(
-        !payload_debug.contains("private prompt contents"),
-        "{payload_debug}"
-    );
+    for private in [
+        "private prompt contents",
+        "123456789012",
+        "private-profile",
+        "arn%3Aaws-bedrock",
+    ] {
+        assert!(
+            !payload_debug.contains(private),
+            "{private} leaked in {payload_debug}"
+        );
+    }
 }
