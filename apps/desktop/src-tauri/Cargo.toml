@@ -14,13 +14,25 @@ authors.workspace      = true
 tauri-build.workspace = true
 
 [dependencies]
+ovo-ai      = { path = "../../../crates/ovo-ai", version = "=0.10.0", default-features = false, features = ["runtime"] }
+ovo-agent   = { path = "../../../crates/ovo-agent", version = "=0.10.0", default-features = false, features = ["runtime"] }
+ovo-config  = { path = "../../../crates/ovo-config", version = "=0.10.0", default-features = false }
+ovo-harness = { path = "../../../crates/ovo-harness", version = "=0.10.0" }
+ovo-host    = { path = "../../../crates/ovo-host", version = "=0.10.0" }
+ovo-session = { path = "../../../crates/ovo-session", version = "=0.10.0", default-features = false }
+ovo-tools   = { path = "../../../crates/ovo-tools", version = "=0.10.0", default-features = false }
+
 serde.workspace        = true
 specta.workspace       = true
 tauri.workspace        = true
 tauri-specta.workspace = true
+tokio                  = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
+serde_json                  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+ovo-testkit                 = { path = "../../../crates/ovo-testkit", version = "=0.10.0" }
 specta-typescript.workspace = true
+tempfile.workspace          = true
 
 [lints]
 workspace = true
