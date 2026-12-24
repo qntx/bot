@@ -11,7 +11,7 @@ use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
 use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, Credential};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::models::CreateModelsOptions;
-use ovo_ai::options::StreamOptions;
+use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::{ModelType, Provider, model_ids};
 use ovo_ai::providers::{builtin_models, builtin_providers};
 use ovo_ai::stream::AssistantMessageEvent;
@@ -19,6 +19,8 @@ use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value, json};
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ADC_VECTOR_HOME: &str = "/home/vertex-adc";
 const ADC_VECTOR_DEFAULT: &str =
@@ -164,8 +166,8 @@ async fn static_chat_inventory() {
             "{id}: baseUrl"
         );
         assert_eq!(
-            provider.headers().is_some(),
-            !case["headers"].is_null(),
+            provider.headers(),
+            case["headers"].as_object(),
             "{id}: headers"
         );
         let auth = provider.auth();
@@ -183,6 +185,7 @@ async fn static_chat_inventory() {
         let model_ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(model_ids, catalog_ids, "{id}: chat models");
     }
+    replay_opencode_session_headers(&providers).await;
 }
 
 /// parity: AI-AUTH-APIKEY
@@ -192,7 +195,14 @@ async fn static_chat_inventory() {
 async fn static_chat_credentials() {
     let providers = builtin_providers(&http(), &empty_env(), &no_files())
         .unwrap_or_else(|e| panic!("providers: {e}"));
-    for (provider, case) in providers.iter().zip(&vectors()) {
+    let cases = vectors();
+    let ids: Vec<&str> = providers.iter().map(Provider::id).collect();
+    let wanted: Vec<&str> = cases
+        .iter()
+        .filter_map(|case| case["id"].as_str())
+        .collect();
+    assert_eq!(ids, wanted, "provider order");
+    for (provider, case) in providers.iter().zip(&cases) {
         let id = provider.id();
         let api_key = provider
             .auth()
@@ -320,6 +330,153 @@ async fn static_chat_credentials() {
     );
 }
 
+/// The fixed successful openai-completions response the OpenCode header
+/// replay consumes; only the request headers are under test.
+async fn serve_opencode_completions() -> MockServer {
+    let server = MockServer::start().await;
+    let sse = concat!(
+        "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n",
+        "\n",
+        "data: [DONE]\n",
+        "\n"
+    );
+    Mock::given(method("POST"))
+        .and(path("/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+fn opencode_stream_options(value: &Value) -> StreamOptions {
+    let mut options = StreamOptions::default();
+    if let Some(key) = value["apiKey"].as_str() {
+        options.api_key = Some(secrecy::SecretString::from(String::from(key)));
+    }
+    if let Some(retries) = value["maxRetries"].as_u64() {
+        options.max_retries = Some(u32::try_from(retries).unwrap_or(0));
+    }
+    if let Some(session_id) = value["sessionId"].as_str() {
+        options.session_id = Some(String::from(session_id));
+    }
+    if let Some(cache_retention) = value.get("cacheRetention") {
+        options.cache_retention = serde_json::from_value(cache_retention.clone())
+            .unwrap_or_else(|e| panic!("cacheRetention: {e}"));
+    }
+    options.headers = value["headers"].as_object().cloned();
+    options
+}
+
+/// Application-level headers in the same shape the generator records. The
+/// transport's machine-dependent or connection-specific headers are outside
+/// the adapter behavior being compared.
+fn recorded_request_headers(request: &wiremock::Request) -> Map<String, Value> {
+    let mut headers = Map::new();
+    for name in request.headers.keys() {
+        let name = name.as_str();
+        if name.starts_with("x-stainless-")
+            || matches!(
+                name,
+                "accept-encoding" | "connection" | "content-length" | "host" | "user-agent"
+            )
+        {
+            continue;
+        }
+        let values: Vec<String> = request
+            .headers
+            .get_all(name)
+            .iter()
+            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+            .collect();
+        headers.insert(String::from(name), Value::from(values.join(",")));
+    }
+    headers
+}
+
+/// OpenCode's private provider wrapper maps `sessionId` to exactly one
+/// `x-opencode-session` header on both request methods, while a caller-set
+/// key of any case wins — including `null`, which suppresses it.
+async fn replay_opencode_session_headers(providers: &[ovo_ai::provider::SpecProvider]) {
+    let cases = vectors();
+    let header_cases: Vec<&Value> = cases
+        .iter()
+        .filter(|case| !case["openCodeHeaders"].is_null())
+        .collect();
+    let header_ids: Vec<&str> = header_cases
+        .iter()
+        .filter_map(|case| case["id"].as_str())
+        .collect();
+    assert_eq!(header_ids, ["opencode", "opencode-go"]);
+    for case in header_cases {
+        let provider_id = case["id"].as_str().unwrap_or("?");
+        let provider = providers
+            .iter()
+            .find(|provider| provider.id() == provider_id)
+            .unwrap_or_else(|| panic!("{provider_id}: provider"));
+        let headers_case = &case["openCodeHeaders"];
+        let model_id = headers_case["modelId"].as_str().unwrap_or("?");
+        assert_eq!(
+            headers_case["modelApi"].as_str(),
+            Some("openai-completions"),
+            "{provider_id}: header replay uses the completions adapter"
+        );
+        for capture in headers_case["cases"].as_array().into_iter().flatten() {
+            let name = capture["name"].as_str().unwrap_or("?");
+            let server = serve_opencode_completions().await;
+            let mut model = provider
+                .get_models()
+                .iter()
+                .find(|model| model.id == model_id)
+                .unwrap_or_else(|| panic!("{provider_id}/{name}: model {model_id}"))
+                .clone();
+            model.base_url = server.uri();
+            let context: Context = serde_json::from_value(headers_case["context"].clone())
+                .unwrap_or_else(|e| panic!("{provider_id}/{name}: context: {e}"));
+            let context = normalize_context(&context);
+            // Repeat the same call: the wrapper is stateless, so no repeat may
+            // duplicate the session header.
+            for attempt in 0..2 {
+                let options = opencode_stream_options(&capture["options"]);
+                let stream = match capture["method"].as_str() {
+                    Some("stream") => provider.stream(&model, context.clone(), options),
+                    Some("streamSimple") => {
+                        let mut simple = SimpleStreamOptions::default();
+                        simple.base = options;
+                        provider.stream_simple(&model, context.clone(), simple)
+                    }
+                    method => panic!("{provider_id}/{name}: unknown method {method:?}"),
+                };
+                let message = stream.result().await;
+                assert!(
+                    message.error_message.is_none(),
+                    "{provider_id}/{name}/{attempt}: {}",
+                    message.error_message.unwrap_or_default()
+                );
+            }
+            let requests = server.received_requests().await.unwrap_or_default();
+            assert_eq!(requests.len(), 2, "{provider_id}/{name}: request count");
+            let want = capture["requestHeaders"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            for (attempt, request) in requests.iter().enumerate() {
+                let got = recorded_request_headers(request);
+                assert_eq!(got, want, "{provider_id}/{name}/{attempt}: request headers");
+                let session_values = request.headers.get_all("x-opencode-session").iter().count();
+                let wanted_session_values = usize::from(want.contains_key("x-opencode-session"));
+                assert_eq!(
+                    session_values, wanted_session_values,
+                    "{provider_id}/{name}/{attempt}: x-opencode-session occurrences"
+                );
+            }
+        }
+    }
+}
+
 /// Every protocol a built-in provider serves dispatches to its adapter: a
 /// request without a key fails in the adapter, not in dispatch.
 #[tokio::test]
@@ -360,11 +517,17 @@ async fn builtin_providers_dispatch_every_api() {
             apis.push(api);
         }
         let expected: &[&str] = match id.as_str() {
-            "anthropic" => &["anthropic-messages"],
+            "anthropic" | "minimax" | "minimax-cn" | "vercel-ai-gateway" => &["anthropic-messages"],
             "google" => &["google-generative-ai"],
             "google-vertex" => &["google-vertex"],
-            "openai" | "xai" => &["openai-responses"],
-            "openrouter" => &["openai-completions", "anthropic-messages"],
+            "meta" | "openai" | "xai" => &["openai-responses"],
+            "fireworks" | "openrouter" => &["anthropic-messages", "openai-completions"],
+            "opencode" | "opencode-go" => &[
+                "anthropic-messages",
+                "google-generative-ai",
+                "openai-completions",
+                "openai-responses",
+            ],
             _ => &["openai-completions"],
         };
         let mut sorted = apis.clone();
@@ -389,14 +552,40 @@ fn builtin_models_registers_every_provider() {
     assert_eq!(
         ids,
         [
+            "ant-ling",
             "anthropic",
+            "baseten",
+            "cerebras",
             "deepseek",
+            "fireworks",
             "google",
             "google-vertex",
             "groq",
+            "huggingface",
+            "kimi-coding",
+            "meta",
+            "minimax",
+            "minimax-cn",
+            "moonshotai",
+            "moonshotai-cn",
+            "nvidia",
             "openai",
+            "opencode",
+            "opencode-go",
             "openrouter",
-            "xai"
+            "qwen-token-plan",
+            "qwen-token-plan-cn",
+            "qwen-token-plan-individual",
+            "qwen-token-plan-individual-cn",
+            "together",
+            "vercel-ai-gateway",
+            "xai",
+            "xiaomi",
+            "xiaomi-token-plan-ams",
+            "xiaomi-token-plan-cn",
+            "xiaomi-token-plan-sgp",
+            "zai",
+            "zai-coding-cn"
         ]
     );
     assert!(models.get_model("openai", "gpt-5").is_some());

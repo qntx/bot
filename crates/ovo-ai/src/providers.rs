@@ -21,9 +21,13 @@ use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth};
 use crate::http::client::HttpClient;
 use crate::models::{CreateModelsOptions, Models, create_models};
 use crate::models_error::ModelsError;
+use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::{
     ApiDispatch, ChatApi, ModelType, ProviderAuth, ProviderSpec, SpecProvider, create_provider,
 };
+use crate::stream::AssistantStream;
+use crate::transcript::TranscriptContext;
+use crate::types::model::Model;
 
 /// Every built-in provider, in upstream's order.
 ///
@@ -35,18 +39,40 @@ pub fn builtin_providers(
     file_read: &Arc<dyn FileRead>,
 ) -> Result<Vec<SpecProvider>, ModelsError> {
     Ok(vec![
+        ant_ling(http)?,
         anthropic(http)?,
+        baseten(http)?,
+        cerebras(http)?,
         deepseek(http)?,
+        fireworks(http)?,
         google(http)?,
         google_vertex(http, env, file_read)?,
         groq(http)?,
+        huggingface(http)?,
+        kimi_coding(http)?,
+        meta(http)?,
+        minimax(http)?,
+        minimax_cn(http)?,
+        moonshotai(http)?,
+        moonshotai_cn(http)?,
+        nvidia(http)?,
         openai(http)?,
+        opencode(http)?,
+        opencode_go(http)?,
         openrouter(http)?,
         qwen_token_plan(http)?,
         qwen_token_plan_cn(http)?,
         qwen_token_plan_individual(http)?,
         qwen_token_plan_individual_cn(http)?,
+        together(http)?,
+        vercel_ai_gateway(http)?,
         xai(http)?,
+        xiaomi(http)?,
+        xiaomi_token_plan_ams(http)?,
+        xiaomi_token_plan_cn(http)?,
+        xiaomi_token_plan_sgp(http)?,
+        zai(http)?,
+        zai_coding_cn(http)?,
     ])
 }
 
@@ -85,7 +111,7 @@ pub fn anthropic_with_settings(
     provider(
         "anthropic",
         "Anthropic",
-        "https://api.anthropic.com",
+        Some("https://api.anthropic.com"),
         api_key,
         ApiDispatch::Single(Arc::new(AnthropicMessagesApi::with_settings(
             Arc::clone(http),
@@ -102,7 +128,7 @@ pub fn deepseek(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     provider(
         "deepseek",
         "DeepSeek",
-        "https://api.deepseek.com",
+        Some("https://api.deepseek.com"),
         ApiKeyAuth::env_api_key("DeepSeek API key", &["DEEPSEEK_API_KEY"]),
         completions(http),
     )
@@ -116,7 +142,7 @@ pub fn groq(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     provider(
         "groq",
         "Groq",
-        "https://api.groq.com/openai/v1",
+        Some("https://api.groq.com/openai/v1"),
         ApiKeyAuth::env_api_key("Groq API key", &["GROQ_API_KEY"]),
         completions(http),
     )
@@ -131,7 +157,7 @@ pub fn openai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     provider(
         "openai",
         "OpenAI",
-        "https://api.openai.com/v1",
+        Some("https://api.openai.com/v1"),
         ApiKeyAuth::env_api_key("OpenAI API key", &["OPENAI_API_KEY"]),
         responses(http),
     )
@@ -143,20 +169,219 @@ pub fn openai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
 /// # Errors
 /// As [`builtin_providers`].
 pub fn openrouter(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
-    let anthropic: Arc<dyn ChatApi> = Arc::new(AnthropicMessagesApi::new(Arc::clone(http)));
-    let completions: Arc<dyn ChatApi> = Arc::new(OpenAiCompletionsApi::new(Arc::clone(http)));
     provider(
         "openrouter",
         "OpenRouter",
-        "https://openrouter.ai/api/v1",
+        Some("https://openrouter.ai/api/v1"),
         ApiKeyAuth::env_api_key("OpenRouter API key", &["OPENROUTER_API_KEY"]),
-        ApiDispatch::ByApi(
-            [
-                (String::from("anthropic-messages"), anthropic),
-                (String::from("openai-completions"), completions),
-            ]
-            .into(),
-        ),
+        by_api([
+            ("anthropic-messages", anthropic_messages_api(http)),
+            ("openai-completions", completions_api(http)),
+        ]),
+    )
+}
+
+/// `antLingProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn ant_ling(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "ant-ling",
+        "Ant Ling",
+        Some("https://api.ant-ling.com/v1"),
+        ApiKeyAuth::env_api_key("Ant Ling API key", &["ANT_LING_API_KEY"]),
+        completions(http),
+    )
+}
+
+/// `basetenProvider` (chat models; the TypeSafe classifier arrives with its
+/// protocol).
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn baseten(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "baseten",
+        "Baseten",
+        Some("https://inference.baseten.co/v1"),
+        ApiKeyAuth::env_api_key("Baseten API key", &["BASETEN_API_KEY"]),
+        completions(http),
+    )
+}
+
+/// `cerebrasProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn cerebras(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "cerebras",
+        "Cerebras",
+        Some("https://api.cerebras.ai/v1"),
+        ApiKeyAuth::env_api_key("Cerebras API key", &["CEREBRAS_API_KEY"]),
+        completions(http),
+    )
+}
+
+/// `fireworksProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn fireworks(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "fireworks",
+        "Fireworks",
+        Some("https://api.fireworks.ai/inference"),
+        ApiKeyAuth::env_api_key("Fireworks API key", &["FIREWORKS_API_KEY"]),
+        by_api([
+            ("anthropic-messages", anthropic_messages_api(http)),
+            ("openai-completions", completions_api(http)),
+        ]),
+    )
+}
+
+/// `huggingfaceProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn huggingface(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "huggingface",
+        "Hugging Face",
+        Some("https://router.huggingface.co/v1"),
+        ApiKeyAuth::env_api_key("Hugging Face token", &["HF_TOKEN"]),
+        completions(http),
+    )
+}
+
+/// `kimiCodingProvider` (OAuth sign-in arrives with the OAuth flows).
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn kimi_coding(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "kimi-coding",
+        "Kimi For Coding",
+        Some("https://api.kimi.com/coding/v1"),
+        ApiKeyAuth::env_api_key("Kimi API key", &["KIMI_API_KEY"]),
+        completions(http),
+    )
+}
+
+/// `metaProvider` (OAuth sign-in arrives with the OAuth flows).
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn meta(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "meta",
+        "Meta",
+        Some("https://api.meta.ai/v1"),
+        ApiKeyAuth::env_api_key("Meta Model API key", &["META_API_KEY"]),
+        responses(http),
+    )
+}
+
+/// `minimaxProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn minimax(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "minimax",
+        "MiniMax",
+        Some("https://api.minimax.io/anthropic"),
+        ApiKeyAuth::env_api_key("MiniMax API key", &["MINIMAX_API_KEY"]),
+        anthropic_messages(http),
+    )
+}
+
+/// `minimaxCnProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn minimax_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "minimax-cn",
+        "MiniMax CN",
+        Some("https://api.minimaxi.com/anthropic"),
+        ApiKeyAuth::env_api_key("MiniMax CN API key", &["MINIMAX_CN_API_KEY"]),
+        anthropic_messages(http),
+    )
+}
+
+/// `moonshotaiProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn moonshotai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "moonshotai",
+        "Moonshot AI",
+        Some("https://api.moonshot.ai/v1"),
+        ApiKeyAuth::env_api_key("Moonshot AI API key", &["MOONSHOT_API_KEY"]),
+        completions(http),
+    )
+}
+
+/// `moonshotaiCnProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn moonshotai_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "moonshotai-cn",
+        "Moonshot AI CN",
+        Some("https://api.moonshot.cn/v1"),
+        ApiKeyAuth::env_api_key("Moonshot AI API key", &["MOONSHOT_API_KEY"]),
+        completions(http),
+    )
+}
+
+/// `nvidiaProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn nvidia(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "nvidia",
+        "NVIDIA",
+        Some("https://integrate.api.nvidia.com/v1"),
+        ApiKeyAuth::env_api_key("NVIDIA API key", &["NVIDIA_API_KEY"]),
+        completions(http),
+    )
+}
+
+/// `opencodeProvider` (chat models; the TypeSafe classifier arrives with its
+/// protocol). The provider has no base URL: every catalog model carries its
+/// protocol-specific endpoint.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn opencode(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "opencode",
+        "OpenCode Zen",
+        None,
+        ApiKeyAuth::env_api_key("OpenCode API key", &["OPENCODE_API_KEY"]),
+        opencode_apis(http),
+    )
+}
+
+/// `opencodeGoProvider` (chat models; the TypeSafe classifier arrives with its
+/// protocol). The provider has no base URL: every catalog model carries its
+/// protocol-specific endpoint.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn opencode_go(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "opencode-go",
+        "OpenCode Go",
+        None,
+        ApiKeyAuth::env_api_key("OpenCode API key", &["OPENCODE_API_KEY"]),
+        opencode_apis(http),
     )
 }
 
@@ -168,7 +393,7 @@ pub fn qwen_token_plan(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsErr
     provider(
         "qwen-token-plan",
         "Qwen Token Plan Team",
-        "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        Some("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"),
         ApiKeyAuth::env_api_key(
             "Qwen Token Plan Team API key",
             &["QWEN_TOKEN_PLAN_TEAM_API_KEY", "QWEN_TOKEN_PLAN_API_KEY"],
@@ -185,7 +410,7 @@ pub fn qwen_token_plan_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, Models
     provider(
         "qwen-token-plan-cn",
         "Qwen Token Plan Team CN",
-        "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+        Some("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"),
         ApiKeyAuth::env_api_key(
             "Qwen Token Plan Team CN API key",
             &[
@@ -205,7 +430,7 @@ pub fn qwen_token_plan_individual(http: &Arc<HttpClient>) -> Result<SpecProvider
     provider(
         "qwen-token-plan-individual",
         "Qwen Token Plan Individual",
-        "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+        Some("https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"),
         ApiKeyAuth::env_api_key(
             "Qwen Token Plan Individual API key",
             &[
@@ -225,7 +450,7 @@ pub fn qwen_token_plan_individual_cn(http: &Arc<HttpClient>) -> Result<SpecProvi
     provider(
         "qwen-token-plan-individual-cn",
         "Qwen Token Plan Individual CN",
-        "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+        Some("https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1"),
         ApiKeyAuth::env_api_key(
             "Qwen Token Plan Individual CN API key",
             &[
@@ -233,6 +458,128 @@ pub fn qwen_token_plan_individual_cn(http: &Arc<HttpClient>) -> Result<SpecProvi
                 "QWEN_TOKEN_PLAN_CN_API_KEY",
             ],
         ),
+        completions(http),
+    )
+}
+
+/// `togetherProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn together(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "together",
+        "Together",
+        Some("https://api.together.ai/v1"),
+        ApiKeyAuth::env_api_key("Together API key", &["TOGETHER_API_KEY"]),
+        completions(http),
+    )
+}
+
+/// `vercelAIGatewayProvider` (chat models; the TypeSafe classifier arrives
+/// with its protocol).
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn vercel_ai_gateway(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "vercel-ai-gateway",
+        "Vercel AI Gateway",
+        Some("https://ai-gateway.vercel.sh"),
+        ApiKeyAuth::env_api_key("Vercel AI Gateway API key", &["AI_GATEWAY_API_KEY"]),
+        anthropic_messages(http),
+    )
+}
+
+/// `xiaomiProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn xiaomi(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "xiaomi",
+        "Xiaomi",
+        Some("https://api.xiaomimimo.com/v1"),
+        ApiKeyAuth::env_api_key("Xiaomi API key", &["XIAOMI_API_KEY"]),
+        completions(http),
+    )
+}
+
+/// `xiaomiTokenPlanAmsProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn xiaomi_token_plan_ams(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "xiaomi-token-plan-ams",
+        "Xiaomi Token Plan AMS",
+        Some("https://token-plan-ams.xiaomimimo.com/v1"),
+        ApiKeyAuth::env_api_key(
+            "Xiaomi Token Plan AMS API key",
+            &["XIAOMI_TOKEN_PLAN_AMS_API_KEY"],
+        ),
+        completions(http),
+    )
+}
+
+/// `xiaomiTokenPlanCnProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn xiaomi_token_plan_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "xiaomi-token-plan-cn",
+        "Xiaomi Token Plan CN",
+        Some("https://token-plan-cn.xiaomimimo.com/v1"),
+        ApiKeyAuth::env_api_key(
+            "Xiaomi Token Plan CN API key",
+            &["XIAOMI_TOKEN_PLAN_CN_API_KEY"],
+        ),
+        completions(http),
+    )
+}
+
+/// `xiaomiTokenPlanSgpProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn xiaomi_token_plan_sgp(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "xiaomi-token-plan-sgp",
+        "Xiaomi Token Plan SGP",
+        Some("https://token-plan-sgp.xiaomimimo.com/v1"),
+        ApiKeyAuth::env_api_key(
+            "Xiaomi Token Plan SGP API key",
+            &["XIAOMI_TOKEN_PLAN_SGP_API_KEY"],
+        ),
+        completions(http),
+    )
+}
+
+/// `zaiProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn zai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "zai",
+        "Z.AI",
+        Some("https://api.z.ai/api/coding/paas/v4"),
+        ApiKeyAuth::env_api_key("Z.AI API key", &["ZAI_API_KEY"]),
+        completions(http),
+    )
+}
+
+/// `zaiCodingCnProvider`.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn zai_coding_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "zai-coding-cn",
+        "Z.AI Coding CN",
+        Some("https://open.bigmodel.cn/api/coding/paas/v4"),
+        ApiKeyAuth::env_api_key("Z.AI Coding CN API key", &["ZAI_CODING_CN_API_KEY"]),
         completions(http),
     )
 }
@@ -245,7 +592,7 @@ pub fn xai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     provider(
         "xai",
         "xAI",
-        "https://api.x.ai/v1",
+        Some("https://api.x.ai/v1"),
         ApiKeyAuth::env_api_key("xAI API key", &["XAI_API_KEY"]),
         responses(http),
     )
@@ -259,7 +606,7 @@ pub fn google(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     provider(
         "google",
         "Google",
-        "https://generativelanguage.googleapis.com/v1beta",
+        Some("https://generativelanguage.googleapis.com/v1beta"),
         ApiKeyAuth::env_api_key("Gemini API key", &["GEMINI_API_KEY"]),
         ApiDispatch::Single(Arc::new(GoogleGenerativeAiApi::new(Arc::clone(http)))),
     )
@@ -386,26 +733,123 @@ fn resolve_vertex_auth(
     })
 }
 
+fn anthropic_messages_api(http: &Arc<HttpClient>) -> Arc<dyn ChatApi> {
+    Arc::new(AnthropicMessagesApi::new(Arc::clone(http)))
+}
+
+fn completions_api(http: &Arc<HttpClient>) -> Arc<dyn ChatApi> {
+    Arc::new(OpenAiCompletionsApi::new(Arc::clone(http)))
+}
+
+fn google_generative_ai_api(http: &Arc<HttpClient>) -> Arc<dyn ChatApi> {
+    Arc::new(GoogleGenerativeAiApi::new(Arc::clone(http)))
+}
+
+fn responses_api(http: &Arc<HttpClient>) -> Arc<dyn ChatApi> {
+    Arc::new(OpenAiResponsesApi::new(Arc::clone(http)))
+}
+
+fn anthropic_messages(http: &Arc<HttpClient>) -> ApiDispatch {
+    ApiDispatch::Single(anthropic_messages_api(http))
+}
+
 fn completions(http: &Arc<HttpClient>) -> ApiDispatch {
-    ApiDispatch::Single(Arc::new(OpenAiCompletionsApi::new(Arc::clone(http))))
+    ApiDispatch::Single(completions_api(http))
 }
 
 fn responses(http: &Arc<HttpClient>) -> ApiDispatch {
-    ApiDispatch::Single(Arc::new(OpenAiResponsesApi::new(Arc::clone(http))))
+    ApiDispatch::Single(responses_api(http))
+}
+
+fn opencode_apis(http: &Arc<HttpClient>) -> ApiDispatch {
+    by_api([
+        (
+            "anthropic-messages",
+            opencode_stream(anthropic_messages_api(http)),
+        ),
+        (
+            "google-generative-ai",
+            opencode_stream(google_generative_ai_api(http)),
+        ),
+        ("openai-completions", opencode_stream(completions_api(http))),
+        ("openai-responses", opencode_stream(responses_api(http))),
+    ])
+}
+
+fn by_api<const N: usize>(entries: [(&str, Arc<dyn ChatApi>); N]) -> ApiDispatch {
+    ApiDispatch::ByApi(
+        entries
+            .into_iter()
+            .map(|(api, implementation)| (String::from(api), implementation))
+            .collect(),
+    )
+}
+
+/// `withOpenCodeSessionHeader`: a caller-set key of any case wins, even
+/// when its value is `null` (which suppresses the header on the wire).
+fn with_opencode_session_header(mut options: StreamOptions) -> StreamOptions {
+    const HEADER: &str = "x-opencode-session";
+    let Some(session_id) = options.session_id.clone() else {
+        return options;
+    };
+    let caller_set = options
+        .headers
+        .as_ref()
+        .is_some_and(|headers| headers.keys().any(|key| key.eq_ignore_ascii_case(HEADER)));
+    if !caller_set {
+        options
+            .headers
+            .get_or_insert_with(Map::new)
+            .insert(String::from(HEADER), Value::from(session_id));
+    }
+    options
+}
+
+/// The private `ProviderStreams` decorator upstream applies to every
+/// OpenCode API implementation.
+struct OpenCodeSessionHeaderApi {
+    inner: Arc<dyn ChatApi>,
+}
+
+impl ChatApi for OpenCodeSessionHeaderApi {
+    fn stream(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: StreamOptions,
+    ) -> AssistantStream {
+        self.inner
+            .stream(model, context, with_opencode_session_header(options))
+    }
+
+    fn stream_simple(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: SimpleStreamOptions,
+    ) -> AssistantStream {
+        let mut options = options;
+        options.base = with_opencode_session_header(options.base);
+        self.inner.stream_simple(model, context, options)
+    }
+}
+
+fn opencode_stream(api: Arc<dyn ChatApi>) -> Arc<dyn ChatApi> {
+    Arc::new(OpenCodeSessionHeaderApi { inner: api })
 }
 
 /// `createProvider` for a built-in provider and its embedded chat models.
 fn provider(
     id: &str,
     name: &str,
-    base_url: &str,
+    base_url: Option<&str>,
     api_key: ApiKeyAuth,
     api: ApiDispatch,
 ) -> Result<SpecProvider, ModelsError> {
     create_provider(ProviderSpec {
         id: id.to_owned(),
         name: Some(name.to_owned()),
-        base_url: Some(base_url.to_owned()),
+        base_url: base_url.map(str::to_owned),
         headers: None,
         auth: ProviderAuth {
             api_key: Some(api_key),

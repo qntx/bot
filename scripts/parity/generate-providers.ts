@@ -1,8 +1,9 @@
 /**
  * `generate-providers.ts` — vectors for the built-in providers ovo registers (AI-PROVIDERS-ALL):
  * from pi's real `builtinProviders()`, each provider's id, name, base URL, headers, auth names, and
- * the result of its API-key `resolve` for a set of environments and stored credentials. Run with
- * `node scripts/parity/generate-providers.ts`.
+ * the result of its API-key `resolve` for a set of environments and stored credentials. For the
+ * OpenCode providers it also records the outgoing request headers of synthetic stream and
+ * stream-simple calls. Run with `node scripts/parity/generate-providers.ts`.
  */
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,6 +23,13 @@ type Provider = {
   baseUrl?: string;
   headers?: unknown;
   auth: { apiKey?: { name: string; resolve: Resolve }; oauth?: { name: string } };
+  getModels: () => Array<{ id: string; api: string }>;
+  stream: (model: unknown, context: unknown, options: Json) => { result: () => Promise<unknown> };
+  streamSimple: (
+    model: unknown,
+    context: unknown,
+    options: Json,
+  ) => { result: () => Promise<unknown> };
 };
 
 function isProviderList(value: unknown): value is Provider[] {
@@ -47,11 +55,170 @@ if (!isProviderList(builtin)) {
 }
 
 const root = join(import.meta.dirname, "../..");
-const registered = new Set(
-  readdirSync(join(root, "crates/ovo-ai/catalog"))
-    .filter((file) => file.endsWith(".json"))
-    .map((file) => file.slice(0, -".json".length)),
+
+/** The static, key-backed chat providers ovo registers, in pi's `builtinProviders()` order. */
+const EXPECTED_PROVIDERS = [
+  "ant-ling",
+  "anthropic",
+  "baseten",
+  "cerebras",
+  "deepseek",
+  "fireworks",
+  "google",
+  "google-vertex",
+  "groq",
+  "huggingface",
+  "kimi-coding",
+  "meta",
+  "minimax",
+  "minimax-cn",
+  "moonshotai",
+  "moonshotai-cn",
+  "nvidia",
+  "openai",
+  "opencode",
+  "opencode-go",
+  "openrouter",
+  "qwen-token-plan",
+  "qwen-token-plan-cn",
+  "qwen-token-plan-individual",
+  "qwen-token-plan-individual-cn",
+  "together",
+  "vercel-ai-gateway",
+  "xai",
+  "xiaomi",
+  "xiaomi-token-plan-ams",
+  "xiaomi-token-plan-cn",
+  "xiaomi-token-plan-sgp",
+  "zai",
+  "zai-coding-cn",
+] as const;
+
+const catalogProviders = readdirSync(join(root, "crates/ovo-ai/catalog"))
+  .filter((file) => file.endsWith(".json"))
+  .map((file) => file.slice(0, -".json".length));
+const missingCatalogs = EXPECTED_PROVIDERS.filter((id) => !catalogProviders.includes(id));
+const extraCatalogs = catalogProviders.filter(
+  (id) => !(EXPECTED_PROVIDERS as ReadonlyArray<string>).includes(id),
 );
+if (missingCatalogs.length > 0 || extraCatalogs.length > 0) {
+  throw new Error(
+    `catalog set differs from the registered subset; missing: ${missingCatalogs.join(", ") || "none"}; extra: ${extraCatalogs.join(", ") || "none"}`,
+  );
+}
+const registered = new Set<string>(EXPECTED_PROVIDERS);
+
+const SSE = [
+  'data: {"id":"c1","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+  "",
+  "data: [DONE]",
+  "",
+  "",
+].join("\n");
+
+type CapturedRequest = { url: string; headers: Record<string, string>; body: string };
+
+/** A `fetch` double that records the request the real provider dispatch assembles. */
+function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
+  return async (url: string | URL | Request, init?: RequestInit) => {
+    const headers: Record<string, string> = {};
+    for (const [key, value] of new Headers(init?.headers)) {
+      // `x-stainless-*` is SDK telemetry; pi's default `user-agent` embeds the host platform and
+      // Node version, so freezing it would make the vectors machine-dependent.
+      if (!key.startsWith("x-stainless-") && !(key === "user-agent" && value.startsWith("pi/"))) {
+        headers[key] = value;
+      }
+    }
+    recorded.push({
+      url: url instanceof URL ? url.href : typeof url === "string" ? url : url.url,
+      headers,
+      body: typeof init?.body === "string" ? init.body : await new Response(init?.body).text(),
+    });
+    return new Response(SSE, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+}
+
+function errorOf(message: unknown): string | undefined {
+  return typeof message === "object" && message !== null && "errorMessage" in message
+    ? String(message.errorMessage)
+    : undefined;
+}
+
+/** Capture direct-provider `stream`/`streamSimple` request headers for one OpenCode provider. */
+async function captureOpenCodeHeaders(provider: Provider): Promise<Json> {
+  const model = provider.getModels().find((entry) => entry.api === "openai-completions");
+  if (model === undefined) {
+    throw new Error(`${provider.id}: no openai-completions chat model`);
+  }
+  const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+  const definitions = [
+    {
+      name: "stream-session",
+      method: "stream",
+      options: { sessionId: "conversation-1", cacheRetention: "none" },
+    },
+    {
+      name: "stream-simple-session",
+      method: "streamSimple",
+      options: { sessionId: "conversation-1", cacheRetention: "none" },
+    },
+    {
+      name: "stream-caller-header",
+      method: "stream",
+      options: {
+        sessionId: "generated-value",
+        headers: { "X-OpenCode-Session": "caller-value" },
+      },
+    },
+    {
+      name: "stream-caller-null",
+      method: "stream",
+      options: { sessionId: "generated-value", headers: { "X-OpenCode-Session": null } },
+    },
+    {
+      name: "stream-simple-no-session",
+      method: "streamSimple",
+      options: { headers: { "x-custom": "value" } },
+    },
+  ] as const;
+  const captured: Json[] = [];
+  for (const definition of definitions) {
+    const recorded: CapturedRequest[] = [];
+    const options = {
+      apiKey: "sk-test",
+      maxRetries: 0,
+      ...definition.options,
+      fetch: captureFetch(recorded),
+    };
+    const stream =
+      definition.method === "stream"
+        ? provider.stream(model, context, options)
+        : provider.streamSimple(model, context, options);
+    // oxlint-disable-next-line no-await-in-loop -- one recorded request per case, in order
+    const result = await stream.result();
+    const failure = errorOf(result);
+    if (failure !== undefined && failure !== "") {
+      throw new Error(`${provider.id}/${definition.name}: ${failure}`);
+    }
+    const [request] = recorded;
+    if (request === undefined) {
+      throw new Error(`${provider.id}/${definition.name}: no request`);
+    }
+    const { fetch: _fetch, ...recordedOptions } = options;
+    captured.push({
+      name: definition.name,
+      method: definition.method,
+      options: recordedOptions,
+      requestHeaders: request.headers,
+    });
+  }
+  return {
+    modelId: model.id,
+    modelApi: model.api,
+    context,
+    cases: captured,
+  };
+}
 
 type EnvCase = [string, Json, Json | undefined, string[]?];
 
@@ -178,18 +345,40 @@ const VERTEX_CASES: EnvCase[] = [
 ];
 
 const PRIMARY_KEY: Record<string, string> = {
+  "ant-ling": "ANT_LING_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
+  baseten: "BASETEN_API_KEY",
+  cerebras: "CEREBRAS_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
+  fireworks: "FIREWORKS_API_KEY",
   google: "GEMINI_API_KEY",
   "google-vertex": "GOOGLE_CLOUD_API_KEY",
   groq: "GROQ_API_KEY",
+  huggingface: "HF_TOKEN",
+  "kimi-coding": "KIMI_API_KEY",
+  meta: "META_API_KEY",
+  minimax: "MINIMAX_API_KEY",
+  "minimax-cn": "MINIMAX_CN_API_KEY",
+  moonshotai: "MOONSHOT_API_KEY",
+  "moonshotai-cn": "MOONSHOT_API_KEY",
+  nvidia: "NVIDIA_API_KEY",
   openai: "OPENAI_API_KEY",
+  opencode: "OPENCODE_API_KEY",
+  "opencode-go": "OPENCODE_API_KEY",
   openrouter: "OPENROUTER_API_KEY",
   "qwen-token-plan": "QWEN_TOKEN_PLAN_TEAM_API_KEY",
   "qwen-token-plan-cn": "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
   "qwen-token-plan-individual": "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
   "qwen-token-plan-individual-cn": "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+  together: "TOGETHER_API_KEY",
+  "vercel-ai-gateway": "AI_GATEWAY_API_KEY",
   xai: "XAI_API_KEY",
+  xiaomi: "XIAOMI_API_KEY",
+  "xiaomi-token-plan-ams": "XIAOMI_TOKEN_PLAN_AMS_API_KEY",
+  "xiaomi-token-plan-cn": "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+  "xiaomi-token-plan-sgp": "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+  zai: "ZAI_API_KEY",
+  "zai-coding-cn": "ZAI_CODING_CN_API_KEY",
 };
 
 /** Alias precedence cases for Qwen's specific-before-regional key lists. */
@@ -200,6 +389,11 @@ const QWEN_ALIAS_CASES: Record<string, EnvCase[]> = {
       { QWEN_TOKEN_PLAN_TEAM_API_KEY: "team", QWEN_TOKEN_PLAN_API_KEY: "regional" },
       undefined,
     ],
+    [
+      "empty-team-falls-back-regional",
+      { QWEN_TOKEN_PLAN_TEAM_API_KEY: "", QWEN_TOKEN_PLAN_API_KEY: "regional" },
+      undefined,
+    ],
     ["regional-fallback", { QWEN_TOKEN_PLAN_API_KEY: "regional" }, undefined],
   ],
   "qwen-token-plan-cn": [
@@ -208,12 +402,22 @@ const QWEN_ALIAS_CASES: Record<string, EnvCase[]> = {
       { QWEN_TOKEN_PLAN_TEAM_CN_API_KEY: "team-cn", QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" },
       undefined,
     ],
+    [
+      "empty-team-falls-back-regional",
+      { QWEN_TOKEN_PLAN_TEAM_CN_API_KEY: "", QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" },
+      undefined,
+    ],
     ["regional-fallback", { QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" }, undefined],
   ],
   "qwen-token-plan-individual": [
     [
       "individual-beats-regional",
       { QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY: "individual", QWEN_TOKEN_PLAN_API_KEY: "regional" },
+      undefined,
+    ],
+    [
+      "empty-individual-falls-back-regional",
+      { QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY: "", QWEN_TOKEN_PLAN_API_KEY: "regional" },
       undefined,
     ],
     ["regional-fallback", { QWEN_TOKEN_PLAN_API_KEY: "regional" }, undefined],
@@ -225,6 +429,11 @@ const QWEN_ALIAS_CASES: Record<string, EnvCase[]> = {
         QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY: "individual-cn",
         QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn",
       },
+      undefined,
+    ],
+    [
+      "empty-individual-falls-back-regional",
+      { QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY: "", QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" },
       undefined,
     ],
     ["regional-fallback", { QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" }, undefined],
@@ -288,6 +497,10 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
     apiKeyAuth: apiKey?.name ?? null,
     oauth: provider.auth.oauth?.name ?? null,
     resolutions,
+    ...(provider.id === "opencode" || provider.id === "opencode-go"
+      ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
+        { openCodeHeaders: await captureOpenCodeHeaders(provider) }
+      : {}),
   });
 }
 if (cases.length !== registered.size) {

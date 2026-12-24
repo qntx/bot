@@ -6,6 +6,85 @@
   },
   "cases": [
     {
+      "id": "ant-ling",
+      "name": "Ant Ling",
+      "baseUrl": "https://api.ant-ling.com/v1",
+      "headers": null,
+      "apiKeyAuth": "Ant Ling API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "ANT_LING_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "ANT_LING_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "ANT_LING_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "ANT_LING_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "ANT_LING_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "ANT_LING_API_KEY"
+          }
+        }
+      ]
+    },
+    {
       "id": "anthropic",
       "name": "Anthropic",
       "baseUrl": "https://api.anthropic.com",
@@ -214,6 +293,164 @@
       ]
     },
     {
+      "id": "baseten",
+      "name": "Baseten",
+      "baseUrl": "https://inference.baseten.co/v1",
+      "headers": null,
+      "apiKeyAuth": "Baseten API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "BASETEN_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "BASETEN_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "BASETEN_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "BASETEN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "BASETEN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "BASETEN_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "cerebras",
+      "name": "Cerebras",
+      "baseUrl": "https://api.cerebras.ai/v1",
+      "headers": null,
+      "apiKeyAuth": "Cerebras API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "CEREBRAS_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "CEREBRAS_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "CEREBRAS_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "CEREBRAS_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "CEREBRAS_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "CEREBRAS_API_KEY"
+          }
+        }
+      ]
+    },
+    {
       "id": "deepseek",
       "name": "DeepSeek",
       "baseUrl": "https://api.deepseek.com",
@@ -288,6 +525,85 @@
               "apiKey": "from-env"
             },
             "source": "DEEPSEEK_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "fireworks",
+      "name": "Fireworks",
+      "baseUrl": "https://api.fireworks.ai/inference",
+      "headers": null,
+      "apiKeyAuth": "Fireworks API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "FIREWORKS_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "FIREWORKS_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "FIREWORKS_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "FIREWORKS_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "FIREWORKS_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "FIREWORKS_API_KEY"
           }
         }
       ]
@@ -653,6 +969,638 @@
       ]
     },
     {
+      "id": "huggingface",
+      "name": "Hugging Face",
+      "baseUrl": "https://router.huggingface.co/v1",
+      "headers": null,
+      "apiKeyAuth": "Hugging Face token",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "HF_TOKEN": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "HF_TOKEN": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "HF_TOKEN"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "HF_TOKEN": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "HF_TOKEN": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "HF_TOKEN"
+          }
+        }
+      ]
+    },
+    {
+      "id": "kimi-coding",
+      "name": "Kimi For Coding",
+      "baseUrl": "https://api.kimi.com/coding/v1",
+      "headers": null,
+      "apiKeyAuth": "Kimi API key",
+      "oauth": "Kimi Code (subscription)",
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "KIMI_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "KIMI_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "KIMI_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "KIMI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "KIMI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "KIMI_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "meta",
+      "name": "Meta",
+      "baseUrl": "https://api.meta.ai/v1",
+      "headers": null,
+      "apiKeyAuth": "Meta Model API key",
+      "oauth": "Meta (Muse subscription)",
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "META_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "META_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "META_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "META_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "META_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "META_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "minimax",
+      "name": "MiniMax",
+      "baseUrl": "https://api.minimax.io/anthropic",
+      "headers": null,
+      "apiKeyAuth": "MiniMax API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "MINIMAX_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "MINIMAX_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "MINIMAX_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "MINIMAX_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "MINIMAX_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "MINIMAX_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "minimax-cn",
+      "name": "MiniMax CN",
+      "baseUrl": "https://api.minimaxi.com/anthropic",
+      "headers": null,
+      "apiKeyAuth": "MiniMax CN API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "MINIMAX_CN_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "MINIMAX_CN_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "MINIMAX_CN_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "MINIMAX_CN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "MINIMAX_CN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "MINIMAX_CN_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "moonshotai",
+      "name": "Moonshot AI",
+      "baseUrl": "https://api.moonshot.ai/v1",
+      "headers": null,
+      "apiKeyAuth": "Moonshot AI API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "MOONSHOT_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "MOONSHOT_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "MOONSHOT_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "MOONSHOT_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "MOONSHOT_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "MOONSHOT_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "moonshotai-cn",
+      "name": "Moonshot AI CN",
+      "baseUrl": "https://api.moonshot.cn/v1",
+      "headers": null,
+      "apiKeyAuth": "Moonshot AI API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "MOONSHOT_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "MOONSHOT_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "MOONSHOT_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "MOONSHOT_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "MOONSHOT_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "MOONSHOT_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "nvidia",
+      "name": "NVIDIA",
+      "baseUrl": "https://integrate.api.nvidia.com/v1",
+      "headers": null,
+      "apiKeyAuth": "NVIDIA API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "NVIDIA_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "NVIDIA_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "NVIDIA_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "NVIDIA_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "NVIDIA_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "NVIDIA_API_KEY"
+          }
+        }
+      ]
+    },
+    {
       "id": "openai",
       "name": "OpenAI",
       "baseUrl": "https://api.openai.com/v1",
@@ -730,6 +1678,362 @@
           }
         }
       ]
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode Zen",
+      "baseUrl": null,
+      "headers": null,
+      "apiKeyAuth": "OpenCode API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "OPENCODE_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "OPENCODE_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "OPENCODE_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "OPENCODE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "OPENCODE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "OPENCODE_API_KEY"
+          }
+        }
+      ],
+      "openCodeHeaders": {
+        "modelId": "amazon-ergo-1.0",
+        "modelApi": "openai-completions",
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "cases": [
+          {
+            "name": "stream-session",
+            "method": "stream",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "sessionId": "conversation-1",
+              "cacheRetention": "none"
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json",
+              "x-opencode-session": "conversation-1"
+            }
+          },
+          {
+            "name": "stream-simple-session",
+            "method": "streamSimple",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "sessionId": "conversation-1",
+              "cacheRetention": "none"
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json",
+              "x-opencode-session": "conversation-1"
+            }
+          },
+          {
+            "name": "stream-caller-header",
+            "method": "stream",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "sessionId": "generated-value",
+              "headers": {
+                "X-OpenCode-Session": "caller-value"
+              }
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json",
+              "x-opencode-session": "caller-value"
+            }
+          },
+          {
+            "name": "stream-caller-null",
+            "method": "stream",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "sessionId": "generated-value",
+              "headers": {
+                "X-OpenCode-Session": null
+              }
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "stream-simple-no-session",
+            "method": "streamSimple",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "headers": {
+                "x-custom": "value"
+              }
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json",
+              "x-custom": "value"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "opencode-go",
+      "name": "OpenCode Go",
+      "baseUrl": null,
+      "headers": null,
+      "apiKeyAuth": "OpenCode API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "OPENCODE_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "OPENCODE_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "OPENCODE_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "OPENCODE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "OPENCODE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "OPENCODE_API_KEY"
+          }
+        }
+      ],
+      "openCodeHeaders": {
+        "modelId": "beam-contributor",
+        "modelApi": "openai-completions",
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "cases": [
+          {
+            "name": "stream-session",
+            "method": "stream",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "sessionId": "conversation-1",
+              "cacheRetention": "none"
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json",
+              "x-opencode-session": "conversation-1"
+            }
+          },
+          {
+            "name": "stream-simple-session",
+            "method": "streamSimple",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "sessionId": "conversation-1",
+              "cacheRetention": "none"
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json",
+              "x-opencode-session": "conversation-1"
+            }
+          },
+          {
+            "name": "stream-caller-header",
+            "method": "stream",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "sessionId": "generated-value",
+              "headers": {
+                "X-OpenCode-Session": "caller-value"
+              }
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json",
+              "x-opencode-session": "caller-value"
+            }
+          },
+          {
+            "name": "stream-caller-null",
+            "method": "stream",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "sessionId": "generated-value",
+              "headers": {
+                "X-OpenCode-Session": null
+              }
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "stream-simple-no-session",
+            "method": "streamSimple",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "headers": {
+                "x-custom": "value"
+              }
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json",
+              "x-custom": "value"
+            }
+          }
+        ]
+      }
     },
     {
       "id": "openrouter",
@@ -903,6 +2207,21 @@
           }
         },
         {
+          "name": "empty-team-falls-back-regional",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_API_KEY": "",
+            "QWEN_TOKEN_PLAN_API_KEY": "regional"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "regional"
+            },
+            "source": "QWEN_TOKEN_PLAN_API_KEY"
+          }
+        },
+        {
           "name": "regional-fallback",
           "env": {
             "QWEN_TOKEN_PLAN_API_KEY": "regional"
@@ -1008,6 +2327,21 @@
               "apiKey": "team-cn"
             },
             "source": "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY"
+          }
+        },
+        {
+          "name": "empty-team-falls-back-regional",
+          "env": {
+            "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY": "",
+            "QWEN_TOKEN_PLAN_CN_API_KEY": "regional-cn"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "regional-cn"
+            },
+            "source": "QWEN_TOKEN_PLAN_CN_API_KEY"
           }
         },
         {
@@ -1119,6 +2453,21 @@
           }
         },
         {
+          "name": "empty-individual-falls-back-regional",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY": "",
+            "QWEN_TOKEN_PLAN_API_KEY": "regional"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "regional"
+            },
+            "source": "QWEN_TOKEN_PLAN_API_KEY"
+          }
+        },
+        {
           "name": "regional-fallback",
           "env": {
             "QWEN_TOKEN_PLAN_API_KEY": "regional"
@@ -1227,6 +2576,21 @@
           }
         },
         {
+          "name": "empty-individual-falls-back-regional",
+          "env": {
+            "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY": "",
+            "QWEN_TOKEN_PLAN_CN_API_KEY": "regional-cn"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "regional-cn"
+            },
+            "source": "QWEN_TOKEN_PLAN_CN_API_KEY"
+          }
+        },
+        {
           "name": "regional-fallback",
           "env": {
             "QWEN_TOKEN_PLAN_CN_API_KEY": "regional-cn"
@@ -1238,6 +2602,164 @@
               "apiKey": "regional-cn"
             },
             "source": "QWEN_TOKEN_PLAN_CN_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "together",
+      "name": "Together",
+      "baseUrl": "https://api.together.ai/v1",
+      "headers": null,
+      "apiKeyAuth": "Together API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "TOGETHER_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "TOGETHER_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "TOGETHER_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "TOGETHER_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "TOGETHER_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "TOGETHER_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "vercel-ai-gateway",
+      "name": "Vercel AI Gateway",
+      "baseUrl": "https://ai-gateway.vercel.sh",
+      "headers": null,
+      "apiKeyAuth": "Vercel AI Gateway API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "AI_GATEWAY_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "AI_GATEWAY_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "AI_GATEWAY_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "AI_GATEWAY_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "AI_GATEWAY_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "AI_GATEWAY_API_KEY"
           }
         }
       ]
@@ -1317,6 +2839,480 @@
               "apiKey": "from-env"
             },
             "source": "XAI_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "xiaomi",
+      "name": "Xiaomi",
+      "baseUrl": "https://api.xiaomimimo.com/v1",
+      "headers": null,
+      "apiKeyAuth": "Xiaomi API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "XIAOMI_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "XIAOMI_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "XIAOMI_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "XIAOMI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "XIAOMI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "XIAOMI_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "xiaomi-token-plan-ams",
+      "name": "Xiaomi Token Plan AMS",
+      "baseUrl": "https://token-plan-ams.xiaomimimo.com/v1",
+      "headers": null,
+      "apiKeyAuth": "Xiaomi Token Plan AMS API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_AMS_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_AMS_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "XIAOMI_TOKEN_PLAN_AMS_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_AMS_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_AMS_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "XIAOMI_TOKEN_PLAN_AMS_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "xiaomi-token-plan-cn",
+      "name": "Xiaomi Token Plan CN",
+      "baseUrl": "https://token-plan-cn.xiaomimimo.com/v1",
+      "headers": null,
+      "apiKeyAuth": "Xiaomi Token Plan CN API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_CN_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_CN_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "XIAOMI_TOKEN_PLAN_CN_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_CN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_CN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "XIAOMI_TOKEN_PLAN_CN_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "xiaomi-token-plan-sgp",
+      "name": "Xiaomi Token Plan SGP",
+      "baseUrl": "https://token-plan-sgp.xiaomimimo.com/v1",
+      "headers": null,
+      "apiKeyAuth": "Xiaomi Token Plan SGP API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_SGP_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_SGP_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "XIAOMI_TOKEN_PLAN_SGP_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_SGP_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "XIAOMI_TOKEN_PLAN_SGP_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "XIAOMI_TOKEN_PLAN_SGP_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "zai",
+      "name": "Z.AI",
+      "baseUrl": "https://api.z.ai/api/coding/paas/v4",
+      "headers": null,
+      "apiKeyAuth": "Z.AI API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "ZAI_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "ZAI_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "ZAI_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "ZAI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "ZAI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "ZAI_API_KEY"
+          }
+        }
+      ]
+    },
+    {
+      "id": "zai-coding-cn",
+      "name": "Z.AI Coding CN",
+      "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+      "headers": null,
+      "apiKeyAuth": "Z.AI Coding CN API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "ZAI_CODING_CN_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "ZAI_CODING_CN_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "ZAI_CODING_CN_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "ZAI_CODING_CN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "ZAI_CODING_CN_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "ZAI_CODING_CN_API_KEY"
           }
         }
       ]

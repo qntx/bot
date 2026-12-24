@@ -18,16 +18,33 @@ use crate::types::model::AnyModel;
 pub const PIN: &str = include_str!("../catalog/PIN").trim_ascii();
 
 /// The embedded catalog files, by provider id.
-const CATALOGS: [(&str, &str); 12] = [
+const CATALOGS: [(&str, &str); 34] = [
+    ("ant-ling", include_str!("../catalog/ant-ling.json")),
     ("anthropic", include_str!("../catalog/anthropic.json")),
+    ("baseten", include_str!("../catalog/baseten.json")),
+    ("cerebras", include_str!("../catalog/cerebras.json")),
     ("deepseek", include_str!("../catalog/deepseek.json")),
+    ("fireworks", include_str!("../catalog/fireworks.json")),
     ("google", include_str!("../catalog/google.json")),
     (
         "google-vertex",
         include_str!("../catalog/google-vertex.json"),
     ),
     ("groq", include_str!("../catalog/groq.json")),
+    ("huggingface", include_str!("../catalog/huggingface.json")),
+    ("kimi-coding", include_str!("../catalog/kimi-coding.json")),
+    ("meta", include_str!("../catalog/meta.json")),
+    ("minimax", include_str!("../catalog/minimax.json")),
+    ("minimax-cn", include_str!("../catalog/minimax-cn.json")),
+    ("moonshotai", include_str!("../catalog/moonshotai.json")),
+    (
+        "moonshotai-cn",
+        include_str!("../catalog/moonshotai-cn.json"),
+    ),
+    ("nvidia", include_str!("../catalog/nvidia.json")),
     ("openai", include_str!("../catalog/openai.json")),
+    ("opencode", include_str!("../catalog/opencode.json")),
+    ("opencode-go", include_str!("../catalog/opencode-go.json")),
     ("openrouter", include_str!("../catalog/openrouter.json")),
     (
         "qwen-token-plan",
@@ -45,7 +62,30 @@ const CATALOGS: [(&str, &str); 12] = [
         "qwen-token-plan-individual-cn",
         include_str!("../catalog/qwen-token-plan-individual-cn.json"),
     ),
+    ("together", include_str!("../catalog/together.json")),
+    (
+        "vercel-ai-gateway",
+        include_str!("../catalog/vercel-ai-gateway.json"),
+    ),
     ("xai", include_str!("../catalog/xai.json")),
+    ("xiaomi", include_str!("../catalog/xiaomi.json")),
+    (
+        "xiaomi-token-plan-ams",
+        include_str!("../catalog/xiaomi-token-plan-ams.json"),
+    ),
+    (
+        "xiaomi-token-plan-cn",
+        include_str!("../catalog/xiaomi-token-plan-cn.json"),
+    ),
+    (
+        "xiaomi-token-plan-sgp",
+        include_str!("../catalog/xiaomi-token-plan-sgp.json"),
+    ),
+    ("zai", include_str!("../catalog/zai.json")),
+    (
+        "zai-coding-cn",
+        include_str!("../catalog/zai-coding-cn.json"),
+    ),
 ];
 
 /// A catalog's chat, image and classifier models, each in pi's order.
