@@ -206,6 +206,11 @@ async function captureOpenCodeHeaders(provider: Provider): Promise<Json> {
       options: { sessionId: "conversation-1", cacheRetention: "none" },
     },
     {
+      name: "stream-empty-session",
+      method: "stream",
+      options: { sessionId: "" },
+    },
+    {
       name: "stream-caller-header",
       method: "stream",
       options: {

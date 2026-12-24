@@ -276,7 +276,7 @@ pub fn get_opencode_session_headers(
     target: &ClientIdentityTarget,
     session_id: Option<&str>,
 ) -> Option<Vec<(String, String)>> {
-    if session_id.is_some() && is_opencode(target) {
+    if session_id.is_some_and(|id| !id.is_empty()) && is_opencode(target) {
         Some(vec![(
             "x-opencode-session".to_owned(),
             session_id?.to_owned(),

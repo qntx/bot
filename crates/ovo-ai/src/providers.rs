@@ -792,6 +792,10 @@ fn with_opencode_session_header(mut options: StreamOptions) -> StreamOptions {
     let Some(session_id) = options.session_id.clone() else {
         return options;
     };
+    // Upstream's truthiness check: an empty session id is no session.
+    if session_id.is_empty() {
+        return options;
+    }
     let caller_set = options
         .headers
         .as_ref()

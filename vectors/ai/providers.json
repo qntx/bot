@@ -2287,6 +2287,20 @@
             }
           },
           {
+            "name": "stream-empty-session",
+            "method": "stream",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "sessionId": ""
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json"
+            }
+          },
+          {
             "name": "stream-caller-header",
             "method": "stream",
             "options": {
@@ -2507,6 +2521,20 @@
               "authorization": "Bearer sk-test",
               "content-type": "application/json",
               "x-opencode-session": "conversation-1"
+            }
+          },
+          {
+            "name": "stream-empty-session",
+            "method": "stream",
+            "options": {
+              "apiKey": "sk-test",
+              "maxRetries": 0,
+              "sessionId": ""
+            },
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json"
             }
           },
           {

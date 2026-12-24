@@ -16,6 +16,7 @@ use ovo_ai::provider::{ModelType, Provider, SpecProvider, model_ids};
 use ovo_ai::providers::{builtin_models, builtin_providers};
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
+use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value, json};
@@ -187,6 +188,7 @@ async fn static_chat_inventory() {
     }
     replay_api_requests(&providers).await;
     replay_opencode_session_headers(&providers).await;
+    replay_opencode_cancellation(&providers).await;
 }
 
 /// parity: AI-AUTH-APIKEY
@@ -230,7 +232,10 @@ async fn static_chat_credentials() {
                 );
                 continue;
             }
-            let got = recorded(result.as_ref().ok().and_then(Option::as_ref));
+            let got = match result {
+                Ok(resolved) => recorded(resolved.as_ref()),
+                Err(error) => panic!("{id}/{name}: resolve: {error}"),
+            };
             assert!(
                 js_value_eq(&got, &resolution["result"]),
                 "{id}/{name}\n  got:  {got}\n  want: {}",
@@ -359,7 +364,8 @@ fn opencode_stream_options(value: &Value) -> StreamOptions {
         options.api_key = Some(secrecy::SecretString::from(String::from(key)));
     }
     if let Some(retries) = value["maxRetries"].as_u64() {
-        options.max_retries = Some(u32::try_from(retries).unwrap_or(0));
+        options.max_retries =
+            Some(u32::try_from(retries).unwrap_or_else(|e| panic!("maxRetries {retries}: {e}")));
     }
     if let Some(session_id) = value["sessionId"].as_str() {
         options.session_id = Some(String::from(session_id));
@@ -559,6 +565,7 @@ async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
             [
                 "stream-session",
                 "stream-simple-session",
+                "stream-empty-session",
                 "stream-caller-header",
                 "stream-caller-null",
                 "stream-simple-no-session"
@@ -614,6 +621,59 @@ async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
                     "{provider_id}/{name}/{attempt}: x-opencode-session occurrences"
                 );
             }
+        }
+    }
+}
+
+/// Cancellation reaches the wrapped adapter unchanged: a token cancelled
+/// before either OpenCode request method starts produces no HTTP request.
+async fn replay_opencode_cancellation(providers: &[SpecProvider]) {
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let context = normalize_context(&context);
+    for provider_id in ["opencode", "opencode-go"] {
+        let provider = providers
+            .iter()
+            .find(|provider| provider.id() == provider_id)
+            .unwrap_or_else(|| panic!("{provider_id}: provider"));
+        let mut model = provider
+            .get_models()
+            .iter()
+            .find(|model| model.api.as_str() == "openai-completions")
+            .unwrap_or_else(|| panic!("{provider_id}: completions model"))
+            .clone();
+        for method in ["stream", "streamSimple"] {
+            let server = serve_sse().await;
+            model.base_url = server.uri();
+            let mut options = StreamOptions::default();
+            options.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+            options.max_retries = Some(0);
+            options.session_id = Some(String::from("conversation-1"));
+            let signal = tokio_util::sync::CancellationToken::new();
+            signal.cancel();
+            options.signal = Some(signal);
+            let stream = match method {
+                "stream" => provider.stream(&model, context.clone(), options),
+                "streamSimple" => {
+                    let mut simple = SimpleStreamOptions::default();
+                    simple.base = options;
+                    provider.stream_simple(&model, context.clone(), simple)
+                }
+                other => panic!("{provider_id}: unknown method {other}"),
+            };
+            let message = stream.result().await;
+            assert_eq!(
+                message.stop_reason,
+                StopReason::Aborted,
+                "{provider_id}/{method}: stop reason"
+            );
+            let requests = server.received_requests().await.unwrap_or_default();
+            assert!(
+                requests.is_empty(),
+                "{provider_id}/{method}: cancellation before send produced HTTP"
+            );
         }
     }
 }

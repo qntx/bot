@@ -817,6 +817,12 @@ idPush(
   ),
 );
 idPush(
+  "opencode-session-empty",
+  "getOpenCodeSessionHeaders",
+  [{ provider: "opencode", baseUrl: "https://opencode.ai/zen/v1" }, ""],
+  getOpenCodeSessionHeaders({ provider: "opencode", baseUrl: "https://opencode.ai/zen/v1" }, ""),
+);
+idPush(
   "opencode-session-none",
   "getOpenCodeSessionHeaders",
   [openrouter, "session-1"],
