@@ -170,7 +170,17 @@ impl Models {
             .map_err(|e| crate::auth::types::AuthError::models(ModelsErrorCode::Auth, e));
         }
 
-        let stored = self.registry.credentials.read(provider.id()).await?;
+        let stored = self
+            .registry
+            .credentials
+            .read(provider.id())
+            .await
+            .map_err(|e| {
+                crate::auth::types::AuthError::models(
+                    ModelsErrorCode::Auth,
+                    format!("Credential store read failed for {}: {e}", provider.id()),
+                )
+            })?;
         match stored {
             Some(Credential::ApiKey(credential)) => {
                 let merged = match overrides.env.as_ref() {
@@ -236,7 +246,9 @@ impl Models {
         options: Option<&RequestOptions>,
     ) -> Result<(AnyModel, RequestParts), ModelsError> {
         let provider_id = model_ids(model).0;
-        let provider = self.require_provider(model)?;
+        // `require_provider` keeps the `"provider"` error for an unknown
+        // provider; `get_auth` re-fetches it by id internally.
+        self.require_provider(model)?;
         let fresh = CancellationToken::new();
         let signal = options.and_then(|o| o.signal.as_ref()).unwrap_or(&fresh);
         // `signal.throwIfAborted()` — an aborted signal fails the setup before
@@ -248,9 +260,8 @@ impl Models {
             ));
         }
         let resolution = self
-            .resolve_provider_auth(&*provider, &overrides_for(options), signal)
-            .await
-            .map_err(Self::auth_wrap)?;
+            .get_auth(ProviderOrModel::Model(model), &overrides_for(options))
+            .await?;
         let Some(resolution) = resolution else {
             return Err(ModelsError::new(
                 ModelsErrorCode::Auth,
@@ -275,6 +286,8 @@ impl Models {
                     .map(|(k, v)| (k, serde_json::Value::from(v)))
                     .collect::<serde_json::Map<String, serde_json::Value>>()
             });
+        // `resolution.auth.headers` already carries the model headers from
+        // `getAuth`, so the wire merge is session below auth below request.
         let headers = merge_headers(
             merge_headers(session_headers.as_ref(), resolution.auth.headers.as_ref()).as_ref(),
             options.and_then(|o| o.headers.as_ref()),
