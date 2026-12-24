@@ -60,6 +60,7 @@ const root = join(import.meta.dirname, "../..");
 const EXPECTED_PROVIDERS = [
   "ant-ling",
   "anthropic",
+  "azure",
   "baseten",
   "cerebras",
   "deepseek",
@@ -397,6 +398,7 @@ const VERTEX_CASES: EnvCase[] = [
 const PRIMARY_KEY: Record<string, string> = {
   "ant-ling": "ANT_LING_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
+  azure: "AZURE_OPENAI_API_KEY",
   baseten: "BASETEN_API_KEY",
   cerebras: "CEREBRAS_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
@@ -539,8 +541,13 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
       result: result ?? null,
     });
   }
-  // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
-  const apiRequests = await captureApiRequests(provider);
+  // Azure resolves its deployment-specific endpoint from options or env at stream time, so a
+  // static capture has no URL to pin; AI-API-AZURE proves both of its dispatches instead.
+  const apiRequests =
+    provider.id === "azure"
+      ? null
+      : // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
+        await captureApiRequests(provider);
   const openCodeHeaders =
     provider.id === "opencode" || provider.id === "opencode-go"
       ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order

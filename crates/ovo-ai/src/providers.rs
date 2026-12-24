@@ -10,6 +10,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::api::anthropic_messages::{AnthropicMessagesApi, AnthropicMessagesSettings};
+use crate::api::azure_openai_responses::AzureOpenAiResponsesApi;
 use crate::api::google_generative_ai::GoogleGenerativeAiApi;
 use crate::api::google_vertex::GoogleVertexApi;
 use crate::api::openai_completions::OpenAiCompletionsApi;
@@ -41,6 +42,7 @@ pub fn builtin_providers(
     Ok(vec![
         ant_ling(http)?,
         anthropic(http)?,
+        azure(http, env)?,
         baseten(http)?,
         cerebras(http)?,
         deepseek(http)?,
@@ -118,6 +120,164 @@ pub fn anthropic_with_settings(
             settings,
         ))),
     )
+}
+
+/// `azureProvider` — no base url: each request resolves the resource
+/// endpoint, and the completions wrapper resolves it before dispatch.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn azure(http: &Arc<HttpClient>, env: &Arc<dyn Env>) -> Result<SpecProvider, ModelsError> {
+    let responses: Arc<dyn ChatApi> = Arc::new(AzureOpenAiResponsesApi::new(
+        Arc::clone(http),
+        Arc::clone(env),
+    ));
+    let completions: Arc<dyn ChatApi> = Arc::new(AzureCompletionsApi::new(
+        OpenAiCompletionsApi::new(Arc::clone(http)),
+        Arc::clone(env),
+    ));
+    create_provider(ProviderSpec {
+        id: String::from("azure"),
+        name: Some(String::from("Azure")),
+        base_url: None,
+        headers: None,
+        auth: ProviderAuth {
+            api_key: Some(ApiKeyAuth::env_api_key(
+                "Azure OpenAI API key",
+                &["AZURE_OPENAI_API_KEY"],
+            )),
+            oauth: None,
+        },
+        models: crate::catalog::models("azure", ModelType::Chat)?,
+        api: Some(ApiDispatch::ByApi(
+            [
+                (String::from("azure-openai-responses"), responses),
+                (String::from("openai-completions"), completions),
+            ]
+            .into(),
+        )),
+        images: std::collections::BTreeMap::new(),
+        classifiers: std::collections::BTreeMap::new(),
+        fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
+    })
+}
+
+/// The provider wrapper upstream installs around the ordinary Chat
+/// Completions adapter: endpoint resolution before dispatch, then the
+/// deployment substitution before the caller's `onPayload`.
+struct AzureCompletionsApi {
+    inner: OpenAiCompletionsApi,
+    env: Arc<dyn Env>,
+}
+
+impl std::fmt::Debug for AzureCompletionsApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AzureCompletionsApi")
+            .finish_non_exhaustive()
+    }
+}
+
+impl AzureCompletionsApi {
+    const fn new(inner: OpenAiCompletionsApi, env: Arc<dyn Env>) -> Self {
+        Self { inner, env }
+    }
+
+    fn prepare(
+        &self,
+        model: &Model,
+        options: &StreamOptions,
+    ) -> Result<(Model, StreamOptions), String> {
+        let overrides = crate::api::azure_openai_responses::AzureEndpointOverrides::default();
+        let mut resolved = model.clone();
+        resolved.base_url = crate::api::azure_openai_responses::resolve_azure_base_url(
+            model,
+            overrides,
+            options.env.as_ref(),
+            self.env.as_ref(),
+        )?;
+        let options = with_azure_deployment_name(model, options, self.env.as_ref());
+        Ok((resolved, options))
+    }
+
+    fn endpoint_error(model: &Model, error: String) -> AssistantStream {
+        AssistantStream::failed(
+            crate::types::message::AssistantMessage::empty(
+                model,
+                crate::stream::accumulator::wall_ms(),
+            ),
+            error,
+        )
+    }
+}
+
+impl ChatApi for AzureCompletionsApi {
+    fn stream(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: StreamOptions,
+    ) -> AssistantStream {
+        match self.prepare(model, &options) {
+            Ok((resolved, options)) => self.inner.stream(&resolved, context, options),
+            Err(error) => Self::endpoint_error(model, error),
+        }
+    }
+
+    fn stream_simple(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        mut options: SimpleStreamOptions,
+    ) -> AssistantStream {
+        match self.prepare(model, &options.base) {
+            Ok((resolved, base)) => {
+                options.base = base;
+                self.inner.stream_simple(&resolved, context, options)
+            }
+            Err(error) => Self::endpoint_error(model, error),
+        }
+    }
+}
+
+/// `withDeploymentName`: the wrapper's hook inserts the deployment as
+/// `model`, then invokes the caller's hook. When the caller returns
+/// `undefined` or `null`, the deployment-substituted params remain.
+fn with_azure_deployment_name(
+    model: &Model,
+    options: &StreamOptions,
+    ambient_env: &dyn Env,
+) -> StreamOptions {
+    let deployment = crate::api::azure_openai_responses::resolve_deployment_name(
+        model,
+        crate::api::azure_openai_responses::AzureEndpointOverrides::default(),
+        options.env.as_ref(),
+        ambient_env,
+    );
+    if deployment == model.id {
+        return options.clone();
+    }
+    let caller = options.on_payload.clone();
+    let mut wrapped = options.clone();
+    wrapped.on_payload = Some(Arc::new(move |payload, payload_model| {
+        let mut params = payload.as_object().cloned().unwrap_or_default();
+        params.insert("model".into(), Value::from(deployment.clone()));
+        let params = Value::Object(params);
+        let caller = caller.clone();
+        let payload_model = payload_model.clone();
+        Box::pin(async move {
+            let replacement = match &caller {
+                Some(caller) => caller(&params, &payload_model).await,
+                None => None,
+            };
+            match replacement {
+                None | Some(Value::Null) => Some(params),
+                Some(value) => Some(value),
+            }
+        })
+    }));
+    wrapped
 }
 
 /// `deepseekProvider`.

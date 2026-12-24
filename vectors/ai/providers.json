@@ -401,6 +401,116 @@
       }
     },
     {
+      "id": "azure",
+      "name": "Azure",
+      "baseUrl": null,
+      "headers": null,
+      "apiKeyAuth": "Azure OpenAI API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "AZURE_OPENAI_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "AZURE_OPENAI_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "AZURE_OPENAI_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "AZURE_OPENAI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-empty-key",
+          "env": {
+            "AZURE_OPENAI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "AZURE_OPENAI_API_KEY"
+          }
+        },
+        {
+          "name": "stored-empty-key-no-env",
+          "env": {},
+          "credential": {
+            "type": "api_key",
+            "key": ""
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "AZURE_OPENAI_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "AZURE_OPENAI_API_KEY"
+          }
+        }
+      ],
+      "apiRequests": null
+    },
+    {
       "id": "baseten",
       "name": "Baseten",
       "baseUrl": "https://inference.baseten.co/v1",

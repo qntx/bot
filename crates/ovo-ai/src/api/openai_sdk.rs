@@ -77,10 +77,163 @@ pub(crate) fn client_api_key(provider: &str, options: &StreamOptions) -> Result<
 /// # Errors
 /// Returns `"Invalid URL"` when the joined URL does not parse.
 pub(crate) fn endpoint_url(base_url: &str, path: &str) -> Result<String, String> {
-    let separator = if base_url.ends_with('/') { "" } else { "/" };
-    url::Url::parse(&format!("{base_url}{separator}{path}"))
-        .map(String::from)
-        .map_err(|_| String::from("Invalid URL"))
+    endpoint_url_with_default_query(base_url, path, None)
+}
+
+/// `buildURL` with the client-level default query Azure uses for
+/// `api-version`. The endpoint methods themselves pass no request query.
+///
+/// # Errors
+/// Returns `"Invalid URL"` when the joined URL does not parse.
+pub(crate) fn endpoint_url_with_default_query(
+    base_url: &str,
+    path: &str,
+    default_query: Option<(&str, &str)>,
+) -> Result<String, String> {
+    let path = if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("/{path}")
+    };
+    let (mut url, base_pairs) = if base_url.contains('?') {
+        let mut base = url::Url::parse(base_url).map_err(|_| String::from("Invalid URL"))?;
+        let base_pairs: Vec<(String, String)> =
+            url::form_urlencoded::parse(base.query().unwrap_or_default().as_bytes())
+                .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                .collect();
+        let strip = base.path().ends_with('/') && path.starts_with('/');
+        base.set_query(None);
+        base.set_fragment(None);
+        let suffix = if strip {
+            path.strip_prefix('/').unwrap_or(&path)
+        } else {
+            &path
+        };
+        let joined = format!("{}{suffix}", base.as_str());
+        (
+            url::Url::parse(&joined).map_err(|_| String::from("Invalid URL"))?,
+            base_pairs,
+        )
+    } else {
+        let strip = base_url.ends_with('/') && path.starts_with('/');
+        let suffix = if strip {
+            path.strip_prefix('/').unwrap_or(&path)
+        } else {
+            &path
+        };
+        (
+            url::Url::parse(&format!("{base_url}{suffix}"))
+                .map_err(|_| String::from("Invalid URL"))?,
+            Vec::new(),
+        )
+    };
+
+    // `Object.fromEntries`: first insertion order, last value. The client
+    // default then overrides the base value in place.
+    let mut merged: Vec<(String, String)> = Vec::new();
+    for (name, value) in &base_pairs {
+        upsert_query_value(&mut merged, name, value.clone());
+    }
+    if let Some((name, value)) = default_query {
+        upsert_query_value(&mut merged, name, value.to_owned());
+    }
+
+    let default_name = default_query.map(|(name, _)| name);
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (name, _) in &base_pairs {
+        *counts.entry(name.as_str()).or_default() += 1;
+    }
+    let repeated =
+        |name: &str| counts.get(name).is_some_and(|count| *count > 1) && Some(name) != default_name;
+    let ordered = js_object_key_order(&merged);
+    let query = if base_pairs.iter().any(|(name, _)| repeated(name)) {
+        // When a base key repeats, the SDK rebuilds the result through
+        // `URLSearchParams`, whose form encoding differs from `qs`.
+        let mut pairs: Vec<(&str, &str)> = ordered
+            .iter()
+            .filter(|(name, _)| !repeated(name))
+            .map(|(name, value)| (name.as_str(), value.as_str()))
+            .collect();
+        for (name, value) in &base_pairs {
+            if repeated(name) {
+                pairs.push((name.as_str(), value.as_str()));
+            }
+        }
+        pairs
+            .iter()
+            .map(|(name, value)| {
+                format!(
+                    "{}={}",
+                    crate::auth::redact::form_encode(name),
+                    crate::auth::redact::form_encode(value)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    } else {
+        ordered
+            .iter()
+            .map(|(name, value)| format!("{}={}", qs_encode(name), qs_encode(value)))
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    if query.is_empty() {
+        return Ok(url.to_string());
+    }
+    url.set_query(Some(&query));
+    Ok(url.to_string())
+}
+
+fn upsert_query_value(pairs: &mut Vec<(String, String)>, key: &str, value: String) {
+    if let Some((_, existing)) = pairs.iter_mut().find(|(name, _)| name == key) {
+        *existing = value;
+    } else {
+        pairs.push((key.to_owned(), value));
+    }
+}
+
+/// JavaScript object key order: canonical array indices first in numeric
+/// order, then string keys in insertion order.
+fn js_object_key_order(pairs: &[(String, String)]) -> Vec<&(String, String)> {
+    let mut ordered: Vec<_> = pairs.iter().collect();
+    ordered.sort_by(|(left, _), (right, _)| {
+        match (
+            crate::json::array_index(left),
+            crate::json::array_index(right),
+        ) {
+            (Some(left), Some(right)) => left.cmp(&right),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        }
+    });
+    ordered
+}
+
+/// RFC 3986 percent-encoding used by the `OpenAI` SDK's `qs` query writer.
+fn qs_encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(char::from(byte));
+            }
+            _ => {
+                out.push('%');
+                out.push(hex_digit(byte >> 4));
+                out.push(hex_digit(byte & 0xF));
+            }
+        }
+    }
+    out
+}
+
+fn hex_digit(nibble: u8) -> char {
+    char::from(if nibble < 10 {
+        b'0' + nibble
+    } else {
+        b'A' + (nibble - 10)
+    })
 }
 
 /// The request headers in the order the SDK applies them.

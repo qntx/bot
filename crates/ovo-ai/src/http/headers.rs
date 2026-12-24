@@ -40,6 +40,14 @@ impl HeaderRecord {
     }
 }
 
+/// The fetch `Headers` value normalization: strip leading and trailing
+/// HTTP whitespace (tab, line feed, carriage return and space), leaving
+/// the interior untouched.
+#[cfg(feature = "http")]
+pub(crate) fn trim_http_whitespace(value: &str) -> &str {
+    value.trim_matches(|ch| matches!(ch, '\t' | '\n' | '\r' | ' '))
+}
+
 /// `ProviderHeaders = Record<string, string | null>` — a `null` value
 /// suppresses a provider default header of the same name.
 pub type ProviderHeaders = Map<String, Value>;

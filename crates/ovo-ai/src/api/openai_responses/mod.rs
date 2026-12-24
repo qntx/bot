@@ -21,16 +21,16 @@ use crate::options::{
     CacheRetention, SimpleStreamOptions, StreamOptions, build_base_options, resolve_cache_retention,
 };
 use crate::simple_options::resolve_sampling_params;
-use crate::transcript::{
-    TranscriptContext, get_declared_tools, resolve_transcript, resolve_transcript_tools,
-};
+use crate::transcript::{TranscriptContext, get_declared_tools, resolve_transcript};
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevel, ThinkingLevelMapValue};
 
-mod convert;
+pub(crate) mod convert;
+#[cfg(feature = "http")]
+pub(crate) mod shared;
 #[cfg(feature = "http")]
 mod stream;
 
-use convert::{ConvertOptions, ToolOptions, convert_messages, convert_tools, tool_support};
+use convert::{ConvertOptions, ToolOptions, prepare_responses_prompt};
 #[cfg(feature = "http")]
 pub use stream::OpenAiResponsesApi;
 
@@ -365,13 +365,7 @@ fn build_params(
 ) -> Result<Map<String, Value>, String> {
     let base = &options.base;
     let configuration_update = configuration_update_effort(model, options);
-    let support = tool_support(
-        compat.supports_mid_convo_system_messages,
-        compat.supports_additional_tools,
-        compat.supports_tool_search,
-    );
-    let request_tools = resolve_transcript_tools(transcript.messages(), support).request_tools;
-    let input = convert_messages(
+    let prepared = prepare_responses_prompt(
         model,
         transcript,
         &OPENAI_TOOL_CALL_PROVIDERS,
@@ -389,7 +383,7 @@ fn build_params(
 
     let mut params = Map::new();
     params.insert("model".into(), Value::from(model.id.clone()));
-    params.insert("input".into(), Value::from(input));
+    params.insert("input".into(), Value::from(prepared.input));
     params.insert("stream".into(), Value::Bool(true));
     if retention != CacheRetention::None
         && compat.prompt_cache_key_mode != PromptCacheKeyMode::Disabled
@@ -426,9 +420,8 @@ fn build_params(
     if let Some(tier) = options.service_tier {
         params.insert("service_tier".into(), Value::from(tier.as_str()));
     }
-    if !request_tools.is_empty() {
-        let tools = convert_tools(&request_tools, compat.tool_options(), false)?;
-        params.insert("tools".into(), Value::from(tools));
+    if !prepared.request_tools.is_empty() {
+        params.insert("tools".into(), Value::from(prepared.request_tools));
     }
     if let Some(tool_choice) = &options.tool_choice {
         params.insert("tool_choice".into(), tool_choice.clone());
@@ -506,7 +499,7 @@ fn insert_reasoning(
 }
 
 /// `thinkingLevelMap[level] ?? level`.
-fn mapped_effort<'a>(model: &'a Model, level: &'a str) -> &'a str {
+pub(crate) fn mapped_effort<'a>(model: &'a Model, level: &'a str) -> &'a str {
     match model
         .thinking_level_map
         .as_ref()
