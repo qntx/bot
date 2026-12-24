@@ -565,6 +565,39 @@ fn render_tool_removal_notice(names: &[String]) -> String {
     )
 }
 
+/// `prepareResponsesPrompt`: input items plus the top-level tools, already
+/// converted as the request sends them.
+pub(crate) struct PreparedResponsesPrompt {
+    /// The Responses `input` items.
+    pub input: Vec<Value>,
+    /// The converted top-level `tools` entries.
+    pub request_tools: Vec<Value>,
+}
+
+/// Place transcript-derived declarations and effort changes consistently in
+/// input and top-level request fields.
+///
+/// # Errors
+/// As [`convert_messages`] and [`convert_tools`].
+pub(crate) fn prepare_responses_prompt(
+    model: &Model,
+    context: &TranscriptContext,
+    allowed_tool_call_providers: &[&str],
+    options: &ConvertOptions<'_>,
+) -> Result<PreparedResponsesPrompt, String> {
+    let support = tool_support(
+        options.supports_mid_convo_system_messages,
+        options.supports_additional_tools,
+        options.supports_tool_search,
+    );
+    let request_tools = resolve_transcript_tools(context.messages(), support).request_tools;
+    let input = convert_messages(model, context, allowed_tool_call_providers, options)?;
+    Ok(PreparedResponsesPrompt {
+        input,
+        request_tools: convert_tools(&request_tools, options.tool_options, false)?,
+    })
+}
+
 /// `convertResponsesTools`: grammar tools as `custom` tools, the rest as
 /// function tools; tools loaded by a tool search are deferred.
 ///

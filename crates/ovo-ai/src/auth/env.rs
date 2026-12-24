@@ -75,6 +75,24 @@ pub fn env_get(env: &dyn Env, name: &str) -> Option<String> {
     env.get(name).filter(|v| !v.is_empty())
 }
 
+/// `getProviderEnvValue` — the option env first, then the injected
+/// ambient env. Library code never reads the process environment itself.
+#[must_use]
+pub fn env_value(
+    name: &str,
+    env: Option<&serde_json::Map<String, serde_json::Value>>,
+    ambient_env: &dyn Env,
+) -> Option<String> {
+    if let Some(value) = env
+        .and_then(|env| env.get(name))
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| !value.is_empty())
+    {
+        return Some(value.to_owned());
+    }
+    env_get(ambient_env, name)
+}
+
 /// `overlayEnvAuthContext`: provider-injected env wins over the
 /// ambient `Env` — without reading the process environment.
 #[derive(Debug)]
