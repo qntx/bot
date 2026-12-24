@@ -5,7 +5,9 @@ use ovo_ai::provider::BoxFuture;
 mod registrar;
 mod runner;
 
-pub use registrar::{Contribution, Flag, FlagKind, Registrar};
+pub use registrar::{
+    Command, CommandHandler, Contribution, Flag, FlagKind, Registrar, Renderer, View,
+};
 pub use runner::Runner;
 
 /// A statically linked factory. Start background work only on session start.
@@ -39,6 +41,23 @@ pub enum ExtensionError {
     /// The factory or handler could not complete.
     #[error("extension failed")]
     Failed,
+    /// Commands need a nonempty invocation name.
+    #[error("command name cannot be empty")]
+    EmptyCommand,
+    /// Tool arguments must be objects.
+    #[error("tool parameters require an object schema")]
+    InvalidSchema,
+    /// A replaceable built-in lost a tool, command or flag name.
+    #[error("built-in displaced by another extension")]
+    Replaced,
+    /// Another extension already registered this tool.
+    #[error("tool {name} already belongs to {winner}")]
+    ToolConflict {
+        /// Tool name.
+        name: String,
+        /// First owner in load order.
+        winner: String,
+    },
     /// The runner adds the owner and operation to the failure.
     #[error("{owner} ({event}): {source}")]
     At {
