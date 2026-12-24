@@ -265,6 +265,18 @@
       "classes": []
     },
     {
+      "id": "AI-CATALOG-REMOTE",
+      "upstream": [
+        "packages/ai/src/models.ts",
+        "packages/coding-agent/src/core/models-store.ts",
+        "packages/coding-agent/src/core/remote-catalog-provider.ts",
+        "packages/coding-agent/src/core/agent-session-services.ts"
+      ],
+      "vectors": ["vectors/harness/catalog.json"],
+      "rust": ["crates/ovo-harness/tests/it/catalog.rs"],
+      "classes": ["key-order"]
+    },
+    {
       "id": "AI-PROVIDERS-ALL",
       "upstream": [
         "packages/ai/src/providers/all.ts",
@@ -1054,7 +1066,7 @@
     "settings-ill-typed": "JSON values of the wrong type are treated as absent by typed settings accessors; upstream often returns the raw value.",
     "auth-invalid-file": "ovo reports an unparseable auth.json as an error; upstream AuthStorage serves its last snapshot.",
     "schema-error-enumeration": "TypeBox's error enumeration under anyOf unions is not reproduced; ovo reports the error header, file line and its own per-path list.",
-    "models-store": "pi writes agent/models-store.json as its model catalog cache at startup; ovo has no catalog cache, so exactly that file is ignored in config file comparisons.",
+    "models-store": "pi's built-in providers are already remote-catalog dynamic at startup, so pi creates agent/models-store.json; ovo wires the same cache here, but the HTTP overlay that makes built-ins dynamic follows in #281, so exactly that empty file is ignored in config file comparisons.",
     "untrusted-project-settings": "upstream reads project settings before resolving project trust and warns about invalid files; ovo resolves trust first and never reads untrusted project settings, so the warning line is absent.",
     "missing-value-error": "upstream reports a missing option value as an unknown-flag parse artifact; ovo rejects it with a deliberate `--x requires a value` error naming the flag.",
     "minimatch-extglob": "minimatch extglob patterns (`*(a)`, `+(a)`, `?(a)`, `@(a)`, `!(a)`) are unsupported in ovo's globset-based model scope matching.",

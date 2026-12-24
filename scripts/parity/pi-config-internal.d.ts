@@ -24,6 +24,13 @@ export declare function readStoredCredential(
   authPath?: string,
 ): StoredCredential | undefined;
 
+export declare class FileModelsStore {
+  constructor(path?: string);
+  read(providerId: string): Promise<Record<string, unknown> | undefined>;
+  write(providerId: string, entry: Record<string, unknown>): Promise<void>;
+  delete(providerId: string): Promise<void>;
+}
+
 export declare class ModelConfig {
   static load(modelsJsonPath: string | undefined): Promise<ModelConfig>;
   getProvider(providerId: string): unknown;

@@ -27,3 +27,14 @@ through a host-provided `SessionFactory`: new session, switch, fork
 (before a user message or at an entry, upstream's clone), import of a
 session file, and dispose. `AgentSession::session_stats` reports message
 counts, token and cost totals, and the current context usage.
+
+`providers::FileModelsStore` adapts the blocking
+`ovo_config::CatalogStore` at `<agent>/models-store.json` to `ovo-ai`'s
+async `ModelsStore`, running each locked filesystem operation in
+`spawn_blocking` and propagating refresh cancellation into lock acquisition.
+Hosts inject it through `CreateModelsOptions` so a
+dynamic provider refresh persists pi's provider-keyed catalog bytes and a
+later offline refresh restores them without network access. Store
+failures are typed `model_source` errors and never rewrite corrupt data.
+models.json composition is applied to the provider's current catalog, so
+overrides still apply after an offline restore or network refresh.

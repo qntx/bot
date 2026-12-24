@@ -121,6 +121,31 @@ fn to_vec_pretty<T: ?Sized + Serialize>(value: &T) -> Result<Vec<u8>, JsonError>
     Ok(std::mem::take(&mut *buffer.borrow_mut()))
 }
 
+/// Serialize a persisted JSON value with two-space indentation, JavaScript
+/// object-key ordering, and exact integer decimal values.
+///
+/// Unlike [`to_string_pretty`], this is not an ECMAScript wire writer:
+/// integers outside the safe `f64` range round-trip unchanged. Use it only
+/// for machine-owned persisted formats whose schema types integers.
+///
+/// # Errors
+/// Returns the `serde_json` error when serialization fails.
+pub fn to_string_pretty_exact<T: ?Sized + Serialize>(value: &T) -> Result<String, JsonError> {
+    let (writer, buffer) = SharedBuffer::pair();
+    {
+        let formatter = JsFormatter::pretty_exact(Rc::clone(&buffer));
+        let mut serializer = Serializer::with_formatter(writer, formatter);
+        value.serialize(&mut serializer).map_err(JsonError)?;
+    }
+    // serde_json only ever emits valid UTF-8.
+    String::from_utf8(std::mem::take(&mut *buffer.borrow_mut())).map_err(|error| {
+        JsonError(serde_json::Error::io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            error,
+        )))
+    })
+}
+
 /// Deserialize `text` the way `JSON.parse` would, minus the documented
 /// `input-limits` cases.
 ///
