@@ -514,7 +514,9 @@ const CHOICES_AND_REASONING: Case[] = [
   {
     name: "simple-clamps-unsupported-xhigh",
     simple: true,
-    model: reasoningModel({ thinkingLevelMap: { off: "none", high: "high", xhigh: null } }),
+    model: reasoningModel({
+      thinkingLevelMap: { off: "none", high: "high", xhigh: null, max: "max" },
+    }),
     context: ctx([user("q")]),
     options: options({ reasoning: "xhigh" }),
   },
@@ -640,6 +642,16 @@ const HOOKS: Case[] = [
     },
   },
   {
+    name: "simple-onPayload-patch",
+    simple: true,
+    model: model(),
+    context: ctx([user("q")]),
+    options: options(),
+    payloadPatch: {
+      set: { safePrompt: true },
+    },
+  },
+  {
     name: "onPayload-undefined-keeps-payload",
     model: model(),
     context: ctx([user("q")]),
@@ -682,6 +694,18 @@ const FAILURES: Case[] = [
     model: model(),
     context: ctx([user("q")]),
     options: { maxRetries: 0 },
+  },
+  {
+    name: "invalid-automatic-affinity-value",
+    model: model(),
+    context: ctx([user("q")]),
+    options: options({ sessionId: "会话" }),
+  },
+  {
+    name: "invalid-request-header-name",
+    model: model(),
+    context: ctx([user("q")]),
+    options: options({ headers: { "Bad Name": "value" } }),
   },
   {
     name: "malformed-base-url",

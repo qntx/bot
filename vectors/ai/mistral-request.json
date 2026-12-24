@@ -3963,7 +3963,8 @@
 				"thinkingLevelMap": {
 					"off": "none",
 					"high": "high",
-					"xhigh": null
+					"xhigh": null,
+					"max": "max"
 				}
 			},
 			"context": {
@@ -3991,7 +3992,7 @@
 						}
 					],
 					"maxTokens": 4096,
-					"reasoningEffort": "high"
+					"reasoningEffort": "max"
 				}
 			],
 			"request": {
@@ -4002,7 +4003,7 @@
 					"authorization": "Bearer sk-test",
 					"content-type": "application/json"
 				},
-				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"reasoning_effort\":\"high\"}"
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"reasoning_effort\":\"max\"}"
 			}
 		},
 		{
@@ -4548,6 +4549,71 @@
 			}
 		},
 		{
+			"name": "simple-onPayload-patch",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"payloadPatch": {
+				"set": {
+					"safePrompt": true
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"safe_prompt\":true}"
+			}
+		},
+		{
 			"name": "onPayload-undefined-keeps-payload",
 			"model": {
 				"id": "mistral-large-4",
@@ -4839,6 +4905,113 @@
 			},
 			"request": {
 				"error": "No API key for provider: mistral"
+			}
+		},
+		{
+			"name": "invalid-automatic-affinity-value",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"sessionId": "会话"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"promptCacheKey": "会话"
+				}
+			],
+			"request": {
+				"error": "Cannot convert argument to a ByteString because the character at index 0 has a value of 20250 which is greater than 255."
+			}
+		},
+		{
+			"name": "invalid-request-header-name",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"headers": {
+					"Bad Name": "value"
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					]
+				}
+			],
+			"request": {
+				"error": "Headers.set: \"Bad Name\" is an invalid header name."
 			}
 		},
 		{

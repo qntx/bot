@@ -8,12 +8,14 @@ use std::sync::{Arc, Mutex};
 
 use ovo_ai::api::mistral_conversations::{
     MistralConversationsApi, MistralOptions, MistralPromptMode, MistralReasoningEffort,
+    MistralRequest,
 };
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
 use ovo_ai::transcript::normalize_context;
 use ovo_testkit::support::{js_value_eq, vector_cases};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
+use tokio::sync::Barrier;
 
 fn vectors() -> Vec<Value> {
     vector_cases("vectors/ai/mistral-request.json")
@@ -30,6 +32,7 @@ fn stream_options(options: &Value) -> StreamOptions {
         .as_str()
         .map(|key| secrecy::SecretString::from(key.to_owned()));
     value.temperature = options["temperature"].as_f64();
+    value.sampling_params = options["samplingParams"].as_object().cloned();
     value.max_tokens = options["maxTokens"].as_u64();
     value.cache_retention = options["cacheRetention"]
         .as_str()
@@ -209,24 +212,23 @@ async fn mistral_request() {
     let api = MistralConversationsApi::new(http());
     for case in vectors() {
         let name = case["name"].as_str().unwrap_or("?");
-        assert_eq!(
-            case["request"]["method"].as_str().unwrap_or("POST"),
-            "POST",
-            "{name}: vector method"
-        );
         let model: ovo_ai::types::model::Model = serde_json::from_value(case["model"].clone())
             .unwrap_or_else(|e| panic!("{name}: model: {e}"));
         let context: ovo_ai::types::context::Context =
             serde_json::from_value(case["context"].clone())
                 .unwrap_or_else(|e| panic!("{name}: context: {e}"));
         let transcript = normalize_context(&context);
-        let mut options = if case["simple"].as_bool() == Some(true) {
-            MistralOptions::from_simple(&model, &transcript, &simple_options(&case["options"]))
-                .unwrap_or_else(|error| panic!("{name}: simple options: {error}"))
+        let (options, hook_seen) = if case["simple"].as_bool() == Some(true) {
+            let mut simple = simple_options(&case["options"]);
+            let hook_seen = install_payload_hook(&case, &mut simple.base);
+            let options = MistralOptions::from_simple(&model, &transcript, &simple)
+                .unwrap_or_else(|error| panic!("{name}: simple options: {error}"));
+            (options, hook_seen)
         } else {
-            mistral_options(&case["options"])
+            let mut options = mistral_options(&case["options"]);
+            let hook_seen = install_payload_hook(&case, &mut options.base);
+            (options, hook_seen)
         };
-        let hook_seen = install_payload_hook(&case, &mut options.base);
         let prepared = api.prepare(&model, &transcript, &options).await;
         assert_hook_seen(&case, &hook_seen);
         if let Some(expected_error) = case["request"]["error"].as_str() {
@@ -238,6 +240,11 @@ async fn mistral_request() {
             continue;
         }
         let request = prepared.unwrap_or_else(|e| panic!("{name}: prepare: {e}"));
+        assert_eq!(
+            case["request"]["method"].as_str(),
+            Some(MistralRequest::METHOD),
+            "{name}: vector method"
+        );
         assert_eq!(
             request.url,
             case["request"]["url"].as_str().unwrap_or_default(),
@@ -258,6 +265,87 @@ async fn mistral_request() {
     }
 }
 
+/// Header validation failures describe the invalid shape without copying a
+/// bearer token or custom header value into the error.
+#[tokio::test]
+async fn mistral_header_errors_do_not_echo_secret_values() {
+    let case = vectors()
+        .into_iter()
+        .find(|case| case["name"].as_str() == Some("basic-text"))
+        .unwrap_or_else(|| panic!("basic vector missing"));
+    let model: ovo_ai::types::model::Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let context: ovo_ai::types::context::Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = normalize_context(&context);
+    let mut options = mistral_options(&case["options"]);
+    options.base.api_key = Some(secrecy::SecretString::from(
+        "sk-secret\nembedded".to_owned(),
+    ));
+
+    let error = MistralConversationsApi::new(http())
+        .prepare(&model, &transcript, &options)
+        .await
+        .err()
+        .unwrap_or_else(|| panic!("invalid authorization header prepared successfully"));
+    assert_eq!(error, "Headers.set: invalid header value.");
+    assert!(!error.contains("sk-secret"), "secret in error: {error}");
+}
+
+fn collision_context(tool_call_id: &str) -> ovo_ai::types::context::Context {
+    serde_json::from_value(json!({
+        "messages": [
+            { "role": "user", "content": "q", "timestamp": 0 },
+            {
+                "role": "assistant",
+                "content": [{
+                    "type": "toolCall",
+                    "id": tool_call_id,
+                    "name": "read",
+                    "arguments": {},
+                }],
+                "api": "openai-responses",
+                "provider": "openai",
+                "model": "gpt-5",
+                "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0 },
+                },
+                "stopReason": "toolUse",
+                "timestamp": 0,
+            },
+            {
+                "role": "toolResult",
+                "toolCallId": tool_call_id,
+                "toolName": "read",
+                "content": [{ "type": "text", "text": "done" }],
+                "isError": false,
+                "timestamp": 0,
+            },
+        ],
+    }))
+    .unwrap_or_else(|error| panic!("collision context: {error}"))
+}
+
+fn assert_collision_body(request: &MistralRequest, label: &str) {
+    let body: Value = serde_json::from_slice(&request.body)
+        .unwrap_or_else(|error| panic!("{label}: request body json: {error}"));
+    assert_eq!(
+        body["messages"][1]["tool_calls"][0]["id"].as_str(),
+        Some("abc123def"),
+        "{label}: tool call id"
+    );
+    assert_eq!(
+        body["messages"][2]["tool_call_id"].as_str(),
+        Some("abc123def"),
+        "{label}: tool result id"
+    );
+}
+
 /// Concurrent preparation shares neither the collision maps nor header state,
 /// and request `Debug` cannot leak the bearer tokens those headers carry.
 #[tokio::test]
@@ -268,24 +356,33 @@ async fn mistral_prepare_state_is_request_local_and_debug_redacts() {
         .unwrap_or_else(|| panic!("collision vector missing"));
     let model: ovo_ai::types::model::Model =
         serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
-    let context: ovo_ai::types::context::Context =
-        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
-    let transcript = normalize_context(&context);
+    let first_transcript = normalize_context(&collision_context("abc123def"));
+    let second_transcript = normalize_context(&collision_context("abc123def!!!"));
+    let barrier = Arc::new(Barrier::new(2));
     let make_options = |key: &str| {
+        let barrier = Arc::clone(&barrier);
         let mut options = mistral_options(&case["options"]);
         options.base.api_key = Some(secrecy::SecretString::from(key.to_owned()));
+        options.base.on_payload = Some(Arc::new(move |_, _| {
+            let barrier = Arc::clone(&barrier);
+            Box::pin(async move {
+                barrier.wait().await;
+                None
+            })
+        }));
         options
     };
     let first_options = make_options("sk-first");
     let second_options = make_options("sk-second");
     let api = MistralConversationsApi::new(http());
     let (first, second) = tokio::join!(
-        api.prepare(&model, &transcript, &first_options),
-        api.prepare(&model, &transcript, &second_options)
+        api.prepare(&model, &first_transcript, &first_options),
+        api.prepare(&model, &second_transcript, &second_options)
     );
     let first = first.unwrap_or_else(|error| panic!("first: {error}"));
     let second = second.unwrap_or_else(|error| panic!("second: {error}"));
-    assert_eq!(first.body, second.body, "tool ids are request-local");
+    assert_collision_body(&first, "first");
+    assert_collision_body(&second, "second");
     assert_eq!(
         first.headers["authorization"].as_str(),
         Some("Bearer sk-first")
