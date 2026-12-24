@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::ipc::Channel;
 use tokio::sync::Mutex;
 
-const UPDATE_FLUSH_INTERVAL: Duration = Duration::from_millis(33);
+const UPDATE_FLUSH_INTERVAL: Duration = Duration::from_nanos(33_333_334);
 const SHORT_RESULT_LIMIT: usize = 160;
 
 /// One window-facing session update. This is a view of the harness events,
@@ -544,9 +544,10 @@ mod tests {
         FauxMessageOptions, FauxOptions, FauxResponseStep, faux_assistant_message,
         faux_assistant_message_with, faux_provider, faux_text, faux_tool_call,
     };
+    use proptest::prelude::*;
     use serde_json::{Map, Value, json};
 
-    use super::{SessionError, SessionHost, SessionUpdate};
+    use super::{SessionError, SessionHost, SessionUpdate, UpdateJoiner};
 
     fn scripted_registration(
         responses: Vec<FauxResponseStep>,
@@ -587,6 +588,37 @@ mod tests {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(update);
+            Ok(())
+        });
+        (channel, updates)
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the waiting reader is a synchronous test thread by design"
+    )]
+    fn waiting_capture_channel(
+        wait: std::time::Duration,
+    ) -> (
+        tauri::ipc::Channel<SessionUpdate>,
+        Arc<Mutex<Vec<SessionUpdate>>>,
+    ) {
+        let updates = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&updates);
+        let (sender, receiver) = std::sync::mpsc::channel::<Value>();
+        std::thread::spawn(move || {
+            std::thread::sleep(wait);
+            while let Ok(value) = receiver.recv() {
+                let update = decode_update(&value);
+                captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(update);
+            }
+        });
+        let channel = tauri::ipc::Channel::new(move |body| {
+            let value = body.deserialize::<Value>().expect("update json");
+            sender.send(value).expect("waiting reader queue");
             Ok(())
         });
         (channel, updates)
@@ -643,6 +675,49 @@ mod tests {
         std::fs::create_dir_all(&work).expect("work");
         std::fs::create_dir_all(&agent).expect("agent");
         (temp, work, agent)
+    }
+
+    fn text_events(chunks: &[String]) -> Vec<ovo_harness::SessionEvent> {
+        let empty =
+            ovo_agent::AgentMessage::Assistant(Box::new(faux_assistant_message(vec![faux_text(
+                "",
+            )])));
+        let mut events = vec![ovo_harness::SessionEvent::MessageStart { message: empty }];
+        let mut cumulative = String::new();
+        for chunk in chunks {
+            cumulative.push_str(chunk);
+            let message =
+                ovo_agent::AgentMessage::Assistant(Box::new(faux_assistant_message(vec![
+                    faux_text(&cumulative),
+                ])));
+            events.push(ovo_harness::SessionEvent::MessageUpdate {
+                message,
+                assistant_message_event: ovo_ai::stream::AssistantMessageEvent::TextDelta {
+                    content_index: 0,
+                    delta: chunk.clone(),
+                },
+            });
+        }
+        let final_message = ovo_agent::AgentMessage::Assistant(Box::new(faux_assistant_message(
+            vec![faux_text(&cumulative)],
+        )));
+        events.push(ovo_harness::SessionEvent::MessageEnd {
+            message: final_message,
+        });
+        events.push(ovo_harness::SessionEvent::AgentSettled { aborted: false });
+        events
+    }
+
+    fn apply_text_updates(updates: &[SessionUpdate]) -> String {
+        let mut text = String::new();
+        for update in updates {
+            match update {
+                SessionUpdate::MessageStarted => text.clear(),
+                SessionUpdate::Text { text: next } => text.clone_from(next),
+                _ => {}
+            }
+        }
+        text
     }
 
     async fn wait_for_idle(host: &SessionHost) {
@@ -729,6 +804,43 @@ mod tests {
         ));
         host.close().await.expect("close");
         assert!(!host.state().await.open);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forwarding_joins_many_small_text_updates_for_a_waiting_reader() {
+        let (_temp, work, agent) = fixture();
+        let final_text = "abcdefghijklmnopqrstuvwxyz".repeat(48);
+        let chunk_count = final_text.len() / 4;
+        let responses = vec![FauxResponseStep::Message(Box::new(faux_assistant_message(
+            vec![faux_text(&final_text)],
+        )))];
+        let host = SessionHost::for_test(agent, vec![scripted_registration(responses, None)]);
+        let (channel, updates) = waiting_capture_channel(std::time::Duration::from_millis(75));
+        host.open(work, channel).await.expect("open");
+
+        host.send("write a long answer".to_owned())
+            .await
+            .expect("send");
+        wait_for_idle(&host).await;
+        assert!(!wait_for_run_end(&updates).await);
+
+        let events = captured(&updates);
+        assert!(matches!(
+            events.last(),
+            Some(SessionUpdate::RunEnded { aborted: false })
+        ));
+        let texts = events
+            .iter()
+            .filter_map(|event| match event {
+                SessionUpdate::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert!(texts.len() < chunk_count);
+        assert!(texts.iter().all(|text| final_text.starts_with(text)));
+        assert_eq!(texts.last().copied(), Some(final_text.as_str()));
+        assert_eq!(apply_text_updates(&events), final_text);
+        host.close().await.expect("close");
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -838,5 +950,45 @@ mod tests {
 
         let error = host.send("hello".to_owned()).await.expect_err("no session");
         assert!(matches!(error, SessionError::NoSession));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(64))]
+
+        /// Arbitrary text chunking and arbitrary flush grouping always leave
+        /// the cumulative window text at the assistant message's final text.
+        #[test]
+        fn joined_updates_equal_final_text_for_any_stream_split(
+            chunks in prop::collection::vec("[a-z]{1,8}", 1..20),
+            flush_mask in prop::collection::vec(any::<bool>(), 1..64)
+        ) {
+            let final_text = chunks.concat();
+            let events = text_events(&chunks);
+            let mut joiner = UpdateJoiner::default();
+            let mut received = Vec::new();
+            let mut flush_mask = flush_mask.iter().copied().cycle();
+            for event in &events {
+                let flush_now = joiner.push(event);
+                if flush_now || flush_mask.next().unwrap_or(false) {
+                    received.extend(joiner.updates.drain(..));
+                }
+            }
+            received.extend(joiner.updates.drain(..));
+
+            let mut previous_len = 0;
+            for update in &received {
+                if let SessionUpdate::Text { text } = update {
+                    prop_assert!(final_text.starts_with(text));
+                    prop_assert!(text.len() >= previous_len);
+                    previous_len = text.len();
+                }
+            }
+            prop_assert_eq!(apply_text_updates(&received), final_text);
+            let run_ended = matches!(
+                received.last(),
+                Some(SessionUpdate::RunEnded { aborted: false })
+            );
+            prop_assert!(run_ended);
+        }
     }
 }
