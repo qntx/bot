@@ -37,12 +37,16 @@ pub(crate) enum SessionUpdate {
     /// A tool execution started.
     #[serde(rename = "toolStarted")]
     ToolStarted {
+        /// Tool call identifier.
+        id: String,
         /// Tool name.
         tool: String,
     },
     /// A tool execution finished.
     #[serde(rename = "toolFinished")]
     ToolFinished {
+        /// Tool call identifier.
+        id: String,
         /// Tool name.
         tool: String,
         /// Short text summary of the result.
@@ -456,18 +460,25 @@ impl UpdateJoiner {
                     });
                 }
             }
-            SessionEvent::ToolExecutionStart { tool_name, .. } => {
+            SessionEvent::ToolExecutionStart {
+                tool_call_id,
+                tool_name,
+                ..
+            } => {
                 self.push_update(SessionUpdate::ToolStarted {
+                    id: tool_call_id.clone(),
                     tool: tool_name.clone(),
                 });
             }
             SessionEvent::ToolExecutionEnd {
+                tool_call_id,
                 tool_name,
                 result,
                 is_error,
                 ..
             } => {
                 self.push_update(SessionUpdate::ToolFinished {
+                    id: tool_call_id.clone(),
                     tool: tool_name.clone(),
                     result: short_result(result),
                     is_error: *is_error,
@@ -650,8 +661,12 @@ mod tests {
         match kind {
             "messageStarted" => SessionUpdate::MessageStarted,
             "text" => SessionUpdate::Text { text: text("text") },
-            "toolStarted" => SessionUpdate::ToolStarted { tool: text("tool") },
+            "toolStarted" => SessionUpdate::ToolStarted {
+                id: text("id"),
+                tool: text("tool"),
+            },
             "toolFinished" => SessionUpdate::ToolFinished {
+                id: text("id"),
                 tool: text("tool"),
                 result: text("result"),
                 is_error: boolean("isError"),
@@ -792,11 +807,9 @@ mod tests {
                 .iter()
                 .any(|event| matches!(event, SessionUpdate::MessageStarted))
         );
-        assert!(
-            events.iter().any(
-                |event| matches!(event, SessionUpdate::ToolStarted { tool } if tool == "read")
-            )
-        );
+        assert!(events.iter().any(
+            |event| matches!(event, SessionUpdate::ToolStarted { tool, .. } if tool == "read")
+        ));
         assert!(events.iter().any(|event| matches!(
             event,
             SessionUpdate::ToolFinished { tool, is_error: false, .. } if tool == "read"
@@ -1014,6 +1027,67 @@ mod tests {
 
         let error = host.send("hello".to_owned()).await.expect_err("no session");
         assert!(matches!(error, SessionError::NoSession));
+    }
+
+    #[test]
+    fn tool_results_follow_their_call_ids() {
+        let events = vec![
+            ovo_harness::SessionEvent::ToolExecutionStart {
+                tool_call_id: "one".to_owned(),
+                tool_name: "read".to_owned(),
+                args: Value::Null,
+            },
+            ovo_harness::SessionEvent::ToolExecutionStart {
+                tool_call_id: "two".to_owned(),
+                tool_name: "read".to_owned(),
+                args: Value::Null,
+            },
+            ovo_harness::SessionEvent::ToolExecutionEnd {
+                tool_call_id: "two".to_owned(),
+                tool_name: "read".to_owned(),
+                result: ovo_agent::AgentToolResult::text("second"),
+                is_error: false,
+                duration_ms: None,
+            },
+            ovo_harness::SessionEvent::ToolExecutionEnd {
+                tool_call_id: "one".to_owned(),
+                tool_name: "read".to_owned(),
+                result: ovo_agent::AgentToolResult::text("first"),
+                is_error: false,
+                duration_ms: None,
+            },
+        ];
+        let mut joiner = UpdateJoiner::default();
+        for event in &events {
+            joiner.push(event);
+        }
+
+        let updates = joiner.updates.drain(..).collect::<Vec<_>>();
+        assert_eq!(
+            updates,
+            vec![
+                SessionUpdate::ToolStarted {
+                    id: "one".to_owned(),
+                    tool: "read".to_owned(),
+                },
+                SessionUpdate::ToolStarted {
+                    id: "two".to_owned(),
+                    tool: "read".to_owned(),
+                },
+                SessionUpdate::ToolFinished {
+                    id: "two".to_owned(),
+                    tool: "read".to_owned(),
+                    result: "second".to_owned(),
+                    is_error: false,
+                },
+                SessionUpdate::ToolFinished {
+                    id: "one".to_owned(),
+                    tool: "read".to_owned(),
+                    result: "first".to_owned(),
+                    is_error: false,
+                },
+            ]
+        );
     }
 
     proptest! {

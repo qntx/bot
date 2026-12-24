@@ -24,6 +24,7 @@ type TranscriptEntryInput =
   | { kind: "user" | "assistant"; text: string }
   | {
       kind: "tool";
+      callId: string;
       tool: string;
       result?: string;
       isError: boolean;
@@ -87,12 +88,12 @@ function applySessionUpdate(
     return [...entries, { id, kind: "assistant", text: update.text }];
   }
   if (update.type === "toolStarted") {
-    return [...entries, { id, kind: "tool", tool: update.tool, isError: false }];
+    return [...entries, { id, kind: "tool", callId: update.id, tool: update.tool, isError: false }];
   }
   if (update.type === "toolFinished") {
     for (let index = entries.length - 1; index >= 0; index -= 1) {
       const entry = entries[index];
-      if (entry?.kind === "tool" && entry.tool === update.tool && entry.result === undefined) {
+      if (entry?.kind === "tool" && entry.callId === update.id && entry.result === undefined) {
         const next = [...entries];
         next[index] = {
           ...entry,
@@ -107,6 +108,7 @@ function applySessionUpdate(
       {
         id,
         kind: "tool",
+        callId: update.id,
         tool: update.tool,
         result: update.result,
         isError: update.isError,

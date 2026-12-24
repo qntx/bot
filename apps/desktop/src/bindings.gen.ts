@@ -94,10 +94,14 @@ export type SessionUpdate =
 text: string } | 
 /**  A tool execution started. */
 { type: "toolStarted"; 
+/**  Tool call identifier. */
+id: string; 
 /**  Tool name. */
 tool: string } | 
 /**  A tool execution finished. */
 { type: "toolFinished"; 
+/**  Tool call identifier. */
+id: string; 
 /**  Tool name. */
 tool: string; 
 /**  Short text summary of the result. */
