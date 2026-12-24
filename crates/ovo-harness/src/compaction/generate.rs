@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use ovo_agent::StreamFn;
 use ovo_ai::options::{CacheRetention, SimpleStreamOptions};
-use ovo_ai::retry::{RetryCallbacks, RetryPolicy, retry_assistant_call_fallible};
+use ovo_ai::retry::{RetryCallbacks, RetryPolicy, retry_assistant_call};
 use ovo_ai::text::content_text_blocks;
 use ovo_ai::transcript::{TranscriptContext, normalize_context};
 use ovo_ai::types::content::{TextContent, TextOrBlocksWithImages, UserContentBlock};
@@ -128,7 +128,7 @@ pub async fn complete_summarization(
             }
         }
     };
-    retry_assistant_call_fallible(produce, request.retry.as_ref(), &request.signal, callbacks).await
+    retry_assistant_call(produce, request.retry.as_ref(), &request.signal, callbacks).await
 }
 
 pub(crate) fn summarization_context(prompt_text: String, timestamp: i64) -> TranscriptContext {

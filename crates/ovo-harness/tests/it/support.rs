@@ -112,22 +112,11 @@ impl ovo_session::Sources for VectorSources {
     }
 
     fn uuid_v7(&self) -> String {
-        let queued = self.ids.lock().expect("session ids").pop_front();
-        if let Some(id) = queued {
-            return id;
-        }
-        // Upstream mints a routing id for a summarization whose stream then
-        // fails before dispatch (`sessionId ?? uuidv7()` in
-        // completeSummarization); that consumption is invisible to the
-        // vector, which records ids only through requests and session files.
-        // The value never reaches an expectation, so a deterministic
-        // stand-in keeps the recorded sequence aligned.
-        let n = {
-            let mut counter = self.counter.lock().expect("counter");
-            *counter += 1;
-            *counter
-        };
-        format!("{n:08x}-0000-7000-8000-{n:012x}")
+        self.ids
+            .lock()
+            .expect("session ids")
+            .pop_front()
+            .expect("recorded fresh routing id")
     }
 }
 

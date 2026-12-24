@@ -343,6 +343,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -1235,6 +1236,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -1897,6 +1899,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -2756,6 +2759,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -3884,6 +3888,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -4578,6 +4583,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "compaction_start",
@@ -5354,6 +5360,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -6190,6 +6197,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -6942,6 +6950,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -7394,6 +7403,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -8119,6 +8129,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -8938,6 +8949,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -9636,6 +9648,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -10088,6 +10101,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -10823,6 +10837,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -11642,6 +11657,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -12093,6 +12109,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -13094,6 +13111,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -13915,6 +13933,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -14368,6 +14387,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -14881,6 +14901,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -15414,6 +15435,7 @@
                     }
                   }
                 ],
+                "callCount": 1,
                 "events": [
                   {
                     "type": "agent_start"
@@ -15712,6 +15734,7 @@
                     }
                   }
                 ],
+                "callCount": 2,
                 "events": [
                   {
                     "type": "compaction_start",

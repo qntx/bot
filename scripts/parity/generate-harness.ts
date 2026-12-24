@@ -185,6 +185,7 @@ type FauxCore = {
   streamSimple: unknown;
   setResponses: (responses: unknown[]) => void;
   getPendingResponseCount: () => number;
+  state: { callCount: number; deferredFetchCount: number; cancelledDeferred: unknown[] };
 };
 type FauxModule = {
   registerFauxProvider: (
@@ -329,6 +330,12 @@ type Scenario = {
    * file; the resulting lines are recorded in the case input.
    */
   seed?: (manager: SessionManager) => void;
+  /**
+   * Upstream mints this many summarization routing ids (`sessionId ?? uuidv7()`) whose stream then
+   * fails before dispatch, so no request records them. The replay feeds back explicit placeholders
+   * to keep consumption strict.
+   */
+  unobservedRoutingIds?: number;
   phases: Phase[];
 };
 
@@ -380,6 +387,7 @@ function scenarios(): Scenario[] {
     {
       name: "invalid-http-idle-timeout-summary",
       upstreamTests: [],
+      unobservedRoutingIds: 1,
       settings: { httpIdleTimeoutMs: -1, compaction: { keepRecentTokens: 1 } },
       seed: (manager) => {
         seedUser(manager, `Seed 0: ${lorem("context", 50)}`, 0);
@@ -398,6 +406,7 @@ function scenarios(): Scenario[] {
     {
       name: "invalid-websocket-connect-timeout-summary",
       upstreamTests: [],
+      unobservedRoutingIds: 1,
       settings: { websocketConnectTimeoutMs: -1, compaction: { keepRecentTokens: 1 } },
       seed: (manager) => {
         seedUser(manager, `Seed 0: ${lorem("context", 50)}`, 0);
@@ -410,6 +419,36 @@ function scenarios(): Scenario[] {
           open: true,
           create: { model: "faux-1" },
           prompts: [{ compact: {}, at: 2000, responses: [] }],
+        },
+      ],
+    },
+    {
+      // Both timeouts invalid with an explicit provider timeout: the recorded
+      // error names httpIdleTimeoutMs, proving the validation order. The
+      // corrected file works on the next request of the same session.
+      name: "invalid-timeouts-reload-corrected",
+      upstreamTests: [],
+      settingsFiles: {
+        project: {
+          httpIdleTimeoutMs: -1,
+          websocketConnectTimeoutMs: -1,
+          retry: { provider: { timeoutMs: 5000 } },
+        },
+      },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Rejected.",
+              responses: [],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: "{}\n" },
+                { type: "reload" },
+              ],
+            },
+            { text: "Corrected.", responses: [reply([text("Works.")])] },
+          ],
         },
       ],
     },
@@ -1569,6 +1608,35 @@ function compactionScenarios(): Scenario[] {
       ],
     },
     {
+      // The first turn settles and the invalid value surfaces in the post-run
+      // check; the corrected file compacts and validates on the next request
+      // of the same session.
+      name: "invalid-compaction-reload-corrected",
+      upstreamTests: [],
+      settingsFiles: { project: { compaction: { reserveTokens: -1 } } },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "First turn.",
+              at: 1000,
+              responses: [replyAt(1000, [text("First answer.")])],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: "{}\n" },
+                { type: "reload" },
+              ],
+            },
+            {
+              text: "Second turn.",
+              at: 2000,
+              responses: [replyAt(2000, [text("Second answer.")])],
+            },
+          ],
+        },
+      ],
+    },
+    {
       name: "threshold-after-run",
       upstreamTests: [SUITE_COMPACTION, QUEUE_COMPACTION],
       models: SMALL_WINDOW,
@@ -2605,6 +2673,10 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       const prompts: Json[] = [];
       for (const prompt of phase.prompts) {
         now = T0 + (prompt.at ?? 0);
+        // Streams dispatched without a scripted response — or after the last
+        // one — record no request; the provider call count is the only
+        // observable of every dispatch, so the delta is part of the vector.
+        const callCountBefore = registration.state.callCount;
         const requests: Json[] = [];
         registration.setResponses(
           prompt.responses.map(
@@ -2855,6 +2927,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
                 unfiredActions: unfired,
               }),
           requests,
+          callCount: registration.state.callCount - callCountBefore,
           events: events.flatMap((event) => {
             if (prompt.omitBashChunkEvents === true && event.type === "bash_execution_update") {
               return [];
@@ -2928,6 +3001,9 @@ async function runScenario(scenario: Scenario): Promise<Case> {
         ? {}
         : { recordRetryOptions: scenario.recordRetryOptions }),
       ...(scenario.resources === undefined ? {} : { resources: scenario.resources }),
+      ...(scenario.unobservedRoutingIds === undefined
+        ? {}
+        : { unobservedRoutingIds: scenario.unobservedRoutingIds }),
       ...(scenario.agentFiles === undefined ? {} : { agentFiles: scenario.agentFiles }),
       ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
       phases: toJson(scenario.phases),

@@ -309,28 +309,6 @@ impl std::fmt::Debug for RetryCallbacks {
 /// `errorMessage`. `token` stands in for `AbortSignal` (ovo uses
 /// `CancellationToken`). When `policy` is `None` or
 /// disabled the first response returns unchanged.
-pub async fn retry_assistant_call<F, Fut>(
-    produce: F,
-    policy: Option<&RetryPolicy>,
-    token: &tokio_util::sync::CancellationToken,
-    callbacks: &mut RetryCallbacks,
-) -> AssistantMessage
-where
-    F: FnMut() -> Fut,
-    Fut: Future<Output = AssistantMessage>,
-{
-    let mut produce = produce;
-    let fallible = move || {
-        let future = produce();
-        async move { Ok::<AssistantMessage, std::convert::Infallible>(future.await) }
-    };
-    match retry_assistant_call_fallible(fallible, policy, token, callbacks).await {
-        Ok(response) => response,
-        Err(infallible) => match infallible {},
-    }
-}
-
-/// [`retry_assistant_call`] with a fallible producer.
 ///
 /// A failure before the response leaves the retry loop immediately, as an
 /// exception leaving upstream's `produce` does: no retry callbacks are emitted
@@ -338,7 +316,7 @@ where
 ///
 /// # Errors
 /// Returns the producer's pre-response failure unchanged.
-pub async fn retry_assistant_call_fallible<F, Fut, E>(
+pub async fn retry_assistant_call<F, Fut, E>(
     mut produce: F,
     policy: Option<&RetryPolicy>,
     token: &tokio_util::sync::CancellationToken,
@@ -508,13 +486,15 @@ mod tests {
 
     type Calls = Arc<AtomicU32>;
     type Finished = Arc<Mutex<Option<(bool, u32)>>>;
-    type Produce = dyn FnMut() -> std::pin::Pin<Box<dyn Future<Output = AssistantMessage>>>;
+    type Produce = dyn FnMut() -> std::pin::Pin<
+        Box<dyn Future<Output = Result<AssistantMessage, std::convert::Infallible>>>,
+    >;
 
     fn counting_produce(calls: &Calls, outcome: fn(u32) -> AssistantMessage) -> Box<Produce> {
         let calls = Arc::clone(calls);
         Box::new(move || {
             let calls = Arc::clone(&calls);
-            Box::pin(async move { outcome(calls.fetch_add(1, Ordering::Relaxed) + 1) })
+            Box::pin(async move { Ok(outcome(calls.fetch_add(1, Ordering::Relaxed) + 1)) })
         })
     }
 
@@ -550,7 +530,7 @@ mod tests {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push(format!("produce:{n}"));
-                err_then_ok(n + 1)
+                Ok(err_then_ok(n + 1))
             })
         })
     }
@@ -616,7 +596,8 @@ mod tests {
             &CancellationToken::new(),
             &mut RetryCallbacks::default(),
         )
-        .await;
+        .await
+        .expect("infallible produce");
         assert_eq!(res.content.len(), 1);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
@@ -639,7 +620,8 @@ mod tests {
             &CancellationToken::new(),
             &mut callbacks,
         )
-        .await;
+        .await
+        .expect("infallible produce");
         assert_eq!(res.stop_reason, StopReason::Aborted);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
         assert_eq!(scheduled.load(Ordering::Relaxed), 0);
@@ -657,7 +639,8 @@ mod tests {
             &CancellationToken::new(),
             &mut RetryCallbacks::default(),
         )
-        .await;
+        .await
+        .expect("infallible produce");
         assert_eq!(res.stop_reason, StopReason::Error);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
@@ -682,7 +665,8 @@ mod tests {
             &CancellationToken::new(),
             &mut callbacks,
         )
-        .await;
+        .await
+        .expect("infallible produce");
         assert_eq!(res.stop_reason, StopReason::Error);
         assert_eq!(calls.load(Ordering::Relaxed), 4); // 1 initial + 3 retries
         assert_eq!(scheduled.load(Ordering::Relaxed), 3);
@@ -745,7 +729,8 @@ mod tests {
             &CancellationToken::new(),
             &mut callbacks,
         )
-        .await;
+        .await
+        .expect("infallible produce");
         assert_eq!(res.content.len(), 1);
         assert_eq!(calls.load(Ordering::Relaxed), 3);
         assert_eq!(
@@ -771,7 +756,8 @@ mod tests {
             &CancellationToken::new(),
             &mut callbacks,
         )
-        .await;
+        .await
+        .expect("infallible produce");
         assert_eq!(res.stop_reason, StopReason::Aborted);
         assert_eq!(calls.load(Ordering::Relaxed), 2);
         assert_eq!(
@@ -792,7 +778,8 @@ mod tests {
             &CancellationToken::new(),
             &mut RetryCallbacks::default(),
         )
-        .await;
+        .await
+        .expect("infallible produce");
         assert_eq!(res.stop_reason, StopReason::Error);
         assert_eq!(calls.load(Ordering::Relaxed), 1);
     }
@@ -873,7 +860,8 @@ mod tests {
             &token,
             &mut callbacks,
         )
-        .await;
+        .await
+        .expect("infallible produce");
         assert_eq!(res.stop_reason, StopReason::Aborted);
         assert!(res.error_message.is_none());
         assert_eq!(

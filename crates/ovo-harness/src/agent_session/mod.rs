@@ -775,12 +775,20 @@ impl Stream for PromptRun {
 impl PromptRun {
     /// Wait for the post-run loop and return its outcome.
     ///
+    /// The event receiver closes first: a caller that skips the stream must
+    /// not apply backpressure, or a run with more events than the channel
+    /// capacity would block `Shared::emit` before it could settle.
+    ///
     /// # Errors
     /// Returns a settings failure reached after the run. A failure message in
     /// the transcript is a settled run and therefore `Ok(())`, as upstream's
     /// `prompt` promise resolves there.
     pub async fn outcome(self) -> Result<(), PromptError> {
-        self.outcome.await.unwrap_or(Err(PromptError::Agent))
+        let Self {
+            receiver, outcome, ..
+        } = self;
+        drop(receiver);
+        outcome.await.unwrap_or(Err(PromptError::Agent))
     }
 }
 
@@ -2287,13 +2295,22 @@ fn last_assistant(messages: &[AgentMessage]) -> Option<AssistantMessage> {
 
 /// Release the active-run state of a run that never started, as upstream's
 /// `_startRun` catch does: pending bash output flushes into the transcript and
-/// no `agent_settled` is emitted.
+/// no `agent_settled` is emitted. The drain loop shares `finish_post_run`'s
+/// protocol: `active` clears only inside the guard that observes the pending
+/// list empty, so a bash result landing mid-flush either joins the next pass
+/// or takes the direct path in `record_bash_result`, never strands in between.
 async fn release_unstarted_run(shared: &Arc<Shared>) {
-    bash::flush_pending_bash_messages(shared).await;
-    let mut state = shared.lock();
-    state.active = false;
-    state.active_sender = None;
-    state.settled = None;
+    loop {
+        bash::flush_pending_bash_messages(shared).await;
+        let mut state = shared.lock();
+        if state.pending_bash_messages.is_empty() {
+            state.active = false;
+            state.active_sender = None;
+            state.settled = None;
+            return;
+        }
+        drop(state);
+    }
 }
 
 /// Emit `AgentSettled`, reset the active-run state, and resolve the
@@ -2347,6 +2364,146 @@ async fn finish_post_run(
     )]
     let _ = settled.send(());
     drop(sender);
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::excessive_nesting,
+    reason = "integration-style protocol tests nest a runtime, spawns and guards"
+)]
+mod release_unstarted_run_tests {
+    use std::sync::{Arc, Mutex};
+
+    use ovo_session::{BashExecutionMessage, SessionMessage};
+
+    use super::{MutableState, Shared, bash, release_unstarted_run};
+    use crate::writer::SessionWriter;
+
+    fn test_shared() -> (tempfile::TempDir, Arc<Shared>) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().to_path_buf();
+        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
+        let store = ovo_session::SessionStore::new(root.join("agent"), Arc::clone(&sources));
+        let session = store
+            .create(
+                &root.join("work").to_string_lossy(),
+                ovo_session::CreateOptions::default(),
+            )
+            .expect("session");
+        let writer = Arc::new(SessionWriter::spawn(session).expect("writer"));
+        let shared = Arc::new(Shared {
+            writer,
+            state: Mutex::new(MutableState::default()),
+            agent: Mutex::new(None),
+            context_window: 0,
+            settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
+                serde_json::Map::new(),
+            ))),
+            current_model: Mutex::new(None),
+            stream_fn: Mutex::new(None),
+            base_stream_options: Mutex::new(None),
+            sources,
+        });
+        (temp, shared)
+    }
+
+    fn bash_message(command: &str) -> ovo_agent::AgentMessage {
+        let message = BashExecutionMessage {
+            command: command.to_owned(),
+            output: "out\n".to_owned(),
+            exit_code: Some(0),
+            cancelled: false,
+            truncated: false,
+            full_output_path: None,
+            full_output_error: None,
+            timestamp: 0,
+            exclude_from_context: Some(false),
+        };
+        SessionMessage::BashExecution(message)
+            .to_agent_message()
+            .expect("bash message")
+    }
+
+    fn push_if_active(shared: &Arc<Shared>, command: &str) -> bool {
+        let mut state = shared.lock();
+        if !state.active {
+            return false;
+        }
+        state.pending_bash_messages.push(bash_message(command));
+        true
+    }
+
+    async fn push_during_flush(shared: &Arc<Shared>, index: usize) {
+        let command = format!("cmd-{index}");
+        if !push_if_active(shared, &command) {
+            bash::flush_bash_messages(shared, vec![bash_message(&command)]).await;
+        }
+    }
+
+    fn bash_command(entry: &ovo_session::Entry) -> Option<String> {
+        let message = entry.as_map().get("message")?;
+        if message.get("role").and_then(serde_json::Value::as_str) != Some("bashExecution") {
+            return None;
+        }
+        Some(
+            message
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    }
+
+    /// The drain loop of `release_unstarted_run` must keep flushing while a
+    /// concurrent record lands during a flush pass: `active` clears only
+    /// inside the guard that observes the pending list empty, so nothing
+    /// strands unpersisted (the `finish_post_run` protocol, review C6).
+    #[tokio::test(flavor = "current_thread")]
+    async fn drains_results_pushed_during_the_flush() {
+        let (_temp, shared) = test_shared();
+        {
+            let mut state = shared.lock();
+            state.active = true;
+            state.pending_bash_messages.push(bash_message("cmd-seed"));
+        }
+        let pusher = {
+            let shared = Arc::clone(&shared);
+            tokio::spawn(async move {
+                for index in 0..20 {
+                    push_during_flush(&shared, index).await;
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        release_unstarted_run(&shared).await;
+        pusher.await.expect("pusher");
+
+        let (active, pending) = {
+            let state = shared.lock();
+            (state.active, state.pending_bash_messages.len())
+        };
+        assert!(!active, "the run state is released");
+        assert!(pending == 0, "nothing strands in the pending list");
+        let persisted = shared
+            .writer
+            .read(|session| {
+                session
+                    .session()
+                    .entries()
+                    .filter_map(bash_command)
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .expect("session entries");
+        for command in std::iter::once("cmd-seed".to_owned())
+            .chain((0..20).map(|index| format!("cmd-{index}")))
+        {
+            assert!(
+                persisted.contains(&command),
+                "{command} must be persisted, not stranded: {persisted:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

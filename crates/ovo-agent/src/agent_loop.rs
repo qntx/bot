@@ -173,7 +173,10 @@ pub fn agent_loop(
 ) -> AgentEventStream {
     stream_with_future(signal, |emitter, child| {
         Box::pin(async move {
-            run_agent_loop(prompts, context, config, emitter, child, stream_fn).await;
+            Box::pin(run_agent_loop(
+                prompts, context, config, emitter, child, stream_fn,
+            ))
+            .await;
         })
     })
 }
@@ -200,7 +203,10 @@ pub fn agent_loop_continue(
     }
     Ok(stream_with_future(signal, |emitter, child| {
         Box::pin(async move {
-            run_agent_loop_continue(context, config, emitter, child, stream_fn).await;
+            Box::pin(run_agent_loop_continue(
+                context, config, emitter, child, stream_fn,
+            ))
+            .await;
         })
     }))
 }
@@ -590,6 +596,10 @@ async fn run_loop(
     first_turn_span: tracing::Span,
 ) {
     let mut current_context = initial_context.clone();
+    // Upstream's `handleRunFailure` identifies the session model in agent
+    // state, which hook-returned request routing never writes back; the
+    // run-start config model is that identity as the loop can know it.
+    let failure_model = initial_config.model.clone();
     let mut config = initial_config;
     let mut last_completed_turn: Option<TurnRecord> = None;
     let mut explicit_continuation = false;
@@ -620,7 +630,7 @@ async fn run_loop(
             let outcome = match outcome {
                 Ok(outcome) => outcome,
                 Err(failure) => {
-                    emit_run_failure(failure, &config.model, signal, emitter).await;
+                    emit_run_failure(failure, &failure_model, signal, emitter).await;
                     return;
                 }
             };

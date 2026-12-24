@@ -214,6 +214,91 @@ async fn prompt_text_shape_and_options_reach_stream_fn() {
     assert_eq!(seen[0]["hasProviderEvents"], json!(true));
 }
 
+struct RoutingHooks {
+    routed: Model,
+}
+
+impl AgentHooks for RoutingHooks {
+    fn prepare_request<'a>(
+        &'a self,
+        _request: ovo_agent::PrepareRequestContext<'a>,
+        _signal: &'a CancellationToken,
+    ) -> BoxFuture<'a, Option<ovo_agent::AgentRequestUpdate>> {
+        let mut update = ovo_agent::AgentRequestUpdate::new();
+        update.model = Some(self.routed.clone());
+        Box::pin(async move { Some(update) })
+    }
+}
+
+/// Upstream `handleRunFailure` identifies the session model in agent state,
+/// which `prepareRequest` request routing never writes back: a routed
+/// request whose stream factory then fails must still report the session
+/// model, not the routed one.
+#[tokio::test(flavor = "current_thread")]
+async fn run_failure_identifies_the_session_model_not_the_routed_model() {
+    let mut routed = model();
+    routed.id = "routed-b".to_owned();
+    routed.provider = ovo_ai::types::api::ProviderId::from("routed");
+    let stream_fn = Arc::new(
+        move |_model: &Model,
+              _context: TranscriptContext,
+              _options: SimpleStreamOptions|
+              -> Result<AssistantStream, ovo_agent::RunFailure> {
+            Err(ovo_agent::RunFailure("settings invalid".to_owned()))
+        },
+    );
+    let mut options = AgentOptions::new(stream_fn);
+    options.initial_state = AgentInitialState::new();
+    options.initial_state.model = Some(model());
+    options.hooks = Arc::new(RoutingHooks { routed });
+    let agent = Agent::new(
+        options,
+        Arc::new(|task| {
+            tokio::spawn(task);
+        }),
+    );
+    let mut subscription = agent.subscribe(32);
+    let handle = agent.prompt(vec![user_text("hi")]).expect("prompt");
+    handle.await;
+
+    let mut sequence = Vec::new();
+    let mut failure_message = None;
+    while let Some(Some(event)) = subscription.next().now_or_never() {
+        let event = event.expect("no lag with capacity 32");
+        match &event {
+            ovo_agent::AgentEvent::MessageStart { .. } => sequence.push("message_start"),
+            ovo_agent::AgentEvent::MessageEnd { message } => {
+                sequence.push("message_end");
+                if let AgentMessage::Assistant(assistant) = message
+                    && assistant.error_message.is_some()
+                {
+                    failure_message = Some((**assistant).clone());
+                }
+            }
+            ovo_agent::AgentEvent::TurnEnd { .. } => sequence.push("turn_end"),
+            ovo_agent::AgentEvent::AgentEnd { .. } => sequence.push("agent_end"),
+            _ => {}
+        }
+    }
+    assert_eq!(
+        sequence[..sequence.len() - 4],
+        ["message_start", "message_end"],
+        "the user message has the only other events"
+    );
+    assert_eq!(
+        sequence[sequence.len() - 4..],
+        ["message_start", "message_end", "turn_end", "agent_end"]
+    );
+    let failure = failure_message.expect("failure message");
+    assert_eq!(failure.model, "faux-1");
+    assert_eq!(failure.provider.as_str(), "faux");
+    assert_eq!(failure.error_message.as_deref(), Some("settings invalid"));
+    assert_eq!(
+        failure.stop_reason,
+        ovo_ai::types::content::StopReason::Error
+    );
+}
+
 struct SignalHooks {
     seen: Arc<Mutex<Option<CancellationToken>>>,
 }

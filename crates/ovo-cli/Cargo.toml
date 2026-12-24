@@ -53,6 +53,11 @@ name              = "interop"
 path              = "tests/interop.rs"
 required-features = ["test-faux"]
 
+[[test]]
+name              = "print_invalid_settings"
+path              = "tests/print_invalid_settings.rs"
+required-features = ["test-faux"]
+
 [dev-dependencies]
 tempfile = { workspace = true }
 base64   = { workspace = true }
