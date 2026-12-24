@@ -14,7 +14,13 @@ use tokio::sync::Notify;
 use super::{compacting_runtime, provider, runtime, support, text_message, waiting_step};
 
 async fn step(session: &AgentSession) {
-    session.read_session(|_| ()).await.expect("writer fence");
+    assert!(
+        matches!(
+            session.read_session(|_| ()).await,
+            Ok(()) | Err(ovo_harness::WriteError::Closed)
+        ),
+        "writer fence failed"
+    );
     tokio::time::advance(Duration::from_millis(1)).await;
 }
 
@@ -166,4 +172,91 @@ async fn session_orders() {
     pressure(false, true).await;
     summary_pressure(false).await;
     summary_pressure(true).await;
+}
+
+struct Shell;
+
+impl ovo_tools::Executor for Shell {
+    fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
+        futures::stream::iter(0..258)
+            .take_while(move |_| futures::future::ready(!request.signal.is_cancelled()))
+            .map(|index| ovo_tools::ExecEvent::Output(format!("{index}\n").into()))
+            .boxed()
+    }
+}
+
+async fn scripted(
+    cwd: &std::path::Path,
+    faux: &ovo_testkit::faux::FauxProvider,
+    executor: Arc<dyn ovo_tools::Executor>,
+) -> AgentSession {
+    let sources = super::sources();
+    let store = ovo_session::SessionStore::new(cwd.join("agent"), sources.clone());
+    let mut manager = store
+        .create(
+            &cwd.to_string_lossy(),
+            ovo_session::CreateOptions::default(),
+        )
+        .expect("session");
+    super::seed_history(&mut manager);
+    let options = ovo_harness::AgentSessionOptions::new(
+        cwd.to_path_buf(),
+        super::models_with(faux),
+        ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
+        executor,
+        Arc::new(super::TokioSpawn),
+        sources,
+        cwd.to_path_buf(),
+    );
+    AgentSession::new(options, manager).await.expect("runtime")
+}
+
+#[tokio::test(start_paused = true)]
+async fn shell_output_waits_until_cancelled() {
+    for close in [false, true] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let session = scripted(temp.path(), &provider(), Arc::new(Shell)).await;
+        let mut unread = session.subscribe();
+        let chunks = std::sync::atomic::AtomicUsize::new(0);
+        let shell = session.execute_bash_with_callback(
+            "output".to_owned(),
+            ovo_harness::BashExecutionOptions::default(),
+            |_| {
+                chunks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            },
+        );
+        tokio::pin!(shell);
+        for _ in 0..4096 {
+            assert!(
+                shell.as_mut().now_or_never().is_none(),
+                "shell passed the full reader"
+            );
+            if chunks.load(std::sync::atomic::Ordering::Relaxed) >= 257 {
+                break;
+            }
+            step(&session).await;
+        }
+        assert_eq!(
+            chunks.load(std::sync::atomic::Ordering::Relaxed),
+            257,
+            "exactly one pending chunk"
+        );
+        if close {
+            bounded(&session, session.close()).await;
+        } else {
+            session.abort_bash();
+        }
+        let result = bounded(&session, shell).await.expect("shell result");
+        assert!(result.cancelled, "operation must observe cancellation");
+        assert!(!session.is_bash_running(), "shell still active");
+        for index in 0..257 {
+            assert!(
+                matches!(bounded(&session, unread.next()).await, Some(SessionEvent::BashExecutionUpdate {delta,..}) if delta == format!("{index}\n")),
+                "missing chunk {index}"
+            );
+        }
+        if !close {
+            session.close().await;
+        }
+    }
 }

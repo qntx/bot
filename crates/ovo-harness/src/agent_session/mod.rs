@@ -2058,15 +2058,15 @@ impl AgentSession {
             self.shell_environment().temp_dir,
             token.clone(),
         );
-        let shared = Arc::clone(&self.shared);
-        let id = options.id.clone();
-        let result = ovo_tools::execute_user_bash(self.executor.as_ref(), request, move |chunk| {
+        let result = ovo_tools::execute_user_bash(self.executor.as_ref(), request, |chunk| {
             on_chunk(&chunk);
-            let shared = Arc::clone(&shared);
-            let id = id.clone();
-            async move {
-                shared.emit(&SessionEvent::BashExecutionUpdate { id, delta: chunk });
-            }
+            self.shared.emit_output(
+                SessionEvent::BashExecutionUpdate {
+                    id: options.id.clone(),
+                    delta: chunk,
+                },
+                &token,
+            )
         })
         .await;
         if let Ok(result) = &result {
@@ -2237,7 +2237,8 @@ impl AgentSession {
         }
     }
 
-    /// Flush and join the session writer. The runtime must not be used after
+    /// Cancel active runs and shell commands, then flush and join the writer.
+    /// The runtime must not be used after
     /// this call.
     pub async fn close(&self) {
         drop(self.close_with_manager().await);
@@ -2249,6 +2250,7 @@ impl AgentSession {
     /// aborted turn is persisted to it before the fork's branch drops it
     /// again (agent-session-runtime.ts L357-L363, #8724).
     pub(crate) async fn close_with_manager(&self) -> Option<SessionManager> {
+        self.abort_bash();
         self.abort().await;
         self.shared.writer.close().await
     }
