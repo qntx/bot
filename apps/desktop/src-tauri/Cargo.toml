@@ -13,6 +13,11 @@ authors.workspace      = true
 [build-dependencies]
 tauri-build.workspace = true
 
+[features]
+## Registers the scripted faux provider through `OVO_TEST_FAUX_SCRIPT`;
+## compile-time only, never in release builds.
+test-faux = ["dep:ovo-testkit"]
+
 [dependencies]
 ovo-ai      = { path = "../../../crates/ovo-ai", version = "=0.10.0", default-features = false, features = ["runtime"] }
 ovo-agent   = { path = "../../../crates/ovo-agent", version = "=0.10.0", default-features = false, features = ["runtime"] }
@@ -21,6 +26,7 @@ ovo-harness = { path = "../../../crates/ovo-harness", version = "=0.10.0" }
 ovo-host    = { path = "../../../crates/ovo-host", version = "=0.10.0" }
 ovo-session = { path = "../../../crates/ovo-session", version = "=0.10.0", default-features = false }
 ovo-tools   = { path = "../../../crates/ovo-tools", version = "=0.10.0", default-features = false }
+ovo-testkit = { path = "../../../crates/ovo-testkit", version = "=0.10.0", optional = true }
 
 serde.workspace               = true
 specta.workspace              = true

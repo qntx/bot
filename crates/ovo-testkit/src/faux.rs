@@ -171,6 +171,87 @@ struct DeferredEntry {
     pending_fetches: usize,
 }
 
+/// Parsed `OVO_TEST_FAUX_SCRIPT`: model definitions and scripted responses.
+#[derive(Clone, Debug)]
+pub struct FauxScript {
+    /// Model definition values.
+    pub models: Vec<Value>,
+    /// Assistant-message values.
+    pub responses: Vec<Value>,
+}
+
+/// Read one scripted-provider JSON file.
+///
+/// # Errors
+/// The path and the underlying read or JSON error are returned as plain text:
+/// this is a test-only input controlled by the harness.
+pub fn read_faux_script(path: impl AsRef<std::path::Path>) -> Result<FauxScript, String> {
+    let path = path.as_ref();
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let json: Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let models = json
+        .get("models")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let responses = json
+        .get("responses")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    Ok(FauxScript { models, responses })
+}
+
+/// Convert one scripted model JSON value into a faux model definition.
+#[must_use]
+pub fn faux_model_definition_from_json(model: &Value) -> FauxModelDefinition {
+    FauxModelDefinition {
+        id: model
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("faux-1")
+            .to_owned(),
+        name: None,
+        reasoning: model
+            .get("reasoning")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        context_window: model
+            .get("contextWindow")
+            .and_then(Value::as_u64)
+            .unwrap_or(128_000),
+        max_tokens: model
+            .get("maxTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(16_384),
+        input: model.get("input").and_then(Value::as_array).map(|input| {
+            input
+                .iter()
+                .filter_map(|entry| match entry.as_str() {
+                    Some("text") => Some(ovo_ai::types::model::ModelInputModality::Text),
+                    Some("image") => Some(ovo_ai::types::model::ModelInputModality::Image),
+                    _ => None,
+                })
+                .collect()
+        }),
+        rank: model.get("rank").and_then(Value::as_f64),
+        label: model
+            .get("label")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    }
+}
+
+/// Decode one scripted assistant-message JSON value.
+///
+/// # Errors
+/// Malformed messages return the upstream-shaped plain validation error.
+pub fn faux_assistant_message_from_json(value: &Value) -> Result<AssistantMessage, String> {
+    serde_json::from_value(value.clone())
+        .map_err(|e| format!("invalid scripted assistant message: {e}"))
+}
+
 /// `FauxProviderHandle` — provider + scripting handles.
 pub struct FauxProvider {
     /// `provider` — register via `Models::set_provider`.

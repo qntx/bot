@@ -4,6 +4,8 @@
 
 mod commands;
 mod session;
+#[cfg(feature = "test-faux")]
+mod test_faux;
 
 use commands::{
     __specta__fn__app_info, __specta__fn__session_close, __specta__fn__session_open,

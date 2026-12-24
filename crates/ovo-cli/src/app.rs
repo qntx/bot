@@ -479,10 +479,10 @@ fn print_host_error(error: &ovo_host::HostError) {
 #[cfg(feature = "test-faux")]
 fn faux_provider_registration(frozen_ms: Option<i64>) -> ovo_host::ProviderRegistration {
     Arc::new(move |models| {
-        let Some((script_models, responses)) = crate::test_faux::script_from_env()? else {
+        let Some(script) = crate::test_faux::script_from_env()? else {
             return Ok(());
         };
-        crate::test_faux::register(models, &script_models, &responses, frozen_ms)
+        crate::test_faux::register(models, &script.models, &script.responses, frozen_ms)
     })
 }
 

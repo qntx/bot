@@ -87,6 +87,7 @@ function checkWorkspaceDeps(
   pkgName: string,
   allowed: string[],
   requireNoDefaultFeatures: boolean,
+  allowedOptional: string[] = [],
 ): void {
   const pkg = cargoMetadata.packages.find((p) => p.name === pkgName);
   if (!pkg) {
@@ -98,7 +99,9 @@ function checkWorkspaceDeps(
   const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
   const badWorkspace = workspace
     .filter(
-      (d) => !allowed.includes(d.name) || (requireNoDefaultFeatures && d.uses_default_features),
+      (d) =>
+        !(d.optional && allowedOptional.includes(d.name)) &&
+        (!allowed.includes(d.name) || (requireNoDefaultFeatures && d.uses_default_features)),
     )
     .map((d) => (d.uses_default_features ? `${d.name} (default features)` : d.name));
   if (badWorkspace.length > 0) {
@@ -241,12 +244,13 @@ if (cliPkg) {
 }
 
 // ovo-desktop is the Tauri binary: like ovo-cli it may assemble the host in
-// process, but it exposes that surface only through typed commands. Scripted
-// providers stay in dev-dependencies and are outside the normal set checked here.
+// process, but it exposes that surface only through typed commands. The scripted
+// provider is either a dev-dependency or behind the compile-time test-faux feature.
 checkWorkspaceDeps(
   "ovo-desktop",
   ["ovo-ai", "ovo-agent", "ovo-session", "ovo-tools", "ovo-harness", "ovo-host", "ovo-config"],
   false,
+  ["ovo-testkit"],
 );
 
 // ovo-tools is the host execution layer: it may use tokio `process` (and is

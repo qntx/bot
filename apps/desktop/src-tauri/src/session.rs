@@ -132,7 +132,7 @@ pub(crate) struct SessionHost {
     agent_dir: ovo_config::AgentDir,
     sources: Arc<dyn ovo_session::Sources>,
     providers: Vec<ovo_host::ProviderRegistration>,
-    test_model: Option<(String, String)>,
+    model_override: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for SessionHost {
@@ -147,11 +147,19 @@ impl SessionHost {
     /// Construct the production host with the default user agent directory.
     pub(crate) fn production() -> Self {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        #[cfg(feature = "test-faux")]
+        let providers = vec![crate::test_faux::provider_registration()];
+        #[cfg(not(feature = "test-faux"))]
+        let providers = Vec::new();
+        #[cfg(feature = "test-faux")]
+        let model_override = crate::test_faux::model_selection();
+        #[cfg(not(feature = "test-faux"))]
+        let model_override = None;
         Self::new(
             ovo_host::resolve_agent_dir(None, &cwd),
             Arc::new(SystemSources),
-            Vec::new(),
-            None,
+            providers,
+            model_override,
         )
     }
 
@@ -159,14 +167,14 @@ impl SessionHost {
         agent_dir: ovo_config::AgentDir,
         sources: Arc<dyn ovo_session::Sources>,
         providers: Vec<ovo_host::ProviderRegistration>,
-        test_model: Option<(String, String)>,
+        model_override: Option<(String, String)>,
     ) -> Self {
         Self {
             inner: Mutex::new(Inner::default()),
             agent_dir,
             sources,
             providers,
-            test_model,
+            model_override,
         }
     }
 
@@ -210,7 +218,7 @@ impl SessionHost {
             Arc::clone(&self.sources),
         );
         options.providers.clone_from(&self.providers);
-        if let Some((provider, pattern)) = &self.test_model {
+        if let Some((provider, pattern)) = &self.model_override {
             options.model.provider = Some(provider.clone());
             options.model.pattern = Some(pattern.clone());
         }
