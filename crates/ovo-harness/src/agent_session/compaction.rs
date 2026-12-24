@@ -734,16 +734,16 @@ pub(crate) async fn run_manual_compaction(
     {
         let mut state = shared.lock();
         state.manual_compaction_active = false;
-    }
-    shared.emit(&SessionEvent::CompactionEnd {
-        reason: CompactionReason::Manual,
-        result: end_result,
-        aborted,
-        will_retry: false,
-        error_message,
-    });
-    {
-        let mut state = shared.lock();
+        state.push(
+            &SessionEvent::CompactionEnd {
+                reason: CompactionReason::Manual,
+                result: end_result,
+                aborted,
+                will_retry: false,
+                error_message,
+            },
+            std::iter::empty(),
+        );
         state.manual_compaction_sender = None;
         state.manual_compaction_settled = None;
     }

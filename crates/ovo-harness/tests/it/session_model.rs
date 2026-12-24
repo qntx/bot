@@ -42,15 +42,19 @@ async fn bounded<T>(session: &AgentSession, future: impl Future<Output = T>) -> 
 
 type Events = Box<dyn Stream<Item = SessionEvent> + Send + Unpin>;
 
-fn deltas() -> ovo_testkit::faux::FauxProvider {
-    let faux = faux_provider(FauxOptions {
+fn single_tokens() -> ovo_testkit::faux::FauxProvider {
+    faux_provider(FauxOptions {
         token_size: Some(FauxTokenSize {
             min: Some(1),
             max: Some(1),
         }),
         ..FauxOptions::default()
     })
-    .expect("provider");
+    .expect("provider")
+}
+
+fn deltas() -> ovo_testkit::faux::FauxProvider {
+    let faux = single_tokens();
     let mut text = String::new();
     for index in 0..257 {
         write!(text, "{index:04}").expect("delta");
@@ -210,7 +214,7 @@ async fn summary_pressure(navigate: bool) {
         "only the first 256 chunks preceded summary completion"
     );
     assert_eq!(expected.len(), 257, "missing queue update");
-    workers.join(&session).await;
+    bounded(&session, workers.join()).await;
     session.close().await;
 }
 
@@ -384,6 +388,66 @@ async fn shell_output_waits_until_cancelled() {
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compaction_end_is_last_during_shell_output() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for offset in (1..=256).cycle().take(1024) {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let faux = provider();
+            let entered = Arc::new(Notify::new());
+            faux.set_responses(vec![waiting_step(
+                faux_assistant_message_with(
+                    vec![faux_text("held")],
+                    &FauxMessageOptions::default(),
+                ),
+                entered.clone(),
+            )]);
+            let workers = Arc::new(Workers::default());
+            let session =
+                Arc::new(scripted(temp.path(), &faux, Arc::new(Shell), workers.clone()).await);
+            let mut run = session.compact(None).await;
+            entered.notified().await;
+            let writer = session.clone();
+            let shell = tokio::spawn(async move {
+                writer
+                    .execute_bash(
+                        "output".to_owned(),
+                        ovo_harness::BashExecutionOptions::default(),
+                    )
+                    .await
+            });
+            assert!(matches!(
+                run.next().await,
+                Some(SessionEvent::CompactionStart { .. })
+            ));
+            for _ in 0..offset {
+                assert!(matches!(
+                    run.next().await,
+                    Some(SessionEvent::BashExecutionUpdate { .. })
+                ));
+            }
+            session.abort().await;
+            shell.await.expect("shell worker").expect("shell");
+            workers.join().await;
+            loop {
+                match run.next().await.expect("missing compaction_end") {
+                    SessionEvent::CompactionEnd { .. } => break,
+                    SessionEvent::BashExecutionUpdate { .. } => {}
+                    event => panic!("unexpected event {event:?}"),
+                }
+            }
+            assert_eq!(
+                run.next().await,
+                None,
+                "event after compaction_end at offset {offset}"
+            );
+            session.close().await;
+        }
+    })
+    .await
+    .expect("compaction retirement timed out");
+}
+
 #[derive(Default)]
 struct Workers(Mutex<Vec<tokio::task::JoinHandle<()>>>);
 
@@ -394,10 +458,10 @@ impl ovo_agent::Spawn for Workers {
 }
 
 impl Workers {
-    async fn join(&self, session: &AgentSession) {
+    async fn join(&self) {
         let handles = std::mem::take(&mut *self.0.lock().expect("tasks"));
         for task in handles {
-            bounded(session, task).await.expect("worker");
+            task.await.expect("worker");
         }
         assert_eq!(
             self.0.lock().expect("tasks").len(),
@@ -449,7 +513,7 @@ async fn full_commands(close: bool) {
     bounded(&session, run.outcome())
         .await
         .expect("aborted outcome");
-    workers.join(&session).await;
+    bounded(&session, workers.join()).await;
     let mut updates = 0;
     loop {
         match bounded(&session, unread.next())
@@ -552,6 +616,72 @@ fn tools(turn: usize, count: usize) -> ovo_ai::types::message::AssistantMessage 
             ..FauxMessageOptions::default()
         },
     )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn abort_releases_tool_start_without_execution() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for offset in 0..16 {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let faux = single_tokens();
+            let mut reply = tools(1, 1);
+            reply
+                .content
+                .insert(0, faux_text(&"text".repeat(256 + offset)));
+            faux.set_responses(vec![
+                FauxResponseStep::Message(Box::new(reply)),
+                text_message("done"),
+            ]);
+            let gate = Arc::new(Gate::default());
+            gate.release.cancel();
+            let workers = Arc::new(Workers::default());
+            let session =
+                Arc::new(scripted(temp.path(), &faux, gate.clone(), workers.clone()).await);
+            let mut stopped = session.subscribe();
+            let mut run = support::prompt_run(&session, "x".repeat(1024 * 1024), vec![]).await;
+            // Keep the subscriber exactly full through the assistant's last event.
+            for _ in 0..256 {
+                run.next().await.expect("fill reader");
+            }
+            loop {
+                stopped.next().await.expect("release one");
+                if matches!(
+                    run.next().await.expect("reply"),
+                    SessionEvent::MessageEnd {
+                        message: ovo_agent::AgentMessage::Assistant(_)
+                    }
+                ) {
+                    break;
+                }
+            }
+            session.read_session(|_| ()).await.expect("writer fence");
+            // A concurrent transcript snapshot contends with abort for the agent lock.
+            let reader = session.clone();
+            let started = Arc::new(Notify::new());
+            let ready = started.clone();
+            let snapshot = tokio::spawn(async move {
+                ready.notify_one();
+                drop(reader.messages());
+            });
+            started.notified().await;
+            session.abort().await;
+            snapshot.await.expect("snapshot");
+            assert!(matches!(
+                run.next().await,
+                Some(SessionEvent::ToolExecutionStart { .. })
+            ));
+            run.outcome().await.expect("aborted outcome");
+            workers.join().await;
+            assert_eq!(
+                gate.starts.load(Ordering::Relaxed),
+                0,
+                "executor started at offset {offset}"
+            );
+            session.close().await;
+        }
+    })
+    .await
+    .expect("abort timed out");
 }
 
 struct Model<'a> {
@@ -765,7 +895,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
         }
     }
     bounded(&session, run.outcome()).await.expect("outcome");
-    workers.join(&session).await;
+    bounded(&session, workers.join()).await;
     let starts = gate.starts.load(Ordering::Relaxed);
     assert_eq!(
         gate.exits.load(Ordering::Relaxed),
@@ -830,7 +960,7 @@ async fn overlap(hold_reply: bool) {
     bounded(&session, run.outcome())
         .await
         .expect("cancelled outcome");
-    workers.join(&session).await;
+    bounded(&session, workers.join()).await;
     assert_eq!(
         gate.starts.load(Ordering::Relaxed),
         starts,

@@ -2176,10 +2176,12 @@ impl AgentSession {
 
     /// Abort the active run and cancel retry sleep, compaction, and branch summarization.
     pub async fn abort(&self) {
-        let (active, settled, compaction_settled, navigation_settled) = {
+        let (settled, compaction_settled, navigation_settled) = {
             let mut state = self.shared.lock();
             if state.active {
+                // The awakened listener must reacquire this lock before returning to the agent.
                 state.run_token.cancel();
+                self.agent.abort();
             }
             if let Some(cancel) = state.retry_cancel.take() {
                 // `notify_one` stores a permit: the wake-up survives the
@@ -2193,15 +2195,11 @@ impl AgentSession {
                 token.cancel();
             }
             (
-                state.active,
                 state.settled.clone(),
                 state.manual_compaction_settled.clone(),
                 state.navigation_settled.clone(),
             )
         };
-        if active {
-            self.agent.abort();
-        }
         if let Some(settled) = settled {
             settled.wait().await;
         }
