@@ -7,7 +7,6 @@ use base64::{
     Engine, alphabet,
     engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig},
 };
-use reqwest::header::{HeaderName, HeaderValue};
 use secrecy::ExposeSecret;
 use serde_json::{Map, Value, json};
 
@@ -22,12 +21,14 @@ use crate::api::openai_responses::{
 };
 use crate::cost::clamp_thinking_level;
 use crate::http::client::HttpClient;
-use crate::http::headers::{ProviderHeaders, provider_headers_to_record, trim_http_whitespace};
+use crate::http::headers::{FetchHeaders, ProviderHeaders};
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
 use crate::options::{CacheRetention, SimpleStreamOptions, StreamOptions, build_base_options};
 use crate::transcript::{TranscriptContext, get_declared_tools, resolve_transcript};
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevelMapValue};
 use crate::types::tool::ToolChoice;
+
+const INVALID_TOKEN: &str = "Failed to extract accountId from token";
 
 /// Codex reasoning summary mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -205,7 +206,7 @@ impl OpenAiCodexResponsesApi {
             .map(ExposeSecret::expose_secret)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("No API key for provider: {}", model.provider.as_str()))?;
-        let account = account_id(token).ok_or("Failed to extract accountId from token")?;
+        let account = account_id(token).ok_or(INVALID_TOKEN)?;
         let url = codex_url(&model.base_url)?;
         let compat = OpenAiResponsesCompat::with_strict_default(model, true);
         let transcript =
@@ -220,6 +221,7 @@ impl OpenAiCodexResponsesApi {
                 .as_deref()
                 .filter(|_| base.cache_retention != Some(CacheRetention::None)),
         );
+        let headers = request_headers(model, base, token, &account, session.as_deref())?;
         let effort = resolve_effort(model, options.reasoning_effort);
         let current = effort
             .filter(|_| compat.supports_mid_convo_effort && options.reasoning_effort.is_some());
@@ -258,7 +260,7 @@ impl OpenAiCodexResponsesApi {
         }
         Ok(CodexRequest {
             url,
-            headers: request_headers(model, base, token, account, session.as_deref())?,
+            headers,
             body: crate::json::to_vec(&body).map_err(|e| e.to_string())?,
             grammar_tool_input_properties,
             provider_thinking_level: current.map(str::to_owned),
@@ -353,7 +355,7 @@ fn account_id(token: &str) -> Option<String> {
     let mut parts = token.split('.');
     let payload = parts.nth(1)?;
     parts.next()?;
-    if parts.next().is_some() || HeaderValue::from_str(token).is_err() {
+    if parts.next().is_some() {
         return None;
     }
     // atob allows omitted padding but rejects partial padding. Each decoded
@@ -376,7 +378,7 @@ fn account_id(token: &str) -> Option<String> {
         .get("https://api.openai.com/auth")?
         .get("chatgpt_account_id")?
         .as_str()?;
-    (!id.trim().is_empty() && HeaderValue::from_str(id).is_ok()).then(|| id.to_owned())
+    (!id.trim().is_empty()).then(|| id.to_owned())
 }
 
 fn codex_url(base: &str) -> Result<String, String> {
@@ -407,46 +409,40 @@ fn request_headers(
     model: &Model,
     base: &StreamOptions,
     token: &str,
-    account: String,
+    account: &str,
     session: Option<&str>,
 ) -> Result<ProviderHeaders, String> {
     let target = ClientIdentityTarget {
         provider: model.provider.as_str().to_owned(),
         base_url: model.base_url.clone(),
     };
-    let mut defaults = Map::new();
-    defaults.insert("originator".into(), Value::from(OVO_PRODUCT));
+    let mut headers = FetchHeaders::default();
+    headers.set("originator", OVO_PRODUCT)?;
     for (key, value) in
         get_identity_headers(&target, base.identity.as_ref(), OVO_PRODUCT, OVO_VERSION)
     {
-        defaults.insert(key, Value::from(value));
+        headers
+            .set(&key, &value)
+            .map_err(|_| "Invalid Codex identity header")?;
     }
-    let merged = provider_headers_to_record(&[
-        Some(&defaults),
-        model.headers.as_ref(),
-        base.headers.as_ref(),
-    ])
-    .unwrap_or_default();
-    let mut headers = Map::new();
-    for (key, value) in merged {
-        let name =
-            HeaderName::from_bytes(key.as_bytes()).map_err(|_| "Invalid Codex header name")?;
-        let value = trim_http_whitespace(value.as_str().ok_or("Invalid Codex header value")?);
-        HeaderValue::from_str(value).map_err(|_| "Invalid Codex header value")?;
-        headers.insert(name.as_str().into(), Value::from(value));
+    for source in [model.headers.as_ref(), base.headers.as_ref()] {
+        headers.apply(source).map_err(|_| "Invalid Codex header")?;
     }
-    headers.insert(
-        "authorization".into(),
-        Value::from(format!("Bearer {token}")),
-    );
-    headers.insert("chatgpt-account-id".into(), Value::from(account));
-    headers.insert("openai-beta".into(), Value::from("responses=experimental"));
-    headers.insert("accept".into(), Value::from("text/event-stream"));
-    headers.insert("content-type".into(), Value::from("application/json"));
+    headers
+        .set("authorization", &format!("Bearer {token}"))
+        .map_err(|_| INVALID_TOKEN)?;
+    headers
+        .set("chatgpt-account-id", account)
+        .map_err(|_| INVALID_TOKEN)?;
+    headers.set("openai-beta", "responses=experimental")?;
+    headers.set("accept", "text/event-stream")?;
+    headers.set("content-type", "application/json")?;
     if let Some(id) = session.filter(|s| !s.is_empty()) {
-        HeaderValue::from_str(id).map_err(|_| "Invalid Codex session ID")?;
-        headers.insert("session-id".into(), Value::from(id));
-        headers.insert("x-client-request-id".into(), Value::from(id));
+        for name in ["session-id", "x-client-request-id"] {
+            headers
+                .set(name, id)
+                .map_err(|_| "Invalid Codex session ID")?;
+        }
     }
-    Ok(headers)
+    Ok(headers.into_record())
 }

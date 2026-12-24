@@ -176,3 +176,40 @@ async fn codex_rejects_invalid_routing() {
             .is_some_and(|v| v == "route-b")
     );
 }
+
+#[tokio::test]
+async fn codex_fetch_headers() {
+    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let case = &vector_cases("vectors/ai/codex-request.json")[0];
+    let mut model: Model = serde_json::from_value(case["model"].clone()).unwrap();
+    let context = normalize_context(&serde_json::from_value(case["context"].clone()).unwrap());
+    let mut opts = OpenAiCodexResponsesOptions::default();
+    opts.base.api_key = Some(token(&json!("route-b")).into());
+    opts.base.session_id = Some("secret-☃".into());
+    assert_eq!(
+        api.prepare(&model, &context, &opts).await.unwrap_err(),
+        "Invalid Codex session ID"
+    );
+    opts.base.session_id = Some(" \tlatin-ÿ \t".into());
+    opts.base.headers = Some(
+        json!({"X-Text":" \tA\u{b}\u{c}\u{7f}ÿ \t"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let request = api.prepare(&model, &context, &opts).await.unwrap();
+    assert_eq!(request.headers["x-text"], "A\u{b}\u{c}\u{7f}ÿ");
+    assert_eq!(request.headers["session-id"], "latin-ÿ");
+    assert_eq!(request.headers["x-client-request-id"], "latin-ÿ");
+    model.headers = Some(json!({"x-text":"secret-☃"}).as_object().unwrap().clone());
+    assert_eq!(
+        api.prepare(&model, &context, &opts).await.unwrap_err(),
+        "Invalid Codex header"
+    );
+    model.headers = None;
+    opts.base.headers = Some(json!({"X-Text":"secret-☃"}).as_object().unwrap().clone());
+    assert_eq!(
+        api.prepare(&model, &context, &opts).await.unwrap_err(),
+        "Invalid Codex header"
+    );
+}
