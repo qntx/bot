@@ -182,6 +182,8 @@ fn session_orders() {
         .build()
         .expect("runtime");
     let (gaps, long_gaps) = runtime.block_on(async {
+        overlap(false).await;
+        overlap(true).await;
         full_commands(false).await;
         full_commands(true).await;
         pressure(false, false).await;
@@ -486,7 +488,7 @@ impl Executor for Gate {
     }
 }
 
-fn tools(turn: usize, count: usize) -> FauxResponseStep {
+fn tools(turn: usize, count: usize) -> ovo_ai::types::message::AssistantMessage {
     let blocks = (0..count)
         .map(|index| {
             let mut args = serde_json::Map::new();
@@ -494,13 +496,13 @@ fn tools(turn: usize, count: usize) -> FauxResponseStep {
             faux_tool_call("bash", args, Some(&format!("{turn}-{index}")))
         })
         .collect();
-    FauxResponseStep::Message(Box::new(faux_assistant_message_with(
+    faux_assistant_message_with(
         blocks,
         &FauxMessageOptions {
             stop_reason: Some(ovo_ai::types::content::StopReason::ToolUse),
             ..FauxMessageOptions::default()
         },
-    )))
+    )
 }
 
 struct Model<'a> {
@@ -603,6 +605,7 @@ impl Model<'_> {
                 assert!(error.is_none(), "queue expansion");
             }
             Command::Abort | Command::Close => {
+                let starts = self.gate.starts.load(Ordering::Relaxed);
                 self.phase = Phase::Cancelling;
                 self.gate.release.cancel();
                 if command == Command::Abort {
@@ -612,6 +615,11 @@ impl Model<'_> {
                     bounded(session, session.close()).await;
                     self.phase = Phase::Closed;
                 }
+                assert_eq!(
+                    self.gate.starts.load(Ordering::Relaxed),
+                    starts,
+                    "late executor start after {command:?}"
+                );
             }
             Command::Compact | Command::Navigate => self.summary(command).await,
         }
@@ -628,7 +636,10 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
         ..FauxOptions::default()
     })
     .expect("provider");
-    faux.set_responses(vec![tools(1, 1), tools(2, batch)]);
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(tools(1, 1))),
+        FauxResponseStep::Message(Box::new(tools(2, batch))),
+    ]);
     faux.append_responses((0..16).map(|_| text_message("done")).collect());
     let gate = Arc::new(Gate::default());
     let workers = Arc::new(Workers::default());
@@ -721,4 +732,65 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
         bounded(&session, session.close()).await;
     }
     observed
+}
+
+async fn overlap(hold_reply: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let gate = Arc::new(Gate::default());
+    let workers = Arc::new(Workers::default());
+    let session = scripted(temp.path(), &faux, gate.clone(), workers.clone()).await;
+    let entered = Arc::new(Notify::new());
+    let reply = CancellationToken::new();
+    let ready = entered.clone();
+    let release = reply.clone();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(tools(1, 1))),
+        FauxResponseStep::Factory(Box::new(move |_, _, _, _| {
+            let release = release.clone();
+            let ready = ready.clone();
+            Box::pin(async move {
+                ready.notify_one();
+                release.cancelled().await;
+                Ok(tools(2, 1))
+            })
+        })),
+        text_message("done"),
+    ]);
+    let run = support::prompt_run(&session, "cancel".to_owned(), vec![]).await;
+    bounded(&session, gate.entered.notified()).await;
+    if hold_reply {
+        gate.release.cancel();
+        bounded(&session, entered.notified()).await;
+    }
+    let starts = gate.starts.load(Ordering::Relaxed);
+    let first = session.abort();
+    let second = session.abort();
+    tokio::pin!(first, second);
+    assert!(
+        first.as_mut().now_or_never().is_none(),
+        "first abort returned before cleanup"
+    );
+    assert!(
+        second.as_mut().now_or_never().is_none(),
+        "second abort returned before cleanup"
+    );
+    gate.release.cancel();
+    reply.cancel();
+    bounded(&session, async { tokio::join!(first, second) }).await;
+    bounded(&session, run.outcome())
+        .await
+        .expect("cancelled outcome");
+    workers.join(&session).await;
+    assert_eq!(
+        gate.starts.load(Ordering::Relaxed),
+        starts,
+        "late executor start after [Abort, Abort], held reply = {hold_reply}"
+    );
+    assert_eq!(
+        gate.exits.load(Ordering::Relaxed),
+        starts,
+        "worker still active"
+    );
+    session.close().await;
 }
