@@ -319,10 +319,7 @@ async fn proxy_environment_child() {
     let root = std::path::PathBuf::from(root);
     let work = root.join("work");
     let agent = root.join("agent");
-    let mut options = in_memory_options(work, agent);
-    options.model.provider = Some("faux".to_owned());
-    options.model.pattern = Some("faux-1".to_owned());
-    options.providers.push(Arc::new(register_faux));
+    let options = faux_options(work, agent);
 
     let result = start(options, Arc::new(ovo_tools::LocalExecutor::new()), |_| {}).await;
     let case = std::env::var("OVO_HOST_PROXY_CASE");
@@ -429,6 +426,14 @@ fn in_memory_options(work: std::path::PathBuf, agent: std::path::PathBuf) -> Hos
     options
 }
 
+fn faux_options(work: std::path::PathBuf, agent: std::path::PathBuf) -> HostOptions {
+    let mut options = in_memory_options(work, agent);
+    options.model.provider = Some("faux".to_owned());
+    options.model.pattern = Some("faux-1".to_owned());
+    options.providers.push(Arc::new(register_faux));
+    options
+}
+
 #[derive(Default)]
 struct Recorder {
     accepts: bool,
@@ -475,7 +480,7 @@ async fn sandbox_session_policy() {
         accepts: true,
         ..Recorder::default()
     });
-    let mut options = in_memory_options(work.clone(), agent.clone());
+    let mut options = faux_options(work.clone(), agent.clone());
     options.trust_override = Some(true);
     std::fs::create_dir(work.join(".ovo")).expect("project");
     let project = work.join(".ovo/settings.json");
@@ -519,7 +524,7 @@ async fn sandbox_session_policy() {
         (work.join("missing"), Arc::clone(&executor)),
     ] {
         let refused = start(
-            in_memory_options(cwd, agent.clone()),
+            faux_options(cwd, agent.clone()),
             Arc::<Recorder>::clone(&backend),
             |_| {},
         )
@@ -583,7 +588,7 @@ async fn sandbox_windows_notice() {
         std::fs::write(agent.join("settings.json"), settings).expect("settings");
         let diagnostics = Arc::new(Mutex::new(Vec::new()));
         let runtime = start(
-            in_memory_options(work, agent),
+            faux_options(work, agent),
             Arc::new(ovo_tools::LocalExecutor::new()),
             push_diag(&diagnostics),
         )
