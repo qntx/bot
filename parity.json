@@ -782,6 +782,13 @@
       "classes": ["wall-clock", "key-order", "sigint-handled"]
     },
     {
+      "id": "RPC-FRAMING",
+      "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
+      "vectors": [],
+      "rust": ["crates/ovo-rpc/tests/jsonl.rs"],
+      "classes": []
+    },
+    {
       "id": "HARNESS-PRINT-CONFIG",
       "upstream": [
         "packages/coding-agent/src/main.ts",

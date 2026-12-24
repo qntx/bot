@@ -10,6 +10,7 @@ use ovo_harness::{AgentSession, AgentSessionRuntime, RebindSession, SessionEvent
 use tokio::sync::{mpsc, watch};
 
 use crate::event_json::to_json_event;
+use crate::jsonl::JsonlEncoder;
 use crate::output::{StdoutWriteError, StdoutWriter};
 
 /// The print output mode.
@@ -266,9 +267,7 @@ async fn write_session_event(
     event: &SessionEvent,
 ) -> Result<(), ForwardError> {
     let projected = to_json_event(event)?;
-    let mut line = ovo_ai::json::to_string(&projected)?;
-    line.push('\n');
-    writer.write(line).await?;
+    writer.write(JsonlEncoder::encode(&projected)?).await?;
     Ok(())
 }
 
@@ -431,9 +430,7 @@ async fn run_prompts(
             .read_session(|manager| manager.session().header().as_map().clone())
             .await
             .map_err(|error| ForwardError::Prompt(error.to_string()))?;
-        let mut line = ovo_ai::json::to_string(&header)?;
-        line.push('\n');
-        writer.write(line).await?;
+        writer.write(JsonlEncoder::encode(&header)?).await?;
         writer.drain().await?;
         Some(Arc::new(tokio::sync::Mutex::new(
             runtime.session().subscribe(),

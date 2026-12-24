@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 mod event_json;
+pub mod jsonl;
 mod output;
 mod print;
 
