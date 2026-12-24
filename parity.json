@@ -232,6 +232,18 @@
       "classes": []
     },
     {
+      "id": "AI-CATALOG-REMOTE",
+      "upstream": [
+        "packages/ai/src/models.ts",
+        "packages/coding-agent/src/core/models-store.ts",
+        "packages/coding-agent/src/core/remote-catalog-provider.ts",
+        "packages/coding-agent/src/core/agent-session-services.ts"
+      ],
+      "vectors": ["vectors/harness/catalog.json"],
+      "rust": ["crates/ovo-harness/tests/it/catalog.rs"],
+      "classes": ["key-order"]
+    },
+    {
       "id": "AI-PROVIDERS-CORE",
       "upstream": [
         "packages/ai/src/providers/all.ts",
