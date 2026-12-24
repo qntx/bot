@@ -4248,6 +4248,34 @@
 											3
 										]
 									}
+								},
+								{
+									"$unknown": [
+										"text",
+										"raw"
+									]
+								},
+								{
+									"$unknown": [
+										"toolUse",
+										{
+											"toolUseId": "u",
+											"name": "read"
+										}
+									]
+								},
+								{
+									"image": {
+										"format": "png",
+										"source": {
+											"$unknown": [
+												"bytes",
+												{
+													"0": 1
+												}
+											]
+										}
+									}
 								}
 							]
 						}
@@ -4277,7 +4305,7 @@
 			},
 			"request": {
 				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
-				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"mystery\":{\"x\":1}},{},{\"text\":\"kept\",\"__type\":\"custom\",\"extra\":{\"\":[3]}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"mystery\":{\"x\":1}},{},{\"text\":\"kept\",\"__type\":\"custom\",\"extra\":{\"\":[3]}},{\"text\":\"raw\"},{\"toolUse\":{\"toolUseId\":\"u\",\"name\":\"read\"}},{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":{\"0\":1}}}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
 			}
 		},
 		{

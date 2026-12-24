@@ -717,6 +717,12 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
               { $unknown: ["mystery", { x: 1 }] },
               { __type: "com.amazonaws.bedrockruntime#Unknown", mystery: { x: 2 } },
               { text: "kept", __type: "custom", extra: { "": [3] } },
+              // Known union member names inside $unknown are the same raw
+              // escape: the pinned SDK writes the value as a document for
+              // every tag and never compares it with the known members.
+              { $unknown: ["text", "raw"] },
+              { $unknown: ["toolUse", { toolUseId: "u", name: "read" }] },
+              { image: { format: "png", source: { $unknown: ["bytes", { "0": 1 }] } } },
             ],
           },
         ],
