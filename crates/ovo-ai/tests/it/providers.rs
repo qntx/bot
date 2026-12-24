@@ -1692,6 +1692,57 @@ async fn cloudflare_direct_call_keeps_placeholders() {
     );
 }
 
+/// Cancellation reaches the adapter inside the Cloudflare wrapper unchanged:
+/// a token cancelled before either request method starts produces no HTTP.
+async fn cloudflare_cancellation_reaches_adapter() {
+    let provider = ovo_ai::providers::cloudflare_ai_gateway(&http())
+        .unwrap_or_else(|e| panic!("cloudflare provider: {e}"));
+    let provider_models = provider.get_models();
+    let catalog_model = provider_models
+        .iter()
+        .find(|model| model.api.as_str() == "openai-completions")
+        .unwrap_or_else(|| panic!("cloudflare completions model"));
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let context = normalize_context(&context);
+    for method in ["stream", "streamSimple"] {
+        let server = serve_sse().await;
+        let mut model = catalog_model.clone();
+        model.base_url = local_model_base_url(&server, &model.base_url, "cloudflare-ai-gateway");
+        let mut options = StreamOptions::default();
+        options.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+        options.max_retries = Some(0);
+        let signal = tokio_util::sync::CancellationToken::new();
+        signal.cancel();
+        options.signal = Some(signal);
+        let stream = match method {
+            "stream" => provider.stream(&model, context.clone(), options),
+            "streamSimple" => {
+                let mut simple = SimpleStreamOptions::default();
+                simple.base = options;
+                provider.stream_simple(&model, context.clone(), simple)
+            }
+            other => panic!("unknown method {other}"),
+        };
+        let message = stream.result().await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Aborted,
+            "{method}: cancellation stop"
+        );
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty(),
+            "{method}: cancellation before send produced HTTP"
+        );
+    }
+}
+
 /// parity: AI-API-CLOUDFLARE
 #[tokio::test]
 async fn cloudflare_routes() {
@@ -1707,6 +1758,7 @@ async fn cloudflare_routes() {
     }
     cloudflare_missing_ids_make_no_http().await;
     cloudflare_direct_call_keeps_placeholders().await;
+    cloudflare_cancellation_reaches_adapter().await;
 }
 
 /// parity: AI-API-COPILOT-HEADERS
