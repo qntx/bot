@@ -93,10 +93,12 @@ fn validate_selection(selection: &crate::ModelSelection) -> Result<(), HostError
 /// compose every models.json provider, plus host-registered providers.
 /// Returns the startup diagnostics: the `models.json error: …` warning and
 /// every composition error.
-fn build_models(
+async fn build_models(
     options: &HostOptions,
     diagnostics: &mut Vec<Diagnostic>,
     startup_settings: &ovo_config::SettingsManager,
+    report: &Report,
+    reported_catalog: &Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 ) -> Result<
     (
         Arc<ovo_ai::models::Models>,
@@ -146,6 +148,10 @@ fn build_models(
     create.file_exists = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
     create.file_read = Some(Arc::new(ovo_ai::auth::file_exists::ProcessFileExists));
     create.credentials = Some(credentials);
+    let catalog_store = ovo_config::CatalogStore::new(&options.agent_dir.models_store_path());
+    create.models_store = Some(Arc::new(ovo_harness::providers::FileModelsStore::new(
+        catalog_store,
+    )));
     let models = ovo_ai::providers::builtin_models(create, &Arc::new(http))?;
 
     for register in &options.providers {
@@ -161,6 +167,25 @@ fn build_models(
         &std::collections::BTreeMap::new(),
     ) {
         diagnostics.push(diagnostic);
+    }
+
+    let mut refresh = ovo_ai::models::ModelsRefreshOptions::default();
+    refresh.allow_network = Some(false);
+    let restore = models.refresh(refresh).await;
+    let mut failed = restore.errors.into_iter().collect::<Vec<_>>();
+    failed.sort_by(|left, right| left.0.cmp(&right.0));
+    for (provider, error) in failed {
+        let diagnostic = Diagnostic::warning(format!(
+            "Model catalog restore failed for {provider}: {error}"
+        ));
+        let key = format!("{}\0{}", diagnostic.kind.as_str(), diagnostic.message);
+        if reported_catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key)
+        {
+            report(diagnostic);
+        }
     }
 
     Ok((models, runtime_credentials))
@@ -250,6 +275,7 @@ struct HostSessionFactory {
     options: HostOptions,
     executor: Arc<dyn Executor>,
     report: Report,
+    reported_catalog: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     process_trusted: bool,
     policy: ovo_config::settings::DefaultProjectTrust,
 }
@@ -314,8 +340,14 @@ impl HostSessionFactory {
 
         validate_selection(selection)?;
 
-        let (models, runtime_credentials) =
-            build_models(&self.options, &mut diagnostics, &settings)?;
+        let (models, runtime_credentials) = build_models(
+            &self.options,
+            &mut diagnostics,
+            &settings,
+            &self.report,
+            &self.reported_catalog,
+        )
+        .await?;
 
         let resolved = resolve_model(selection, &models, &self.report).await?;
 
@@ -552,6 +584,7 @@ async fn start_inner(
         options,
         executor,
         report: Arc::clone(&report),
+        reported_catalog: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
     });
     let request = SessionRequest::new(cwd, selected.manager);
     let mut runtime = AgentSessionRuntime::start(store, factory, request)

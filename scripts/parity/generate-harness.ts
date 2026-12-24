@@ -2370,6 +2370,32 @@ function encodedRoot(root: string): string {
   return root.replace(/^[/\\]/, "").replaceAll(/[/\\:]/g, "-");
 }
 
+/** Serialized JSONL stdout is normalized line by line so wall-clock fields are frozen inside events. */
+function normalizeJsonLines(value: string, root: string): string | undefined {
+  if (!value.endsWith("\n")) {
+    return undefined;
+  }
+  const lines = value.slice(0, -1).split("\n");
+  const normalized: string[] = [];
+  for (const line of lines) {
+    if (!line.startsWith("{")) {
+      return undefined;
+    }
+    let parsed: Json;
+    try {
+      // oxlint-disable-next-line no-unsafe-type-assertion -- JSON.parse yields Json
+      parsed = JSON.parse(line) as Json;
+    } catch {
+      return undefined;
+    }
+    if (!isObject(parsed)) {
+      return undefined;
+    }
+    normalized.push(JSON.stringify(normalize(parsed, root)));
+  }
+  return `${normalized.join("\n")}\n`;
+}
+
 /**
  * Every occurrence of the scenario root in strings and keys becomes `$ROOT` (`$ENCODED_ROOT` inside
  * encoded session directory names).
@@ -3028,11 +3054,13 @@ type CliStep = {
   argv: string[];
   stdin?: string;
   responses: JsonObject[];
-  signal?: { name: "SIGTERM" | "SIGINT"; delayMs: number };
+  signal?: { name: "SIGTERM" | "SIGHUP" | "SIGINT"; delayMs: number };
 };
 type CliScenario = {
   name: string;
   upstreamTests: string[];
+  /** Acceptance partition of the JSON vectors; absent outside `json.json`. */
+  acceptance?: "events" | "mode";
   // Paths relative to the project directory; `/` creates subdirectories (`.pi/settings.json`).
   files?: Record<string, string>;
   binaryFiles?: Record<string, string>;
@@ -3953,6 +3981,7 @@ async function runCliStep(
   index: number,
   root: string,
   session: string | undefined,
+  jsonStdout: boolean,
 ): Promise<JsonObject> {
   const cwd = join(root, "work");
   const script = join(root, "script.json");
@@ -4027,7 +4056,7 @@ async function runCliStep(
     stdin: step.stdin ?? "",
     responses: toJson(step.responses),
     ...(step.signal === undefined ? {} : { signal: step.signal }),
-    stdout,
+    stdout: jsonStdout ? (normalizeJsonLines(stdout, root) ?? stdout) : stdout,
     stderr,
     exitCode: code,
     killedBy: signal,
@@ -4102,7 +4131,7 @@ async function runCliScenario(scenario: CliScenario): Promise<Case> {
   const steps: Json[] = [];
   let session: string | undefined;
   for (const [index, step] of scenario.steps.entries()) {
-    const result = await runCliStep(step, index, root, session);
+    const result = await runCliStep(step, index, root, session, scenario.acceptance !== undefined);
     const files = Object.keys(asJsonObject(result["sessions"] ?? {}));
     session = files.length > 0 ? join(root, files[0] ?? "") : undefined;
     steps.push(result);
@@ -4121,6 +4150,7 @@ async function runCliScenario(scenario: CliScenario): Promise<Case> {
       t0: T0,
       packageDir: PACKAGE_DIR,
       models: currentModels,
+      ...(scenario.acceptance === undefined ? {} : { acceptance: scenario.acceptance }),
       files: toJson(scenario.files ?? {}),
       binaryFiles: toJson(scenario.binaryFiles ?? {}),
       ...(scenario.executables === undefined ? {} : { executables: scenario.executables }),
@@ -4190,6 +4220,228 @@ function compactionCliScenarios(): CliScenario[] {
   ];
 }
 
+// JSON print mode through upstream's real CLI. `acceptance` partitions the shared vectors between
+// JSON-EVENTS (the event wire: stream updates, tools, compaction, retry, abort and settlement) and
+// JSON-MODE (selection, lifecycle, stderr, status, signals and persistence); the replay parses every
+// stdout line as JSON because transcript object key order is assignment-order dependent (`key-order`).
+function jsonScenarios(): CliScenario[] {
+  const answer = (value: string): JsonObject => reply([text(value)]);
+  const faux1 = ["--provider", "faux", "--model", "faux-1"];
+  const json1 = [...faux1, "--mode", "json"];
+  const providerError = reply([], {
+    stopReason: "error",
+    errorMessage: "400 invalid_request_error: bad input",
+  });
+  const retryableError = reply([], {
+    stopReason: "error",
+    errorMessage: "503 Service Unavailable",
+  });
+  return [
+    {
+      name: "json-events-thinking-tools",
+      acceptance: "events",
+      upstreamTests: [
+        "packages/coding-agent/test/suite/regressions/7290-json-stream-linear.test.ts",
+        "packages/coding-agent/test/suite/regressions/7911-json-stream-usage.test.ts",
+      ],
+      files: { "greeting.txt": "hello world\n" },
+      models: [{ id: "faux-think", reasoning: true }],
+      steps: [
+        {
+          argv: [
+            "--provider",
+            "faux",
+            "--model",
+            "faux-think",
+            "--thinking",
+            "high",
+            "--mode",
+            "json",
+            "-p",
+            "Read greeting.txt, cat it, then report.",
+          ],
+          responses: [
+            reply(
+              [thinking("I need the file."), call("read", { path: "greeting.txt" }, "call-read")],
+              {
+                stopReason: "toolUse",
+              },
+            ),
+            toolUse(call("bash", { command: "cat greeting.txt" }, "call-cat")),
+            reply([thinking("The file is unchanged."), text("Done: hello world.")]),
+          ],
+        },
+      ],
+    },
+    {
+      name: "json-events-retry",
+      acceptance: "events",
+      upstreamTests: [
+        "packages/coding-agent/test/agent-session-retry.test.ts",
+        "packages/coding-agent/test/suite/agent-session-retry-events.test.ts",
+      ],
+      steps: [
+        {
+          argv: [...json1, "-p", "Retry once."],
+          responses: [retryableError, answer("Recovered.")],
+        },
+      ],
+    },
+    {
+      name: "json-events-compaction",
+      acceptance: "events",
+      upstreamTests: [
+        "packages/coding-agent/test/agent-session-compaction.test.ts",
+        "packages/coding-agent/test/print-mode.test.ts",
+      ],
+      models: [{ id: "faux-1", contextWindow: 40_000 }],
+      files: { "a.txt": LARGE_FILE("a"), "b.txt": LARGE_FILE("b"), "c.txt": LARGE_FILE("c") },
+      steps: [
+        {
+          argv: [...json1, "-p", "Read a.txt, b.txt and c.txt."],
+          responses: [
+            toolUse(call("read", { path: "a.txt" }, "call-a")),
+            toolUse(call("read", { path: "b.txt" }, "call-b")),
+            toolUse(call("read", { path: "c.txt" }, "call-c")),
+            answer("## Original Request\nRead a.txt, b.txt and c.txt."),
+            answer("All three files read."),
+          ],
+        },
+      ],
+    },
+    {
+      name: "json-events-abort-sigterm",
+      acceptance: "events",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      steps: [
+        {
+          argv: [...json1, "-p", "Run it."],
+          responses: [
+            toolUse(call("bash", { command: SIGNAL_COMMAND }, "call-long")),
+            answer("never"),
+          ],
+          signal: { name: "SIGTERM", delayMs: 300 },
+        },
+      ],
+    },
+    {
+      name: "json-mode-selection-empty-input",
+      acceptance: "mode",
+      upstreamTests: [],
+      steps: [
+        {
+          argv: [...faux1, "--mode", "text", "--mode", "json"],
+          responses: [],
+        },
+      ],
+    },
+    {
+      name: "json-mode-multiple-prompts",
+      acceptance: "mode",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      steps: [
+        {
+          argv: [...json1, "-p", "First.", "Second."],
+          responses: [answer("One."), answer("Two.")],
+        },
+      ],
+    },
+    {
+      name: "json-mode-no-session",
+      acceptance: "mode",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      steps: [
+        {
+          argv: [...json1, "--no-session", "-p", "Ephemeral."],
+          responses: [answer("Not saved.")],
+        },
+      ],
+    },
+    {
+      name: "json-mode-host-failure",
+      acceptance: "mode",
+      upstreamTests: [],
+      steps: [
+        {
+          argv: [...json1, "--session", "deadbeef", "-p", "Hi."],
+          responses: [],
+        },
+      ],
+    },
+    {
+      name: "json-mode-error",
+      acceptance: "mode",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      steps: [{ argv: [...json1, "-p", "Fail."], responses: [providerError] }],
+    },
+    {
+      name: "json-mode-aborted",
+      acceptance: "mode",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      steps: [
+        {
+          argv: [...json1, "-p", "Abort."],
+          responses: [
+            reply([], { stopReason: "aborted", errorMessage: "This operation was aborted" }),
+          ],
+        },
+      ],
+    },
+    {
+      name: "json-mode-length",
+      acceptance: "mode",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      steps: [
+        {
+          argv: [...json1, "-p", "Long."],
+          responses: [reply([text("Cut")], { stopReason: "length" })],
+        },
+      ],
+    },
+    {
+      name: "json-mode-warning-stderr",
+      acceptance: "mode",
+      upstreamTests: [],
+      steps: [
+        {
+          argv: [...json1, "--thinking", "huge", "-p", "Hi."],
+          responses: [answer("Hi.")],
+        },
+      ],
+    },
+    {
+      name: "json-mode-sighup",
+      acceptance: "mode",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      steps: [
+        {
+          argv: [...json1, "-p", "Run it."],
+          responses: [
+            toolUse(call("bash", { command: SIGNAL_COMMAND }, "call-long")),
+            answer("never"),
+          ],
+          signal: { name: "SIGHUP", delayMs: 300 },
+        },
+      ],
+    },
+    {
+      name: "json-mode-sigint",
+      acceptance: "mode",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      steps: [
+        {
+          argv: [...json1, "-p", "Run it."],
+          responses: [
+            toolUse(call("bash", { command: SIGNAL_COMMAND }, "call-long")),
+            answer("never"),
+          ],
+          signal: { name: "SIGINT", delayMs: 300 },
+        },
+      ],
+    },
+  ];
+}
+
 // ---------------------------------------------------------------------------------------------
 // Argument parsing (`cli/args.ts parseArgs`)
 // ---------------------------------------------------------------------------------------------
@@ -4248,7 +4500,11 @@ function argsCases(): Case[] {
     { name: "unknown-short-option", argv: ["-x"] },
     { name: "unknown-long-option-with-value", argv: ["--plan", "fast", "-p", "q"] },
     { name: "unknown-long-option-boolean", argv: ["--plan", "-p", "q"] },
-    { name: "unsupported-mode", argv: ["--mode", "json", "-p", "q"] },
+    { name: "mode-json", argv: ["--mode", "json", "-p", "q"] },
+    { name: "mode-rpc", argv: ["--mode", "rpc", "-p", "q"] },
+    { name: "mode-missing-value", argv: ["--mode", "-p", "q"] },
+    { name: "mode-invalid", argv: ["--mode", "yaml", "-p", "q"] },
+    { name: "mode-last-valid-wins", argv: ["--mode", "json", "--mode", "text", "-p", "q"] },
     { name: "unsupported-resume", argv: ["-r"] },
     { name: "unsupported-no-extensions", argv: ["-ne", "-p", "q"] },
     { name: "unsupported-name", argv: ["--name", "x", "-p", "q"] },
@@ -4402,6 +4658,7 @@ async function interopCases(): Promise<Case[]> {
       0,
       root,
       undefined,
+      false,
     );
     currentConfig = undefined;
     removeRoot(root);
@@ -4870,6 +5127,11 @@ for (const scenario of cliScenarios()) {
   printCases.push(await runCliScenario(scenario));
 }
 writeVectors("vectors/harness/print.json", printCases);
+const jsonCases: Case[] = [];
+for (const scenario of jsonScenarios()) {
+  jsonCases.push(await runCliScenario(scenario));
+}
+writeVectors("vectors/harness/json.json", jsonCases);
 const printConfigCases: Case[] = [];
 for (const scenario of configScenarios()) {
   printConfigCases.push(await runCliScenario(scenario));

@@ -7,7 +7,7 @@
 //! extension flags — are rejected as `Unknown option: <arg as typed>` for
 //! `--name=value` forms and `Unknown option: --<name>` otherwise, still
 //! consuming a following value token the way upstream's unknown-flag branch
-//! does.
+//! does. `/// parity: JSON-MODE` covers the mode values this parser admits.
 
 use ovo_ai::types::model::ModelThinkingLevel;
 use secrecy::SecretString;
@@ -28,6 +28,30 @@ pub(crate) struct Diagnostic {
     pub kind: DiagnosticKind,
     /// Message text without the `Error: ` / `Warning: ` prefix.
     pub message: String,
+}
+
+/// `--mode` values.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Mode {
+    /// Text print output.
+    Text,
+    /// JSON session-event output.
+    Json,
+    /// Reserved RPC transport mode.
+    Rpc,
+}
+
+impl Mode {
+    /// Upstream's wire value.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Json => "json",
+            Self::Rpc => "rpc",
+        }
+    }
 }
 
 /// `--list-models` modes: bare lists everything, a query filters.
@@ -52,6 +76,8 @@ pub(crate) enum ListModels {
 pub(crate) struct Args {
     /// `--print` / `-p`.
     pub print: bool,
+    /// `--mode`; the last valid value wins.
+    pub mode: Option<Mode>,
     /// Positional messages, in order.
     pub messages: Vec<String>,
     /// `@file` arguments without the `@`.
@@ -317,6 +343,25 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
             consumed += 1;
             assign_value_flag(result, arg, value);
         }
+        "--mode" => {
+            let Some(mode) = next.filter(|value| !value.starts_with('-')) else {
+                result.diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Error,
+                    message: "--mode requires text, json, or rpc".to_owned(),
+                });
+                return Step::Next(consumed);
+            };
+            consumed += 1;
+            match mode.as_str() {
+                "text" => result.mode = Some(Mode::Text),
+                "json" => result.mode = Some(Mode::Json),
+                "rpc" => result.mode = Some(Mode::Rpc),
+                _ => result.diagnostics.push(Diagnostic {
+                    kind: DiagnosticKind::Error,
+                    message: format!("Invalid mode \"{mode}\". Valid values: text, json, rpc"),
+                }),
+            }
+        }
         "--print" | "-p" => {
             result.print = true;
             if let Some(value) = next
@@ -329,8 +374,8 @@ fn parse_one(result: &mut Args, args: &[String], index: usize, seen_positional: 
         }
         // Flags upstream's parser knows, rejected in this slice; consume
         // the value upstream would consume.
-        "--mode" | "--session-id" | "--fork" | "--name" | "-n" | "--extension" | "-e"
-        | "--theme" | "--export" => {
+        "--session-id" | "--fork" | "--name" | "-n" | "--extension" | "-e" | "--theme"
+        | "--export" => {
             if next.is_some() {
                 consumed += 1;
             }
@@ -536,16 +581,48 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_flags_consume_values() {
+    fn mode_parsing_follows_upstream() {
         let parsed = parse(&["--mode", "json", "-p", "q"]);
-        assert!(
-            parsed
-                .diagnostics
-                .iter()
-                .any(|d| d.message == "--mode is not supported by ovo yet")
-        );
+        assert_eq!(parsed.mode, Some(Mode::Json));
+        assert_eq!(parsed.diagnostics, Vec::new());
         assert_eq!(parsed.messages, ["q"]);
         assert!(parsed.print);
+
+        let parsed = parse(&["--mode", "json", "--mode", "text", "-p", "q"]);
+        assert_eq!(parsed.mode, Some(Mode::Text));
+
+        let parsed = parse(&["--mode"]);
+        assert_eq!(parsed.mode, None);
+        assert_eq!(
+            parsed.diagnostics,
+            [Diagnostic {
+                kind: DiagnosticKind::Error,
+                message: "--mode requires text, json, or rpc".to_owned(),
+            }]
+        );
+
+        let parsed = parse(&["--mode", "-p", "q"]);
+        assert_eq!(parsed.mode, None);
+        assert!(parsed.print);
+        assert_eq!(parsed.messages, ["q"]);
+        assert_eq!(parsed.diagnostics.len(), 1);
+
+        let parsed = parse(&["--mode", "json", "--mode", "yaml"]);
+        assert_eq!(parsed.mode, Some(Mode::Json));
+
+        let parsed = parse(&["--mode", "yaml", "-p", "q"]);
+        assert_eq!(parsed.mode, None);
+        assert_eq!(
+            parsed.diagnostics,
+            [Diagnostic {
+                kind: DiagnosticKind::Error,
+                message: "Invalid mode \"yaml\". Valid values: text, json, rpc".to_owned(),
+            }]
+        );
+    }
+
+    #[test]
+    fn unsupported_flags_consume_values() {
         let parsed = parse(&["-r"]);
         assert!(
             parsed
@@ -596,7 +673,6 @@ mod tests {
                 .as_array()
                 .expect("unknownFlags")
                 .is_empty()
-                && expected["mode"].is_null()
                 && !expected["resume"].as_bool().unwrap_or(false)
                 && expected["name"].is_null()
                 && !expected["noExtensions"].as_bool().unwrap_or(false);
@@ -650,6 +726,11 @@ mod tests {
         assert_eq!(
             parsed.print,
             expected["print"].as_bool().unwrap_or(false),
+            "{name}"
+        );
+        assert_eq!(
+            parsed.mode.map(Mode::as_str),
+            expected["mode"].as_str(),
             "{name}"
         );
         assert_list_fields(name, parsed, expected);
@@ -829,19 +910,11 @@ mod tests {
     /// exactly as typed.
     #[cfg(feature = "test-faux")]
     fn assert_rejection(name: &str, argv: &[String], parsed: &Args) {
-        let tokens: Vec<&str> = [
-            "--plan",
-            "--model",
-            "--model=gpt-x",
-            "--mode",
-            "-r",
-            "-ne",
-            "--name",
-        ]
-        .iter()
-        .copied()
-        .filter(|token| argv.iter().any(|arg| arg == token))
-        .collect();
+        let tokens: Vec<&str> = ["--plan", "--model", "--model=gpt-x", "-r", "-ne", "--name"]
+            .iter()
+            .copied()
+            .filter(|token| argv.iter().any(|arg| arg == token))
+            .collect();
         assert!(
             parsed.diagnostics.iter().any(|d| {
                 d.kind == DiagnosticKind::Error

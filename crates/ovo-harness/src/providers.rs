@@ -17,14 +17,148 @@ use ovo_ai::auth::env::{Env, OverlayEnv};
 use ovo_ai::auth::resolve::{ApiKeyAuth, ApiKeyResolveInput};
 use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, ModelAuth};
 use ovo_ai::provider::{
-    ApiDispatch, ChatApi, ModelOverlay, Provider, ProviderAuth, ProviderSpec, create_provider,
-    overlay_models,
+    ApiDispatch, ChatApi, Provider, ProviderAuth, ProviderSpec, RefreshModels,
+    RefreshModelsContext, create_provider,
 };
 use ovo_config::models::ProviderConfig;
 use secrecy::SecretString;
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
 
 use crate::diagnostics::Diagnostic;
+
+/// Async [`ovo_ai::models::ModelsStore`] over the blocking
+/// [`ovo_config::CatalogStore`].
+///
+/// Every filesystem operation runs in `tokio::task::spawn_blocking`; the
+/// store itself remains synchronous and lock preserving. Failures are
+/// `model_source` errors because the persisted catalog is one model source.
+pub struct FileModelsStore {
+    store: Arc<ovo_config::CatalogStore>,
+}
+
+impl std::fmt::Debug for FileModelsStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileModelsStore").finish_non_exhaustive()
+    }
+}
+
+impl FileModelsStore {
+    /// Wrap `store`.
+    #[must_use]
+    pub fn new(store: ovo_config::CatalogStore) -> Self {
+        Self {
+            store: Arc::new(store),
+        }
+    }
+
+    fn store_error(
+        provider_id: &str,
+        operation: &str,
+        error: &ovo_config::catalog::CatalogStoreError,
+    ) -> ovo_ai::models_error::ModelsError {
+        ovo_ai::models_error::ModelsError::with_cause(
+            ovo_ai::models_error::ModelsErrorCode::ModelSource,
+            format!("Model catalog store {operation} failed for {provider_id}"),
+            &error.to_string(),
+        )
+    }
+
+    fn join_error(error: &tokio::task::JoinError) -> ovo_ai::models_error::ModelsError {
+        ovo_ai::models_error::ModelsError::with_cause(
+            ovo_ai::models_error::ModelsErrorCode::ModelSource,
+            "Model catalog store task failed",
+            &error.to_string(),
+        )
+    }
+}
+
+fn cancellation_signal_is_cancelled(signal: Option<&CancellationToken>) -> bool {
+    signal.is_some_and(CancellationToken::is_cancelled)
+}
+
+fn read_catalog(
+    store: &ovo_config::CatalogStore,
+    provider: &str,
+    signal: Option<&CancellationToken>,
+) -> Result<Option<ovo_ai::types::model::ModelsStoreEntry>, ovo_config::catalog::CatalogStoreError>
+{
+    store.read_cancellable(provider, || cancellation_signal_is_cancelled(signal))
+}
+
+fn write_catalog(
+    store: &ovo_config::CatalogStore,
+    provider: &str,
+    entry: &ovo_ai::types::model::ModelsStoreEntry,
+    signal: Option<&CancellationToken>,
+) -> Result<(), ovo_config::catalog::CatalogStoreError> {
+    store.write_cancellable(provider, entry, || cancellation_signal_is_cancelled(signal))
+}
+
+fn delete_catalog(
+    store: &ovo_config::CatalogStore,
+    provider: &str,
+    signal: Option<&CancellationToken>,
+) -> Result<(), ovo_config::catalog::CatalogStoreError> {
+    store.delete_cancellable(provider, || cancellation_signal_is_cancelled(signal))
+}
+
+impl ovo_ai::models::ModelsStore for FileModelsStore {
+    fn read<'a>(
+        &'a self,
+        provider_id: &'a str,
+        signal: Option<&'a CancellationToken>,
+    ) -> ovo_ai::provider::BoxFuture<
+        'a,
+        Result<Option<ovo_ai::types::model::ModelsStoreEntry>, ovo_ai::models_error::ModelsError>,
+    > {
+        Box::pin(async move {
+            let store = Arc::clone(&self.store);
+            let provider = provider_id.to_owned();
+            let signal = signal.cloned();
+            tokio::task::spawn_blocking(move || read_catalog(&store, &provider, signal.as_ref()))
+                .await
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::store_error(provider_id, "read", &error))
+        })
+    }
+
+    fn write<'a>(
+        &'a self,
+        provider_id: &'a str,
+        entry: &'a ovo_ai::types::model::ModelsStoreEntry,
+        signal: Option<&'a CancellationToken>,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ai::models_error::ModelsError>> {
+        Box::pin(async move {
+            let store = Arc::clone(&self.store);
+            let provider = provider_id.to_owned();
+            let entry = entry.clone();
+            let signal = signal.cloned();
+            tokio::task::spawn_blocking(move || {
+                write_catalog(&store, &provider, &entry, signal.as_ref())
+            })
+            .await
+            .map_err(|error| Self::join_error(&error))?
+            .map_err(|error| Self::store_error(provider_id, "write", &error))
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        provider_id: &'a str,
+        signal: Option<&'a CancellationToken>,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ai::models_error::ModelsError>> {
+        Box::pin(async move {
+            let store = Arc::clone(&self.store);
+            let provider = provider_id.to_owned();
+            let signal = signal.cloned();
+            tokio::task::spawn_blocking(move || delete_catalog(&store, &provider, signal.as_ref()))
+                .await
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::store_error(provider_id, "delete", &error))
+        })
+    }
+}
 
 /// `resolveConfigValueOrThrow` — the async form over ovo-ai's runner and
 /// cache, with upstream's exact error texts.
@@ -388,7 +522,7 @@ impl Provider for AuthComposedProvider {
         self.base.get_all_models()
     }
 
-    fn refresh_models(&self) -> Option<&dyn ovo_ai::provider::RefreshModels> {
+    fn refresh_models(&self) -> Option<&dyn RefreshModels> {
         self.base.refresh_models()
     }
 
@@ -427,21 +561,254 @@ impl Provider for AuthComposedProvider {
     }
 }
 
+struct ComposedCatalog {
+    base_snapshot: Arc<[ovo_ai::types::model::AnyModel]>,
+    all: Arc<[ovo_ai::types::model::AnyModel]>,
+    chat: Arc<[ovo_ai::types::model::Model]>,
+}
+
+type CatalogSnapshots = (
+    Arc<[ovo_ai::types::model::AnyModel]>,
+    Arc<[ovo_ai::types::model::Model]>,
+);
+
+/// A models.json composition over a base provider. The catalog is recomputed
+/// when the base provider publishes a replacement snapshot, so model overrides
+/// apply to restored and refreshed catalogs instead of freezing startup's list.
+struct ModelsConfigProvider {
+    base: Arc<dyn Provider>,
+    config: Arc<ovo_config::models::ModelsConfig>,
+    provider_id: String,
+    name: Option<String>,
+    base_url: Option<String>,
+    catalog: std::sync::Mutex<ComposedCatalog>,
+}
+
+impl std::fmt::Debug for ModelsConfigProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelsConfigProvider")
+            .field("provider_id", &self.provider_id)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ModelsConfigProvider {
+    fn compose_snapshot(
+        base_snapshot: Arc<[ovo_ai::types::model::AnyModel]>,
+        config: &Arc<ovo_config::models::ModelsConfig>,
+        provider_id: &str,
+    ) -> Result<ComposedCatalog, String> {
+        let provider_config = config
+            .provider(provider_id)
+            .ok_or_else(|| format!("Provider {provider_id}: missing models.json entry"))?;
+        let composed = ovo_config::models::compose_models(
+            provider_id,
+            base_snapshot.as_ref(),
+            Some(&provider_config),
+        )
+        .map_err(|error| error.message().to_owned())?;
+        let chat = composed
+            .iter()
+            .filter_map(|model| match model {
+                ovo_ai::types::model::AnyModel::Chat(model) => Some((**model).clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        Ok(ComposedCatalog {
+            base_snapshot,
+            all: composed.into(),
+            chat: chat.into(),
+        })
+    }
+
+    fn new(
+        base: Arc<dyn Provider>,
+        config: Arc<ovo_config::models::ModelsConfig>,
+        provider_id: &str,
+        name: Option<String>,
+        base_url: Option<String>,
+    ) -> Result<Self, String> {
+        let catalog = Self::compose_snapshot(base.get_all_models(), &config, provider_id)?;
+        Ok(Self {
+            base,
+            config,
+            provider_id: provider_id.to_owned(),
+            name,
+            base_url,
+            catalog: std::sync::Mutex::new(catalog),
+        })
+    }
+
+    fn update_catalog(&self) -> Result<CatalogSnapshots, String> {
+        let mut catalog = self
+            .catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let base_snapshot = self.base.get_all_models();
+        if Arc::ptr_eq(&catalog.base_snapshot, &base_snapshot) {
+            return Ok((Arc::clone(&catalog.all), Arc::clone(&catalog.chat)));
+        }
+        let next = Self::compose_snapshot(base_snapshot, &self.config, &self.provider_id)?;
+        let pair = (Arc::clone(&next.all), Arc::clone(&next.chat));
+        *catalog = next;
+        drop(catalog);
+        Ok(pair)
+    }
+
+    fn catalog(&self) -> CatalogSnapshots {
+        self.update_catalog().unwrap_or_else(|_| {
+            // Provider accessors are infallible. Composition is validated
+            // at registration; a programmatic provider can still emit a
+            // value JSON cannot represent later, so keep the last valid
+            // snapshot here while `refresh` surfaces the failure.
+            let catalog = self
+                .catalog
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (Arc::clone(&catalog.all), Arc::clone(&catalog.chat))
+        })
+    }
+}
+
+impl RefreshModels for ModelsConfigProvider {
+    fn refresh(
+        &self,
+        context: RefreshModelsContext,
+    ) -> ovo_ai::provider::BoxFuture<'_, Result<(), ovo_ai::models_error::ModelsError>> {
+        Box::pin(async move {
+            if let Some(refresh) = self.base.refresh_models() {
+                refresh.refresh(context).await?;
+            }
+            self.update_catalog().map(|_| ()).map_err(|error| {
+                ovo_ai::models_error::ModelsError::new(
+                    ovo_ai::models_error::ModelsErrorCode::ModelValidation,
+                    error,
+                )
+            })
+        })
+    }
+}
+
+impl Provider for ModelsConfigProvider {
+    fn id(&self) -> &str {
+        self.base.id()
+    }
+
+    fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or_else(|| self.base.name())
+    }
+
+    fn base_url(&self) -> Option<&str> {
+        self.base_url.as_deref().or_else(|| self.base.base_url())
+    }
+
+    fn headers(&self) -> Option<&Map<String, Value>> {
+        self.base.headers()
+    }
+
+    fn auth(&self) -> &ProviderAuth {
+        self.base.auth()
+    }
+
+    fn get_models(&self) -> Arc<[ovo_ai::types::model::Model]> {
+        self.catalog().1
+    }
+
+    fn get_all_models(&self) -> Arc<[ovo_ai::types::model::AnyModel]> {
+        self.catalog().0
+    }
+
+    fn refresh_models(&self) -> Option<&dyn RefreshModels> {
+        if self.base.refresh_models().is_some() {
+            Some(self)
+        } else {
+            None
+        }
+    }
+
+    fn filter_models(
+        &self,
+        models: &[ovo_ai::types::model::Model],
+        credential: Option<&ovo_ai::auth::types::Credential>,
+    ) -> Vec<ovo_ai::types::model::Model> {
+        self.base.filter_models(models, credential)
+    }
+
+    fn filter_all_models(
+        &self,
+        models: &[ovo_ai::types::model::AnyModel],
+        credential: Option<&ovo_ai::auth::types::Credential>,
+    ) -> Vec<ovo_ai::types::model::AnyModel> {
+        self.base.filter_all_models(models, credential)
+    }
+
+    fn stream(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        context: ovo_ai::transcript::TranscriptContext,
+        options: ovo_ai::options::StreamOptions,
+    ) -> ovo_ai::stream::AssistantStream {
+        self.base.stream(model, context, options)
+    }
+
+    fn stream_simple(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        context: ovo_ai::transcript::TranscriptContext,
+        options: ovo_ai::options::SimpleStreamOptions,
+    ) -> ovo_ai::stream::AssistantStream {
+        self.base.stream_simple(model, context, options)
+    }
+
+    fn fetch_deferred(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        handle: &ovo_ai::types::deferred::DeferredHandle,
+        options: ovo_ai::options::DeferredFetchOptions,
+    ) -> Option<ovo_ai::stream::AssistantStream> {
+        self.base.fetch_deferred(model, handle, options)
+    }
+
+    fn cancel_deferred(
+        &self,
+        model: &ovo_ai::types::model::Model,
+        handle: &ovo_ai::types::deferred::DeferredHandle,
+        options: ovo_ai::options::DeferredCancelOptions,
+    ) -> Option<ovo_ai::provider::BoxFuture<'static, Result<(), ovo_ai::models_error::ModelsError>>>
+    {
+        self.base.cancel_deferred(model, handle, options)
+    }
+
+    fn generate_images(
+        &self,
+        model: &ovo_ai::types::model::ImageModel,
+        context: ovo_ai::types::images::ImagesContext,
+        options: ovo_ai::options::ImagesOptions,
+    ) -> Option<ovo_ai::provider::BoxFuture<'static, ovo_ai::types::images::AssistantImages>> {
+        self.base.generate_images(model, context, options)
+    }
+
+    fn classify(
+        &self,
+        model: &ovo_ai::types::model::ClassifierModel,
+        context: ovo_ai::types::classifier::ClassifierContext,
+        options: ovo_ai::options::ClassifierOptions,
+    ) -> Option<ovo_ai::provider::BoxFuture<'static, ovo_ai::types::classifier::ClassifierResult>>
+    {
+        self.base.classify(model, context, options)
+    }
+}
+
 /// Compose one provider: the models.json catalog overlay plus the composed
 /// auth.
 fn compose_provider(
     provider_id: &str,
     base: Option<Arc<dyn Provider>>,
+    models_config: &Arc<ovo_config::models::ModelsConfig>,
     config: ProviderConfig<'_>,
     env: &Arc<CompositionEnv>,
     apis: &BTreeMap<String, Arc<dyn ChatApi>>,
 ) -> Result<Arc<dyn Provider>, String> {
-    let base_models = base
-        .as_ref()
-        .map_or_default(|provider| provider.get_all_models().to_vec());
-    let composed = ovo_config::models::compose_models(provider_id, &base_models, Some(&config))
-        .map_err(|error| error.message().to_owned())?;
-
     let inherited = base
         .as_ref()
         .and_then(|provider| provider.auth().api_key.clone());
@@ -464,11 +831,16 @@ fn compose_provider(
 
     if let Some(base) = base {
         let wrapped: Arc<dyn Provider> = Arc::new(AuthComposedProvider { base, auth });
-        let mut overlay = ModelOverlay::new(composed);
-        overlay.name = config.name().map(str::to_owned);
-        overlay.base_url = config.base_url().map(str::to_owned);
-        Ok(overlay_models(wrapped, overlay))
+        Ok(Arc::new(ModelsConfigProvider::new(
+            wrapped,
+            Arc::clone(models_config),
+            provider_id,
+            config.name().map(str::to_owned),
+            config.base_url().map(str::to_owned),
+        )?))
     } else {
+        let composed = ovo_config::models::compose_models(provider_id, &[], Some(&config))
+            .map_err(|error| error.message().to_owned())?;
         let mut spec = ProviderSpec {
             id: provider_id.to_owned(),
             name: config.name().map(str::to_owned),
@@ -513,12 +885,20 @@ pub fn compose_providers(
         errors.push(error.to_string());
     }
     if load.error.is_none() {
+        let models_config = Arc::new(load.config.clone());
         for provider_id in load.config.providers() {
             let Some(config) = load.config.provider(provider_id) else {
                 continue;
             };
             let base = models.get_provider(provider_id);
-            match compose_provider(provider_id, base, config, &composition_env, apis) {
+            match compose_provider(
+                provider_id,
+                base,
+                &models_config,
+                config,
+                &composition_env,
+                apis,
+            ) {
                 Ok(provider) => models.set_provider(provider),
                 Err(error) => errors.push(format!("Provider \"{provider_id}\": {error}")),
             }

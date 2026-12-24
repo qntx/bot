@@ -1,5 +1,6 @@
-//! `/// parity: HARNESS-PRINT` — replay the upstream print-mode vectors
-//! against the compiled `ovo` binary.
+//! `/// parity: HARNESS-PRINT`, `/// parity: JSON-EVENTS` and
+//! `/// parity: JSON-MODE` — replay the upstream print-mode vectors against
+//! the compiled `ovo` binary.
 
 #![allow(
     dead_code,
@@ -201,17 +202,25 @@ pub fn compare(path: &str, actual: &Value, expected: &Value, diffs: &mut Vec<Str
                 .chain(a.keys())
                 .collect::<std::collections::BTreeSet<_>>()
             {
-                compare(
-                    &format!("{path}.{key}"),
-                    a.get(key).unwrap_or(&Value::Null),
-                    e.get(key).unwrap_or(&Value::Null),
-                    diffs,
-                );
+                match (a.get(key), e.get(key)) {
+                    (Some(actual), Some(expected)) => {
+                        compare(&format!("{path}.{key}"), actual, expected, diffs);
+                    }
+                    (Some(_), None) => diffs.push(format!("{path}.{key}: unexpected field")),
+                    _ => diffs.push(format!("{path}.{key}: missing field")),
+                }
             }
         }
-        (Value::Array(a), Value::Array(e)) if a.len() == e.len() => {
+        (Value::Array(a), Value::Array(e)) => {
             for (i, (x, y)) in a.iter().zip(e).enumerate() {
                 compare(&format!("{path}[{i}]"), x, y, diffs);
+            }
+            if a.len() != e.len() {
+                diffs.push(format!(
+                    "{path}: actual array length {} expected {}",
+                    a.len(),
+                    e.len()
+                ));
             }
             if diffs.len() > 5 {
                 return;
@@ -234,6 +243,45 @@ pub fn short(value: &Value) -> String {
     } else {
         text
     }
+}
+
+/// Compare JSON-mode stdout as one JSON value per LF-terminated record.
+///
+/// The wire framing itself is byte-checked (no missing, empty or extra
+/// lines); every record is then compared by value because object key order
+/// follows upstream assignment order (class `key-order`). Durations and
+/// wall-clock-dependent timestamps receive the same masks as session files.
+pub fn compare_json_stdout(
+    path: &str,
+    actual: &str,
+    expected: &str,
+    root: &Path,
+    encoded_root: &str,
+    failures: &mut Vec<String>,
+) {
+    for (side, text) in [("actual", actual), ("expected", expected)] {
+        if text.contains('\r') {
+            failures.push(format!("{path}.{side}: raw CR in stdout"));
+        }
+        if !text.is_empty() && !text.ends_with('\n') {
+            failures.push(format!("{path}.{side}: stdout does not end in LF"));
+        }
+        if text.lines().any(str::is_empty) {
+            failures.push(format!("{path}.{side}: empty stdout record"));
+        }
+    }
+    let parse = |text: &str| -> Vec<Value> {
+        text.lines()
+            .map(|line| serde_json::from_str(line).expect("valid JSON stdout record"))
+            .collect()
+    };
+    let mut actual_lines = Value::Array(parse(actual));
+    let mut expected_lines = Value::Array(parse(expected));
+    normalize_root(&mut actual_lines, root, encoded_root);
+    align_duration_presence(&mut actual_lines, &expected_lines);
+    mask(&mut actual_lines, false);
+    mask(&mut expected_lines, false);
+    compare(path, &actual_lines, &expected_lines, failures);
 }
 
 pub fn run_case(case: &Value) -> Result<(), String> {
@@ -388,17 +436,41 @@ pub fn run_case(case: &Value) -> Result<(), String> {
             }
         }
 
-        let actual = serde_json::json!({
-            "stdout": stdout.replace(root.to_string_lossy().as_ref(), "$ROOT"),
-            "stderr": stderr.replace(root.to_string_lossy().as_ref(), "$ROOT"),
-            "exitCode": exit_code,
-        });
+        let json_mode = matches!(input["acceptance"].as_str(), Some("events" | "mode"));
+        let json_sigint = name == "json-mode-sigint";
+        if json_mode {
+            compare_json_stdout(
+                &format!("{name}[{index}].stdout"),
+                &stdout,
+                step["stdout"].as_str().unwrap_or(""),
+                &root,
+                &encoded,
+                &mut failures,
+            );
+        }
+        let actual = if json_mode {
+            serde_json::json!({
+                "stderr": stderr.replace(root.to_string_lossy().as_ref(), "$ROOT"),
+                "exitCode": exit_code,
+            })
+        } else {
+            serde_json::json!({
+                "stdout": stdout.replace(root.to_string_lossy().as_ref(), "$ROOT"),
+                "stderr": stderr.replace(root.to_string_lossy().as_ref(), "$ROOT"),
+                "exitCode": exit_code,
+            })
+        };
         // Deliberate differences (design §6.1), each its own parity class.
         let mut expected = if name == "print-sigint-mid-tool" {
             serde_json::json!({
                 "stdout": "",
                 "stderr": "This operation was aborted\n",
                 "exitCode": 130,
+            })
+        } else if json_mode {
+            serde_json::json!({
+                "stderr": step["stderr"],
+                "exitCode": if json_sigint { Value::from(130) } else { step["exitCode"].clone() },
             })
         } else {
             serde_json::json!({
@@ -418,7 +490,7 @@ pub fn run_case(case: &Value) -> Result<(), String> {
         );
 
         if step.get("commandSurvived").is_some_and(|v| !v.is_null()) || step["signal"].is_object() {
-            let expected_survived = if name == "print-sigint-mid-tool" {
+            let expected_survived = if name == "print-sigint-mid-tool" || json_sigint {
                 false
             } else {
                 step["commandSurvived"].as_bool().unwrap_or(false)
@@ -455,15 +527,24 @@ pub fn run_case(case: &Value) -> Result<(), String> {
         collect_jsonl(&root.join("agent"), &root, &mut sessions);
         collect_jsonl(&root.join("custom"), &root, &mut sessions);
         let mut actual_sessions = Value::Object(sessions);
-        let mut expected_sessions = if name == "print-sigint-mid-tool" {
+        let mut expected_sessions = if name == "print-sigint-mid-tool" || json_sigint {
             // `sigint-handled` (design §6.1): upstream dies by SIGINT and its
             // session ends after the assistant tool call; ovo handles SIGINT
             // like SIGTERM, so its session ends as upstream's abort leaves it —
-            // the `print-sigterm-mid-tool` expectation.
-            let cases = ovo_testkit::support::vector_cases("vectors/harness/print.json");
+            // the corresponding SIGTERM expectation.
+            let cases = if json_sigint {
+                ovo_testkit::support::vector_cases("vectors/harness/json.json")
+            } else {
+                ovo_testkit::support::vector_cases("vectors/harness/print.json")
+            };
+            let sigterm_name = if json_sigint {
+                "json-events-abort-sigterm"
+            } else {
+                "print-sigterm-mid-tool"
+            };
             let sigterm = cases
                 .iter()
-                .find(|case| case["name"].as_str() == Some("print-sigterm-mid-tool"))
+                .find(|case| case["name"].as_str() == Some(sigterm_name))
                 .expect("sigterm case");
             sigterm["expected"]["steps"][index]["sessions"].clone()
         } else {
