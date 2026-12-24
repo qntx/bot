@@ -281,7 +281,6 @@ async function runRefreshCase(testCase: Case): Promise<Case> {
     const events: Json[] = [];
     const baseline = [runtimeModel(EMBEDDED_MODEL)];
     let nextNetwork = 0;
-    let writeFailures = sequence["writeFailures"] as number | undefined;
 
     const createRuntime = (): { models: Models; provider: Provider } => {
       const fileStore = new FileModelsStore(path);
@@ -294,16 +293,12 @@ async function runRefreshCase(testCase: Case): Promise<Case> {
           }
         },
         write: async (providerId, entry) => {
-          if (writeFailures !== undefined && writeFailures > 0) {
-            writeFailures -= 1;
-            const failure = storeEvent("store-write", providerId, entry);
-            failure["error"] = true;
-            events.push(failure);
-            throw new ModelsError("model_source", "synthetic store write failure");
-          }
           try {
             await fileStore.write(providerId, entry as unknown as Record<string, unknown>);
           } catch (error) {
+            const failure = storeEvent("store-write", providerId, entry);
+            failure["error"] = true;
+            events.push(failure);
             throw asModelSource(error);
           }
           events.push(storeEvent("store-write", providerId, entry));
@@ -413,6 +408,17 @@ async function runRefreshCase(testCase: Case): Promise<Case> {
         const result = await pending;
         await gate.finished;
         steps.push(refreshStep("cancelNetwork", result, runtime.provider, nextNetwork));
+      } else if (raw.op === "corruptDuringNetwork") {
+        const call = nextNetwork;
+        const gate = requiredGate(gates, call);
+        const pending = runtime.models.refresh({ allowNetwork: true });
+        await gate.entered;
+        writeFileSync(path, Buffer.from(raw["seedHex"] as string, "hex"));
+        events.push({ event: "corrupt-file" });
+        gate.releaseResolve();
+        const result = await pending;
+        await gate.finished;
+        steps.push(refreshStep("corruptDuringNetwork", result, runtime.provider, nextNetwork));
       } else if (raw.op === "supersedeNetwork") {
         const firstCall = nextNetwork;
         const firstGate = requiredGate(gates, firstCall);
@@ -697,20 +703,12 @@ const refreshCases: Case[] = [
     expected: {},
   },
   {
-    name: "refresh-write-failure-is-model-source-and-retry-recovers",
-    upstream:
-      "upstream createModels store-write failure over an instrumented upstream FileModelsStore",
+    name: "refresh-write-failure-is-model-source-and-preserves-bad-data",
+    upstream: "upstream createModels store-write failure over upstream FileModelsStore",
     input: {
       sequence: {
-        writeFailures: 1,
-        network: [
-          { models: ["not-written"], checkedAt: 1000 },
-          { models: ["recovered"], checkedAt: 2000 },
-        ],
-        ops: [
-          { op: "refresh", allowNetwork: true },
-          { op: "refresh", allowNetwork: true },
-        ],
+        network: [{ models: ["not-written"], checkedAt: 1000, hold: true }],
+        ops: [{ op: "corruptDuringNetwork", seedHex: corruptSeed }],
       },
     },
     expected: {},

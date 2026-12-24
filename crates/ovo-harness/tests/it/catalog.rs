@@ -27,7 +27,7 @@ use ovo_config::CatalogStore;
 use ovo_harness::providers::FileModelsStore;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Value, json};
-use tokio::sync::watch;
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 fn unhex(text: &str) -> Vec<u8> {
@@ -228,50 +228,42 @@ fn store_write_event(provider: &str, entry: &ModelsStoreEntry) -> Value {
 
 #[derive(Clone)]
 struct RefreshGate {
-    entered: watch::Sender<bool>,
-    release: watch::Sender<bool>,
-    finished: watch::Sender<bool>,
+    entered: Arc<Notify>,
+    release: Arc<Notify>,
+    finished: Arc<Notify>,
 }
 
 impl RefreshGate {
     fn new() -> Self {
         Self {
-            entered: watch::channel(false).0,
-            release: watch::channel(false).0,
-            finished: watch::channel(false).0,
+            entered: Arc::new(Notify::new()),
+            release: Arc::new(Notify::new()),
+            finished: Arc::new(Notify::new()),
         }
     }
 
     fn mark_entered(&self) {
-        let _sent = self.entered.send(true);
+        self.entered.notify_one();
     }
 
     fn mark_released(&self) {
-        let _sent = self.release.send(true);
+        self.release.notify_one();
     }
 
     fn mark_finished(&self) {
-        let _sent = self.finished.send(true);
-    }
-
-    async fn wait_for(sender: &watch::Sender<bool>, label: &str) {
-        let mut receiver = sender.subscribe();
-        receiver
-            .wait_for(|value| *value)
-            .await
-            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        self.finished.notify_one();
     }
 
     async fn wait_entered(&self) {
-        Self::wait_for(&self.entered, "network entered").await;
+        self.entered.notified().await;
     }
 
     async fn wait_release(&self) {
-        Self::wait_for(&self.release, "network release").await;
+        self.release.notified().await;
     }
 
     async fn wait_finished(&self) {
-        Self::wait_for(&self.finished, "network finished").await;
+        self.finished.notified().await;
     }
 }
 
@@ -310,18 +302,16 @@ struct RefreshShared {
     network: Vec<NetworkSpec>,
     gates: Vec<RefreshGate>,
     next_network: AtomicUsize,
-    write_failures: AtomicUsize,
     events: Mutex<Vec<Value>>,
 }
 
 impl RefreshShared {
-    fn new(network: Vec<NetworkSpec>, write_failures: usize) -> Self {
+    fn new(network: Vec<NetworkSpec>) -> Self {
         let gates = network.iter().map(|_| RefreshGate::new()).collect();
         Self {
             network,
             gates,
             next_network: AtomicUsize::new(0),
-            write_failures: AtomicUsize::new(write_failures),
             events: Mutex::new(Vec::new()),
         }
     }
@@ -339,14 +329,6 @@ impl RefreshShared {
 
     fn next_network(&self) -> usize {
         self.next_network.fetch_add(1, Ordering::SeqCst)
-    }
-
-    fn fail_next_write(&self) -> bool {
-        self.write_failures
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
-                remaining.checked_sub(1)
-            })
-            .is_ok()
     }
 
     fn gate(&self, call: usize) -> RefreshGate {
@@ -376,16 +358,12 @@ impl ModelsStore for RecordingStore {
         entry: &'a ModelsStoreEntry,
     ) -> BoxFuture<'a, Result<(), ModelsError>> {
         Box::pin(async move {
-            if self.shared.fail_next_write() {
+            if let Err(error) = self.inner.write(provider_id, entry).await {
                 let mut event = store_write_event(provider_id, entry);
                 event["error"] = json!(true);
                 self.shared.push_event(event);
-                return Err(ModelsError::new(
-                    ModelsErrorCode::ModelSource,
-                    "synthetic store write failure",
-                ));
+                return Err(error);
             }
-            self.inner.write(provider_id, entry).await?;
             self.shared
                 .push_event(store_write_event(provider_id, entry));
             Ok(())
@@ -668,11 +646,7 @@ async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
         fs::write(&path, unhex(seed)).expect("seed catalog");
     }
     let sequence = &case["input"]["sequence"];
-    let write_failures = sequence["writeFailures"].as_u64().unwrap_or(0) as usize;
-    let shared = Arc::new(RefreshShared::new(
-        network_specs(&sequence["network"]),
-        write_failures,
-    ));
+    let shared = Arc::new(RefreshShared::new(network_specs(&sequence["network"])));
     let mut runtime = create_refresh_runtime(&path, &shared);
     let mut steps = Vec::new();
     for op in sequence["ops"].as_array().expect("refresh ops") {
@@ -708,6 +682,28 @@ async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
                 let result = pending.await.expect("catalog refresh task");
                 gate.wait_finished().await;
                 steps.push(refresh_step("cancelNetwork", &result, &runtime, &shared));
+            }
+            "corruptDuringNetwork" => {
+                let call = shared.network_calls();
+                let gate = shared.gate(call);
+                let models = Arc::clone(&runtime.models);
+                let pending =
+                    tokio::spawn(
+                        async move { models.refresh(ModelsRefreshOptions::default()).await },
+                    );
+                gate.wait_entered().await;
+                fs::write(&path, unhex(op["seedHex"].as_str().expect("corrupt seed")))
+                    .expect("corrupt catalog during network");
+                shared.push_event(json!({"event": "corrupt-file"}));
+                gate.mark_released();
+                let result = pending.await.expect("catalog refresh task");
+                gate.wait_finished().await;
+                steps.push(refresh_step(
+                    "corruptDuringNetwork",
+                    &result,
+                    &runtime,
+                    &shared,
+                ));
             }
             "supersedeNetwork" => {
                 let first_call = shared.network_calls();

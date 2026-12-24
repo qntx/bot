@@ -874,33 +874,23 @@
       }
     },
     {
-      "name": "refresh-write-failure-is-model-source-and-retry-recovers",
-      "upstream": "upstream createModels store-write failure over an instrumented upstream FileModelsStore",
+      "name": "refresh-write-failure-is-model-source-and-preserves-bad-data",
+      "upstream": "upstream createModels store-write failure over upstream FileModelsStore",
       "input": {
         "sequence": {
-          "writeFailures": 1,
           "network": [
             {
               "models": [
                 "not-written"
               ],
-              "checkedAt": 1000
-            },
-            {
-              "models": [
-                "recovered"
-              ],
-              "checkedAt": 2000
+              "checkedAt": 1000,
+              "hold": true
             }
           ],
           "ops": [
             {
-              "op": "refresh",
-              "allowNetwork": true
-            },
-            {
-              "op": "refresh",
-              "allowNetwork": true
+              "op": "corruptDuringNetwork",
+              "seedHex": "7b206e6f74206a736f6e"
             }
           ]
         }
@@ -908,7 +898,7 @@
       "expected": {
         "steps": [
           {
-            "op": "refresh",
+            "op": "corruptDuringNetwork",
             "aborted": false,
             "errors": [
               "dynamic:model_source"
@@ -917,22 +907,15 @@
               "embedded"
             ],
             "networkCalls": 1
-          },
-          {
-            "op": "refresh",
-            "aborted": false,
-            "errors": [],
-            "models": [
-              "embedded",
-              "recovered"
-            ],
-            "networkCalls": 2
           }
         ],
         "events": [
           {
             "event": "network",
             "call": 1
+          },
+          {
+            "event": "corrupt-file"
           },
           {
             "event": "store-write",
@@ -944,29 +927,9 @@
             "lastModified": null,
             "etag": null,
             "error": true
-          },
-          {
-            "event": "network",
-            "call": 2
-          },
-          {
-            "event": "store-write",
-            "provider": "dynamic",
-            "models": [
-              "recovered"
-            ],
-            "checkedAt": 2000,
-            "lastModified": null,
-            "etag": null
-          },
-          {
-            "event": "update",
-            "models": [
-              "recovered"
-            ]
           }
         ],
-        "fileHex": "7b0a20202264796e616d6963223a207b0a20202020226d6f64656c73223a205b0a2020202020207b0a2020202020202020226964223a20227265636f7665726564222c0a2020202020202020226e616d65223a20227265636f7665726564222c0a202020202020202022617069223a202273796e7468657469632d617069222c0a20202020202020202270726f7669646572223a202264796e616d6963222c0a2020202020202020226261736555726c223a202268747470733a2f2f636174616c6f672e746573742f7631222c0a202020202020202022696e707574223a205b0a202020202020202020202274657874220a20202020202020205d2c0a202020202020202022636f7374223a207b0a2020202020202020202022696e707574223a20302c0a20202020202020202020226f7574707574223a20302c0a2020202020202020202022636163686552656164223a20302c0a202020202020202020202263616368655772697465223a20300a20202020202020207d2c0a202020202020202022726561736f6e696e67223a2066616c73652c0a202020202020202022636f6e7465787457696e646f77223a203132383030302c0a2020202020202020226d6178546f6b656e73223a2031363338340a2020202020207d0a202020205d2c0a2020202022636865636b65644174223a20323030300a20207d0a7d"
+        "fileHex": "7b206e6f74206a736f6e"
       }
     },
     {
