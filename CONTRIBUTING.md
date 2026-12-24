@@ -37,7 +37,7 @@ bun run lint && bun run typecheck && bun run build && bun run test
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
-cargo hack clippy --each-feature --no-dev-deps -p ovo-ai -p ovo-schema -p ovo-agent -p ovo-session -p ovo-tools -- -D warnings
+cargo hack clippy --each-feature --no-dev-deps -p ovo-ai -p ovo-schema -p ovo-agent -p ovo-session -p ovo-tools -p ovo-ext -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 cargo deny check
 ```

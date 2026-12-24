@@ -123,6 +123,10 @@ checkWorkspaceDeps("ovo-session", ["ovo-ai", "ovo-agent"], true);
 forbid("ovo-session", "-p ovo-session -e normal", RUNTIME, "async runtime");
 forbid("ovo-session", "-p ovo-session -e normal", HTTP_STACK, "HTTP stack");
 
+checkWorkspaceDeps("ovo-ext", ["ovo-ai", "ovo-agent", "ovo-session"], true);
+forbid("ovo-ext", "-p ovo-ext -e normal", HTTP_STACK, "HTTP stack");
+forbidTokioHostFeatures("ovo-ext", "-p ovo-ext");
+
 // ovo-harness is the session runtime: a subset of the workspace crates only,
 // with ovo-ai/ovo-agent used through exactly their runtime feature. Its own
 // tokio dependency is sync+time only; process/fs host features arrive through

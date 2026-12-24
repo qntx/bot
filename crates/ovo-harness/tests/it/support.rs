@@ -116,7 +116,7 @@ impl ovo_session::Sources for VectorSources {
             .lock()
             .expect("session ids")
             .pop_front()
-            .expect("vector session id")
+            .expect("recorded fresh routing id")
     }
 }
 

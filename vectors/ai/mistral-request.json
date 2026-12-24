@@ -1,0 +1,5069 @@
+{
+	"generator": {
+		"script": "scripts/parity/generate-mistral.ts",
+		"node": "v26.13.0",
+		"upstream": "@earendil-works/pi-ai@1.10.0"
+	},
+	"cases": [
+		{
+			"name": "basic-text",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "hello"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"
+			}
+		},
+		{
+			"name": "sampling-no-generic-spread",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"samplingParams": {
+					"top_p": 0.4,
+					"seed": 11
+				},
+				"samplingParamsByThinkingLevel": {
+					"high": {
+						"top_p": 0.2
+					}
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"temperature": 0,
+				"maxTokens": 0,
+				"samplingParams": {
+					"top_p": 0.9,
+					"frequency_penalty": 0.5,
+					"seed": 12
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "hello"
+						}
+					],
+					"temperature": 0,
+					"maxTokens": 0
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}],\"temperature\":0,\"max_tokens\":0}"
+			}
+		},
+		{
+			"name": "base-url-trailing-slashes",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://mistral.example.com/base////",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "hello"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://mistral.example.com/base/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"
+			}
+		},
+		{
+			"name": "custom-user-agent",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"identity": {
+					"userAgent": {
+						"custom": "mistral-probe/1"
+					}
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "hello"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json",
+					"user-agent": "mistral-probe/1"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hello\"}]}"
+			}
+		},
+		{
+			"name": "system-collapsed-by-default",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "base",
+				"messages": [
+					{
+						"role": "system",
+						"content": "first",
+						"timestamp": 0,
+						"sections": {
+							"one": "1",
+							"two": "2"
+						}
+					},
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "system",
+						"content": "later",
+						"timestamp": 0,
+						"sections": {
+							"two": null,
+							"three": "3"
+						}
+					},
+					{
+						"role": "user",
+						"content": "next",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "base\n\nfirst\n\nlater\n\n1\n\n3"
+						},
+						{
+							"role": "user",
+							"content": "q"
+						},
+						{
+							"role": "user",
+							"content": "next"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"base\\n\\nfirst\\n\\nlater\\n\\n1\\n\\n3\"},{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"user\",\"content\":\"next\"}]}"
+			}
+		},
+		{
+			"name": "system-mid-conversation",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"compat": {
+					"supportsMidConvoSystemMessages": true
+				}
+			},
+			"context": {
+				"systemPrompt": "base",
+				"messages": [
+					{
+						"role": "system",
+						"content": "first",
+						"timestamp": 0,
+						"sections": {
+							"one": "1",
+							"two": "2"
+						}
+					},
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "system",
+						"content": "later",
+						"timestamp": 0,
+						"sections": {
+							"two": null,
+							"three": "3"
+						}
+					},
+					{
+						"role": "user",
+						"content": "next",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "base"
+						},
+						{
+							"role": "system",
+							"content": "first\n\nUpdated system prompt section \"one\":\n\n1\n\nUpdated system prompt section \"two\":\n\n2"
+						},
+						{
+							"role": "user",
+							"content": "q"
+						},
+						{
+							"role": "system",
+							"content": "later\n\nRemoved system prompt section \"two\".\n\nUpdated system prompt section \"three\":\n\n3"
+						},
+						{
+							"role": "user",
+							"content": "next"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"base\"},{\"role\":\"system\",\"content\":\"first\\n\\nUpdated system prompt section \\\"one\\\":\\n\\n1\\n\\nUpdated system prompt section \\\"two\\\":\\n\\n2\"},{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"system\",\"content\":\"later\\n\\nRemoved system prompt section \\\"two\\\".\\n\\nUpdated system prompt section \\\"three\\\":\\n\\n3\"},{\"role\":\"user\",\"content\":\"next\"}]}"
+			}
+		},
+		{
+			"name": "multimodal-user-and-tool-result",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "what is this"
+							},
+							{
+								"type": "image",
+								"data": "aGk=",
+								"mimeType": "image/png"
+							}
+						],
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "callimage1",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							}
+						],
+						"api": "mistral-conversations",
+						"provider": "mistral",
+						"model": "mistral-large-4",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "callimage1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "seen"
+							},
+							{
+								"type": "image",
+								"data": "aGk=",
+								"mimeType": "image/png"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": [
+								{
+									"type": "text",
+									"text": "what is this"
+								},
+								{
+									"type": "image_url",
+									"imageUrl": "data:image/png;base64,aGk="
+								}
+							]
+						},
+						{
+							"role": "assistant",
+							"prefix": false,
+							"toolCalls": [
+								{
+									"id": "callimage1",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "callimage1",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "seen"
+								},
+								{
+									"type": "image_url",
+									"imageUrl": "data:image/png;base64,aGk="
+								}
+							]
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"what is this\"},{\"type\":\"image_url\",\"image_url\":\"data:image/png;base64,aGk=\"}]},{\"role\":\"assistant\",\"prefix\":false,\"tool_calls\":[{\"id\":\"callimage1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"seen\"},{\"type\":\"image_url\",\"image_url\":\"data:image/png;base64,aGk=\"}],\"tool_call_id\":\"callimage1\"}]}"
+			}
+		},
+		{
+			"name": "user-image-text-only-model",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "image",
+								"data": "aGk=",
+								"mimeType": "image/png"
+							}
+						],
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "look"
+							},
+							{
+								"type": "image",
+								"data": "aGk=",
+								"mimeType": "image/png"
+							}
+						],
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": [
+								{
+									"type": "text",
+									"text": "(image omitted: model does not support images)"
+								}
+							]
+						},
+						{
+							"role": "user",
+							"content": [
+								{
+									"type": "text",
+									"text": "look"
+								},
+								{
+									"type": "text",
+									"text": "(image omitted: model does not support images)"
+								}
+							]
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"(image omitted: model does not support images)\"}]},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"look\"},{\"type\":\"text\",\"text\":\"(image omitted: model does not support images)\"}]}]}"
+			}
+		},
+		{
+			"name": "tool-result-images-text-only-model",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "c1",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							}
+						],
+						"api": "mistral-conversations",
+						"provider": "mistral",
+						"model": "mistral-large-4",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "see"
+							},
+							{
+								"type": "image",
+								"data": "aGk=",
+								"mimeType": "image/png"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						},
+						{
+							"role": "assistant",
+							"prefix": false,
+							"toolCalls": [
+								{
+									"id": "c1",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "c1",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "see\n(tool image omitted: model does not support images)"
+								}
+							]
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"prefix\":false,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"see\\n(tool image omitted: model does not support images)\"}],\"tool_call_id\":\"c1\"}]}"
+			}
+		},
+		{
+			"name": "assistant-thinking-and-indexed-calls",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "why"
+							},
+							{
+								"type": "thinking",
+								"thinking": "   "
+							},
+							{
+								"type": "text",
+								"text": "answer"
+							},
+							{
+								"type": "toolCall",
+								"id": "c1",
+								"name": "read",
+								"arguments": {
+									"path": "a",
+									"imageUrl": "unchanged",
+									"toolCallId": "unchanged"
+								}
+							},
+							{
+								"type": "toolCall",
+								"id": "c2",
+								"name": "read",
+								"arguments": {}
+							}
+						],
+						"api": "mistral-conversations",
+						"provider": "mistral",
+						"model": "mistral-large-4",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "one"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c2",
+						"toolName": "read",
+						"content": [],
+						"isError": true,
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "next",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						},
+						{
+							"role": "assistant",
+							"prefix": false,
+							"content": [
+								{
+									"type": "thinking",
+									"thinking": [
+										{
+											"type": "text",
+											"text": "why"
+										}
+									]
+								},
+								{
+									"type": "text",
+									"text": "answer"
+								}
+							],
+							"toolCalls": [
+								{
+									"id": "c1",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\",\"imageUrl\":\"unchanged\",\"toolCallId\":\"unchanged\"}"
+									},
+									"index": 0
+								},
+								{
+									"id": "c2",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{}"
+									},
+									"index": 0
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "c1",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "one"
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "c2",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "[tool error] (no tool output)"
+								}
+							]
+						},
+						{
+							"role": "user",
+							"content": "next"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"prefix\":false,\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"why\"}]},{\"type\":\"text\",\"text\":\"answer\"}],\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\",\\\"imageUrl\\\":\\\"unchanged\\\",\\\"toolCallId\\\":\\\"unchanged\\\"}\"},\"index\":0},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"one\"}],\"tool_call_id\":\"c1\"},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"[tool error] (no tool output)\"}],\"tool_call_id\":\"c2\"},{\"role\":\"user\",\"content\":\"next\"}]}"
+			}
+		},
+		{
+			"name": "tool-error-captions",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "c1",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							},
+							{
+								"type": "toolCall",
+								"id": "c2",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							},
+							{
+								"type": "toolCall",
+								"id": "c3",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							},
+							{
+								"type": "toolCall",
+								"id": "c4",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							}
+						],
+						"api": "mistral-conversations",
+						"provider": "mistral",
+						"model": "mistral-large-4",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c1",
+						"toolName": "read",
+						"content": [],
+						"isError": false,
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c2",
+						"toolName": "read",
+						"content": [],
+						"isError": true,
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c3",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "image",
+								"data": "aGk=",
+								"mimeType": "image/png"
+							}
+						],
+						"isError": true,
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c4",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "failed"
+							},
+							{
+								"type": "image",
+								"data": "aGk=",
+								"mimeType": "image/png"
+							}
+						],
+						"isError": true,
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						},
+						{
+							"role": "assistant",
+							"prefix": false,
+							"toolCalls": [
+								{
+									"id": "c1",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								},
+								{
+									"id": "c2",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								},
+								{
+									"id": "c3",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								},
+								{
+									"id": "c4",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "c1",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "(no tool output)"
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "c2",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "[tool error] (no tool output)"
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "c3",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "[tool error] (see attached image)"
+								},
+								{
+									"type": "image_url",
+									"imageUrl": "data:image/png;base64,aGk="
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "c4",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "[tool error] failed"
+								},
+								{
+									"type": "image_url",
+									"imageUrl": "data:image/png;base64,aGk="
+								}
+							]
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"prefix\":false,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0},{\"id\":\"c2\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0},{\"id\":\"c3\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0},{\"id\":\"c4\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"(no tool output)\"}],\"tool_call_id\":\"c1\"},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"[tool error] (no tool output)\"}],\"tool_call_id\":\"c2\"},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"[tool error] (see attached image)\"},{\"type\":\"image_url\",\"image_url\":\"data:image/png;base64,aGk=\"}],\"tool_call_id\":\"c3\"},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"[tool error] failed\"},{\"type\":\"image_url\",\"image_url\":\"data:image/png;base64,aGk=\"}],\"tool_call_id\":\"c4\"}]}"
+			}
+		},
+		{
+			"name": "orphan-tool-call-synthetic-error",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "orphan12",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							}
+						],
+						"api": "mistral-conversations",
+						"provider": "mistral",
+						"model": "mistral-large-4",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "next",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						},
+						{
+							"role": "assistant",
+							"prefix": false,
+							"toolCalls": [
+								{
+									"id": "orphan12",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "orphan12",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "[tool error] No result provided"
+								}
+							]
+						},
+						{
+							"role": "user",
+							"content": "next"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"prefix\":false,\"tool_calls\":[{\"id\":\"orphan12\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"[tool error] No result provided\"}],\"tool_call_id\":\"orphan12\"},{\"role\":\"user\",\"content\":\"next\"}]}"
+			}
+		},
+		{
+			"name": "unicode-text",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "system",
+						"content": "系统 ✓",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "héllo 😀   end",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "思考"
+							},
+							{
+								"type": "text",
+								"text": "答"
+							}
+						],
+						"api": "mistral-conversations",
+						"provider": "mistral",
+						"model": "mistral-large-4",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "ok",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "系统 ✓"
+						},
+						{
+							"role": "user",
+							"content": "héllo 😀   end"
+						},
+						{
+							"role": "assistant",
+							"prefix": false,
+							"content": [
+								{
+									"type": "thinking",
+									"thinking": [
+										{
+											"type": "text",
+											"text": "思考"
+										}
+									]
+								},
+								{
+									"type": "text",
+									"text": "答"
+								}
+							]
+						},
+						{
+							"role": "user",
+							"content": "ok"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"系统 ✓\"},{\"role\":\"user\",\"content\":\"héllo 😀   end\"},{\"role\":\"assistant\",\"prefix\":false,\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"type\":\"text\",\"text\":\"思考\"}]},{\"type\":\"text\",\"text\":\"答\"}]},{\"role\":\"user\",\"content\":\"ok\"}]}"
+			}
+		},
+		{
+			"name": "foreign-tool-call-id-collisions",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "abc123def",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							},
+							{
+								"type": "toolCall",
+								"id": "abc123def!!!",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							},
+							{
+								"type": "toolCall",
+								"id": "call-|_😀xx",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							},
+							{
+								"type": "toolCall",
+								"id": "---",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							}
+						],
+						"api": "openai-responses",
+						"provider": "openai",
+						"model": "gpt-5",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "abc123def",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "preserved"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "abc123def!!!",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "collision"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "call-|_😀xx",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "hashed"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "---",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "empty-cleaned"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						},
+						{
+							"role": "assistant",
+							"prefix": false,
+							"toolCalls": [
+								{
+									"id": "abc123def",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								},
+								{
+									"id": "gmo3qh11r",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								},
+								{
+									"id": "1h3kgffov",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								},
+								{
+									"id": "1g7e9bufr",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "abc123def",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "preserved"
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "gmo3qh11r",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "collision"
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "1h3kgffov",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "hashed"
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "1g7e9bufr",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "empty-cleaned"
+								}
+							]
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"prefix\":false,\"tool_calls\":[{\"id\":\"abc123def\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0},{\"id\":\"gmo3qh11r\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0},{\"id\":\"1h3kgffov\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0},{\"id\":\"1g7e9bufr\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"preserved\"}],\"tool_call_id\":\"abc123def\"},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"collision\"}],\"tool_call_id\":\"gmo3qh11r\"},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"hashed\"}],\"tool_call_id\":\"1h3kgffov\"},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"empty-cleaned\"}],\"tool_call_id\":\"1g7e9bufr\"}]}"
+			}
+		},
+		{
+			"name": "same-model-tool-ids-not-normalized",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "abc123def!!!",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							}
+						],
+						"api": "mistral-conversations",
+						"provider": "mistral",
+						"model": "mistral-large-4",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "abc123def!!!",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "unchanged"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						},
+						{
+							"role": "assistant",
+							"prefix": false,
+							"toolCalls": [
+								{
+									"id": "abc123def!!!",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"path\":\"a\"}"
+									},
+									"index": 0
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "abc123def!!!",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "unchanged"
+								}
+							]
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"prefix\":false,\"tool_calls\":[{\"id\":\"abc123def!!!\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"unchanged\"}],\"tool_call_id\":\"abc123def!!!\"}]}"
+			}
+		},
+		{
+			"name": "tools-default-strict-false",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					},
+					{
+						"name": "grep",
+						"description": "grep tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "system"
+						},
+						{
+							"role": "user",
+							"content": "read"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "read",
+								"description": "read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number"
+										}
+									},
+									"required": [
+										"path"
+									]
+								},
+								"strict": false
+							}
+						},
+						{
+							"type": "function",
+							"function": {
+								"name": "grep",
+								"description": "grep tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number"
+										}
+									},
+									"required": [
+										"path"
+									]
+								},
+								"strict": false
+							}
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"system\"},{\"role\":\"user\",\"content\":\"read\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]},\"strict\":false}},{\"type\":\"function\",\"function\":{\"name\":\"grep\",\"description\":\"grep tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]},\"strict\":false}}]}"
+			}
+		},
+		{
+			"name": "tools-strict-prefer-supported",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number"
+								}
+							},
+							"required": [
+								"path"
+							]
+						},
+						"constrainedSampling": {
+							"type": "json_schema",
+							"strict": "prefer"
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "system"
+						},
+						{
+							"role": "user",
+							"content": "read"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "read",
+								"description": "read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"anyOf": [
+												{
+													"type": "number"
+												},
+												{
+													"type": "null"
+												}
+											]
+										}
+									},
+									"required": [
+										"path",
+										"limit"
+									],
+									"additionalProperties": false
+								},
+								"strict": true
+							}
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"system\"},{\"role\":\"user\",\"content\":\"read\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"null\"}]}},\"required\":[\"path\",\"limit\"],\"additionalProperties\":false},\"strict\":true}}]}"
+			}
+		},
+		{
+			"name": "tools-strict-prefer-unsupported-schema",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"a": {
+									"oneOf": [
+										{
+											"type": "string"
+										}
+									]
+								}
+							}
+						},
+						"constrainedSampling": {
+							"type": "json_schema",
+							"strict": "prefer"
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "system"
+						},
+						{
+							"role": "user",
+							"content": "read"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "read",
+								"description": "read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"a": {
+											"oneOf": [
+												{
+													"type": "string"
+												}
+											]
+										}
+									}
+								},
+								"strict": false
+							}
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"system\"},{\"role\":\"user\",\"content\":\"read\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"a\":{\"oneOf\":[{\"type\":\"string\"}]}}},\"strict\":false}}]}"
+			}
+		},
+		{
+			"name": "tools-strict-prefer-unsupported-provider",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number"
+								}
+							},
+							"required": [
+								"path"
+							]
+						},
+						"constrainedSampling": {
+							"type": "json_schema",
+							"strict": "prefer"
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "system"
+						},
+						{
+							"role": "user",
+							"content": "read"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "read",
+								"description": "read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number"
+										}
+									},
+									"required": [
+										"path"
+									]
+								},
+								"strict": false
+							}
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"system\"},{\"role\":\"user\",\"content\":\"read\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]},\"strict\":false}}]}"
+			}
+		},
+		{
+			"name": "tools-strict-require-unsupported-provider",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number"
+								}
+							},
+							"required": [
+								"path"
+							]
+						},
+						"constrainedSampling": {
+							"type": "json_schema",
+							"strict": "require"
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"request": {
+				"error": "Tool \"read\" requires JSON-schema constrained sampling, but strict tools are unsupported."
+			}
+		},
+		{
+			"name": "tools-strict-require-unsupported-schema",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"a": {
+									"oneOf": [
+										{
+											"type": "string"
+										}
+									]
+								}
+							}
+						},
+						"constrainedSampling": {
+							"type": "json_schema",
+							"strict": "require"
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"request": {
+				"error": "Tool \"read\" requires JSON-schema constrained sampling, but oneOf schemas are unsupported."
+			}
+		},
+		{
+			"name": "schema-and-argument-keys-not-renamed",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "c1",
+								"name": "read",
+								"arguments": {
+									"jsonSchema": 1,
+									"schemaDefinition": 2,
+									"toolChoice": 3
+								}
+							}
+						],
+						"api": "mistral-conversations",
+						"provider": "mistral",
+						"model": "mistral-large-4",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "ok"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"jsonSchema": {
+									"type": "string"
+								},
+								"schemaDefinition": {
+									"type": "string"
+								},
+								"nested": {
+									"type": "object",
+									"properties": {
+										"topP": {
+											"type": "number"
+										},
+										"toolCalls": {
+											"type": "string"
+										}
+									}
+								}
+							}
+						},
+						"constrainedSampling": {
+							"type": "json_schema",
+							"strict": "prefer"
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "system"
+						},
+						{
+							"role": "user",
+							"content": "q"
+						},
+						{
+							"role": "assistant",
+							"prefix": false,
+							"toolCalls": [
+								{
+									"id": "c1",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"jsonSchema\":1,\"schemaDefinition\":2,\"toolChoice\":3}"
+									},
+									"index": 0
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "c1",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "ok"
+								}
+							]
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "read",
+								"description": "read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"jsonSchema": {
+											"anyOf": [
+												{
+													"type": "string"
+												},
+												{
+													"type": "null"
+												}
+											]
+										},
+										"schemaDefinition": {
+											"anyOf": [
+												{
+													"type": "string"
+												},
+												{
+													"type": "null"
+												}
+											]
+										},
+										"nested": {
+											"anyOf": [
+												{
+													"type": "object",
+													"properties": {
+														"topP": {
+															"anyOf": [
+																{
+																	"type": "number"
+																},
+																{
+																	"type": "null"
+																}
+															]
+														},
+														"toolCalls": {
+															"anyOf": [
+																{
+																	"type": "string"
+																},
+																{
+																	"type": "null"
+																}
+															]
+														}
+													},
+													"required": [
+														"topP",
+														"toolCalls"
+													],
+													"additionalProperties": false
+												},
+												{
+													"type": "null"
+												}
+											]
+										}
+									},
+									"required": [
+										"jsonSchema",
+										"schemaDefinition",
+										"nested"
+									],
+									"additionalProperties": false
+								},
+								"strict": true
+							}
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"system\"},{\"role\":\"user\",\"content\":\"q\"},{\"role\":\"assistant\",\"prefix\":false,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"jsonSchema\\\":1,\\\"schemaDefinition\\\":2,\\\"toolChoice\\\":3}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"tool_call_id\":\"c1\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"jsonSchema\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]},\"schemaDefinition\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]},\"nested\":{\"anyOf\":[{\"type\":\"object\",\"properties\":{\"topP\":{\"anyOf\":[{\"type\":\"number\"},{\"type\":\"null\"}]},\"toolCalls\":{\"anyOf\":[{\"type\":\"string\"},{\"type\":\"null\"}]}},\"required\":[\"topP\",\"toolCalls\"],\"additionalProperties\":false},{\"type\":\"null\"}]}},\"required\":[\"jsonSchema\",\"schemaDefinition\",\"nested\"],\"additionalProperties\":false},\"strict\":true}}]}"
+			}
+		},
+		{
+			"name": "tool-choice-auto",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"toolChoice": "auto"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "system"
+						},
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "read",
+								"description": "read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number"
+										}
+									},
+									"required": [
+										"path"
+									]
+								},
+								"strict": false
+							}
+						}
+					],
+					"toolChoice": "auto"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"system\"},{\"role\":\"user\",\"content\":\"q\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]},\"strict\":false}}],\"tool_choice\":\"auto\"}"
+			}
+		},
+		{
+			"name": "tool-choice-none",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"toolChoice": "none"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "system"
+						},
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "read",
+								"description": "read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number"
+										}
+									},
+									"required": [
+										"path"
+									]
+								},
+								"strict": false
+							}
+						}
+					],
+					"toolChoice": "none"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"system\"},{\"role\":\"user\",\"content\":\"q\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]},\"strict\":false}}],\"tool_choice\":\"none\"}"
+			}
+		},
+		{
+			"name": "tool-choice-any",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"toolChoice": "any"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "system"
+						},
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "read",
+								"description": "read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number"
+										}
+									},
+									"required": [
+										"path"
+									]
+								},
+								"strict": false
+							}
+						}
+					],
+					"toolChoice": "any"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"system\"},{\"role\":\"user\",\"content\":\"q\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]},\"strict\":false}}],\"tool_choice\":\"any\"}"
+			}
+		},
+		{
+			"name": "tool-choice-required",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"toolChoice": "required"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "system"
+						},
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "read",
+								"description": "read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number"
+										}
+									},
+									"required": [
+										"path"
+									]
+								},
+								"strict": false
+							}
+						}
+					],
+					"toolChoice": "required"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"system\"},{\"role\":\"user\",\"content\":\"q\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]},\"strict\":false}}],\"tool_choice\":\"required\"}"
+			}
+		},
+		{
+			"name": "tool-choice-named-function",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								},
+								"limit": {
+									"type": "number"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"toolChoice": {
+					"type": "function",
+					"function": {
+						"name": "read"
+					}
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "system",
+							"content": "system"
+						},
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"tools": [
+						{
+							"type": "function",
+							"function": {
+								"name": "read",
+								"description": "read tool",
+								"parameters": {
+									"type": "object",
+									"properties": {
+										"path": {
+											"type": "string"
+										},
+										"limit": {
+											"type": "number"
+										}
+									},
+									"required": [
+										"path"
+									]
+								},
+								"strict": false
+							}
+						}
+					],
+					"toolChoice": {
+						"type": "function",
+						"function": {
+							"name": "read"
+						}
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\"system\"},{\"role\":\"user\",\"content\":\"q\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"},\"limit\":{\"type\":\"number\"}},\"required\":[\"path\"]},\"strict\":false}}],\"tool_choice\":{\"type\":\"function\",\"function\":{\"name\":\"read\"}}}"
+			}
+		},
+		{
+			"name": "direct-reasoning-controls",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"promptMode": "reasoning",
+				"reasoningEffort": "max"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"promptMode": "reasoning",
+					"reasoningEffort": "max"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"reasoning_effort\":\"max\",\"prompt_mode\":\"reasoning\"}"
+			}
+		},
+		{
+			"name": "simple-reasoning-prompt-mode",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"reasoning": "high"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096,
+					"promptMode": "reasoning"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"prompt_mode\":\"reasoning\"}"
+			}
+		},
+		{
+			"name": "simple-no-reasoning-prompt-mode",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096}"
+			}
+		},
+		{
+			"name": "simple-reasoning-mapped",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"thinkingLevelMap": {
+					"off": "none",
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"max": "max"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"reasoning": "low"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096,
+					"reasoningEffort": "low"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"reasoning_effort\":\"low\"}"
+			}
+		},
+		{
+			"name": "simple-reasoning-missing-level-defaults-high",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"thinkingLevelMap": {
+					"off": "none",
+					"low": "low"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"reasoning": "medium"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096,
+					"reasoningEffort": "high"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"reasoning_effort\":\"high\"}"
+			}
+		},
+		{
+			"name": "simple-off-uses-map-off",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"thinkingLevelMap": {
+					"off": "none",
+					"high": "high"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096,
+					"reasoningEffort": "none"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"reasoning_effort\":\"none\"}"
+			}
+		},
+		{
+			"name": "simple-off-null-map-sends-nothing",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"thinkingLevelMap": {
+					"off": null,
+					"high": "high"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096}"
+			}
+		},
+		{
+			"name": "simple-reasoning-max-mapped",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"thinkingLevelMap": {
+					"off": "none",
+					"low": "low",
+					"medium": null,
+					"high": "high",
+					"max": "max"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"reasoning": "max"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096,
+					"reasoningEffort": "max"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"reasoning_effort\":\"max\"}"
+			}
+		},
+		{
+			"name": "simple-unsupported-medium-clamps-high",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"thinkingLevelMap": {
+					"off": "none",
+					"low": "low",
+					"medium": null,
+					"high": "high",
+					"max": "max"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"reasoning": "medium"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096,
+					"reasoningEffort": "high"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"reasoning_effort\":\"high\"}"
+			}
+		},
+		{
+			"name": "simple-clamps-unsupported-xhigh",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": true,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"thinkingLevelMap": {
+					"off": "none",
+					"high": "high",
+					"xhigh": null,
+					"max": "max"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"reasoning": "xhigh"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096,
+					"reasoningEffort": "max"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"reasoning_effort\":\"max\"}"
+			}
+		},
+		{
+			"name": "simple-nonreasoning-model",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"reasoning": "high"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096}"
+			}
+		},
+		{
+			"name": "headers-merge-and-null-removal",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"headers": {
+					"X-Model": "m",
+					"X-Shared": "model",
+					"Accept": "text/plain",
+					"X-Drop": "model"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"headers": {
+					"x-shared": "request",
+					"X-Request": "r",
+					"accept": null,
+					"authorization": null
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"content-type": "application/json",
+					"x-drop": "model",
+					"x-model": "m",
+					"x-request": "r",
+					"x-shared": "request"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}]}"
+			}
+		},
+		{
+			"name": "session-cache-adds-key-and-affinity",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"sessionId": "session-1"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"promptCacheKey": "session-1"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json",
+					"x-affinity": "session-1"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"prompt_cache_key\":\"session-1\"}"
+			}
+		},
+		{
+			"name": "cache-none-omits-key-and-affinity",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"sessionId": "session-1",
+				"cacheRetention": "none"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}]}"
+			}
+		},
+		{
+			"name": "explicit-affinity-wins",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"sessionId": "session-1",
+				"headers": {
+					"X-Affinity": "explicit"
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"promptCacheKey": "session-1"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json",
+					"x-affinity": "explicit"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"prompt_cache_key\":\"session-1\"}"
+			}
+		},
+		{
+			"name": "explicit-null-affinity-suppresses-automatic",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"headers": {
+					"x-affinity": null
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"sessionId": "session-1"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"promptCacheKey": "session-1"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"prompt_cache_key\":\"session-1\"}"
+			}
+		},
+		{
+			"name": "onPayload-patch-wire-renames",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"temperature": 0.3,
+				"maxTokens": 55,
+				"sessionId": "session-1"
+			},
+			"payloadPatch": {
+				"delete": [
+					"stream"
+				],
+				"set": {
+					"messages": [
+						{
+							"role": "user",
+							"content": [
+								{
+									"type": "text",
+									"text": "chunk probe",
+									"imageUrl": "not-renamed-input-was-already-camel"
+								},
+								{
+									"type": "image_url",
+									"imageUrl": "data:image/png;base64,aGk=",
+									"documentUrl": "https://example.test/doc",
+									"documentName": "doc",
+									"fileId": "file1",
+									"referenceIds": [
+										"r1"
+									],
+									"inputAudio": {
+										"data": "aa",
+										"format": "mp3"
+									},
+									"unknownChunkKey": {
+										"jsonSchema": "kept"
+									}
+								}
+							],
+							"unknownMessageKey": {
+								"schemaDefinition": "kept"
+							}
+						},
+						{
+							"role": "assistant",
+							"prefix": false,
+							"content": [
+								{
+									"type": "text",
+									"text": "call"
+								}
+							],
+							"toolCalls": [
+								{
+									"id": "c1",
+									"type": "function",
+									"function": {
+										"name": "read",
+										"arguments": "{\"imageUrl\":\"kept\"}"
+									},
+									"index": 0
+								}
+							]
+						},
+						{
+							"role": "tool",
+							"toolCallId": "c1",
+							"name": "read",
+							"content": [
+								{
+									"type": "text",
+									"text": "ok"
+								}
+							]
+						}
+					],
+					"topP": 0.8,
+					"randomSeed": 7,
+					"presencePenalty": 0.1,
+					"frequencyPenalty": 0.2,
+					"parallelToolCalls": true,
+					"responseFormat": {
+						"type": "json_schema",
+						"jsonSchema": {
+							"name": "answer",
+							"schemaDefinition": {
+								"type": "object",
+								"properties": {
+									"toolChoice": {
+										"type": "string"
+									}
+								}
+							},
+							"unknownJsonSchemaKey": "kept"
+						},
+						"unknownResponseKey": "kept"
+					},
+					"safePrompt": true,
+					"zUnknown": {
+						"jsonSchema": "kept"
+					}
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"temperature": 0.3,
+					"maxTokens": 55,
+					"promptCacheKey": "session-1"
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json",
+					"x-affinity": "session-1"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"chunk probe\",\"image_url\":\"not-renamed-input-was-already-camel\"},{\"type\":\"image_url\",\"unknownChunkKey\":{\"jsonSchema\":\"kept\"},\"image_url\":\"data:image/png;base64,aGk=\",\"document_url\":\"https://example.test/doc\",\"document_name\":\"doc\",\"file_id\":\"file1\",\"reference_ids\":[\"r1\"],\"input_audio\":{\"data\":\"aa\",\"format\":\"mp3\"}}],\"unknownMessageKey\":{\"schemaDefinition\":\"kept\"}},{\"role\":\"assistant\",\"prefix\":false,\"content\":[{\"type\":\"text\",\"text\":\"call\"}],\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"imageUrl\\\":\\\"kept\\\"}\"},\"index\":0}]},{\"role\":\"tool\",\"name\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"tool_call_id\":\"c1\"}],\"temperature\":0.3,\"zUnknown\":{\"jsonSchema\":\"kept\"},\"top_p\":0.8,\"max_tokens\":55,\"random_seed\":7,\"response_format\":{\"type\":\"json_schema\",\"unknownResponseKey\":\"kept\",\"json_schema\":{\"name\":\"answer\",\"unknownJsonSchemaKey\":\"kept\",\"schema\":{\"type\":\"object\",\"properties\":{\"toolChoice\":{\"type\":\"string\"}}}}},\"presence_penalty\":0.1,\"frequency_penalty\":0.2,\"parallel_tool_calls\":true,\"prompt_cache_key\":\"session-1\",\"safe_prompt\":true}"
+			}
+		},
+		{
+			"name": "simple-onPayload-patch",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"payloadPatch": {
+				"set": {
+					"safePrompt": true
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"maxTokens": 4096
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}],\"max_tokens\":4096,\"safe_prompt\":true}"
+			}
+		},
+		{
+			"name": "onPayload-undefined-keeps-payload",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"payloadUndefined": true,
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					]
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://api.mistral.ai/v1/chat/completions",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer sk-test",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"mistral-large-4\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"q\"}]}"
+			}
+		},
+		{
+			"name": "onPayload-null",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"payloadReplacement": null,
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					]
+				}
+			],
+			"request": {
+				"error": "Cannot read properties of null (reading 'messages')"
+			}
+		},
+		{
+			"name": "onPayload-empty-object-invalid-messages",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"payloadReplacement": {},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					]
+				}
+			],
+			"request": {
+				"error": "Cannot read properties of undefined (reading 'map')"
+			}
+		},
+		{
+			"name": "onPayload-nonarray-messages",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"payloadReplacement": {
+				"messages": {}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					]
+				}
+			],
+			"request": {
+				"error": "payload.messages.map is not a function"
+			}
+		},
+		{
+			"name": "missing-key-stream",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"maxRetries": 0
+			},
+			"request": {
+				"error": "No API key for provider: mistral"
+			}
+		},
+		{
+			"name": "missing-key-simple",
+			"simple": true,
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"maxRetries": 0
+			},
+			"request": {
+				"error": "No API key for provider: mistral"
+			}
+		},
+		{
+			"name": "invalid-automatic-affinity-value",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"sessionId": "会话"
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					],
+					"promptCacheKey": "会话"
+				}
+			],
+			"request": {
+				"error": "Cannot convert argument to a ByteString because the character at index 0 has a value of 20250 which is greater than 255."
+			}
+		},
+		{
+			"name": "invalid-request-header-name",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "https://api.mistral.ai",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0,
+				"headers": {
+					"Bad Name": "value"
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					]
+				}
+			],
+			"request": {
+				"error": "Headers.set: \"Bad Name\" is an invalid header name."
+			}
+		},
+		{
+			"name": "malformed-base-url",
+			"model": {
+				"id": "mistral-large-4",
+				"name": "Mistral Large 4",
+				"api": "mistral-conversations",
+				"provider": "mistral",
+				"baseUrl": "://bad",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "q",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "sk-test",
+				"maxRetries": 0
+			},
+			"hookSeen": [
+				{
+					"model": "mistral-large-4",
+					"stream": true,
+					"messages": [
+						{
+							"role": "user",
+							"content": "q"
+						}
+					]
+				}
+			],
+			"request": {
+				"error": "Invalid URL"
+			}
+		}
+	]
+}

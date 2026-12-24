@@ -275,7 +275,19 @@ pub async fn generate_branch_summary(
     );
     let context = summarization_context(prompt, options.request.sources.now_ms());
     let mut callbacks = options.callbacks.unwrap_or_default();
-    let response = complete_summarization(&options.request, &context, &mut callbacks).await;
+    let response = match complete_summarization(&options.request, &context, &mut callbacks).await {
+        Ok(response) => response,
+        Err(error) => {
+            return BranchSummaryResult {
+                summary: None,
+                usage: None,
+                read_files: None,
+                modified_files: None,
+                aborted: false,
+                error: Some(error.to_string()),
+            };
+        }
+    };
     if response.stop_reason == ovo_ai::types::content::StopReason::Aborted {
         return BranchSummaryResult {
             summary: None,

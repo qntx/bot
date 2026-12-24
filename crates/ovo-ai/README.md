@@ -17,12 +17,24 @@ vectors.
 
 ## Providers and protocols
 
-The crate ships nine built-in providers — `anthropic`, `azure`, `openai`,
-`xai`, `deepseek`, `groq`, `openrouter`, `google` and `google-vertex` —
-over six API families: `anthropic-messages`, `azure-openai-responses`,
+The crate ships 35 built-in providers — `ant-ling`, `anthropic`,
+`azure`, `baseten`, `cerebras`, `deepseek`, `fireworks`, `google`,
+`google-vertex`, `groq`, `huggingface`, `kimi-coding`, `meta`, `minimax`,
+`minimax-cn`, `moonshotai`, `moonshotai-cn`, `nvidia`, `openai`,
+`opencode`, `opencode-go`, `openrouter`, `qwen-token-plan`,
+`qwen-token-plan-cn`, `qwen-token-plan-individual`,
+`qwen-token-plan-individual-cn`, `together`, `vercel-ai-gateway`, `xai`,
+`xiaomi`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`,
+`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over six streaming API
+families: `anthropic-messages`, `azure-openai-responses`,
 `openai-completions`, `openai-responses`, `google-generative-ai` and
 `google-vertex`. Model catalogs for every provider are embedded at
 `catalog/<provider>.json`.
+
+`api::mistral_conversations::MistralConversationsApi` prepares native Mistral
+chat-completions requests offline: it returns the resolved URL, merged headers
+and exact request-body bytes for a typed transcript, including multimodal
+history, tools, reasoning controls, payload hooks and prompt-cache affinity.
 
 With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
 builds a Bedrock `ConverseStream` path and body offline, including transcript

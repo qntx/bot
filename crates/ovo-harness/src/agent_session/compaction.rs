@@ -11,13 +11,14 @@ use futures::future::{BoxFuture, Shared as SharedFuture};
 use futures::stream::Stream;
 use ovo_agent::{
     AgentContext, AgentHooks, AgentLoopTurnUpdate, AgentMessage, AgentRequestUpdate,
-    AgentTurnContext, PrepareRequestContext,
+    AgentTurnContext, PrepareRequestContext, RunFailure,
 };
 use ovo_ai::options::SimpleStreamOptions;
 use ovo_ai::retry::RetryCallbacks;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::Model;
+use ovo_config::settings::SettingsValueError;
 use ovo_session::{Entry, LeafSelector, NewEntry, build_session_projection};
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -380,16 +381,16 @@ pub(crate) async fn run_auto_compaction(
     shared: &Arc<Shared>,
     reason: CompactionReason,
     will_retry: bool,
-) -> bool {
+) -> Result<bool, SettingsValueError> {
     let Some(model) = current_model(shared) else {
-        return false;
+        return Ok(false);
     };
-    let settings = shared.compaction_options(Some(&model)).settings;
+    let settings = shared.compaction_settings(Some(&model))?;
     let Some(preparation) = prepare_from_writer(shared, settings).await else {
-        return false;
+        return Ok(false);
     };
     let Some(agent) = agent(shared) else {
-        return false;
+        return Ok(false);
     };
 
     let token = CancellationToken::new();
@@ -399,11 +400,11 @@ pub(crate) async fn run_auto_compaction(
         summarization_request(shared, model, agent.state().thinking_level, token.clone())
     else {
         shared.lock().compaction_token = None;
-        return false;
+        return Ok(false);
     };
     let result =
         execute_auto_compaction(shared, &preparation, &request, &token, &agent, reason).await;
-    finish_auto_compaction(shared, result, &token, &agent, reason, will_retry).await
+    Ok(finish_auto_compaction(shared, result, &token, &agent, reason, will_retry).await)
 }
 
 /// Hooks that keep the agent context canonical and compact before the next
@@ -420,13 +421,16 @@ impl Hooks {
     }
 }
 
-async fn threshold_exceeded(shared: &Arc<Shared>, model: &Model) -> bool {
+async fn threshold_exceeded(
+    shared: &Arc<Shared>,
+    model: &Model,
+) -> Result<bool, SettingsValueError> {
     if model.context_window == 0 {
-        return false;
+        return Ok(false);
     }
-    let settings = shared.compaction_options(Some(model)).settings;
+    let settings = shared.compaction_settings(Some(model))?;
     let context_window = model.context_window;
-    shared
+    Ok(shared
         .writer
         .read(move |session| {
             let entries = session
@@ -444,7 +448,7 @@ async fn threshold_exceeded(shared: &Arc<Shared>, model: &Model) -> bool {
             )
         })
         .await
-        .unwrap_or(false)
+        .unwrap_or(false))
 }
 
 async fn projected_turn_update(
@@ -514,15 +518,19 @@ impl AgentHooks for Hooks {
         &'a self,
         turn: AgentTurnContext<'a>,
         _signal: &'a CancellationToken,
-    ) -> BoxFuture<'a, Option<AgentLoopTurnUpdate>> {
+    ) -> BoxFuture<'a, Result<Option<AgentLoopTurnUpdate>, RunFailure>> {
         Box::pin(async move {
             let shared = Arc::clone(&self.shared);
             if let Some(model) = current_model(&shared)
-                && threshold_exceeded(&shared, &model).await
+                && threshold_exceeded(&shared, &model)
+                    .await
+                    .map_err(|error| RunFailure(error.to_string()))?
             {
-                let _ = run_auto_compaction(&shared, CompactionReason::Threshold, false).await;
+                run_auto_compaction(&shared, CompactionReason::Threshold, false)
+                    .await
+                    .map_err(|error| RunFailure(error.to_string()))?;
             }
-            Some(projected_turn_update(&shared, &turn).await)
+            Ok(Some(projected_turn_update(&shared, &turn).await))
         })
     }
 }
@@ -555,6 +563,9 @@ pub enum CompactError {
     /// Summary generation failed.
     #[error("{0}")]
     Summarization(#[from] SummarizationError),
+    /// A compaction setting is invalid.
+    #[error("{0}")]
+    Settings(#[from] SettingsValueError),
     /// Persisting the compaction entry failed.
     #[error("{0}")]
     Persist(#[from] crate::writer::WriteError),
@@ -660,7 +671,7 @@ pub(crate) async fn run_manual_compaction(
         if token.is_cancelled() {
             return Err(CompactError::Cancelled);
         }
-        let settings = shared.compaction_options(Some(&model)).settings;
+        let settings = shared.compaction_settings(Some(&model))?;
         let Some((preparation, already_compacted)) = manual_preparation(&shared, settings).await
         else {
             return Err(CompactError::Persist(crate::writer::WriteError::Closed));
