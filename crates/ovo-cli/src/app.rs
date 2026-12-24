@@ -1,17 +1,13 @@
 //! `ca/main.ts` — mode decision, argument-to-host mapping, `--list-models`
 //! output, the print-mode loop, signal handling, and exit codes.
 
+use ovo_ai::types::model::Model;
+use ovo_session::SystemSources;
 use std::io::IsTerminal;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
-
-use futures::StreamExt;
-use ovo_ai::types::model::Model;
-use ovo_harness::AgentSession;
-use ovo_session::SystemSources;
 
 use crate::args::{AgentDirArg, Args, DiagnosticKind};
 use crate::input::{build_initial_message, process_file_arguments, read_piped_stdin};
@@ -308,41 +304,6 @@ async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>)
     stdout_write(&out);
 }
 
-/// Drive one print-mode prompt: drain its run, then report a startup or
-/// post-run failure the way upstream's `print-mode.ts` catch does — its plain
-/// text on stderr with exit code 1, and no later message is sent.
-async fn run_one_prompt(
-    session: &AgentSession,
-    text: String,
-    prompt_images: Option<Vec<ovo_ai::types::content::ImageContent>>,
-) -> Option<String> {
-    let mut options = ovo_harness::PromptOptions::default();
-    options.images = prompt_images.unwrap_or_default();
-    let error = match session.prompt(text, options).await {
-        Ok(ovo_harness::PromptOutcome::Started(mut run)) => {
-            // print-mode.ts onError: a skill expansion failure writes
-            // like an extension error before the run's output.
-            if let Some(error) = &run.expansion_error {
-                stderr_line(&format!(
-                    "Extension error ({}): {}",
-                    error.skill_file.display(),
-                    error.message
-                ));
-            }
-            while run.next().await.is_some() {}
-            run.outcome().await.err()
-        }
-        // Print mode drains every run to its settle event before
-        // the next prompt, so queueing and handling never happen.
-        Ok(_) => None,
-        Err(error) => Some(error),
-    };
-    error.map(|error| match &error {
-        ovo_harness::PromptError::Persist(write) => write.operator_detail(),
-        other => other.to_string(),
-    })
-}
-
 async fn run_print(
     args: &Args,
     stdin_is_terminal: bool,
@@ -414,50 +375,40 @@ async fn run_print(
         stderr_line(&format!("Warning: {fallback}"));
     }
 
-    // Signals: first signal aborts the run and kills the tool process tree;
-    // a second exits immediately. SIGTERM 143, SIGHUP 129, SIGINT 130.
-    let signal_code = Arc::new(AtomicU8::new(0));
-    spawn_signal_handlers(&session, &signal_code, &executor);
-
-    let images = if processed.images.is_empty() {
-        None
-    } else {
-        Some(processed.images)
-    };
-    let mut prompt_error: Option<String> = None;
-    let mut prompts: Vec<(String, Option<Vec<ovo_ai::types::content::ImageContent>>)> = Vec::new();
+    let mut prompts = Vec::new();
     if let Some(initial) = initial {
-        prompts.push((initial, images));
+        prompts.push(ovo_rpc::PrintPrompt::new(initial, processed.images));
     }
     for message in &messages {
-        prompts.push((message.clone(), None));
+        prompts.push(ovo_rpc::PrintPrompt::new(message.clone(), Vec::new()));
     }
-    for (text, prompt_images) in prompts {
-        if signal_code.load(Ordering::SeqCst) != 0 {
-            break;
-        }
-        if let Some(error) = run_one_prompt(&session, text, prompt_images).await {
-            prompt_error = Some(error);
-            break;
-        }
-    }
-
-    let final_messages = session.messages();
-    runtime.dispose().await;
-
-    let outcome = compute_outcome(&final_messages, prompt_error.as_deref());
-    stdout_write(&outcome.stdout);
-    if !outcome.stderr.is_empty() {
-        let mut stderr = std::io::stderr().lock();
-        drop(write!(stderr, "{}", outcome.stderr));
-        drop(stderr.flush());
-    }
-
-    let signal = signal_code.load(Ordering::SeqCst);
-    if signal != 0 {
-        return Ok(ExitCode::from(signal));
-    }
+    let force_exit: ovo_rpc::print::ForceExit = Arc::new(|code| force_exit(code));
+    let outcome = ovo_rpc::run_print_mode(ovo_rpc::PrintModeInput::new(
+        runtime,
+        executor,
+        tokio::runtime::Handle::current(),
+        ovo_rpc::PrintMode::Text,
+        prompts,
+        ovo_rpc::PrintStreams::process(),
+        force_exit,
+    ))
+    .await;
     Ok(ExitCode::from(outcome.exit_code))
+}
+
+/// A second signal exits immediately without unwinding, like upstream's
+/// repeated-signal force exit. The binary owns this process exit; library
+/// modes only report the request through their callback.
+#[expect(
+    clippy::exit,
+    reason = "a repeated signal must terminate the process even mid-cleanup"
+)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a repeated signal must terminate the process even mid-cleanup"
+)]
+fn force_exit(code: u8) -> ! {
+    std::process::exit(i32::from(code));
 }
 
 /// Frozen-clock test environment or the wall clock.
@@ -553,238 +504,4 @@ fn host_options(
         .providers
         .push(faux_provider_registration(frozen_ms));
     options
-}
-
-struct Outcome {
-    stdout: String,
-    stderr: String,
-    exit_code: u8,
-}
-
-/// `print-mode.ts` outcome (L146-L148): inspect only the final message of
-/// the session, and only when its role is assistant.
-fn compute_outcome(messages: &[ovo_agent::AgentMessage], prompt_error: Option<&str>) -> Outcome {
-    if let Some(error) = prompt_error {
-        return Outcome {
-            stdout: String::new(),
-            stderr: format!("{error}\n"),
-            exit_code: 1,
-        };
-    }
-    let last_assistant = messages.last().and_then(|message| match message {
-        ovo_agent::AgentMessage::Assistant(assistant) => Some(assistant),
-        _ => None,
-    });
-    let Some(assistant) = last_assistant else {
-        return Outcome {
-            stdout: String::new(),
-            stderr: String::new(),
-            exit_code: 0,
-        };
-    };
-    if matches!(
-        assistant.stop_reason,
-        ovo_ai::types::content::StopReason::Error | ovo_ai::types::content::StopReason::Aborted
-    ) {
-        let text = match &assistant.error_message {
-            Some(message) if !message.is_empty() => message.clone(),
-            _ => format!("Request {}", stop_reason_text(assistant.stop_reason)),
-        };
-        return Outcome {
-            stdout: String::new(),
-            stderr: format!("{text}\n"),
-            exit_code: 1,
-        };
-    }
-    let mut stdout = String::new();
-    for block in &assistant.content {
-        if let ovo_ai::types::content::AssistantContentBlock::Text(text) = block {
-            stdout.push_str(&text.text);
-            stdout.push('\n');
-        }
-    }
-    let truncated = assistant.stop_reason == ovo_ai::types::content::StopReason::Length;
-    Outcome {
-        stdout,
-        stderr: if truncated {
-            String::from("Response was truncated: the model reached its output token limit.\n")
-        } else {
-            String::new()
-        },
-        exit_code: u8::from(truncated),
-    }
-}
-
-const fn stop_reason_text(reason: ovo_ai::types::content::StopReason) -> &'static str {
-    match reason {
-        ovo_ai::types::content::StopReason::Aborted => "aborted",
-        ovo_ai::types::content::StopReason::Error => "error",
-        _ => "stopped",
-    }
-}
-
-/// A second signal exits immediately without unwinding, like upstream's
-/// repeated-signal force exit.
-#[expect(
-    clippy::exit,
-    reason = "a repeated signal must terminate the process even mid-cleanup"
-)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a repeated signal must terminate the process even mid-cleanup"
-)]
-fn force_exit(code: u8) -> ! {
-    std::process::exit(i32::from(code));
-}
-
-#[cfg(unix)]
-fn spawn_signal_handlers(
-    runtime: &Arc<AgentSession>,
-    code: &Arc<AtomicU8>,
-    executor: &Arc<ovo_tools::LocalExecutor>,
-) {
-    use tokio::signal::unix::{SignalKind, signal};
-    for (kind, exit) in [
-        (SignalKind::terminate(), 143u8),
-        (SignalKind::hangup(), 129u8),
-        (SignalKind::interrupt(), 130u8),
-    ] {
-        let Ok(mut stream) = signal(kind) else {
-            continue;
-        };
-        let code = Arc::clone(code);
-        let runtime = Arc::clone(runtime);
-        let executor = Arc::clone(executor);
-        tokio::spawn(async move {
-            stream.recv().await;
-            let already = code.swap(exit, Ordering::SeqCst);
-            if already != 0 {
-                force_exit(exit);
-            }
-            executor.kill_all();
-            runtime.abort().await;
-        });
-    }
-}
-
-/// Non-unix fallback: only Ctrl-C, exiting 130 like SIGINT.
-#[cfg(not(unix))]
-fn spawn_signal_handlers(
-    runtime: &Arc<AgentSession>,
-    code: &Arc<AtomicU8>,
-    executor: &Arc<ovo_tools::LocalExecutor>,
-) {
-    let code = Arc::clone(code);
-    let runtime = Arc::clone(runtime);
-    let executor = Arc::clone(executor);
-    tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_err() {
-            return;
-        }
-        let already = code.swap(130, Ordering::SeqCst);
-        if already != 0 {
-            force_exit(130);
-        }
-        executor.kill_all();
-        runtime.abort().await;
-    });
-}
-
-#[cfg(test)]
-#[expect(clippy::indexing_slicing, reason = "unit tests assert fixed shapes")]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    fn assistant(stop_reason: &str, error_message: Option<&str>) -> ovo_agent::AgentMessage {
-        let mut value = json!({
-            "role": "assistant",
-            "content": [{"type": "text", "text": "hi"}],
-            "api": "faux-harness",
-            "provider": "faux",
-            "model": "faux-1",
-            "usage": {"input": 0, "output": 1, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 1,
-                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0}},
-            "stopReason": stop_reason,
-            "timestamp": 0,
-        });
-        if let Some(message) = error_message {
-            value["errorMessage"] = json!(message);
-        }
-        ovo_agent::AgentMessage::Assistant(
-            serde_json::from_value(value).expect("assistant message"),
-        )
-    }
-
-    fn user() -> ovo_agent::AgentMessage {
-        ovo_agent::AgentMessage::User(
-            serde_json::from_value(json!({
-                "role": "user",
-                "content": [{"type": "text", "text": "go"}],
-                "timestamp": 0,
-            }))
-            .expect("user message"),
-        )
-    }
-
-    #[test]
-    fn outcome_reads_only_the_final_message() {
-        // An assistant error followed by a trailing user message prints
-        // nothing: the final message is not an assistant (print-mode.ts
-        // L146-L148).
-        let messages = vec![assistant("error", Some("boom")), user()];
-        let trailing_user = compute_outcome(&messages, None);
-        assert_eq!(trailing_user.stdout, "");
-        assert_eq!(trailing_user.stderr, "");
-        assert_eq!(trailing_user.exit_code, 0);
-
-        let ending_in_assistant = vec![user(), assistant("error", Some("boom"))];
-        let ending = compute_outcome(&ending_in_assistant, None);
-        assert_eq!(ending.stderr, "boom\n");
-        assert_eq!(ending.exit_code, 1);
-    }
-
-    #[test]
-    fn outcome_fallback_uses_the_wire_stop_reason() {
-        let error = vec![assistant("error", None)];
-        let error_outcome = compute_outcome(&error, None);
-        assert_eq!(error_outcome.stderr, "Request error\n");
-        assert_eq!(error_outcome.exit_code, 1);
-
-        let aborted = vec![assistant("aborted", None)];
-        let aborted_outcome = compute_outcome(&aborted, None);
-        assert_eq!(aborted_outcome.stderr, "Request aborted\n");
-        assert_eq!(aborted_outcome.exit_code, 1);
-
-        // Upstream's `errorMessage || fallback` falls back on the empty string.
-        let empty = vec![assistant("error", Some(""))];
-        let empty_outcome = compute_outcome(&empty, None);
-        assert_eq!(empty_outcome.stderr, "Request error\n");
-    }
-
-    #[test]
-    fn fuzzy_filter_follows_upstream_token_rules() {
-        let text = "openai gpt-6.2-sol";
-        // Greedy subsequence, case-insensitive.
-        assert!(fuzzy_matches(text, "sol"));
-        assert!(fuzzy_matches(text, "SOL"));
-        assert!(fuzzy_matches(text, "gpt62"));
-        assert!(!fuzzy_matches(text, "xyz"));
-        // Whitespace- and slash-separated tokens must all match.
-        assert!(fuzzy_matches(text, "openai sol"));
-        assert!(fuzzy_matches(text, "openai/sol"));
-        assert!(!fuzzy_matches(text, "openai xyz"));
-        // A whitespace-only query matches everything (unfiltered).
-        assert!(fuzzy_matches(text, "   "));
-        // The alphanumeric swap fallback: `sol6` does not subsequence-match
-        // (no digit follows "sol"), but its swap `6sol` does.
-        assert!(fuzzy_matches(text, "sol6"));
-        assert!(fuzzy_matches(text, "6sol"));
-        // The swap is whole-token: letters+digits+letters gets no fallback.
-        assert!(!fuzzy_matches(text, "sol6x"));
-        // Unicode lowercase applies before matching (Kelvin sign folds to k).
-        let kelvin = "faux \u{212a}elvin";
-        assert!(fuzzy_matches(kelvin, "kelvin"));
-    }
 }

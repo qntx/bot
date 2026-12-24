@@ -1,0 +1,26 @@
+[package]
+name        = "ovo-rpc"
+description = "Print and event-stream modes for ovo front ends"
+
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+
+readme = "README.md"
+
+[dependencies]
+ovo-ai      = { path = "../ovo-ai", version = "=0.10.0", default-features = false }
+ovo-agent   = { path = "../ovo-agent", version = "=0.10.0", default-features = false }
+ovo-tools   = { path = "../ovo-tools", version = "=0.10.0", default-features = false }
+ovo-harness = { path = "../ovo-harness", version = "=0.10.0" }
+futures     = { workspace = true }
+serde       = { workspace = true }
+serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
+thiserror   = { workspace = true }
+tokio       = { workspace = true, features = ["rt", "signal", "sync"] }
+
+[lints]
+workspace = true
