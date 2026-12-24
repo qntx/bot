@@ -18,7 +18,7 @@
     "typecheck": "vp run -r typecheck && tsc --noEmit",
     "build": "vp run -r build",
     "test": "vp run -r test && vp test",
-    "dev": "bun run --cwd apps/desktop tauri dev",
+    "dev": "bun run --cwd apps/desktop tauri dev -f test-faux",
     "bundle": "bun run --cwd apps/desktop tauri build",
     "release": "bumpp",
     "prepare": "vp config",
