@@ -64,6 +64,50 @@ export declare function resolveProjectTrusted(options: {
   projectTrustContext: unknown;
 }): Promise<boolean>;
 
+export type McpServerEntryFacade = {
+  name: string;
+  config: Record<string, unknown>;
+  source: string;
+  scope?: "global" | "project" | "extension";
+  override?: string;
+};
+
+export declare function loadMcpConfig(options: {
+  agentDir: string;
+  cwd: string;
+  projectTrusted: boolean;
+}): {
+  servers: McpServerEntryFacade[];
+  autoEnableCodemode?: boolean;
+  errors: string[];
+  projectConfig?: string;
+};
+
+export declare function getMcpToolExposure(
+  config: Record<string, unknown>,
+  toolName: string,
+): string;
+
+export declare function validateMcpServerConfig(
+  name: string,
+  raw: unknown,
+): Record<string, unknown> | string;
+
+export declare function addMcpServerConfig(
+  path: string,
+  name: string,
+  config: Record<string, unknown>,
+): boolean;
+
+export declare function removeMcpServerConfig(path: string, name: string): boolean;
+
+export declare function updateMcpServerConfig(
+  path: string,
+  name: string,
+  patch: { enabled?: boolean; exposure?: string },
+  options?: { override?: boolean },
+): void;
+
 export declare function canonicalizePath(path: string): string;
 export declare function getPathComparisonKey(path: string): string;
 export declare function normalizePath(input: string, options?: { homeDir?: string }): string;

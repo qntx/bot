@@ -511,6 +511,17 @@
       "classes": ["no-migrations"]
     },
     {
+      "id": "MCP-CONFIG",
+      "upstream": [
+        "packages/coding-agent/src/extensions/mcp/config.ts",
+        "packages/coding-agent/src/core/mcp-servers.ts",
+        "packages/mcp/src/config.ts"
+      ],
+      "vectors": ["vectors/config/mcp.json"],
+      "rust": ["crates/ovo-config/src/mcp.rs", "crates/ovo-config/tests/it/mcp_vectors.rs"],
+      "classes": ["config-dir-name", "engine-error-text", "url-normalization"]
+    },
+    {
       "id": "CONFIG-INTEROP",
       "upstream": [
         "packages/coding-agent/src/core/settings-manager.ts",
@@ -1026,7 +1037,8 @@
     "missing-value-error": "upstream reports a missing option value as an unknown-flag parse artifact; ovo rejects it with a deliberate `--x requires a value` error naming the flag.",
     "minimatch-extglob": "minimatch extglob patterns (`*(a)`, `+(a)`, `?(a)`, `@(a)`, `!(a)`) are unsupported in ovo's globset-based model scope matching.",
     "untrusted-context-files": "An untrusted project yields only the agent-dir context file; upstream reads project context files regardless of trust.",
-    "config-dir-name": "ovo's project directory is `.ovo`, pi's `.pi`; paths are mapped, and faux usage counts of prompts that embed such a path or the untrusted reduction differ, so usage is zeroed on both sides for exactly those lines."
+    "config-dir-name": "ovo's project directory is `.ovo`, pi's `.pi`; paths are mapped, and faux usage counts of prompts that embed such a path or the untrusted reduction differ, so usage is zeroed on both sides for exactly those lines.",
+    "url-normalization": "URL-typed fields are parsed once into typed values; serialization normalizes default ports, host case and encoding where pi keeps the configured string."
   },
   "upstreamTests": {
     "packages/ai/test/abort.test.ts": {

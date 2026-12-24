@@ -3,6 +3,8 @@
 //! The module ports pi 1.10's `mcp.json` layering and validation. It reads
 //! configuration only from local files, never expands `${NAME}` or `!cmd`
 //! values, and never starts or connects to a server.
+//!
+//! parity: MCP-CONFIG
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -468,11 +470,15 @@ fn resolve_exposure_aliases(raw: &mut Map<String, Value>) {
 }
 
 fn wildcard_match(pattern: &str, name: &str) -> bool {
+    // JavaScript's `.` excludes the four line terminators; the regex crate's
+    // only excludes `\n`.
+    const JS_DOT: &str = "[^\\n\\r\\u{2028}\\u{2029}]";
     let mut source = String::with_capacity(pattern.len() + 2);
     source.push('^');
     for (index, part) in pattern.split('*').enumerate() {
         if index != 0 {
-            source.push_str(".*");
+            source.push_str(JS_DOT);
+            source.push('*');
         }
         source.push_str(&regex::escape(part));
     }
@@ -1384,7 +1390,7 @@ fn apply_enabled_patch(
 fn valid_patch_exposure(value: &Value) -> bool {
     value
         .as_str()
-        .is_some_and(|value| exposure(value).is_some() || value == "codemode-deferred")
+        .is_some_and(|value| exposure(value).is_some())
 }
 
 fn apply_exposure_patch(
@@ -1520,10 +1526,6 @@ impl McpConfig {
             let keep_defaults = is_override_entry(server);
             apply_enabled_patch(path, name, server, patch, keep_defaults)?;
             apply_exposure_patch(path, name, server, patch, keep_defaults)?;
-            if !keep_defaults {
-                validate_server(name, &Value::Object(server.clone()))
-                    .map_err(|message| McpConfigError::invalid(path, message))?;
-            }
             Ok((true, ()))
         })
     }

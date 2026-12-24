@@ -33,12 +33,15 @@ import {
 
 import {
   AuthStorage,
+  addMcpServerConfig,
   canonicalizePath,
   getPathComparisonKey,
+  getMcpToolExposure,
   getProjectTrustOptions,
   getProjectTrustParentPath,
   KEYBINDINGS,
   KeybindingsManager,
+  loadMcpConfig,
   KeybindingValueSchema,
   migrateKeybindingsConfig,
   ModelConfig,
@@ -47,13 +50,17 @@ import {
   ReadOnlyAuthStorage,
   readStoredCredential,
   resolvePath,
+  removeMcpServerConfig,
   resolveProjectTrusted,
   runMigrations,
+  updateMcpServerConfig,
+  validateMcpServerConfig,
 } from "./pi-config-internal.js";
 
 // CONFIG-* vectors for crates/ovo-config, driven through upstream's real SettingsManager,
-// AuthStorage, ModelConfig/ModelRuntime, ProjectTrustStore, keybindings loader, path helpers and
-// startup migrations of @earendil-works/pi-coding-agent@1.10.0.
+// AuthStorage, ModelConfig/ModelRuntime, ProjectTrustStore, keybindings loader, MCP config
+// loaders and editors, path helpers and startup migrations of
+// @earendil-works/pi-coding-agent@1.10.0.
 //
 // Each case names the upstream test it ports (`upstream`), or `lane` for coverage the lane adds.
 // Determinism: one temporary root per case written as `$ROOT` (its realpath too), `$HOME` for the
@@ -3391,10 +3398,639 @@ async function ovoWrittenCase(): Promise<Case | undefined> {
   }
 }
 
+type McpInput = {
+  files?: Partial<Record<"global" | "project" | "target", string>>;
+  steps: Step[];
+};
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const optionalString = (value: unknown): Json => (typeof value === "string" ? value : null);
+const optionalNumber = (value: unknown): Json => (typeof value === "number" ? value : null);
+
+function normalizeMcpOAuth(value: unknown): JsonObject {
+  const oauth = isObject(value) ? value : {};
+  return {
+    clientId: optionalString(oauth["clientId"]),
+    clientSecret: optionalString(oauth["clientSecret"]),
+    callbackPort: optionalNumber(oauth["callbackPort"]),
+    callbackUrl: optionalString(oauth["callbackUrl"]),
+    scope: optionalString(oauth["scope"]),
+    clientName: optionalString(oauth["clientName"]),
+    clientRegistration: optionalString(oauth["clientRegistration"]) ?? "auto",
+    authServerMetadataUrl: optionalString(oauth["authServerMetadataUrl"]),
+  };
+}
+
+function orderedExposureEntries(value: unknown): Json[] {
+  if (!isObject(value)) {
+    return [];
+  }
+  return Object.entries(value).map(([tool, exposure]) => [tool, String(exposure)]);
+}
+
+/** The typed, normalized view ovo exposes of one upstream entry. */
+function normalizeMcpServer(entry: {
+  name: string;
+  source: string;
+  scope?: string;
+  override?: string;
+  config: unknown;
+}): JsonObject {
+  const config = entry.config as Record<string, unknown>;
+  // The transport validation chose: a string url is validated as HTTP, anything else fell
+  // through to stdio.
+  const http = typeof config["url"] === "string";
+  const auth = isObject(config["auth"]) ? config["auth"] : {};
+  return {
+    name: entry.name,
+    source: entry.source,
+    scope: entry.scope ?? null,
+    override: entry.override ?? null,
+    transport: http ? "http" : "stdio",
+    command: http ? null : optionalString(config["command"]),
+    args: http || !Array.isArray(config["args"]) ? [] : (config["args"] as Json[]),
+    env: http || !isObject(config["env"]) ? {} : (config["env"] as JsonObject),
+    cwd: http ? null : optionalString(config["cwd"]),
+    url: http ? optionalString(config["url"]) : null,
+    headers: !http || !isObject(config["headers"]) ? {} : (config["headers"] as JsonObject),
+    oauth: http && config["oauth"] !== undefined ? normalizeMcpOAuth(config["oauth"]) : null,
+    authProvider: http ? optionalString(auth["provider"]) : null,
+    description: optionalString(config["description"]),
+    enabled: typeof config["enabled"] === "boolean" ? config["enabled"] : true,
+    timeout: typeof config["timeout"] === "number" ? config["timeout"] : 60,
+    protocol: optionalString(config["protocol"]) ?? "auto",
+    exposure: optionalString(config["exposure"]) ?? "codemode",
+    toolExposure: orderedExposureEntries(config["toolExposure"]),
+  };
+}
+
+function normalizeMcpLoad(loaded: ReturnType<typeof loadMcpConfig>, tools: string[]): JsonObject {
+  return {
+    servers: loaded.servers.map((entry) => normalizeMcpServer(entry)),
+    autoEnableCodemode: loaded.autoEnableCodemode ?? true,
+    errors: loaded.errors,
+    exposures: loaded.servers.flatMap((entry) =>
+      tools.map((tool) => ({
+        server: entry.name,
+        tool,
+        exposure: getMcpToolExposure(entry.config, tool),
+      })),
+    ),
+  };
+}
+
+function mcpVectorPaths(root: string): Record<"global" | "project" | "target", string> {
+  return {
+    global: join(root, "agent", "mcp.json"),
+    project: join(root, "project", ".pi", "mcp.json"),
+    target: join(root, "target", "mcp.json"),
+  };
+}
+
+function mcpFileSnapshot(paths: Record<"global" | "project" | "target", string>): JsonObject {
+  return {
+    global: fileSnapshot(paths.global, false),
+    project: fileSnapshot(paths.project, false),
+    target: fileSnapshot(paths.target, false),
+  };
+}
+
+/** Run load and file-edit steps through pi's own MCP config functions. */
+function runMcp(input: McpInput): Json[] {
+  const { root, roots } = makeRoot();
+  try {
+    const realRoot = realpathSync(root);
+    const paths = mcpVectorPaths(root);
+    for (const [scope, content] of Object.entries(input.files ?? {})) {
+      if (content !== undefined) {
+        makeEntry(
+          paths[scope as "global" | "project" | "target"],
+          content.split("$ROOT").join(realRoot),
+        );
+      }
+    }
+    const results: Json[] = [];
+    let lastFiles = "";
+    for (const step of input.steps) {
+      const out: JsonObject = {};
+      try {
+        switch (step.op) {
+          case "load": {
+            const tools = Array.isArray(step["tools"])
+              ? step["tools"].map((tool) => str(tool))
+              : [];
+            const loaded = loadMcpConfig({
+              agentDir: join(root, "agent"),
+              cwd: join(root, "project"),
+              projectTrusted: step["trusted"] === true,
+            });
+            out["value"] = normalizeMcpLoad(loaded, tools);
+            break;
+          }
+          case "add": {
+            const name = str(step["name"]);
+            const validated = validateMcpServerConfig(name, step["server"]);
+            if (typeof validated === "string") {
+              throw new TypeError(validated);
+            }
+            out["value"] = { replaced: addMcpServerConfig(paths.target, name, validated) };
+            break;
+          }
+          case "remove":
+            out["value"] = { removed: removeMcpServerConfig(paths.target, str(step["name"])) };
+            break;
+          case "update":
+            updateMcpServerConfig(paths.target, str(step["name"]), asNever(step["patch"]));
+            out["value"] = { updated: true };
+            break;
+          case "writeFile": {
+            const scope = str(step["scope"]) as "global" | "project" | "target";
+            makeEntry(paths[scope], str(step["content"]).split("$ROOT").join(realRoot));
+            out["value"] = { written: true };
+            break;
+          }
+          default:
+            throw new Error(`unknown op ${step.op}`);
+        }
+      } catch (error) {
+        out["error"] = errorMessage(error);
+      }
+      const files = mcpFileSnapshot(paths);
+      if (j(files) !== lastFiles) {
+        out["files"] = files;
+      }
+      lastFiles = j(files);
+      results.push(record(out, roots));
+    }
+    return results;
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+const MCP_STDIO_ADD = {
+  command: "run",
+  args: ["--flag"],
+  env: { TOKEN: "${TOKEN}" },
+  cwd: "work",
+  description: "Alpha server",
+  timeout: 12.5,
+  protocol: "2026-07-28",
+  exposure: "direct",
+  toolExposure: { "get_*": "deferred" },
+};
+
+const MCP_HTTP_ADD = {
+  url: "https://example.com/mcp",
+  headers: { Authorization: "Bearer ${TOKEN}" },
+  oauth: {
+    clientId: "client",
+    clientSecret: "${CLIENT_SECRET}",
+    callbackPort: 65535,
+    callbackUrl: "http://127.0.0.1:65535/callback",
+    scope: "read write",
+    clientName: "test client",
+    clientRegistration: "dcr",
+    authServerMetadataUrl: "https://idp.example/metadata",
+  },
+  auth: { provider: "user-provider" },
+  description: "HTTP server",
+  timeout: 2.5,
+  exposure: "hidden",
+};
+
+const MCP_SCENARIOS: Array<Scenario<McpInput>> = [
+  {
+    name: "load/missing-empty",
+    upstream: "lane (extensions/mcp/config.ts loadMcpConfig)",
+    input: {
+      steps: [
+        { op: "load", trusted: false },
+        { op: "load", trusted: true },
+      ],
+    },
+  },
+  {
+    name: "load/global-fields-and-entry-errors",
+    upstream: "lane (pi-mcp config validation and pi exposure validation)",
+    input: {
+      files: {
+        global: `\uFEFF${pretty({
+          autoEnableCodemode: false,
+          futureTopLevel: { kept: true },
+          mcpServers: {
+            stdio: {
+              command: "server",
+              args: ["--flag"],
+              env: { TOKEN: "${TOKEN}" },
+              cwd: "work",
+              description: "stdio server",
+              enabled: false,
+              timeout: 12.5,
+              protocol: "2026-07-28",
+              exposure: "direct",
+              toolExposure: { exact: "hidden", "get_*": "codemode-deferred" },
+              future: { kept: true },
+            },
+            http: {
+              url: "https://example.com/mcp",
+              headers: { Authorization: "Bearer ${TOKEN}" },
+              oauth: {
+                clientId: "client",
+                clientSecret: "${CLIENT_SECRET}",
+                callbackPort: 65535,
+                callbackUrl: "http://127.0.0.1:65535/callback",
+                scope: "read write",
+                clientName: "test client",
+                clientRegistration: "auto",
+                authServerMetadataUrl: "https://idp.example/metadata",
+              },
+              auth: { provider: "user-provider" },
+            },
+            bad: { args: ["no command"] },
+            "bad name": { command: "x" },
+          },
+        })}`,
+      },
+      steps: [
+        {
+          op: "load",
+          trusted: false,
+          tools: ["exact", "get_thing", "other"],
+        },
+      ],
+    },
+  },
+  {
+    name: "load/trusted-project-layering",
+    upstream: "lane (extensions/mcp/config.ts trusted layering)",
+    input: {
+      files: {
+        global: pretty({
+          autoEnableCodemode: false,
+          mcpServers: {
+            one: {
+              url: "https://one.example/mcp",
+              headers: { Authorization: "Bearer user" },
+            },
+            two: { command: "global-two" },
+          },
+        }),
+        project: pretty({
+          autoEnableCodemode: true,
+          mcpServers: {
+            one: {
+              exposure: "hidden",
+              toolExposure: { exact: "direct", "get_*": "deferred" },
+            },
+            two: { command: "project-two", exposure: "direct" },
+            three: { command: "project-three" },
+          },
+        }),
+      },
+      steps: [
+        { op: "load", trusted: false },
+        {
+          op: "load",
+          trusted: true,
+          tools: ["exact", "get_value", "other"],
+        },
+      ],
+    },
+  },
+  {
+    name: "load/invalid-project-keeps-prior-valid",
+    upstream: "lane (extensions/mcp/config.ts replacement failure cases)",
+    input: {
+      files: {
+        global: pretty({
+          mcpServers: {
+            keep: { command: "global-keep", exposure: "direct" },
+            other: { command: "global-other" },
+          },
+        }),
+        project: pretty({
+          mcpServers: {
+            keep: { command: "project-keep", timeout: 0 },
+            other: { exposure: "hidden", description: "not allowed" },
+            missing: { enabled: false },
+          },
+        }),
+      },
+      steps: [{ op: "load", trusted: true }],
+    },
+  },
+  {
+    name: "load/collisions-and-auth-scope",
+    upstream: "lane (namespace collisions and auth provider scope)",
+    input: {
+      files: {
+        global: pretty({
+          mcpServers: {
+            "dash-name": { command: "dash" },
+            dash_name: { command: "collision" },
+            "loop-auth": {
+              url: "http://127.0.0.1/mcp",
+              auth: { provider: "user-provider" },
+            },
+            "bad-auth": {
+              url: "http://example.com/mcp",
+              auth: { provider: "user-provider" },
+            },
+          },
+        }),
+        project: pretty({
+          mcpServers: {
+            "loop-auth": {
+              url: "http://localhost/mcp",
+              auth: { provider: "user-provider" },
+            },
+          },
+        }),
+      },
+      steps: [{ op: "load", trusted: true }],
+    },
+  },
+  {
+    name: "load/oauth-validation-matrix",
+    upstream: "lane (pi-mcp validateOAuth)",
+    classes: ["url-normalization"],
+    input: {
+      files: {
+        global: j({
+          mcpServers: {
+            "port-low": { url: "https://low.example/mcp", oauth: { callbackPort: 1 } },
+            "port-high": { url: "https://high.example/mcp", oauth: { callbackPort: 65535 } },
+            "port-zero": { url: "https://zero.example/mcp", oauth: { callbackPort: 0 } },
+            "port-too-high": {
+              url: "https://too-high.example/mcp",
+              oauth: { callbackPort: 65536 },
+            },
+            "port-mismatch": {
+              url: "https://mismatch.example/mcp",
+              oauth: { callbackPort: 2, callbackUrl: "http://127.0.0.1:1/callback" },
+            },
+            "default-port": {
+              url: "https://default.example/mcp",
+              oauth: { callbackPort: 1, callbackUrl: "http://127.0.0.1:80/callback" },
+            },
+            "metadata-loopback": {
+              url: "https://metadata.example/mcp",
+              oauth: { authServerMetadataUrl: "http://[::1]:8080/metadata" },
+            },
+            "metadata-remote-http": {
+              url: "https://metadata.example/mcp",
+              oauth: { authServerMetadataUrl: "http://idp.example/metadata" },
+            },
+            cimd: {
+              url: "https://cimd.example/mcp",
+              oauth: { clientRegistration: "cimd", callbackUrl: "http://localhost/callback" },
+            },
+            "cimd-ipv6": {
+              url: "https://cimd.example/mcp",
+              oauth: { clientRegistration: "cimd", callbackUrl: "http://[::1]/callback" },
+            },
+            "cimd-conflict": {
+              url: "https://cimd.example/mcp",
+              oauth: { clientRegistration: "cimd", clientId: "client" },
+            },
+          },
+        }),
+      },
+      steps: [{ op: "load", trusted: false }],
+    },
+  },
+  {
+    name: "load/transport-selection",
+    upstream: "lane (pi-mcp transport selection)",
+    input: {
+      files: {
+        global: j({
+          mcpServers: {
+            sse: { type: "sse", url: "https://sse.example/mcp" },
+            mismatch: { type: "stdio", url: "https://wrong.example/mcp" },
+            "explicit-http": { type: "http", url: "https://http.example/mcp" },
+            "streamable-http": { type: "streamable-http", url: "https://stream.example/mcp" },
+            "explicit-stdio": { type: "stdio", command: "run" },
+            both: { command: "ignored", url: "https://both.example/mcp" },
+            "wrong-stdio-type": { type: "http", command: "run" },
+            "nonstring-url": { command: "run", url: 7 },
+          },
+        }),
+      },
+      steps: [{ op: "load", trusted: false }],
+    },
+  },
+  {
+    name: "load/exposure-order-and-wildcards",
+    upstream: "lane (core/mcp-servers getMcpToolExposure)",
+    input: {
+      files: {
+        global: j({
+          mcpServers: {
+            exposures: {
+              command: "run",
+              exposure: "codemode",
+              toolExposure: {
+                "z*": "direct",
+                "*": "hidden",
+                exact: "deferred",
+                alias: "codemode-deferred",
+              },
+            },
+          },
+        }),
+      },
+      steps: [
+        {
+          op: "load",
+          trusted: false,
+          tools: ["exact", "zoo", "other", "line\rwrap", "line\nwrap", "line\u2028wrap", "alias"],
+        },
+      ],
+    },
+  },
+  {
+    name: "load/numeric-server-order",
+    upstream: "lane (Object.entries key order)",
+    input: {
+      files: {
+        global:
+          '{"mcpServers":{"2":{"command":"two"},"10":{"command":"ten"},"a":{"command":"a"},"02":{"command":"zero-two"},"1":{"command":"one"}}}',
+      },
+      steps: [{ op: "load", trusted: false }],
+    },
+  },
+  {
+    name: "load/auto-enable-last-valid-boolean",
+    upstream: "lane (extensions/mcp/config.ts autoEnableCodemode)",
+    input: {
+      files: {
+        global: j({ autoEnableCodemode: false }),
+        project: j({ autoEnableCodemode: "yes" }),
+      },
+      steps: [
+        { op: "load", trusted: true },
+        { op: "writeFile", scope: "project", content: j({ autoEnableCodemode: true }) },
+        { op: "load", trusted: true },
+      ],
+    },
+  },
+  {
+    name: "load/malformed-json",
+    upstream: "lane (JSON.parse file diagnostic)",
+    classes: ["engine-error-text"],
+    input: {
+      files: { global: "{ invalid json" },
+      steps: [{ op: "load", trusted: false }],
+    },
+  },
+  {
+    name: "load/document-shape",
+    upstream: "lane (mcpServers document shape)",
+    input: {
+      files: {
+        global: j({ mcpServers: [] }),
+      },
+      steps: [
+        { op: "load", trusted: false },
+        { op: "writeFile", scope: "global", content: j([]) },
+        { op: "load", trusted: false },
+      ],
+    },
+  },
+  {
+    name: "edit/add-create-and-replace",
+    upstream: "lane (extensions/mcp/config.ts addMcpServerConfig)",
+    input: {
+      steps: [
+        { op: "add", name: "alpha", server: MCP_STDIO_ADD },
+        { op: "add", name: "alpha", server: MCP_HTTP_ADD },
+      ],
+    },
+  },
+  {
+    name: "edit/update-preserves-indentation-and-unknown-keys",
+    upstream: "lane (extensions/mcp/config.ts updateMcpServerConfig indentation)",
+    input: {
+      files: {
+        target:
+          '\uFEFF{\n\t"mcpServers": {\n\t\t"alpha": {\n\t\t\t"command": "run",\n\t\t\t"enabled": false,\n\t\t\t"exposure": "direct",\n\t\t\t"future": {"kept": true}\n\t\t}\n\t},\n\t"unrelated": {"kept": [1, 2]}\n}',
+      },
+      steps: [
+        {
+          op: "update",
+          name: "alpha",
+          patch: { enabled: true, exposure: "codemode" },
+        },
+      ],
+    },
+  },
+  {
+    name: "edit/override-keeps-default-values",
+    upstream: "lane (extensions/mcp/config.ts bare override updates)",
+    input: {
+      files: {
+        target: pretty({
+          mcpServers: { alpha: { enabled: false, exposure: "hidden" } },
+        }),
+      },
+      steps: [
+        {
+          op: "update",
+          name: "alpha",
+          patch: { enabled: true, exposure: "codemode" },
+        },
+      ],
+    },
+  },
+  {
+    name: "edit/remove-and-absent-rewrite",
+    upstream: "lane (extensions/mcp/config.ts removeMcpServerConfig)",
+    input: {
+      files: {
+        target:
+          '{\n    "mcpServers": {"alpha": {"command": "alpha"}, "beta": {"command": "beta"}},\n    "unrelated": true\n}',
+      },
+      steps: [
+        { op: "remove", name: "alpha" },
+        { op: "remove", name: "alpha" },
+      ],
+    },
+  },
+  {
+    name: "edit/replacement-position-and-external-edit",
+    upstream: "lane (extensions/mcp/config.ts same-position replacement and unrelated keys)",
+    input: {
+      files: {
+        target: pretty({
+          mcpServers: {
+            alpha: { command: "alpha" },
+            beta: { command: "beta" },
+          },
+          unrelated: "before",
+        }),
+      },
+      steps: [
+        {
+          op: "add",
+          name: "alpha",
+          server: { command: "replacement", exposure: "hidden" },
+        },
+        {
+          op: "writeFile",
+          scope: "target",
+          content: pretty({
+            mcpServers: {
+              alpha: { command: "alpha" },
+              beta: { command: "beta" },
+            },
+            unrelated: "external",
+          }),
+        },
+        { op: "update", name: "beta", patch: { enabled: false } },
+      ],
+    },
+  },
+  {
+    name: "edit/numeric-server-key-order",
+    upstream: "lane (JSON.stringify object key order)",
+    input: {
+      steps: [
+        { op: "add", name: "2", server: { command: "two" } },
+        { op: "add", name: "10", server: { command: "ten" } },
+        { op: "add", name: "1", server: { command: "one" } },
+      ],
+    },
+  },
+];
+
+function mcpCases(): Case[] {
+  const cases: Case[] = [];
+  for (const scenario of MCP_SCENARIOS) {
+    cases.push({
+      name: scenario.name,
+      upstream: scenario.upstream,
+      input: scenario.input,
+      expected: { steps: runMcp(scenario.input) },
+      ...(scenario.classes ? { classes: scenario.classes } : {}),
+    });
+  }
+  return cases;
+}
+
 const SETTINGS_FORMAT =
   "steps over SettingsManager.create($ROOT/project, $ROOT/agent) or inMemory; get → value|error, set → value?|thrown?|writeErrors?; files.{global,project,projectConfigDir} after a step, present only when they changed (first step always); env maps PI_* to OVO_*";
 
 writeVectors("settings.json", SETTINGS_FORMAT, await settingsCases());
+writeVectors(
+  "mcp.json",
+  "steps over pi loadMcpConfig/addMcpServerConfig/removeMcpServerConfig/updateMcpServerConfig; load values are ovo's typed normalized view; files.{global,project,target} after a step, present only when changed",
+  mcpCases(),
+);
 writeVectors(
   "auth.json",
   "steps over $ROOT/agent/auth.json; read = AuthStorage.read (resolved), readStored = raw entry, strict* = ReadOnlyAuthStorage; files {file {text, mode}, agentDir {mode, entries}} after a step, present only when changed",
