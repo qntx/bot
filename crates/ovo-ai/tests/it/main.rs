@@ -33,6 +33,8 @@ mod azure_stream;
 #[cfg(feature = "bedrock")]
 mod bedrock;
 mod catalog;
+#[cfg(feature = "http")]
+mod codex;
 mod constrained_sampling;
 mod construct;
 mod google;

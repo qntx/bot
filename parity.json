@@ -574,6 +574,23 @@
       }
     },
     {
+      "id": "AI-API-CODEX",
+      "upstream": [
+        "packages/ai/src/api/openai-codex-responses.ts",
+        "packages/ai/src/api/openai-responses-shared.ts",
+        "packages/ai/src/auth/oauth/openai-codex.ts",
+        "packages/ai/src/auth/resolve.ts"
+      ],
+      "vectors": ["vectors/ai/codex-request.json"],
+      "rust": ["crates/ovo-ai/tests/it/codex.rs", "crates/ovo-ai/tests/it/models.rs"],
+      "classes": ["product-identity"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [251, 252, 253]
+      }
+    },
+    {
       "id": "AI-API-GOOGLE",
       "upstream": [
         "packages/ai/src/api/google-generative-ai.ts",
@@ -1783,10 +1800,7 @@
       "milestone": "M5",
       "capability": "AI-CLASSIFIER"
     },
-    "packages/ai/test/max-thinking.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-CODEX"
-    },
+    "packages/ai/test/max-thinking.test.ts": ["AI-API-CODEX"],
     "packages/ai/test/message-types.test.ts": ["AI-TYPES-SERDE"],
     "packages/ai/test/meta-oauth.test.ts": {
       "milestone": "M5",
