@@ -44,3 +44,19 @@ fn json_events_match_pi() {
 fn json_mode_matches_pi() {
     run_acceptance("mode");
 }
+
+#[test]
+fn json_comparison_rejects_null_fields_and_crlf() {
+    for actual in ["{\"message\":null}\n", "{\"partial\":null}\n", "{}\r\n"] {
+        let mut diffs = Vec::new();
+        common::compare_json_stdout(
+            "stdout",
+            actual,
+            "{}\n",
+            std::path::Path::new("/root"),
+            "encoded",
+            &mut diffs,
+        );
+        assert!(!diffs.is_empty(), "accepted {actual:?}");
+    }
+}

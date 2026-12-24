@@ -788,3 +788,163 @@ fn substitute_placeholders_in_value(value: &mut serde_json::Value, root: &str, e
         _ => {}
     }
 }
+
+#[cfg(unix)]
+mod json_pipe {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Child, Command};
+    use std::time::{Duration, Instant};
+
+    use serde_json::json;
+
+    use super::{Root, script};
+
+    fn start(
+        root: &Root,
+        workers: &str,
+        batches: Vec<Vec<serde_json::Value>>,
+        prompt: &str,
+    ) -> Child {
+        let mut scenario: serde_json::Value =
+            serde_json::from_str(&script("done")).expect("script");
+        for calls in batches.into_iter().rev() {
+            let mut tools = scenario["responses"][0].clone();
+            tools["content"] = calls.into();
+            tools["stopReason"] = "toolUse".into();
+            scenario["responses"]
+                .as_array_mut()
+                .expect("responses")
+                .insert(0, tools);
+        }
+        let mut child = root
+            .command(&[
+                "--provider",
+                "faux",
+                "--model",
+                "faux-1",
+                "--mode",
+                "json",
+                "--no-session",
+                prompt,
+            ])
+            .env(
+                "OVO_TEST_FAUX_SCRIPT",
+                root.write_script(&scenario.to_string()),
+            )
+            .env("TOKIO_WORKER_THREADS", workers)
+            .spawn()
+            .expect("spawn");
+        drop(child.stdin.take());
+        child
+    }
+
+    fn bash(id: &str, command: &str) -> serde_json::Value {
+        json!({"type":"toolCall","id":id,"name":"bash","arguments":{"command":command}})
+    }
+
+    fn wait_for_exit(mut child: Child, code: i32) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(status) = child.try_wait().expect("poll") {
+                assert_eq!(status.code(), Some(code), "unexpected exit {status}");
+                return;
+            }
+            if Instant::now() >= deadline {
+                child.kill().expect("kill stuck child");
+                child.wait().expect("reap");
+                panic!("ovo hung with blocked or closed stdout");
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    #[test]
+    fn broken_pipe_during_a_batch_larger_than_the_prompt_channel() {
+        let root = Root::new();
+        let mut calls = vec![bash("first", "sleep 0.3")];
+        calls.extend((0..140).map(|i| {
+            json!({
+                "type": "toolCall", "id": format!("r{i}"), "name": "read",
+                "arguments": {"path": "missing"}
+            })
+        }));
+        let mut child = start(&root, "2", vec![calls], "batch");
+        let stdout = BufReader::new(child.stdout.take().expect("pipe"));
+        assert!(stdout.lines().any(|line| {
+            line.expect("event")
+                .contains("\"type\":\"tool_execution_start\"")
+        }));
+        wait_for_exit(child, 1);
+    }
+
+    fn signal(child: &Child, name: &str) {
+        assert!(
+            Command::new("kill")
+                .args(["-s", name, &child.id().to_string()])
+                .status()
+                .expect("kill")
+                .success(),
+            "send {name}"
+        );
+    }
+
+    fn stalled(root: &Root) -> Child {
+        let child = start(
+            root,
+            "2",
+            vec![
+                vec![bash("first", "touch started; sleep 30")],
+                vec![bash("second", "touch later")],
+            ],
+            &"x".repeat(120_000),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !root.path().join("work/started").exists() {
+            assert!(Instant::now() < deadline, "tool never started");
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        signal(&child, "SIGTERM");
+        std::thread::sleep(Duration::from_millis(300));
+        child
+    }
+
+    #[test]
+    fn signal_stops_tools_before_stdout_resumes() {
+        let root = Root::new();
+        let output = stalled(&root).wait_with_output().expect("wait");
+        assert_eq!(output.status.code(), Some(143));
+        assert!(!root.path().join("work/later").exists());
+        let stdout = String::from_utf8(output.stdout).expect("stdout");
+        assert!(stdout.contains("tool_execution_start"));
+        assert!(!stdout.contains("tool_execution_end"));
+    }
+
+    #[test]
+    fn repeated_term_forces_exit_during_drain() {
+        let root = Root::new();
+        let child = stalled(&root);
+        signal(&child, "SIGTERM");
+        wait_for_exit(child, 143);
+    }
+
+    #[test]
+    fn blocked_stdout_leaves_the_only_worker_available() {
+        let root = Root::new();
+        let mut child = start(
+            &root,
+            "1",
+            vec![vec![bash("first", "true")]],
+            &"x".repeat(120_000),
+        );
+        let mut header = String::new();
+        BufReader::new(child.stdout.as_mut().expect("pipe"))
+            .read_line(&mut header)
+            .expect("header");
+        assert!(header.contains("session"));
+        std::thread::sleep(Duration::from_millis(300));
+        signal(&child, "SIGTERM");
+        std::thread::sleep(Duration::from_millis(300));
+        signal(&child, "SIGHUP");
+        wait_for_exit(child, 129);
+    }
+}

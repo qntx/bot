@@ -202,12 +202,13 @@ pub fn compare(path: &str, actual: &Value, expected: &Value, diffs: &mut Vec<Str
                 .chain(a.keys())
                 .collect::<std::collections::BTreeSet<_>>()
             {
-                compare(
-                    &format!("{path}.{key}"),
-                    a.get(key).unwrap_or(&Value::Null),
-                    e.get(key).unwrap_or(&Value::Null),
-                    diffs,
-                );
+                match (a.get(key), e.get(key)) {
+                    (Some(actual), Some(expected)) => {
+                        compare(&format!("{path}.{key}"), actual, expected, diffs);
+                    }
+                    (Some(_), None) => diffs.push(format!("{path}.{key}: unexpected field")),
+                    _ => diffs.push(format!("{path}.{key}: missing field")),
+                }
             }
         }
         (Value::Array(a), Value::Array(e)) => {
@@ -259,6 +260,9 @@ pub fn compare_json_stdout(
     failures: &mut Vec<String>,
 ) {
     for (side, text) in [("actual", actual), ("expected", expected)] {
+        if text.contains('\r') {
+            failures.push(format!("{path}.{side}: raw CR in stdout"));
+        }
         if !text.is_empty() && !text.ends_with('\n') {
             failures.push(format!("{path}.{side}: stdout does not end in LF"));
         }

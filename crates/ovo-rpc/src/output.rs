@@ -18,173 +18,79 @@ pub(crate) enum StdoutWriteError {
     Join(String),
 }
 
-#[derive(Clone, Debug)]
-struct Progress {
-    sequence: u64,
-    error: Option<String>,
+/// Records stay in submission order. The worker owns stdout until the
+/// print loop drops the sender after disposal.
+#[derive(Debug)]
+pub(crate) struct StdoutWriter {
+    sender: mpsc::Sender<String>,
+    progress: watch::Receiver<Result<u64, StdoutWriteError>>,
+    task: tokio::task::JoinHandle<std::io::Result<()>>,
+    submitted: u64,
 }
 
-fn write_progress(sender: &watch::Sender<Progress>, sequence: u64, error: Option<String>) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the writer may be shutting down; the terminal state is then already unreachable"
-    )]
-    let _ = sender.send(Progress { sequence, error });
-}
-
-fn write_record(output: &mut Box<dyn Write + Send>, record: &str) -> std::io::Result<()> {
-    output.write_all(record.as_bytes())?;
+fn writer_loop(
+    mut output: Box<dyn Write + Send>,
+    mut receiver: mpsc::Receiver<String>,
+    ack: &watch::Sender<Result<u64, StdoutWriteError>>,
+) -> std::io::Result<()> {
+    let mut written = 0;
+    while let Some(record) = receiver.blocking_recv() {
+        if let Err(error) = output
+            .write_all(record.as_bytes())
+            .and_then(|()| output.flush())
+        {
+            drop(ack.send_replace(Err(StdoutWriteError::Write(error.to_string()))));
+            // Discard queued records, retaining the failed sink until disposal.
+            while receiver.blocking_recv().is_some() {}
+            break;
+        }
+        written += 1;
+        drop(ack.send_replace(Ok(written)));
+    }
     output.flush()
 }
 
-fn write_one(
-    output: &mut Box<dyn Write + Send>,
-    progress: &watch::Sender<Progress>,
-    sequence: u64,
-    record: &str,
-) -> bool {
-    if let Err(error) = write_record(output, record) {
-        write_progress(progress, sequence, Some(error.to_string()));
-        return false;
-    }
-    write_progress(progress, sequence, None);
-    true
-}
-
-fn progress_status(current: &Progress, target: u64) -> Result<bool, StdoutWriteError> {
-    if let Some(error) = &current.error {
-        return Err(StdoutWriteError::Write(error.clone()));
-    }
-    Ok(current.sequence >= target)
-}
-
-async fn writer_loop(
-    mut output: Box<dyn Write + Send>,
-    mut receiver: mpsc::Receiver<(u64, String)>,
-    progress: watch::Sender<Progress>,
-) {
-    while let Some((sequence, record)) = receiver.recv().await {
-        if !write_one(&mut output, &progress, sequence, &record) {
-            return;
-        }
-    }
-    if let Err(error) = output.flush() {
-        write_progress(&progress, u64::MAX, Some(error.to_string()));
-    }
-}
-
-/// A bounded asynchronous writer for stdout records.
-///
-/// Records stay in submission order. `drain` acknowledges every record
-/// submitted so far, which gives the event loop upstream's backpressure
-/// semantics without blocking the harness inside its own emit path.
-pub(crate) struct StdoutWriter {
-    sender: Option<mpsc::Sender<(u64, String)>>,
-    progress: watch::Receiver<Progress>,
-    task: Option<tokio::task::JoinHandle<()>>,
-    next: u64,
-}
-
-impl std::fmt::Debug for StdoutWriter {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("StdoutWriter")
-            .finish_non_exhaustive()
-    }
-}
-
 impl StdoutWriter {
-    /// Start the writer on `handle` with a bounded queue of 256 records.
-    #[must_use]
     pub(crate) fn spawn(output: Box<dyn Write + Send>, handle: &tokio::runtime::Handle) -> Self {
-        let (sender, receiver) = mpsc::channel::<(u64, String)>(256);
-        let (progress_sender, progress) = watch::channel(Progress {
-            sequence: 0,
-            error: None,
-        });
-        let task = handle.spawn(writer_loop(output, receiver, progress_sender));
+        let (sender, receiver) = mpsc::channel::<String>(256);
+        let (ack, progress) = watch::channel(Ok(0));
+        let task = handle.spawn_blocking(move || writer_loop(output, receiver, &ack));
         Self {
-            sender: Some(sender),
+            sender,
             progress,
-            task: Some(task),
-            next: 0,
+            task,
+            submitted: 0,
         }
     }
 
-    fn terminal_error(&self) -> Option<StdoutWriteError> {
-        self.progress
-            .borrow()
-            .error
-            .clone()
-            .map(StdoutWriteError::Write)
-    }
-
-    /// Queue one record.
-    ///
-    /// # Errors
-    /// Returns the terminal writer failure, or `Closed` when the writer is
-    /// already shutting down.
     pub(crate) async fn write(&mut self, record: String) -> Result<(), StdoutWriteError> {
-        if let Some(error) = self.terminal_error() {
-            return Err(error);
-        }
-        let Some(sender) = &self.sender else {
-            return Err(StdoutWriteError::Closed);
-        };
-        self.next = self.next.saturating_add(1);
-        let sequence = self.next;
-        if sender.send((sequence, record)).await.is_err() {
-            return Err(self.terminal_error().unwrap_or(StdoutWriteError::Closed));
+        self.progress.borrow().clone()?;
+        self.sender
+            .send(record)
+            .await
+            .map_err(|_| StdoutWriteError::Closed)?;
+        self.submitted += 1;
+        Ok(())
+    }
+
+    pub(crate) async fn drain(&mut self) -> Result<(), StdoutWriteError> {
+        while self.progress.borrow_and_update().clone()? < self.submitted {
+            self.progress
+                .changed()
+                .await
+                .map_err(|_| StdoutWriteError::Closed)?;
         }
         Ok(())
     }
 
-    /// Wait until every record submitted so far has been written.
-    ///
-    /// # Errors
-    /// Returns the terminal writer failure, or `Closed` when the writer
-    /// ended without acknowledging the records.
-    pub(crate) async fn drain(&self) -> Result<(), StdoutWriteError> {
-        let mut progress = self.progress.clone();
-        loop {
-            if progress_status(&progress.borrow(), self.next)? {
-                return Ok(());
-            }
-            if progress.changed().await.is_ok() {
-                continue;
-            }
-            if progress_status(&progress.borrow(), self.next)? {
-                return Ok(());
-            }
-            return Err(StdoutWriteError::Closed);
-        }
-    }
-
-    /// Close the queue, flush the stream and join the writer task.
-    ///
-    /// # Errors
-    /// Returns a terminal write, flush, or task failure.
-    pub(crate) async fn finish(mut self) -> Result<(), StdoutWriteError> {
-        drop(self.sender.take());
-        let Some(task) = self.task.take() else {
-            return Err(StdoutWriteError::Closed);
-        };
-        if let Err(error) = task.await {
-            return Err(StdoutWriteError::Join(error.to_string()));
-        }
-        if let Some(error) = self.terminal_error() {
-            return Err(error);
-        }
-        Ok(())
-    }
-}
-
-impl Drop for StdoutWriter {
-    fn drop(&mut self) {
-        drop(self.sender.take());
-        if let Some(task) = self.task.take() {
-            task.abort();
-        }
+    pub(crate) async fn finish(self) -> Result<(), StdoutWriteError> {
+        drop(self.sender);
+        let flush = self
+            .task
+            .await
+            .map_err(|error| StdoutWriteError::Join(error.to_string()))?;
+        self.progress.borrow().clone()?;
+        flush.map_err(|error| StdoutWriteError::Write(error.to_string()))
     }
 }
 
@@ -197,6 +103,7 @@ mod tests {
     struct SharedBuffer {
         bytes: Arc<Mutex<Vec<u8>>>,
         writes: usize,
+        flushes: Arc<std::sync::atomic::AtomicUsize>,
         fail_on_write: Option<usize>,
     }
 
@@ -207,6 +114,7 @@ mod tests {
                 Self {
                     bytes: Arc::clone(&bytes),
                     writes: 0,
+                    flushes: Arc::default(),
                     fail_on_write,
                 },
                 bytes,
@@ -231,6 +139,8 @@ mod tests {
         }
 
         fn flush(&mut self) -> std::io::Result<()> {
+            self.flushes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
     }
@@ -269,6 +179,7 @@ mod tests {
             .expect("runtime");
         runtime.block_on(async {
             let (output, _bytes) = SharedBuffer::new(Some(1));
+            let flushes = Arc::clone(&output.flushes);
             let mut writer =
                 StdoutWriter::spawn(Box::new(output), &tokio::runtime::Handle::current());
             writer.write("lost\n".to_owned()).await.expect("queue");
@@ -278,7 +189,9 @@ mod tests {
                 "{error}"
             );
             assert!(writer.write("later\n".to_owned()).await.is_err());
-            assert!(writer.finish().await.is_err());
+            assert_eq!(flushes.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(writer.finish().await, Err(error));
+            assert_eq!(flushes.load(std::sync::atomic::Ordering::SeqCst), 1);
         });
     }
 }

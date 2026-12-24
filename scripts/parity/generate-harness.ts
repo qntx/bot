@@ -4375,6 +4375,19 @@ function jsonScenarios(): CliScenario[] {
       steps: [{ argv: [...json1, "-p", "Fail."], responses: [providerError] }],
     },
     {
+      name: "json-mode-aborted",
+      acceptance: "mode",
+      upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],
+      steps: [
+        {
+          argv: [...json1, "-p", "Abort."],
+          responses: [
+            reply([], { stopReason: "aborted", errorMessage: "This operation was aborted" }),
+          ],
+        },
+      ],
+    },
+    {
       name: "json-mode-length",
       acceptance: "mode",
       upstreamTests: ["packages/coding-agent/test/print-mode.test.ts"],

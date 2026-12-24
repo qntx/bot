@@ -34,15 +34,15 @@ pub(crate) fn stdout_write(text: &str) {
     drop(stdout.flush());
 }
 
-/// Application mode decision (`resolveAppMode`): print when `-p`, stdin is
-/// not a terminal, or stdout is not a terminal.
+/// JSON always prints. Text follows `resolveAppMode`’s flag and terminal rules.
 #[must_use]
-pub(crate) const fn print_mode(
+const fn print_mode(
+    mode: Option<Mode>,
     print_flag: bool,
     stdin_is_terminal: bool,
     stdout_is_terminal: bool,
 ) -> bool {
-    print_flag || !stdin_is_terminal || !stdout_is_terminal
+    matches!(mode, Some(Mode::Json)) || print_flag || !stdin_is_terminal || !stdout_is_terminal
 }
 
 const INTERACTIVE_MESSAGE: &str =
@@ -106,8 +106,7 @@ pub(crate) async fn run() -> ExitCode {
         stderr_line("Error: RPC mode is not supported by ovo yet");
         return ExitCode::from(1);
     }
-    let json = args.mode == Some(Mode::Json);
-    if !json && !print_mode(args.print, stdin_is_terminal, stdout_is_terminal) {
+    if !print_mode(args.mode, args.print, stdin_is_terminal, stdout_is_terminal) {
         stderr_line(INTERACTIVE_MESSAGE);
         return ExitCode::from(1);
     }
@@ -517,4 +516,42 @@ fn host_options(
         .providers
         .push(faux_provider_registration(frozen_ms));
     options
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_json_forces_print_with_two_terminals() {
+        assert!(!print_mode(None, false, true, true));
+        assert!(print_mode(Some(Mode::Text), true, true, true));
+        assert!(!print_mode(Some(Mode::Text), false, true, true));
+        assert!(print_mode(Some(Mode::Json), false, true, true));
+    }
+
+    #[test]
+    fn fuzzy_filter_follows_upstream_token_rules() {
+        let text = "openai gpt-6.2-sol";
+        // Greedy subsequence, case-insensitive.
+        assert!(fuzzy_matches(text, "sol"));
+        assert!(fuzzy_matches(text, "SOL"));
+        assert!(fuzzy_matches(text, "gpt62"));
+        assert!(!fuzzy_matches(text, "xyz"));
+        // Whitespace- and slash-separated tokens must all match.
+        assert!(fuzzy_matches(text, "openai sol"));
+        assert!(fuzzy_matches(text, "openai/sol"));
+        assert!(!fuzzy_matches(text, "openai xyz"));
+        // A whitespace-only query matches everything (unfiltered).
+        assert!(fuzzy_matches(text, "   "));
+        // The alphanumeric swap fallback: `sol6` does not subsequence-match
+        // (no digit follows "sol"), but its swap `6sol` does.
+        assert!(fuzzy_matches(text, "sol6"));
+        assert!(fuzzy_matches(text, "6sol"));
+        // The swap is whole-token: letters+digits+letters gets no fallback.
+        assert!(!fuzzy_matches(text, "sol6x"));
+        // Unicode lowercase applies before matching (Kelvin sign folds to k).
+        let kelvin = "faux \u{212a}elvin";
+        assert!(fuzzy_matches(kelvin, "kelvin"));
+    }
 }
