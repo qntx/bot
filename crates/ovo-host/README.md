@@ -10,7 +10,8 @@ callback; the crate never writes to standard output or standard error.
 
 Startup connects `<agentDir>/models-store.json` to the model registry and
 restores persisted dynamic-provider catalogs before model selection with
-network access disabled. A restore failure is a startup warning, leaves the
+network access disabled. A restore failure is reported through the startup
+diagnostic callback even when model selection subsequently fails, leaves the
 stored document unchanged, and does not remove embedded provider models.
 
 Set `"processSandbox": true` in global `settings.json` to require sandboxed
