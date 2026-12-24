@@ -767,8 +767,8 @@ impl EventConverter {
             ));
         }
         match event.into_action() {
-            WireAction::StreamStart => self.start(sender).await,
-            WireAction::Indexed(event) => self.indexed(sender, event).await,
+            WireAction::StreamStart => self.start(sender).await.map(|()| None),
+            WireAction::Indexed(event) => self.indexed(sender, event).await.map(|()| None),
             WireAction::Done { reason, fields } => {
                 terminal_metadata(sender, fields).await?;
                 Ok(Some(ServerTerminal::Done {
@@ -793,7 +793,7 @@ impl EventConverter {
         &mut self,
         sender: &mut AssistantStreamSender,
         event: IndexedEvent,
-    ) -> Result<Option<ServerTerminal>, String> {
+    ) -> Result<(), String> {
         match event.action {
             IndexedAction::Start(block) => {
                 self.start_block(sender, block, &event.content_index, event.event_type)
@@ -810,16 +810,12 @@ impl EventConverter {
         }
     }
 
-    async fn start(
-        &mut self,
-        sender: &mut AssistantStreamSender,
-    ) -> Result<Option<ServerTerminal>, String> {
+    async fn start(&mut self, sender: &mut AssistantStreamSender) -> Result<(), String> {
         if self.started {
             return Err(String::from("pi-messages start event repeated"));
         }
         self.started = true;
-        sender.start().await.map_err(|_| closed())?;
-        Ok(None)
+        sender.start().await.map_err(|_| closed())
     }
 
     async fn start_block(
@@ -828,7 +824,7 @@ impl EventConverter {
         block: StartBlock,
         raw_index: &WireContentIndex,
         event_type: &str,
-    ) -> Result<Option<ServerTerminal>, String> {
+    ) -> Result<(), String> {
         self.start_index(raw_index, event_type)?;
         let kind = block.kind();
         self.blocks.push(WireBlock { kind, open: true });
@@ -837,8 +833,7 @@ impl EventConverter {
             StartBlock::Thinking => sender.thinking_start().await.map(|_| ()),
             StartBlock::ToolCall(call) => sender.toolcall_start(call).await.map(|_| ()),
         }
-        .map_err(|_| closed())?;
-        Ok(None)
+        .map_err(|_| closed())
     }
 
     async fn delta(
@@ -848,15 +843,14 @@ impl EventConverter {
         raw_index: &WireContentIndex,
         delta: &str,
         event_type: &str,
-    ) -> Result<Option<ServerTerminal>, String> {
+    ) -> Result<(), String> {
         let index = self.open_index(raw_index, kind, event_type)?;
         match kind {
             WireBlockKind::Text => sender.text_delta(index, delta).await,
             WireBlockKind::Thinking => sender.thinking_delta(index, delta).await,
             WireBlockKind::ToolCall => sender.toolcall_delta(index, delta).await,
         }
-        .map_err(|_| closed())?;
-        Ok(None)
+        .map_err(|_| closed())
     }
 
     async fn end_block(
@@ -865,7 +859,7 @@ impl EventConverter {
         block: EndBlock,
         raw_index: &WireContentIndex,
         event_type: &str,
-    ) -> Result<Option<ServerTerminal>, String> {
+    ) -> Result<(), String> {
         let index = self.end_index(raw_index, block.kind(), event_type)?;
         match block {
             EndBlock::Text {
@@ -900,8 +894,7 @@ impl EventConverter {
             }
             EndBlock::ToolCall(call) => sender.toolcall_end_direct(index, call).await,
         }
-        .map_err(|_| closed())?;
-        Ok(None)
+        .map_err(|_| closed())
     }
 
     /// pi's range rule: a start may add the next block; every other indexed

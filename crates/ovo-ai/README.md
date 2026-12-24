@@ -27,8 +27,8 @@ The crate ships 36 built-in providers — `ant-ling`, `anthropic`,
 `xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over seven streaming API
 families: `anthropic-messages`, `azure-openai-responses`,
 `openai-completions`, `openai-responses`, `google-generative-ai`,
-`google-vertex` and `mistral-conversations`. Model catalogs for every provider
-are embedded at `catalog/<provider>.json`.
+`google-vertex`, `mistral-conversations` and `pi-messages`. Model catalogs
+for every provider are embedded at `catalog/<provider>.json`.
 
 The `mistral` provider resolves the request key, stored credential or
 `MISTRAL_API_KEY` in that order. It streams text, thinking, interleaved tool
@@ -38,6 +38,15 @@ offline inspection and `stream_with` for Mistral-specific options. It sends
 one POST, reports redirects as errors to keep credentials on the original
 host, and applies `timeout_ms` (default 60 seconds) to response headers only.
 The shared idle timeout and cancellation signal also cover the response body.
+
+The native adapter `api::pi_messages::PiMessagesApi` speaks pi's own message
+protocol for gateways such as Radius: one non-retried POST of the model id,
+normalized transcript and forwarded options, then a bounded SSE stream. It
+validates the stream's content indexes before folding events, treats the
+terminal tool call as authoritative over streamed argument fragments, and
+redacts echoed credentials from HTTP error diagnostics. pi-messages is an API
+family rather than a built-in provider; custom providers select it through
+`ApiDispatch::Single`.
 
 ## Quick start
 

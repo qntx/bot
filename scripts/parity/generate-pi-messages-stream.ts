@@ -247,6 +247,17 @@ async function capture(test: Case) {
     push(event);
   };
   const { timestamp: _timestamp, durationMs: _duration, ...message } = await result.result();
+  // Diagnostic timestamps are wall-clock. Error stacks name the generator's
+  // local installation path, so the frozen vector keeps the shape without them.
+  for (const diagnostic of message.diagnostics ?? []) {
+    diagnostic.timestamp = 0;
+    if (diagnostic.details && "timestampMs" in diagnostic.details) {
+      diagnostic.details["timestampMs"] = 0;
+    }
+    if (diagnostic.error) {
+      delete diagnostic.error.stack;
+    }
+  }
   return { ...test, requests, hooks, events, message };
 }
 
