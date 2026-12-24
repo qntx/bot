@@ -2370,6 +2370,32 @@ function encodedRoot(root: string): string {
   return root.replace(/^[/\\]/, "").replaceAll(/[/\\:]/g, "-");
 }
 
+/** Serialized JSONL stdout is normalized line by line so wall-clock fields are frozen inside events. */
+function normalizeJsonLines(value: string, root: string): string | undefined {
+  if (!value.endsWith("\n")) {
+    return undefined;
+  }
+  const lines = value.slice(0, -1).split("\n");
+  const normalized: string[] = [];
+  for (const line of lines) {
+    if (!line.startsWith("{")) {
+      return undefined;
+    }
+    let parsed: Json;
+    try {
+      // oxlint-disable-next-line no-unsafe-type-assertion -- JSON.parse yields Json
+      parsed = JSON.parse(line) as Json;
+    } catch {
+      return undefined;
+    }
+    if (!isObject(parsed)) {
+      return undefined;
+    }
+    normalized.push(JSON.stringify(normalize(parsed, root)));
+  }
+  return `${normalized.join("\n")}\n`;
+}
+
 /**
  * Every occurrence of the scenario root in strings and keys becomes `$ROOT` (`$ENCODED_ROOT` inside
  * encoded session directory names).
@@ -3955,6 +3981,7 @@ async function runCliStep(
   index: number,
   root: string,
   session: string | undefined,
+  jsonStdout: boolean,
 ): Promise<JsonObject> {
   const cwd = join(root, "work");
   const script = join(root, "script.json");
@@ -4029,7 +4056,7 @@ async function runCliStep(
     stdin: step.stdin ?? "",
     responses: toJson(step.responses),
     ...(step.signal === undefined ? {} : { signal: step.signal }),
-    stdout,
+    stdout: jsonStdout ? (normalizeJsonLines(stdout, root) ?? stdout) : stdout,
     stderr,
     exitCode: code,
     killedBy: signal,
@@ -4104,7 +4131,7 @@ async function runCliScenario(scenario: CliScenario): Promise<Case> {
   const steps: Json[] = [];
   let session: string | undefined;
   for (const [index, step] of scenario.steps.entries()) {
-    const result = await runCliStep(step, index, root, session);
+    const result = await runCliStep(step, index, root, session, scenario.acceptance !== undefined);
     const files = Object.keys(asJsonObject(result["sessions"] ?? {}));
     session = files.length > 0 ? join(root, files[0] ?? "") : undefined;
     steps.push(result);
@@ -4618,6 +4645,7 @@ async function interopCases(): Promise<Case[]> {
       0,
       root,
       undefined,
+      false,
     );
     currentConfig = undefined;
     removeRoot(root);
