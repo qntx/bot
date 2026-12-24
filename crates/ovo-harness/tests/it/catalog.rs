@@ -79,6 +79,36 @@ fn project_entry(entry: Option<ModelsStoreEntry>) -> Value {
     })
 }
 
+fn prepare_catalog_fixture(case: &Value, path: &Path) {
+    let input = &case["input"];
+    if input.get("catalogIsDirectory").and_then(Value::as_bool) == Some(true) {
+        fs::create_dir(path).expect("catalog directory fixture");
+    } else if let Some(seed) = input.get("seedHex").and_then(Value::as_str) {
+        fs::write(path, unhex(seed)).expect("seed catalog");
+    }
+    if input.get("staleLock").and_then(Value::as_bool) == Some(true) {
+        let mut lock_name = path.as_os_str().to_os_string();
+        lock_name.push(".lock");
+        let lock = PathBuf::from(lock_name);
+        fs::create_dir(&lock).expect("stale lock fixture");
+        fs::write(lock.join("held"), "x").expect("stale lock content");
+        let modified = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(60))
+            .expect("stale lock timestamp");
+        let times = fs::FileTimes::new().set_modified(modified);
+        fs::set_times(&lock, times).expect("stale lock mtime");
+    }
+}
+
+fn file_hex(path: &Path) -> Value {
+    if path.is_dir() {
+        return json!("directory");
+    }
+    fs::read(path)
+        .ok()
+        .map_or(Value::Null, |bytes| json!(hex(&bytes)))
+}
+
 fn write_op(store: &CatalogStore, provider: &str, entry: &Value) -> Value {
     let entry = entry_from_vector(entry);
     if store.write(provider, &entry).is_ok() {
@@ -121,9 +151,7 @@ fn parallel_writes(path: &Path, writes: &[Value]) -> Value {
 
 fn replay_case(case: &Value, root: &Path) -> Value {
     let path = root.join("models-store.json");
-    if let Some(seed) = case["input"].get("seedHex").and_then(Value::as_str) {
-        fs::write(&path, unhex(seed)).expect("seed catalog");
-    }
+    prepare_catalog_fixture(case, &path);
     let mut stores = HashMap::new();
     let mut ops = Vec::new();
     for op in case["input"]["ops"].as_array().expect("ops") {
@@ -158,15 +186,13 @@ fn replay_case(case: &Value, root: &Path) -> Value {
     }
 
     let mut actual = json!({"ops": ops});
-    let bytes = fs::read(&path).ok();
     if case["input"].get("compare").and_then(Value::as_str) == Some("json") {
+        let bytes = fs::read(&path).ok();
         actual["fileJson"] = bytes.as_deref().map_or(Value::Null, |bytes| {
             serde_json::from_slice(bytes).expect("catalog json")
         });
     } else {
-        actual["fileHex"] = bytes
-            .as_deref()
-            .map_or(Value::Null, |bytes| json!(hex(bytes)));
+        actual["fileHex"] = file_hex(&path);
     }
     actual
 }
@@ -645,9 +671,7 @@ fn refresh_step(
 
 async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
     let path = root.join("models-store.json");
-    if let Some(seed) = case["input"].get("seedHex").and_then(Value::as_str) {
-        fs::write(&path, unhex(seed)).expect("seed catalog");
-    }
+    prepare_catalog_fixture(case, &path);
     let sequence = &case["input"]["sequence"];
     let shared = Arc::new(RefreshShared::new(network_specs(&sequence["network"])));
     let mut runtime = create_refresh_runtime(&path, &shared);
@@ -738,7 +762,6 @@ async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
         }
     }
 
-    let bytes = fs::read(&path).ok();
     json!({
         "steps": steps,
         "events": shared
@@ -746,7 +769,7 @@ async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone(),
-        "fileHex": bytes.as_deref().map_or(Value::Null, |bytes| json!(hex(bytes))),
+        "fileHex": file_hex(&path),
     })
 }
 
@@ -754,7 +777,7 @@ async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 async fn catalog_store_interop() {
     let cases = vector_cases("vectors/harness/catalog.json");
-    assert_eq!(cases.len(), 14);
+    assert_eq!(cases.len(), 18);
     for case in &cases {
         let name = case["name"].as_str().expect("case name");
         let temp = tempfile::tempdir().expect("tempdir");

@@ -512,6 +512,137 @@
       }
     },
     {
+      "name": "refused-lock-write-never-mutates",
+      "upstream": "lane refused stale-lock removal through upstream FileModelsStore",
+      "input": {
+        "seedHex": "7b0a202022756e72656c61746564223a207b0a20202020226d6f64656c73223a205b0a2020202020207b0a2020202020202020226964223a2022756e72656c617465642d63686174222c0a2020202020202020226e616d65223a2022756e72656c617465642d63686174222c0a202020202020202022617069223a202273796e7468657469632d617069222c0a20202020202020202270726f7669646572223a2022756e72656c61746564222c0a2020202020202020226261736555726c223a202268747470733a2f2f636174616c6f672e746573742f7631222c0a202020202020202022696e707574223a205b0a202020202020202020202274657874220a20202020202020205d2c0a202020202020202022636f7374223a207b0a2020202020202020202022696e707574223a20302c0a20202020202020202020226f7574707574223a20302c0a2020202020202020202022636163686552656164223a20302c0a202020202020202020202263616368655772697465223a20300a20202020202020207d2c0a202020202020202022726561736f6e696e67223a2066616c73652c0a202020202020202022636f6e7465787457696e646f77223a203132383030302c0a2020202020202020226d6178546f6b656e73223a2031363338340a2020202020207d0a202020205d2c0a202020202265746167223a2022706c61696e2d746167220a20207d0a7d",
+        "staleLock": true,
+        "compare": "json",
+        "ops": [
+          {
+            "op": "write",
+            "instance": "writer",
+            "provider": "alpha",
+            "entry": {
+              "models": [
+                {
+                  "id": "alpha-chat",
+                  "name": "alpha-chat",
+                  "api": "synthetic-api",
+                  "provider": "alpha",
+                  "baseUrl": "https://catalog.test/v1",
+                  "input": [
+                    "text"
+                  ],
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0
+                  },
+                  "reasoning": false,
+                  "contextWindow": 128000,
+                  "maxTokens": 16384
+                }
+              ],
+              "checkedAt": 1700000000123,
+              "lastModified": 1699999999999,
+              "etag": "\"W/quoted\""
+            }
+          }
+        ]
+      },
+      "expected": {
+        "ops": [
+          {
+            "error": true
+          }
+        ],
+        "fileJson": {
+          "unrelated": {
+            "etag": "plain-tag",
+            "models": [
+              {
+                "api": "synthetic-api",
+                "baseUrl": "https://catalog.test/v1",
+                "contextWindow": 128000,
+                "cost": {
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "input": 0,
+                  "output": 0
+                },
+                "id": "unrelated-chat",
+                "input": [
+                  "text"
+                ],
+                "maxTokens": 16384,
+                "name": "unrelated-chat",
+                "provider": "unrelated",
+                "reasoning": false
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "name": "directory-catalog-is-unreadable",
+      "upstream": "lane directory input through upstream FileModelsStore",
+      "input": {
+        "catalogIsDirectory": true,
+        "ops": [
+          {
+            "op": "read",
+            "instance": "reader",
+            "provider": "alpha"
+          },
+          {
+            "op": "write",
+            "instance": "writer",
+            "provider": "alpha",
+            "entry": {
+              "models": [
+                {
+                  "id": "alpha-chat",
+                  "name": "alpha-chat",
+                  "api": "synthetic-api",
+                  "provider": "alpha",
+                  "baseUrl": "https://catalog.test/v1",
+                  "input": [
+                    "text"
+                  ],
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0
+                  },
+                  "reasoning": false,
+                  "contextWindow": 128000,
+                  "maxTokens": 16384
+                }
+              ],
+              "checkedAt": 1700000000123,
+              "lastModified": 1699999999999,
+              "etag": "\"W/quoted\""
+            }
+          }
+        ]
+      },
+      "expected": {
+        "ops": [
+          {
+            "error": true
+          },
+          {
+            "error": true
+          }
+        ],
+        "fileHex": "directory"
+      }
+    },
+    {
       "name": "refresh-missing-write-restart-loaded-repeat",
       "upstream": "upstream createModels refresh over upstream FileModelsStore",
       "input": {
@@ -970,6 +1101,87 @@
         ],
         "events": [],
         "fileHex": "7b206e6f74206a736f6e"
+      }
+    },
+    {
+      "name": "refresh-refused-lock-is-model-source-before-network",
+      "upstream": "upstream createModels lock failure over upstream FileModelsStore",
+      "input": {
+        "seedHex": "7b0a202022756e72656c61746564223a207b0a20202020226d6f64656c73223a205b0a2020202020207b0a2020202020202020226964223a2022756e72656c617465642d63686174222c0a2020202020202020226e616d65223a2022756e72656c617465642d63686174222c0a202020202020202022617069223a202273796e7468657469632d617069222c0a20202020202020202270726f7669646572223a2022756e72656c61746564222c0a2020202020202020226261736555726c223a202268747470733a2f2f636174616c6f672e746573742f7631222c0a202020202020202022696e707574223a205b0a202020202020202020202274657874220a20202020202020205d2c0a202020202020202022636f7374223a207b0a2020202020202020202022696e707574223a20302c0a20202020202020202020226f7574707574223a20302c0a2020202020202020202022636163686552656164223a20302c0a202020202020202020202263616368655772697465223a20300a20202020202020207d2c0a202020202020202022726561736f6e696e67223a2066616c73652c0a202020202020202022636f6e7465787457696e646f77223a203132383030302c0a2020202020202020226d6178546f6b656e73223a2031363338340a2020202020207d0a202020205d2c0a202020202265746167223a2022706c61696e2d746167220a20207d0a7d",
+        "staleLock": true,
+        "sequence": {
+          "network": [
+            {
+              "models": [
+                "must-not-fetch"
+              ],
+              "checkedAt": 1000
+            }
+          ],
+          "ops": [
+            {
+              "op": "refresh",
+              "allowNetwork": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "steps": [
+          {
+            "op": "refresh",
+            "aborted": false,
+            "errors": [
+              "dynamic:model_source"
+            ],
+            "models": [
+              "embedded"
+            ],
+            "networkCalls": 0
+          }
+        ],
+        "events": [],
+        "fileHex": "7b0a202022756e72656c61746564223a207b0a20202020226d6f64656c73223a205b0a2020202020207b0a2020202020202020226964223a2022756e72656c617465642d63686174222c0a2020202020202020226e616d65223a2022756e72656c617465642d63686174222c0a202020202020202022617069223a202273796e7468657469632d617069222c0a20202020202020202270726f7669646572223a2022756e72656c61746564222c0a2020202020202020226261736555726c223a202268747470733a2f2f636174616c6f672e746573742f7631222c0a202020202020202022696e707574223a205b0a202020202020202020202274657874220a20202020202020205d2c0a202020202020202022636f7374223a207b0a2020202020202020202022696e707574223a20302c0a20202020202020202020226f7574707574223a20302c0a2020202020202020202022636163686552656164223a20302c0a202020202020202020202263616368655772697465223a20300a20202020202020207d2c0a202020202020202022726561736f6e696e67223a2066616c73652c0a202020202020202022636f6e7465787457696e646f77223a203132383030302c0a2020202020202020226d6178546f6b656e73223a2031363338340a2020202020207d0a202020205d2c0a202020202265746167223a2022706c61696e2d746167220a20207d0a7d"
+      }
+    },
+    {
+      "name": "refresh-unreadable-catalog-is-model-source-before-network",
+      "upstream": "upstream createModels unreadable store over upstream FileModelsStore",
+      "input": {
+        "catalogIsDirectory": true,
+        "sequence": {
+          "network": [
+            {
+              "models": [
+                "must-not-fetch"
+              ],
+              "checkedAt": 1000
+            }
+          ],
+          "ops": [
+            {
+              "op": "refresh",
+              "allowNetwork": true
+            }
+          ]
+        }
+      },
+      "expected": {
+        "steps": [
+          {
+            "op": "refresh",
+            "aborted": false,
+            "errors": [
+              "dynamic:model_source"
+            ],
+            "models": [
+              "embedded"
+            ],
+            "networkCalls": 0
+          }
+        ],
+        "events": [],
+        "fileHex": "directory"
       }
     },
     {

@@ -3,7 +3,16 @@
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null and "absent" */
 /* oxlint-disable no-unsafe-type-assertion -- declarative vector input is narrowed to the shapes below */
 /* oxlint-disable unicorn/consistent-function-scoping -- promise executors assign their resolvers synchronously */
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -85,7 +94,31 @@ function bytes(text: string): string {
 }
 
 function fileHex(path: string): string | null {
-  return existsSync(path) ? hex(readFileSync(path)) : null;
+  if (!existsSync(path)) {
+    return null;
+  }
+  if (statSync(path).isDirectory()) {
+    return "directory";
+  }
+  return hex(readFileSync(path));
+}
+
+function prepareCatalogFixture(path: string, input: JsonObject): void {
+  if (input["catalogIsDirectory"] === true) {
+    mkdirSync(path);
+  } else {
+    const { seedHex } = input;
+    if (typeof seedHex === "string") {
+      writeFileSync(path, Buffer.from(seedHex, "hex"));
+    }
+  }
+  if (input["staleLock"] === true) {
+    const lock = `${path}.lock`;
+    mkdirSync(lock);
+    writeFileSync(join(lock, "held"), "x");
+    const old = new Date(Date.now() - 60_000);
+    utimesSync(lock, old, old);
+  }
 }
 
 function sortJson(value: Json): Json {
@@ -271,10 +304,7 @@ async function runRefreshCase(testCase: Case): Promise<Case> {
   const root = mkdtempSync(join(tmpdir(), "ovo-catalog-refresh-"));
   try {
     const path = join(root, "models-store.json");
-    const { seedHex } = testCase.input;
-    if (typeof seedHex === "string") {
-      writeFileSync(path, Buffer.from(seedHex, "hex"));
-    }
+    prepareCatalogFixture(path, testCase.input);
     const sequence = testCase.input["sequence"] as JsonObject;
     const network = sequence["network"] as NetworkSpec[];
     const gates = network.map(() => newGate());
@@ -468,10 +498,7 @@ async function runCase(testCase: Case): Promise<Case> {
   const root = mkdtempSync(join(tmpdir(), "ovo-catalog-store-"));
   try {
     const path = join(root, "models-store.json");
-    const { seedHex } = testCase.input;
-    if (typeof seedHex === "string") {
-      writeFileSync(path, Buffer.from(seedHex, "hex"));
-    }
+    prepareCatalogFixture(path, testCase.input);
     const stores = new Map<string, FileModelsStore>();
     const store = (name = "default"): FileModelsStore => {
       const key = name;
@@ -643,6 +670,29 @@ const upstreamCases: Case[] = [
     },
     expected: {},
   },
+  {
+    name: "refused-lock-write-never-mutates",
+    upstream: "lane refused stale-lock removal through upstream FileModelsStore",
+    input: {
+      seedHex: bytes(JSON.stringify({ unrelated }, null, 2)),
+      staleLock: true,
+      compare: "json",
+      ops: [{ op: "write", instance: "writer", provider: "alpha", entry: alpha }],
+    },
+    expected: {},
+  },
+  {
+    name: "directory-catalog-is-unreadable",
+    upstream: "lane directory input through upstream FileModelsStore",
+    input: {
+      catalogIsDirectory: true,
+      ops: [
+        { op: "read", instance: "reader", provider: "alpha" },
+        { op: "write", instance: "writer", provider: "alpha", entry: alpha },
+      ],
+    },
+    expected: {},
+  },
 ];
 
 const refreshCases: Case[] = [
@@ -725,6 +775,31 @@ const refreshCases: Case[] = [
     upstream: "upstream createModels store-read failure over upstream FileModelsStore",
     input: {
       seedHex: corruptSeed,
+      sequence: {
+        network: [{ models: ["must-not-fetch"], checkedAt: 1000 }],
+        ops: [{ op: "refresh", allowNetwork: true }],
+      },
+    },
+    expected: {},
+  },
+  {
+    name: "refresh-refused-lock-is-model-source-before-network",
+    upstream: "upstream createModels lock failure over upstream FileModelsStore",
+    input: {
+      seedHex: bytes(JSON.stringify({ unrelated }, null, 2)),
+      staleLock: true,
+      sequence: {
+        network: [{ models: ["must-not-fetch"], checkedAt: 1000 }],
+        ops: [{ op: "refresh", allowNetwork: true }],
+      },
+    },
+    expected: {},
+  },
+  {
+    name: "refresh-unreadable-catalog-is-model-source-before-network",
+    upstream: "upstream createModels unreadable store over upstream FileModelsStore",
+    input: {
+      catalogIsDirectory: true,
       sequence: {
         network: [{ models: ["must-not-fetch"], checkedAt: 1000 }],
         ops: [{ op: "refresh", allowNetwork: true }],
