@@ -1517,6 +1517,39 @@ async fn vertex_request_env_selects_the_adc_file() {
     }
 }
 
+/// parity: AI-API-COPILOT-HEADERS
+#[tokio::test]
+async fn copilot_headers() {
+    let provider = ovo_ai::providers::github_copilot(&http())
+        .unwrap_or_else(|e| panic!("github-copilot provider: {e}"));
+    let mut model = provider
+        .get_models()
+        .iter()
+        .find(|model| model.api.as_str() == "openai-completions")
+        .unwrap_or_else(|| panic!("github-copilot completions model"))
+        .clone();
+    let server = serve_sse().await;
+    model.base_url = local_model_base_url(&server, &model.base_url, "github-copilot");
+    let context: Context = serde_json::from_value(json!({ "messages": [] }))
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut options = StreamOptions::default();
+    options.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+    options.max_retries = Some(0);
+    let _ = provider
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1, "copilot completions request count");
+    let headers = recorded_request_headers(&requests[0]);
+    assert_eq!(headers.get("x-initiator"), Some(&Value::from("user")));
+    assert_eq!(
+        headers.get("openai-intent"),
+        Some(&Value::from("conversation-edits"))
+    );
+    assert!(!headers.contains_key("copilot-vision-request"));
+}
+
 /// parity: AI-API-MISTRAL
 #[tokio::test]
 async fn mistral_auth_precedence() {

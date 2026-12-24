@@ -840,6 +840,123 @@
       }
     },
     {
+      "id": "github-copilot",
+      "name": "GitHub Copilot",
+      "baseUrl": "https://api.individual.githubcopilot.com",
+      "headers": null,
+      "apiKeyAuth": "GitHub Copilot token",
+      "oauth": "GitHub Copilot",
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "COPILOT_GITHUB_TOKEN": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "COPILOT_GITHUB_TOKEN": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "COPILOT_GITHUB_TOKEN"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "COPILOT_GITHUB_TOKEN": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "COPILOT_GITHUB_TOKEN": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "COPILOT_GITHUB_TOKEN"
+          }
+        }
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5.1",
+            "baseUrl": "https://api.individual.githubcopilot.com",
+            "method": "POST",
+            "path": "/v1/messages?beta=true"
+          },
+          {
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "baseUrl": "https://api.individual.githubcopilot.com",
+            "method": "POST",
+            "path": "/chat/completions"
+          },
+          {
+            "api": "openai-responses",
+            "modelId": "gpt-5.3-codex",
+            "baseUrl": "https://api.individual.githubcopilot.com",
+            "method": "POST",
+            "path": "/responses"
+          }
+        ]
+      }
+    },
+    {
       "id": "google",
       "name": "Google",
       "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
