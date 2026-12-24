@@ -1,5 +1,6 @@
 //! Public session traces under event backpressure.
 
+use std::fmt::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,10 +8,9 @@ use std::time::Duration;
 use futures::{FutureExt, Stream, StreamExt};
 use ovo_harness::{AgentSession, NavigateTreeOptions, SessionEvent};
 use ovo_testkit::faux::{
-    FauxMessageOptions, FauxOptions, FauxTokenSize, faux_assistant_message_with, faux_provider,
-    faux_text,
+    FauxMessageOptions, FauxOptions, FauxResponseStep, FauxTokenSize, faux_assistant_message_with,
+    faux_provider, faux_text, faux_tool_call,
 };
-use ovo_testkit::faux::{FauxResponseStep, faux_tool_call};
 use ovo_tools::{ExecEvent, ExecExit, ExecRequest, ExecRun, Executor};
 use proptest::prelude::*;
 use tokio::sync::Notify;
@@ -51,7 +51,11 @@ fn deltas() -> ovo_testkit::faux::FauxProvider {
         ..FauxOptions::default()
     })
     .expect("provider");
-    faux.set_responses(vec![text_message(&"x".repeat(4 * 257))]);
+    let mut text = String::new();
+    for index in 0..257 {
+        write!(text, "{index:04}").expect("delta");
+    }
+    faux.set_responses(vec![text_message(&text)]);
     faux
 }
 
@@ -114,11 +118,17 @@ async fn pressure(stop_prompt: bool, release_by_drop: bool) {
         ),
         "producer failed to settle"
     );
-    let count = seen.iter().filter(|event| {
-        matches!(event, SessionEvent::MessageUpdate {
-            assistant_message_event: ovo_ai::stream::AssistantMessageEvent::TextDelta { .. }, ..
-        })
-    }).count();
+    let mut count = 0;
+    for event in &seen {
+        if let SessionEvent::MessageUpdate {
+            assistant_message_event: ovo_ai::stream::AssistantMessageEvent::TextDelta { delta, .. },
+            ..
+        } = event
+        {
+            assert_eq!(*delta, format!("{count:04}"), "delta order");
+            count += 1;
+        }
+    }
     assert_eq!(count, 257, "each single-token delta delivered once");
     if reader.is_some() {
         assert_eq!(slow, seen, "both routes must agree");
@@ -404,13 +414,15 @@ async fn full_commands(close: bool) {
     let session = scripted(temp.path(), &faux, Arc::new(Shell), workers.clone()).await;
     let mut unread = session.subscribe();
     let mut run = support::prompt_run(&session, "full".to_owned(), Vec::new()).await;
+    let fast: &mut (dyn Stream<Item = SessionEvent> + Send + Unpin) =
+        if close { &mut unread } else { &mut run };
     for _ in 0..256 {
-        bounded(&session, run.next()).await.expect("fill reader");
+        bounded(&session, fast.next()).await.expect("fill reader");
     }
     for _ in 0..4 {
         step(&session).await;
     }
-    assert!(run.next().now_or_never().is_none(), "expected full route");
+    assert!(fast.next().now_or_never().is_none(), "expected full route");
     assert!(
         bounded(&session, session.steer("first".to_owned(), vec![]))
             .await
