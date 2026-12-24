@@ -203,7 +203,10 @@ impl Provider for Handwritten {
         self.faux.provider.auth()
     }
     fn get_models(&self) -> Arc<[Model]> {
-        self.faux.models().to_vec().into()
+        self.faux.provider.get_models()
+    }
+    fn get_all_models(&self) -> Arc<[AnyModel]> {
+        self.faux.provider.get_all_models()
     }
     fn stream(
         &self,

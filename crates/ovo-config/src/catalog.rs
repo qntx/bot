@@ -118,11 +118,12 @@ fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
 
 fn credential_header(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower == "authorization"
-        || lower.ends_with("-authorization")
-        || lower == "api-key"
-        || lower.ends_with("-api-key")
-        || lower.contains("apikey")
+    lower.ends_with("authorization")
+        || lower.ends_with("cookie")
+        || lower.ends_with("api-key")
+        || lower.ends_with("apikey")
+        || lower.contains("token")
+        || lower.contains("secret")
 }
 
 fn model_headers(model: &ovo_ai::types::model::AnyModel) -> (&str, Option<&Map<String, Value>>) {
@@ -243,6 +244,9 @@ impl CatalogStore {
         &self,
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<(Map<String, Value>, FileLock), CatalogStoreError> {
+        if cancelled.is_some_and(|cancelled| cancelled()) {
+            return Err(self.cancelled());
+        }
         self.ensure_file()?;
         let lock = FileLock::acquire_cancellable(&self.path, &self.lock_options, cancelled)
             .map_err(|source| CatalogStoreError::Lock {
@@ -334,9 +338,6 @@ impl CatalogStore {
         entry: &ModelsStoreEntry,
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<(), CatalogStoreError> {
-        if cancelled.is_some_and(|cancelled| cancelled()) {
-            return Err(self.cancelled());
-        }
         reject_credential_headers(id, entry).map_err(|source| self.json(source))?;
         let (mut document, _lock) = self.load_locked_cancellable(cancelled)?;
         let value = serde_json::to_value(entry)
@@ -570,40 +571,123 @@ mod tests {
         }
     }
 
-    #[test]
-    fn credential_headers_are_rejected_on_write_and_load() {
-        let temp = tempfile::tempdir().unwrap();
-        let path = temp.path().join("models-store.json");
-        std::fs::write(&path, "{}").unwrap();
-        let store = CatalogStore::new(&path);
-        let mut model = chat_model_json("secret-bearing");
-        model.as_object_mut().unwrap().insert(
-            String::from("headers"),
-            serde_json::json!({
-                "Authorization": "Bearer cached-secret",
-                "x-ordinary": "kept"
-            }),
-        );
-        let entry: ModelsStoreEntry = serde_json::from_value(serde_json::json!({
+    fn entry_with_headers(headers: Value) -> ModelsStoreEntry {
+        let mut model = chat_model_json("header-carrier");
+        model
+            .as_object_mut()
+            .unwrap()
+            .insert(String::from("headers"), headers);
+        serde_json::from_value(serde_json::json!({
             "models": [model],
             "checkedAt": 1
         }))
-        .unwrap();
+        .unwrap()
+    }
 
-        assert!(store.write("alpha", &entry).is_err());
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+    #[test]
+    fn credential_headers_are_rejected_on_write_and_load() {
+        for header in [
+            "Cookie",
+            "Set-Cookie",
+            "Authorization",
+            "cf-aig-authorization",
+            "X-Goog-Api-Key",
+            "X-Auth-Token",
+            "X-Client-Secret",
+        ] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("models-store.json");
+            std::fs::write(&path, "{}").unwrap();
+            let store = CatalogStore::new(&path);
+            let entry = entry_with_headers(serde_json::json!({
+                header: "marker",
+                "x-ordinary": "kept"
+            }));
 
-        let mut document = Map::new();
-        document.insert(String::from("alpha"), serde_json::to_value(&entry).unwrap());
-        std::fs::write(
-            &path,
-            to_string_pretty_exact(&Value::Object(document)).unwrap(),
-        )
-        .unwrap();
-        let before = std::fs::read(&path).unwrap();
-        assert!(store.read("alpha").is_err());
-        assert!(store.write("beta", &empty_entry()).is_err());
-        assert_eq!(std::fs::read(&path).unwrap(), before);
+            assert!(store.write("alpha", &entry).is_err(), "{header}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}", "{header}");
+
+            let mut document = Map::new();
+            document.insert(String::from("alpha"), serde_json::to_value(&entry).unwrap());
+            std::fs::write(
+                &path,
+                to_string_pretty_exact(&Value::Object(document)).unwrap(),
+            )
+            .unwrap();
+            let before = std::fs::read(&path).unwrap();
+            assert!(store.read("alpha").is_err(), "{header}");
+            assert!(store.write("beta", &empty_entry()).is_err(), "{header}");
+            assert_eq!(std::fs::read(&path).unwrap(), before, "{header}");
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        let store = CatalogStore::new(&path);
+        let entry = entry_with_headers(serde_json::json!({
+            "User-Agent": "catalog-test",
+            "X-Title": "kept"
+        }));
+        store.write("alpha", &entry).unwrap();
+        let restored = store.read("alpha").unwrap().unwrap();
+        assert!(restored.models.first().is_some_and(|model| {
+            let ovo_ai::types::model::AnyModel::Chat(chat) = model else {
+                return false;
+            };
+            chat.headers.as_ref().is_some_and(|headers| {
+                headers.get("User-Agent").and_then(Value::as_str) == Some("catalog-test")
+                    && headers.get("X-Title").and_then(Value::as_str) == Some("kept")
+            })
+        }));
+    }
+
+    #[test]
+    fn pre_cancelled_operations_leave_a_missing_path_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let parent = temp.path().join("missing-parent");
+        let path = parent.join("models-store.json");
+        let store = CatalogStore::new(&path);
+        let cancelled = || true;
+
+        for result in [
+            store
+                .read_cancellable("alpha", cancelled)
+                .map(|_| ())
+                .map_err(|error| {
+                    matches!(
+                        error,
+                        CatalogStoreError::Lock {
+                            source: LockError::Cancelled,
+                            ..
+                        }
+                    )
+                }),
+            store
+                .write_cancellable("alpha", &empty_entry(), cancelled)
+                .map_err(|error| {
+                    matches!(
+                        error,
+                        CatalogStoreError::Lock {
+                            source: LockError::Cancelled,
+                            ..
+                        }
+                    )
+                }),
+            store
+                .delete_cancellable("alpha", cancelled)
+                .map_err(|error| {
+                    matches!(
+                        error,
+                        CatalogStoreError::Lock {
+                            source: LockError::Cancelled,
+                            ..
+                        }
+                    )
+                }),
+        ] {
+            assert!(result.unwrap_err());
+        }
+        assert!(!parent.exists());
+        assert!(!path.exists());
     }
 
     #[cfg(unix)]

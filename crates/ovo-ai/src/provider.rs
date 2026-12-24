@@ -165,15 +165,10 @@ pub trait Provider: Send + Sync + 'static {
     /// snapshot: repeated calls without a publication return the same
     /// `Arc` instead of re-merging the catalog.
     fn get_models(&self) -> Arc<[Model]>;
-    /// `getAllModels()` — every type; defaults to [`Self::get_models`] when
-    /// the provider only has chat models.
-    fn get_all_models(&self) -> Arc<[AnyModel]> {
-        self.get_models()
-            .iter()
-            .map(|m| AnyModel::Chat(Box::new(m.clone())))
-            .collect::<Vec<_>>()
-            .into()
-    }
+    /// `getAllModels()` — every type. Like [`Self::get_models`], this is a
+    /// shared snapshot that changes only when the provider publishes a new
+    /// catalog.
+    fn get_all_models(&self) -> Arc<[AnyModel]>;
     /// `refreshModels` — dynamic providers only; `None` for static
     /// lists (upstream `fetchModels ? fn : undefined`).
     fn refresh_models(&self) -> Option<&dyn RefreshModels> {

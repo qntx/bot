@@ -572,7 +572,7 @@ struct ComposedCatalog {
 /// apply to restored and refreshed catalogs instead of freezing startup's list.
 struct ModelsConfigProvider {
     base: Arc<dyn Provider>,
-    config: ovo_config::models::ModelsConfig,
+    config: Arc<ovo_config::models::ModelsConfig>,
     provider_id: String,
     name: Option<String>,
     base_url: Option<String>,
@@ -590,7 +590,7 @@ impl std::fmt::Debug for ModelsConfigProvider {
 impl ModelsConfigProvider {
     fn compose_snapshot(
         base: &Arc<dyn Provider>,
-        config: &ovo_config::models::ModelsConfig,
+        config: &Arc<ovo_config::models::ModelsConfig>,
         provider_id: &str,
     ) -> Result<ComposedCatalog, String> {
         let base_snapshot = base.get_all_models();
@@ -619,7 +619,7 @@ impl ModelsConfigProvider {
 
     fn new(
         base: Arc<dyn Provider>,
-        config: ovo_config::models::ModelsConfig,
+        config: Arc<ovo_config::models::ModelsConfig>,
         provider_id: &str,
         name: Option<String>,
         base_url: Option<String>,
@@ -804,7 +804,7 @@ impl Provider for ModelsConfigProvider {
 fn compose_provider(
     provider_id: &str,
     base: Option<Arc<dyn Provider>>,
-    models_config: &ovo_config::models::ModelsConfig,
+    models_config: &Arc<ovo_config::models::ModelsConfig>,
     config: ProviderConfig<'_>,
     env: &Arc<CompositionEnv>,
     apis: &BTreeMap<String, Arc<dyn ChatApi>>,
@@ -833,7 +833,7 @@ fn compose_provider(
         let wrapped: Arc<dyn Provider> = Arc::new(AuthComposedProvider { base, auth });
         Ok(Arc::new(ModelsConfigProvider::new(
             wrapped,
-            models_config.clone(),
+            Arc::clone(models_config),
             provider_id,
             config.name().map(str::to_owned),
             config.base_url().map(str::to_owned),
@@ -885,6 +885,7 @@ pub fn compose_providers(
         errors.push(error.to_string());
     }
     if load.error.is_none() {
+        let models_config = Arc::new(load.config.clone());
         for provider_id in load.config.providers() {
             let Some(config) = load.config.provider(provider_id) else {
                 continue;
@@ -893,7 +894,7 @@ pub fn compose_providers(
             match compose_provider(
                 provider_id,
                 base,
-                &load.config,
+                &models_config,
                 config,
                 &composition_env,
                 apis,

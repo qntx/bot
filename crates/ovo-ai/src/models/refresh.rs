@@ -447,7 +447,7 @@ mod tests {
     use crate::provider::{Provider, ProviderAuth, RefreshModels, RefreshModelsContext};
     use crate::stream::AssistantStream;
     use crate::transcript::TranscriptContext;
-    use crate::types::model::Model;
+    use crate::types::model::{AnyModel, Model};
 
     /// B3 — a publication from a superseded generation returns
     /// `false` and does not write, even when its token was not
@@ -492,6 +492,8 @@ mod tests {
     /// A provider with a `refreshModels` hook that publishes once.
     struct Refreshing {
         auth: ProviderAuth,
+        models: Arc<[Model]>,
+        all_models: Arc<[AnyModel]>,
     }
 
     impl Provider for Refreshing {
@@ -505,7 +507,10 @@ mod tests {
             &self.auth
         }
         fn get_models(&self) -> Arc<[Model]> {
-            Vec::new().into()
+            Arc::clone(&self.models)
+        }
+        fn get_all_models(&self) -> Arc<[AnyModel]> {
+            Arc::clone(&self.all_models)
         }
         fn stream(
             &self,
@@ -662,6 +667,8 @@ mod tests {
                 api_key: None,
                 oauth: None,
             },
+            models: Vec::<Model>::new().into(),
+            all_models: Vec::<AnyModel>::new().into(),
         }));
         let result = models.refresh(ModelsRefreshOptions::default()).await;
         assert!(result.errors.is_empty(), "{:?}", result.errors);

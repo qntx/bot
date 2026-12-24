@@ -377,6 +377,10 @@ impl ovo_ai::provider::Provider for GatedAuthProvider {
         self.inner.get_models()
     }
 
+    fn get_all_models(&self) -> Arc<[ovo_ai::types::model::AnyModel]> {
+        self.inner.get_all_models()
+    }
+
     fn stream(
         &self,
         model: &ovo_ai::types::model::Model,

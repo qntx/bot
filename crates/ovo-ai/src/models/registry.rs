@@ -61,15 +61,20 @@ impl ModelsStore for InMemoryModelsStore {
     fn read<'a>(
         &'a self,
         provider_id: &'a str,
-        _signal: Option<&'a CancellationToken>,
+        signal: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>> {
         Box::pin(async move {
-            Ok(self
+            let entries = self
                 .entries
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(provider_id)
-                .cloned())
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if signal.is_some_and(CancellationToken::is_cancelled) {
+                return Err(ModelsError::new(
+                    ModelsErrorCode::ModelSource,
+                    "Model store read cancelled",
+                ));
+            }
+            Ok(entries.get(provider_id).cloned())
         })
     }
 
@@ -77,13 +82,21 @@ impl ModelsStore for InMemoryModelsStore {
         &'a self,
         provider_id: &'a str,
         entry: &'a ModelsStoreEntry,
-        _signal: Option<&'a CancellationToken>,
+        signal: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<(), ModelsError>> {
         Box::pin(async move {
-            self.entries
+            let mut entries = self
+                .entries
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(provider_id.to_owned(), entry.clone());
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if signal.is_some_and(CancellationToken::is_cancelled) {
+                return Err(ModelsError::new(
+                    ModelsErrorCode::ModelSource,
+                    "Model store write cancelled",
+                ));
+            }
+            entries.insert(provider_id.to_owned(), entry.clone());
+            drop(entries);
             Ok(())
         })
     }
@@ -91,13 +104,21 @@ impl ModelsStore for InMemoryModelsStore {
     fn delete<'a>(
         &'a self,
         provider_id: &'a str,
-        _signal: Option<&'a CancellationToken>,
+        signal: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<(), ModelsError>> {
         Box::pin(async move {
-            self.entries
+            let mut entries = self
+                .entries
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(provider_id);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if signal.is_some_and(CancellationToken::is_cancelled) {
+                return Err(ModelsError::new(
+                    ModelsErrorCode::ModelSource,
+                    "Model store delete cancelled",
+                ));
+            }
+            entries.remove(provider_id);
+            drop(entries);
             Ok(())
         })
     }
@@ -448,5 +469,57 @@ impl Models {
                 format!("Unknown provider: {}", model_ids(model).0),
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(checked_at: i64) -> ModelsStoreEntry {
+        ModelsStoreEntry {
+            models: Vec::new(),
+            checked_at: Some(checked_at),
+            last_modified: None,
+            etag: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn cancelled_mutations_preserve_the_previous_entry() {
+        let store = InMemoryModelsStore::new();
+        assert!(store.write("alpha", &entry(1), None).await.is_ok());
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+
+        let write = store.write("alpha", &entry(2), Some(&cancelled)).await;
+        assert!(
+            matches!(
+                write,
+                Err(ref error) if error.code == ModelsErrorCode::ModelSource
+            ),
+            "cancelled write: {write:?}"
+        );
+        let delete = store.delete("alpha", Some(&cancelled)).await;
+        assert!(
+            matches!(
+                delete,
+                Err(ref error) if error.code == ModelsErrorCode::ModelSource
+            ),
+            "cancelled delete: {delete:?}"
+        );
+        let read = store.read("alpha", Some(&cancelled)).await;
+        assert!(
+            matches!(
+                read,
+                Err(ref error) if error.code == ModelsErrorCode::ModelSource
+            ),
+            "cancelled read: {read:?}"
+        );
+        let stored = store.read("alpha", None).await;
+        assert!(
+            matches!(stored, Ok(Some(ref entry)) if entry.checked_at == Some(1)),
+            "stored entry: {stored:?}"
+        );
     }
 }

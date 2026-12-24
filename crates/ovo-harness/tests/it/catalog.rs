@@ -203,6 +203,17 @@ fn replay_case(case: &Value, root: &Path) -> Value {
 const REFRESH_PROVIDER: &str = "dynamic";
 const EMBEDDED_MODEL: &str = "embedded";
 
+struct NoCommands;
+
+impl ovo_ai::auth::config_value::CommandRunner for NoCommands {
+    fn run(
+        &self,
+        _command: &str,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Option<String>> + Send + '_>> {
+        Box::pin(async { None })
+    }
+}
+
 fn refresh_model(id: &str) -> Model {
     serde_json::from_value(json!({
         "id": id,
@@ -432,6 +443,12 @@ fn ambient_auth() -> ProviderAuth {
                             api_key: Some(secrecy::SecretString::from(String::from(
                                 "current-account-key",
                             ))),
+                            headers: Some(
+                                json!({"cookie": "current-cookie-marker"})
+                                    .as_object()
+                                    .cloned()
+                                    .expect("current auth headers"),
+                            ),
                             ..ModelAuth::default()
                         },
                         env: None,
@@ -444,46 +461,66 @@ fn ambient_auth() -> ProviderAuth {
     }
 }
 
+type SyntheticSnapshots = (Arc<[Model]>, Arc<[AnyModel]>);
+
 struct SyntheticProvider {
     auth: ProviderAuth,
-    baseline: Vec<Model>,
-    dynamic: Arc<Mutex<Vec<AnyModel>>>,
+    baseline: Arc<[Model]>,
+    snapshots: Arc<Mutex<SyntheticSnapshots>>,
     shared: Arc<RefreshShared>,
 }
 
 impl SyntheticProvider {
     fn new(shared: Arc<RefreshShared>) -> Self {
+        let baseline: Arc<[Model]> = vec![refresh_model(EMBEDDED_MODEL)].into();
+        let all = baseline
+            .iter()
+            .map(|model| AnyModel::Chat(Box::new(model.clone())))
+            .collect::<Vec<_>>()
+            .into();
         Self {
             auth: ambient_auth(),
-            baseline: vec![refresh_model(EMBEDDED_MODEL)],
-            dynamic: Arc::new(Mutex::new(Vec::new())),
+            snapshots: Arc::new(Mutex::new((Arc::clone(&baseline), all))),
+            baseline,
             shared,
         }
     }
 
-    fn merged_models(&self) -> Arc<[Model]> {
-        let fetched_models = {
-            let dynamic = self
-                .dynamic
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            dynamic
-                .iter()
-                .filter_map(|model| match model {
-                    AnyModel::Chat(model) => Some((**model).clone()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut merged = self.baseline.clone();
-        for fetched in fetched_models {
+    fn publish_snapshot(
+        baseline: &Arc<[Model]>,
+        snapshots: &Arc<Mutex<SyntheticSnapshots>>,
+        dynamic: Vec<AnyModel>,
+    ) {
+        let mut merged = baseline.to_vec();
+        for fetched in dynamic.iter().filter_map(|model| match model {
+            AnyModel::Chat(model) => Some((**model).clone()),
+            _ => None,
+        }) {
             if let Some(index) = merged.iter().position(|model| model.id == fetched.id) {
                 merged[index] = fetched;
             } else {
                 merged.push(fetched);
             }
         }
-        merged.into()
+        let all = merged
+            .iter()
+            .map(|model| AnyModel::Chat(Box::new(model.clone())))
+            .collect::<Vec<_>>()
+            .into();
+        *snapshots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = (merged.into(), all);
+    }
+
+    fn publish_for_test(&self, dynamic: Vec<AnyModel>) {
+        Self::publish_snapshot(&self.baseline, &self.snapshots, dynamic);
+    }
+
+    fn snapshot(&self) -> SyntheticSnapshots {
+        self.snapshots
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
     }
 }
 
@@ -511,7 +548,11 @@ impl Provider for SyntheticProvider {
     }
 
     fn get_models(&self) -> Arc<[Model]> {
-        self.merged_models()
+        self.snapshot().0
+    }
+
+    fn get_all_models(&self) -> Arc<[AnyModel]> {
+        self.snapshot().1
     }
 
     fn refresh_models(&self) -> Option<&dyn RefreshModels> {
@@ -539,7 +580,8 @@ impl Provider for SyntheticProvider {
 
 impl RefreshModels for SyntheticProvider {
     fn refresh(&self, context: RefreshModelsContext) -> BoxFuture<'_, Result<(), ModelsError>> {
-        let dynamic = Arc::clone(&self.dynamic);
+        let baseline = Arc::clone(&self.baseline);
+        let snapshots = Arc::clone(&self.snapshots);
         let shared = Arc::clone(&self.shared);
         Box::pin(async move {
             if let Some(stored) = &context.stored {
@@ -553,14 +595,17 @@ impl RefreshModels for SyntheticProvider {
                     .collect::<Vec<_>>();
                 let event = update_event(&restored);
                 let restored_update = restored.clone();
-                let dynamic_restore = Arc::clone(&dynamic);
+                let baseline_restore = Arc::clone(&baseline);
+                let snapshots_restore = Arc::clone(&snapshots);
                 let shared_restore = Arc::clone(&shared);
                 let published = (context.publish)(ModelsPublication {
                     persist: PersistAction::Unchanged,
                     update: Some(Box::new(move || {
-                        *dynamic_restore
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = restored_update;
+                        Self::publish_snapshot(
+                            &baseline_restore,
+                            &snapshots_restore,
+                            restored_update,
+                        );
                         shared_restore.push_event(event);
                     })),
                 })
@@ -609,9 +654,7 @@ impl RefreshModels for SyntheticProvider {
                     (publish)(ModelsPublication {
                         persist: PersistAction::Write(entry),
                         update: Some(Box::new(move || {
-                            *dynamic
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner) = fetched;
+                            Self::publish_snapshot(&baseline, &snapshots, fetched);
                             shared.push_event(event);
                         })),
                     })
@@ -792,6 +835,50 @@ async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
     })
 }
 
+#[test]
+fn api_key_only_override_reuses_snapshots_until_publication() {
+    let shared = Arc::new(RefreshShared::new(Vec::new()));
+    let base = Arc::new(SyntheticProvider::new(shared));
+    let models = create_models(CreateModelsOptions::default());
+    models.set_provider(base.clone());
+    let load = ovo_config::ModelsConfig::parse(
+        r#"{"providers":{"dynamic":{"apiKey":"configured-key"}}}"#,
+        Path::new("models.json"),
+    );
+    assert!(load.error.is_none(), "{:?}", load.error);
+    let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> = Arc::new(NoCommands);
+    let cache = Arc::new(ovo_ai::auth::config_value::CommandCache::default());
+    let diagnostics = ovo_harness::providers::compose_providers(
+        &models,
+        &load,
+        &runner,
+        &cache,
+        &std::collections::BTreeMap::new(),
+    );
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    let composed = models
+        .get_provider(REFRESH_PROVIDER)
+        .expect("composed provider");
+
+    let first_chat = composed.get_models();
+    let second_chat = composed.get_models();
+    assert!(Arc::ptr_eq(&first_chat, &second_chat));
+    let first_all = composed.get_all_models();
+    let second_all = composed.get_all_models();
+    assert!(Arc::ptr_eq(&first_all, &second_all));
+
+    base.publish_for_test(vec![any_chat_model("published")]);
+    let published_chat = composed.get_models();
+    assert!(!Arc::ptr_eq(&first_chat, &published_chat));
+    assert!(published_chat.iter().any(|model| model.id == "published"));
+    let published_all = composed.get_all_models();
+    assert!(!Arc::ptr_eq(&first_all, &published_all));
+    assert!(published_all.iter().any(|model| match model {
+        AnyModel::Chat(model) => model.id == "published",
+        _ => false,
+    }));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn poisoned_catalog_cannot_override_the_current_account() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -801,7 +888,7 @@ async fn poisoned_catalog_cannot_override_the_current_account() {
         panic!("chat fixture")
     };
     chat.headers = Some(
-        json!({"Authorization": "Bearer cached-secret", "x-ordinary": "kept"})
+        json!({"Cookie": "cached-cookie-marker", "x-ordinary": "kept"})
             .as_object()
             .cloned()
             .expect("headers object"),
@@ -812,6 +899,17 @@ async fn poisoned_catalog_cannot_override_the_current_account() {
             "checkedAt": 1
         }
     });
+    let rejected_entry: ModelsStoreEntry =
+        serde_json::from_value(document[REFRESH_PROVIDER].clone()).expect("rejected entry");
+    assert!(
+        CatalogStore::new(&path)
+            .write(REFRESH_PROVIDER, &rejected_entry)
+            .is_err()
+    );
+    assert!(
+        !path.exists(),
+        "a rejected write must not persist the cached cookie marker"
+    );
     fs::write(
         &path,
         ovo_ai::json::to_string_pretty_exact(&document).expect("catalog json"),
@@ -863,12 +961,21 @@ async fn poisoned_catalog_cannot_override_the_current_account() {
         auth.auth.api_key.as_ref().map(ExposeSecret::expose_secret),
         Some("current-account-key")
     );
+    assert_eq!(
+        auth.auth
+            .headers
+            .as_ref()
+            .and_then(|headers| headers.get("cookie"))
+            .and_then(Value::as_str),
+        Some("current-cookie-marker"),
+        "the current account cookie must win"
+    );
     assert!(
         auth.auth
             .headers
             .as_ref()
-            .is_none_or(|headers| !headers.contains_key("Authorization")),
-        "cached authorization must not override the current account"
+            .is_none_or(|headers| !headers.contains_key("Cookie")),
+        "cached cookie must not override the current account"
     );
 }
 
@@ -932,16 +1039,14 @@ async fn cancelled_write_waiting_for_lock_does_not_mutate_the_catalog() {
     let result = pending.await.expect("refresh task");
     assert!(result.aborted);
 
-    let deadline = std::time::Instant::now() + Duration::from_secs(2);
-    let mut mutated = false;
-    while std::time::Instant::now() < deadline {
-        if fs::read(&path).expect("catalog bytes") != before {
-            mutated = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert!(!mutated, "cancelled queued write replaced the catalog");
+    tokio::time::timeout(Duration::from_secs(2), gate.wait_finished())
+        .await
+        .expect("publication must finish");
+    assert_eq!(
+        fs::read(&path).expect("catalog bytes"),
+        before,
+        "cancelled queued write replaced the catalog"
+    );
 }
 
 /// parity: AI-CATALOG-REMOTE
