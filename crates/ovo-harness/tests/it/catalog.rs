@@ -4,21 +4,48 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
-use ovo_ai::types::model::ModelsStoreEntry;
+use ovo_ai::auth::resolve::ApiKeyAuth;
+use ovo_ai::auth::types::{AuthResult, ModelAuth};
+use ovo_ai::models::{
+    CreateModelsOptions, Models, ModelsRefreshOptions, ModelsRefreshResult, ModelsStore,
+    create_models,
+};
+use ovo_ai::models_error::{ModelsError, ModelsErrorCode};
+use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
+use ovo_ai::provider::{
+    BoxFuture, ModelsPublication, PersistAction, Provider, ProviderAuth, RefreshModels,
+    RefreshModelsContext,
+};
+use ovo_ai::stream::AssistantStream;
+use ovo_ai::transcript::TranscriptContext;
+use ovo_ai::types::message::AssistantMessage;
+use ovo_ai::types::model::{AnyModel, Model, ModelsStoreEntry};
 use ovo_config::CatalogStore;
+use ovo_harness::providers::FileModelsStore;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Value, json};
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 
 fn unhex(text: &str) -> Vec<u8> {
-    assert!(text.len() % 2 == 0, "hex length");
+    assert!(text.len().is_multiple_of(2), "hex length");
     (0..text.len() / 2)
         .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("hex byte"))
         .collect()
 }
 
 fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    use std::fmt::Write as _;
+
+    bytes
+        .iter()
+        .fold(String::with_capacity(bytes.len() * 2), |mut out, byte| {
+            write!(out, "{byte:02x}").expect("hex write");
+            out
+        })
 }
 
 fn store<'a>(
@@ -61,6 +88,10 @@ fn write_op(store: &CatalogStore, provider: &str, entry: &Value) -> Value {
     }
 }
 
+#[expect(
+    clippy::needless_collect,
+    reason = "every scoped writer must spawn before the first join"
+)]
 fn parallel_writes(path: &Path, writes: &[Value]) -> Value {
     let outcomes = std::thread::scope(|scope| {
         let handles = writes
@@ -101,11 +132,12 @@ fn replay_case(case: &Value, root: &Path) -> Value {
         let result = match op["op"].as_str().expect("op name") {
             "read" => {
                 let provider = provider.expect("provider");
-                let result = store(&mut stores, &path, instance).read(provider);
-                match result {
-                    Ok(entry) => json!({"entry": project_entry(entry)}),
-                    Err(_) => json!({"error": true}),
-                }
+                store(&mut stores, &path, instance)
+                    .read(provider)
+                    .map_or_else(
+                        |_| json!({"error": true}),
+                        |entry| json!({"entry": project_entry(entry)}),
+                    )
             }
             "write" => {
                 let provider = provider.expect("provider");
@@ -139,20 +171,604 @@ fn replay_case(case: &Value, root: &Path) -> Value {
     actual
 }
 
+const REFRESH_PROVIDER: &str = "dynamic";
+const EMBEDDED_MODEL: &str = "embedded";
+
+fn refresh_model(id: &str) -> Model {
+    serde_json::from_value(json!({
+        "id": id,
+        "name": id,
+        "api": "synthetic-api",
+        "provider": REFRESH_PROVIDER,
+        "baseUrl": "https://catalog.test/v1",
+        "input": ["text"],
+        "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+        "reasoning": false,
+        "contextWindow": 128_000,
+        "maxTokens": 16_384
+    }))
+    .expect("refresh model")
+}
+
+fn any_chat_model(id: &str) -> AnyModel {
+    AnyModel::Chat(Box::new(refresh_model(id)))
+}
+
+fn update_event(models: &[AnyModel]) -> Value {
+    let ids = models
+        .iter()
+        .filter_map(|model| match model {
+            AnyModel::Chat(model) => Some(model.id.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    json!({"event": "update", "models": ids})
+}
+
+fn store_write_event(provider: &str, entry: &ModelsStoreEntry) -> Value {
+    let models = entry
+        .models
+        .iter()
+        .filter_map(|model| match model {
+            AnyModel::Chat(model) => Some(model.id.clone()),
+            AnyModel::Image(model) => Some(model.id.clone()),
+            AnyModel::Classifier(model) => Some(model.id.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "event": "store-write",
+        "provider": provider,
+        "models": models,
+        "checkedAt": entry.checked_at,
+        "lastModified": entry.last_modified,
+        "etag": entry.etag,
+    })
+}
+
+#[derive(Clone)]
+struct RefreshGate {
+    entered: watch::Sender<bool>,
+    release: watch::Sender<bool>,
+    finished: watch::Sender<bool>,
+}
+
+impl RefreshGate {
+    fn new() -> Self {
+        Self {
+            entered: watch::channel(false).0,
+            release: watch::channel(false).0,
+            finished: watch::channel(false).0,
+        }
+    }
+
+    fn mark_entered(&self) {
+        let _sent = self.entered.send(true);
+    }
+
+    fn mark_released(&self) {
+        let _sent = self.release.send(true);
+    }
+
+    fn mark_finished(&self) {
+        let _sent = self.finished.send(true);
+    }
+
+    async fn wait_for(sender: &watch::Sender<bool>, label: &str) {
+        let mut receiver = sender.subscribe();
+        receiver
+            .wait_for(|value| *value)
+            .await
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+    }
+
+    async fn wait_entered(&self) {
+        Self::wait_for(&self.entered, "network entered").await;
+    }
+
+    async fn wait_release(&self) {
+        Self::wait_for(&self.release, "network release").await;
+    }
+
+    async fn wait_finished(&self) {
+        Self::wait_for(&self.finished, "network finished").await;
+    }
+}
+
+#[derive(Clone)]
+struct NetworkSpec {
+    models: Vec<String>,
+    checked_at: i64,
+    last_modified: Option<i64>,
+    etag: Option<String>,
+    hold: bool,
+    error: Option<String>,
+}
+
+fn network_specs(value: &Value) -> Vec<NetworkSpec> {
+    value
+        .as_array()
+        .expect("network scripts")
+        .iter()
+        .map(|spec| NetworkSpec {
+            models: spec["models"]
+                .as_array()
+                .expect("network models")
+                .iter()
+                .map(|id| id.as_str().expect("network model id").to_owned())
+                .collect(),
+            checked_at: spec["checkedAt"].as_i64().expect("checkedAt"),
+            last_modified: spec["lastModified"].as_i64(),
+            etag: spec["etag"].as_str().map(str::to_owned),
+            hold: spec["hold"].as_bool().unwrap_or(false),
+            error: spec["error"].as_str().map(str::to_owned),
+        })
+        .collect()
+}
+
+struct RefreshShared {
+    network: Vec<NetworkSpec>,
+    gates: Vec<RefreshGate>,
+    next_network: AtomicUsize,
+    write_failures: AtomicUsize,
+    events: Mutex<Vec<Value>>,
+}
+
+impl RefreshShared {
+    fn new(network: Vec<NetworkSpec>, write_failures: usize) -> Self {
+        let gates = network.iter().map(|_| RefreshGate::new()).collect();
+        Self {
+            network,
+            gates,
+            next_network: AtomicUsize::new(0),
+            write_failures: AtomicUsize::new(write_failures),
+            events: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn push_event(&self, event: Value) {
+        self.events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(event);
+    }
+
+    fn network_calls(&self) -> usize {
+        self.next_network.load(Ordering::SeqCst)
+    }
+
+    fn next_network(&self) -> usize {
+        self.next_network.fetch_add(1, Ordering::SeqCst)
+    }
+
+    fn fail_next_write(&self) -> bool {
+        self.write_failures
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+                remaining.checked_sub(1)
+            })
+            .is_ok()
+    }
+
+    fn gate(&self, call: usize) -> RefreshGate {
+        self.gates
+            .get(call)
+            .cloned()
+            .unwrap_or_else(|| panic!("missing network gate {call}"))
+    }
+}
+
+struct RecordingStore {
+    inner: FileModelsStore,
+    shared: Arc<RefreshShared>,
+}
+
+impl ModelsStore for RecordingStore {
+    fn read<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>> {
+        Box::pin(async move { self.inner.read(provider_id).await })
+    }
+
+    fn write<'a>(
+        &'a self,
+        provider_id: &'a str,
+        entry: &'a ModelsStoreEntry,
+    ) -> BoxFuture<'a, Result<(), ModelsError>> {
+        Box::pin(async move {
+            if self.shared.fail_next_write() {
+                let mut event = store_write_event(provider_id, entry);
+                event["error"] = json!(true);
+                self.shared.push_event(event);
+                return Err(ModelsError::new(
+                    ModelsErrorCode::ModelSource,
+                    "synthetic store write failure",
+                ));
+            }
+            self.inner.write(provider_id, entry).await?;
+            self.shared
+                .push_event(store_write_event(provider_id, entry));
+            Ok(())
+        })
+    }
+
+    fn delete<'a>(&'a self, provider_id: &'a str) -> BoxFuture<'a, Result<(), ModelsError>> {
+        Box::pin(async move {
+            self.inner.delete(provider_id).await?;
+            self.shared.push_event(json!({
+                "event": "store-delete",
+                "provider": provider_id,
+            }));
+            Ok(())
+        })
+    }
+}
+
+fn ambient_auth() -> ProviderAuth {
+    ProviderAuth {
+        api_key: Some(ApiKeyAuth::custom(
+            "Ambient",
+            Arc::new(|_| {
+                Box::pin(async {
+                    Ok(Some(AuthResult {
+                        auth: ModelAuth::default(),
+                        env: None,
+                        source: None,
+                    }))
+                })
+            }),
+        )),
+        oauth: None,
+    }
+}
+
+struct SyntheticProvider {
+    auth: ProviderAuth,
+    baseline: Vec<Model>,
+    dynamic: Arc<Mutex<Vec<AnyModel>>>,
+    shared: Arc<RefreshShared>,
+}
+
+impl SyntheticProvider {
+    fn new(shared: Arc<RefreshShared>) -> Self {
+        Self {
+            auth: ambient_auth(),
+            baseline: vec![refresh_model(EMBEDDED_MODEL)],
+            dynamic: Arc::new(Mutex::new(Vec::new())),
+            shared,
+        }
+    }
+
+    fn merged_models(&self) -> Arc<[Model]> {
+        let fetched_models = {
+            let dynamic = self
+                .dynamic
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            dynamic
+                .iter()
+                .filter_map(|model| match model {
+                    AnyModel::Chat(model) => Some((**model).clone()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut merged = self.baseline.clone();
+        for fetched in fetched_models {
+            if let Some(index) = merged.iter().position(|model| model.id == fetched.id) {
+                merged[index] = fetched;
+            } else {
+                merged.push(fetched);
+            }
+        }
+        merged.into()
+    }
+}
+
+fn noop_stream(model: &Model) -> AssistantStream {
+    AssistantStream::spawn(AssistantMessage::empty(model, 0), 8, |sender| async move {
+        sender
+            .error(ovo_ai::stream::ErrorReason::Error, String::from("noop"))
+            .await
+            .ok();
+    })
+    .expect("noop stream")
+}
+
+impl Provider for SyntheticProvider {
+    fn id(&self) -> &str {
+        REFRESH_PROVIDER
+    }
+
+    fn name(&self) -> &'static str {
+        "Dynamic synthetic catalog"
+    }
+
+    fn auth(&self) -> &ProviderAuth {
+        &self.auth
+    }
+
+    fn get_models(&self) -> Arc<[Model]> {
+        self.merged_models()
+    }
+
+    fn refresh_models(&self) -> Option<&dyn RefreshModels> {
+        Some(self)
+    }
+
+    fn stream(
+        &self,
+        model: &Model,
+        _context: TranscriptContext,
+        _options: StreamOptions,
+    ) -> AssistantStream {
+        noop_stream(model)
+    }
+
+    fn stream_simple(
+        &self,
+        model: &Model,
+        _context: TranscriptContext,
+        _options: SimpleStreamOptions,
+    ) -> AssistantStream {
+        noop_stream(model)
+    }
+}
+
+impl RefreshModels for SyntheticProvider {
+    fn refresh(&self, context: RefreshModelsContext) -> BoxFuture<'_, Result<(), ModelsError>> {
+        let dynamic = Arc::clone(&self.dynamic);
+        let shared = Arc::clone(&self.shared);
+        Box::pin(async move {
+            if let Some(stored) = &context.stored {
+                let restored = stored
+                    .models
+                    .iter()
+                    .filter(|model| {
+                        matches!(model, AnyModel::Chat(chat) if chat.provider.as_str() == REFRESH_PROVIDER)
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let event = update_event(&restored);
+                let restored_update = restored.clone();
+                let dynamic_restore = Arc::clone(&dynamic);
+                let shared_restore = Arc::clone(&shared);
+                let published = (context.publish)(ModelsPublication {
+                    persist: PersistAction::Unchanged,
+                    update: Some(Box::new(move || {
+                        *dynamic_restore
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) = restored_update;
+                        shared_restore.push_event(event);
+                    })),
+                })
+                .await?;
+                if !published {
+                    return Ok(());
+                }
+            }
+            if !context.allow_network {
+                return Ok(());
+            }
+
+            let call = shared.next_network();
+            let spec = shared
+                .network
+                .get(call)
+                .cloned()
+                .unwrap_or_else(|| panic!("missing network script {call}"));
+            let gate = shared.gate(call);
+            let publish = Arc::clone(&context.publish);
+            let child = tokio::spawn(async move {
+                let result = async {
+                    shared.push_event(json!({"event": "network", "call": call + 1}));
+                    gate.mark_entered();
+                    if spec.hold {
+                        gate.wait_release().await;
+                    }
+                    if let Some(error) = spec.error {
+                        return Err(ModelsError::new(ModelsErrorCode::ModelSource, error));
+                    }
+                    let fetched = spec
+                        .models
+                        .iter()
+                        .map(|id| any_chat_model(id))
+                        .collect::<Vec<_>>();
+                    let event = update_event(&fetched);
+                    let entry = ModelsStoreEntry {
+                        models: fetched.clone(),
+                        checked_at: Some(spec.checked_at),
+                        last_modified: spec.last_modified,
+                        etag: spec.etag,
+                    };
+                    (publish)(ModelsPublication {
+                        persist: PersistAction::Write(entry),
+                        update: Some(Box::new(move || {
+                            *dynamic
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner) = fetched;
+                            shared.push_event(event);
+                        })),
+                    })
+                    .await?;
+                    Ok(())
+                }
+                .await;
+                gate.mark_finished();
+                result
+            });
+            child.await.map_err(|error| {
+                ModelsError::with_cause(
+                    ModelsErrorCode::ModelSource,
+                    "Model catalog task failed",
+                    &error.to_string(),
+                )
+            })?
+        })
+    }
+}
+
+struct RefreshRuntime {
+    models: Arc<Models>,
+    provider: Arc<SyntheticProvider>,
+}
+
+fn create_refresh_runtime(path: &Path, shared: &Arc<RefreshShared>) -> RefreshRuntime {
+    let catalog = CatalogStore::new(path);
+    let inner = FileModelsStore::new(catalog);
+    let store = Arc::new(RecordingStore {
+        inner,
+        shared: Arc::clone(shared),
+    });
+    let mut options = CreateModelsOptions::default();
+    options.models_store = Some(store);
+    let models = create_models(options);
+    let provider = Arc::new(SyntheticProvider::new(Arc::clone(shared)));
+    let registered: Arc<dyn Provider> = provider.clone();
+    models.set_provider(registered);
+    RefreshRuntime { models, provider }
+}
+
+fn catalog_model_ids(provider: &SyntheticProvider) -> Vec<String> {
+    provider
+        .get_models()
+        .iter()
+        .map(|model| model.id.clone())
+        .collect()
+}
+
+fn refresh_errors(result: &ModelsRefreshResult) -> Vec<String> {
+    let mut errors = result
+        .errors
+        .iter()
+        .map(|(provider, error)| format!("{provider}:{}", error.code.as_str()))
+        .collect::<Vec<_>>();
+    errors.sort();
+    errors
+}
+
+fn refresh_step(
+    op: &str,
+    result: &ModelsRefreshResult,
+    runtime: &RefreshRuntime,
+    shared: &RefreshShared,
+) -> Value {
+    json!({
+        "op": op,
+        "aborted": result.aborted,
+        "errors": refresh_errors(result),
+        "models": catalog_model_ids(&runtime.provider),
+        "networkCalls": shared.network_calls(),
+    })
+}
+
+async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
+    let path = root.join("models-store.json");
+    if let Some(seed) = case["input"].get("seedHex").and_then(Value::as_str) {
+        fs::write(&path, unhex(seed)).expect("seed catalog");
+    }
+    let sequence = &case["input"]["sequence"];
+    let write_failures = sequence["writeFailures"].as_u64().unwrap_or(0) as usize;
+    let shared = Arc::new(RefreshShared::new(
+        network_specs(&sequence["network"]),
+        write_failures,
+    ));
+    let mut runtime = create_refresh_runtime(&path, &shared);
+    let mut steps = Vec::new();
+    for op in sequence["ops"].as_array().expect("refresh ops") {
+        match op["op"].as_str().expect("refresh op name") {
+            "refresh" => {
+                let mut options = ModelsRefreshOptions::default();
+                options.allow_network = Some(op["allowNetwork"].as_bool().unwrap_or(true));
+                let result = runtime.models.refresh(options).await;
+                steps.push(refresh_step("refresh", &result, &runtime, &shared));
+            }
+            "restart" => {
+                runtime = create_refresh_runtime(&path, &shared);
+                steps.push(json!({
+                    "op": "restart",
+                    "models": catalog_model_ids(&runtime.provider),
+                    "networkCalls": shared.network_calls(),
+                }));
+            }
+            "cancelNetwork" => {
+                let call = shared.network_calls();
+                let gate = shared.gate(call);
+                let token = CancellationToken::new();
+                let models = Arc::clone(&runtime.models);
+                let refresh_token = token.clone();
+                let pending = tokio::spawn(async move {
+                    let mut options = ModelsRefreshOptions::default();
+                    options.signal = Some(refresh_token);
+                    models.refresh(options).await
+                });
+                gate.wait_entered().await;
+                token.cancel();
+                gate.mark_released();
+                let result = pending.await.expect("catalog refresh task");
+                gate.wait_finished().await;
+                steps.push(refresh_step("cancelNetwork", &result, &runtime, &shared));
+            }
+            "supersedeNetwork" => {
+                let first_call = shared.network_calls();
+                let first_gate = shared.gate(first_call);
+                let first_models = Arc::clone(&runtime.models);
+                let first = tokio::spawn(async move {
+                    first_models.refresh(ModelsRefreshOptions::default()).await
+                });
+                first_gate.wait_entered().await;
+                let second_models = Arc::clone(&runtime.models);
+                let second = tokio::spawn(async move {
+                    second_models.refresh(ModelsRefreshOptions::default()).await
+                });
+                let second_result = second.await.expect("second catalog refresh");
+                first_gate.mark_released();
+                let first_result = first.await.expect("first catalog refresh");
+                first_gate.wait_finished().await;
+                steps.push(json!({
+                    "op": "supersedeNetwork",
+                    "firstAborted": first_result.aborted,
+                    "secondAborted": second_result.aborted,
+                    "firstErrors": refresh_errors(&first_result),
+                    "secondErrors": refresh_errors(&second_result),
+                    "models": catalog_model_ids(&runtime.provider),
+                    "networkCalls": shared.network_calls(),
+                }));
+            }
+            other => panic!("unknown refresh op {other}"),
+        }
+    }
+
+    let bytes = fs::read(&path).ok();
+    json!({
+        "steps": steps,
+        "events": shared
+            .events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+        "fileHex": bytes.as_deref().map_or(Value::Null, |bytes| json!(hex(bytes))),
+    })
+}
+
 /// parity: AI-CATALOG-REMOTE
-#[test]
-fn catalog_store_interop() {
+#[tokio::test(flavor = "multi_thread")]
+async fn catalog_store_interop() {
     let cases = vector_cases("vectors/harness/catalog.json");
-    assert_eq!(cases.len(), 8);
+    assert_eq!(cases.len(), 14);
     for case in &cases {
         let name = case["name"].as_str().expect("case name");
         let temp = tempfile::tempdir().expect("tempdir");
-        let actual = replay_case(case, temp.path());
+        let actual = if case["input"].get("sequence").is_some() {
+            replay_refresh_case(case, temp.path()).await
+        } else {
+            replay_case(case, temp.path())
+        };
         assert!(
             js_value_eq(&actual, &case["expected"]),
             "{name}\nactual:   {}\nexpected: {}",
-            serde_json::to_string_pretty(&actual).expect("actual"),
-            serde_json::to_string_pretty(&case["expected"]).expect("expected")
+            ovo_ai::json::to_string_pretty(&actual).expect("actual"),
+            ovo_ai::json::to_string_pretty(&case["expected"]).expect("expected")
         );
     }
 }
