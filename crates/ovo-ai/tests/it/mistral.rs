@@ -130,6 +130,29 @@ fn install_payload_hook(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<
     seen
 }
 
+/// Object keys are part of the object a hook can observe (`Object.keys` and
+/// spread order), so the pre-hook comparison checks order recursively even
+/// though equality of the values themselves is order-insensitive.
+fn same_json_key_order(got: &Value, want: &Value) -> bool {
+    match (got, want) {
+        (Value::Object(got), Value::Object(want)) => {
+            got.keys().eq(want.keys())
+                && got.iter().all(|(key, value)| {
+                    want.get(key)
+                        .is_some_and(|want| same_json_key_order(value, want))
+                })
+        }
+        (Value::Array(got), Value::Array(want)) => {
+            got.len() == want.len()
+                && got
+                    .iter()
+                    .zip(want.iter())
+                    .all(|(got, want)| same_json_key_order(got, want))
+        }
+        _ => true,
+    }
+}
+
 fn assert_hook_seen(case: &Value, hook_seen: &Arc<Mutex<Vec<Value>>>) {
     let name = case["name"].as_str().unwrap_or("?");
     let seen = hook_seen
@@ -146,6 +169,10 @@ fn assert_hook_seen(case: &Value, hook_seen: &Arc<Mutex<Vec<Value>>>) {
         assert!(
             js_value_eq(got, want),
             "{name}: pre-hook payload {index}\n  got:  {got}\n  want: {want}"
+        );
+        assert!(
+            same_json_key_order(got, want),
+            "{name}: pre-hook key order {index}\n  got:  {got}\n  want: {want}"
         );
     }
 }
