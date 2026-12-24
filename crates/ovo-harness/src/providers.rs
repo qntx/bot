@@ -550,7 +550,7 @@ struct ComposedCatalog {
 /// A models.json composition over a base provider. The catalog is recomputed
 /// when the base provider publishes a replacement snapshot, so model overrides
 /// apply to restored and refreshed catalogs instead of freezing startup's list.
-pub struct ModelsConfigProvider {
+struct ModelsConfigProvider {
     base: Arc<dyn Provider>,
     config: ovo_config::models::ModelsConfig,
     provider_id: String,
@@ -787,12 +787,6 @@ fn compose_provider(
     env: &Arc<CompositionEnv>,
     apis: &BTreeMap<String, Arc<dyn ChatApi>>,
 ) -> Result<Arc<dyn Provider>, String> {
-    let base_models = base
-        .as_ref()
-        .map_or_default(|provider| provider.get_all_models().to_vec());
-    let composed = ovo_config::models::compose_models(provider_id, &base_models, Some(&config))
-        .map_err(|error| error.message().to_owned())?;
-
     let inherited = base
         .as_ref()
         .and_then(|provider| provider.auth().api_key.clone());
@@ -823,6 +817,8 @@ fn compose_provider(
             config.base_url().map(str::to_owned),
         )?))
     } else {
+        let composed = ovo_config::models::compose_models(provider_id, &[], Some(&config))
+            .map_err(|error| error.message().to_owned())?;
         let mut spec = ProviderSpec {
             id: provider_id.to_owned(),
             name: config.name().map(str::to_owned),

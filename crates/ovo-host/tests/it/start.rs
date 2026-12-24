@@ -255,7 +255,7 @@ async fn stored_catalog_is_restored_before_model_selection_without_network() {
     store.write("synthetic", &entry).expect("seed catalog");
     std::fs::write(
         agent.join("models.json"),
-        r#"{"providers":{"synthetic":{"apiKey":"configured-key"}}}"#,
+        r#"{"providers":{"synthetic":{"apiKey":"configured-key","modelOverrides":{"remote-chat":{"contextWindow":65002}}}}}"#,
     )
     .expect("models.json");
     let catalog_path = agent.join("models-store.json");
@@ -282,7 +282,7 @@ async fn stored_catalog_is_restored_before_model_selection_without_network() {
     let selected = runtime.session().model().expect("selected model");
     assert_eq!(selected.provider.as_str(), "synthetic");
     assert_eq!(selected.id, "remote-chat");
-    assert_eq!(selected.context_window, 64_001);
+    assert_eq!(selected.context_window, 65_002);
     runtime.dispose().await;
 
     assert_eq!(

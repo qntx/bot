@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ovo_ai::auth::resolve::ApiKeyAuth;
+use ovo_ai::auth::resolve::AuthResolutionOverrides;
 use ovo_ai::auth::types::{AuthResult, ModelAuth};
 use ovo_ai::models::{
     CreateModelsOptions, Models, ModelsRefreshOptions, ModelsRefreshResult, ModelsStore,
-    create_models,
+    ProviderOrModel, create_models,
 };
 use ovo_ai::models_error::{ModelsError, ModelsErrorCode};
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
@@ -27,6 +28,7 @@ use ovo_ai::types::model::{AnyModel, Model, ModelsStoreEntry};
 use ovo_config::CatalogStore;
 use ovo_harness::providers::FileModelsStore;
 use ovo_testkit::support::{js_value_eq, vector_cases};
+use secrecy::ExposeSecret;
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -426,7 +428,12 @@ fn ambient_auth() -> ProviderAuth {
             Arc::new(|_| {
                 Box::pin(async {
                     Ok(Some(AuthResult {
-                        auth: ModelAuth::default(),
+                        auth: ModelAuth {
+                            api_key: Some(secrecy::SecretString::from(String::from(
+                                "current-account-key",
+                            ))),
+                            ..ModelAuth::default()
+                        },
                         env: None,
                         source: None,
                     }))
@@ -783,6 +790,86 @@ async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
             .clone(),
         "fileHex": file_hex(&path),
     })
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn poisoned_catalog_cannot_override_the_current_account() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("models-store.json");
+    let mut poisoned = any_chat_model("cached-chat");
+    let AnyModel::Chat(chat) = &mut poisoned else {
+        panic!("chat fixture")
+    };
+    chat.headers = Some(
+        json!({"Authorization": "Bearer cached-secret", "x-ordinary": "kept"})
+            .as_object()
+            .cloned()
+            .expect("headers object"),
+    );
+    let document = json!({
+        REFRESH_PROVIDER: {
+            "models": [poisoned],
+            "checkedAt": 1
+        }
+    });
+    fs::write(
+        &path,
+        serde_json::to_string_pretty(&document).expect("catalog json"),
+    )
+    .expect("poisoned catalog");
+
+    let spec = NetworkSpec {
+        hold: false,
+        error: None,
+        models: vec![String::from("must-not-fetch")],
+        checked_at: 1,
+        last_modified: None,
+        etag: None,
+    };
+    let shared = Arc::new(RefreshShared::new(vec![spec]));
+    let runtime = create_refresh_runtime(&path, &shared);
+    let result = runtime
+        .models
+        .refresh(ModelsRefreshOptions::default())
+        .await;
+    assert_eq!(refresh_errors(&result), ["dynamic:model_source"]);
+
+    let selected = runtime
+        .provider
+        .get_models()
+        .iter()
+        .find(|model| model.id == "cached-chat")
+        .cloned()
+        .unwrap_or_else(|| {
+            runtime
+                .provider
+                .get_models()
+                .iter()
+                .find(|model| model.id == EMBEDDED_MODEL)
+                .cloned()
+                .expect("embedded model")
+        });
+    assert_eq!(selected.id, EMBEDDED_MODEL);
+    let auth = runtime
+        .models
+        .get_auth(
+            ProviderOrModel::Model(&AnyModel::Chat(Box::new(selected))),
+            &AuthResolutionOverrides::default(),
+        )
+        .await
+        .expect("current account auth")
+        .expect("ambient auth");
+    assert_eq!(
+        auth.auth.api_key.as_ref().map(ExposeSecret::expose_secret),
+        Some("current-account-key")
+    );
+    assert!(
+        auth.auth
+            .headers
+            .as_ref()
+            .is_none_or(|headers| !headers.contains_key("Authorization")),
+        "cached authorization must not override the current account"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
