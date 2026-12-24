@@ -579,8 +579,7 @@ enum WireShape {
     Blob,
     List(&'static Self),
     Map(&'static Self),
-    Struct(&'static [(&'static str, &'static Self)]),
-    StructRequired(
+    Struct(
         &'static [(&'static str, &'static Self)],
         &'static [&'static str],
     ),
@@ -595,11 +594,11 @@ static BLOB: WireShape = WireShape::Blob;
 static STRING_LIST: WireShape = WireShape::List(&STRING);
 
 static S3_LOCATION: WireShape =
-    WireShape::StructRequired(&[("uri", &STRING), ("bucketOwner", &STRING)], &["uri"]);
-static ERROR_BLOCK: WireShape = WireShape::Struct(&[("message", &STRING)]);
+    WireShape::Struct(&[("uri", &STRING), ("bucketOwner", &STRING)], &["uri"]);
+static ERROR_BLOCK: WireShape = WireShape::Struct(&[("message", &STRING)], &[]);
 static IMAGE_SOURCE: WireShape =
     WireShape::Union(&[("bytes", &BLOB), ("s3Location", &S3_LOCATION)]);
-static IMAGE_BLOCK: WireShape = WireShape::StructRequired(
+static IMAGE_BLOCK: WireShape = WireShape::Struct(
     &[
         ("format", &STRING),
         ("source", &IMAGE_SOURCE),
@@ -615,9 +614,8 @@ static DOCUMENT_SOURCE: WireShape = WireShape::Union(&[
     ("text", &STRING),
     ("content", &DOCUMENT_CONTENT_BLOCKS),
 ]);
-static CITATIONS_CONFIG: WireShape =
-    WireShape::StructRequired(&[("enabled", &BOOLEAN)], &["enabled"]);
-static DOCUMENT_BLOCK: WireShape = WireShape::StructRequired(
+static CITATIONS_CONFIG: WireShape = WireShape::Struct(&[("enabled", &BOOLEAN)], &["enabled"]);
+static DOCUMENT_BLOCK: WireShape = WireShape::Struct(
     &[
         ("name", &STRING),
         ("source", &DOCUMENT_SOURCE),
@@ -629,13 +627,13 @@ static DOCUMENT_BLOCK: WireShape = WireShape::StructRequired(
 );
 static VIDEO_SOURCE: WireShape =
     WireShape::Union(&[("bytes", &BLOB), ("s3Location", &S3_LOCATION)]);
-static VIDEO_BLOCK: WireShape = WireShape::StructRequired(
+static VIDEO_BLOCK: WireShape = WireShape::Struct(
     &[("format", &STRING), ("source", &VIDEO_SOURCE)],
     &["source"],
 );
 static AUDIO_SOURCE: WireShape =
     WireShape::Union(&[("bytes", &BLOB), ("s3Location", &S3_LOCATION)]);
-static AUDIO_BLOCK: WireShape = WireShape::StructRequired(
+static AUDIO_BLOCK: WireShape = WireShape::Struct(
     &[
         ("format", &STRING),
         ("source", &AUDIO_SOURCE),
@@ -643,7 +641,7 @@ static AUDIO_BLOCK: WireShape = WireShape::StructRequired(
     ],
     &["source"],
 );
-static TOOL_USE_BLOCK: WireShape = WireShape::StructRequired(
+static TOOL_USE_BLOCK: WireShape = WireShape::Struct(
     &[
         ("toolUseId", &STRING),
         ("name", &STRING),
@@ -652,10 +650,9 @@ static TOOL_USE_BLOCK: WireShape = WireShape::StructRequired(
     ],
     &["toolUseId", "name"],
 );
-static SEARCH_RESULT_CONTENT_BLOCK: WireShape =
-    WireShape::StructRequired(&[("text", &STRING)], &["text"]);
+static SEARCH_RESULT_CONTENT_BLOCK: WireShape = WireShape::Struct(&[("text", &STRING)], &["text"]);
 static SEARCH_RESULT_CONTENT_BLOCKS: WireShape = WireShape::List(&SEARCH_RESULT_CONTENT_BLOCK);
-static SEARCH_RESULT_BLOCK: WireShape = WireShape::StructRequired(
+static SEARCH_RESULT_BLOCK: WireShape = WireShape::Struct(
     &[
         ("source", &STRING),
         ("title", &STRING),
@@ -673,7 +670,7 @@ static TOOL_RESULT_CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("searchResult", &SEARCH_RESULT_BLOCK),
 ]);
 static TOOL_RESULT_CONTENT_BLOCKS: WireShape = WireShape::List(&TOOL_RESULT_CONTENT_BLOCK);
-static TOOL_RESULT_BLOCK: WireShape = WireShape::StructRequired(
+static TOOL_RESULT_BLOCK: WireShape = WireShape::Struct(
     &[
         ("toolUseId", &STRING),
         ("content", &TOOL_RESULT_CONTENT_BLOCKS),
@@ -682,12 +679,12 @@ static TOOL_RESULT_BLOCK: WireShape = WireShape::StructRequired(
     ],
     &["content"],
 );
-static GUARDRAIL_CONVERSE_TEXT_BLOCK: WireShape = WireShape::StructRequired(
+static GUARDRAIL_CONVERSE_TEXT_BLOCK: WireShape = WireShape::Struct(
     &[("text", &STRING), ("qualifiers", &STRING_LIST)],
     &["text"],
 );
 static GUARDRAIL_CONVERSE_IMAGE_SOURCE: WireShape = WireShape::Union(&[("bytes", &BLOB)]);
-static GUARDRAIL_CONVERSE_IMAGE_BLOCK: WireShape = WireShape::StructRequired(
+static GUARDRAIL_CONVERSE_IMAGE_BLOCK: WireShape = WireShape::Struct(
     &[
         ("format", &STRING),
         ("source", &GUARDRAIL_CONVERSE_IMAGE_SOURCE),
@@ -699,9 +696,9 @@ static GUARDRAIL_CONVERSE_CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("image", &GUARDRAIL_CONVERSE_IMAGE_BLOCK),
 ]);
 static CACHE_POINT_BLOCK: WireShape =
-    WireShape::StructRequired(&[("type", &STRING), ("ttl", &STRING)], &["type"]);
+    WireShape::Struct(&[("type", &STRING), ("ttl", &STRING)], &["type"]);
 static REASONING_TEXT_BLOCK: WireShape =
-    WireShape::StructRequired(&[("text", &STRING), ("signature", &STRING)], &["text"]);
+    WireShape::Struct(&[("text", &STRING), ("signature", &STRING)], &["text"]);
 static REASONING_CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("reasoningText", &REASONING_TEXT_BLOCK),
     ("redactedContent", &BLOB),
@@ -710,27 +707,39 @@ static CITATION_GENERATED_CONTENT: WireShape = WireShape::Union(&[("text", &STRI
 static CITATION_GENERATED_CONTENT_LIST: WireShape = WireShape::List(&CITATION_GENERATED_CONTENT);
 static CITATION_SOURCE_CONTENT: WireShape = WireShape::Union(&[("text", &STRING)]);
 static CITATION_SOURCE_CONTENT_LIST: WireShape = WireShape::List(&CITATION_SOURCE_CONTENT);
-static WEB_LOCATION: WireShape = WireShape::Struct(&[("url", &STRING), ("domain", &STRING)]);
-static DOCUMENT_CHAR_LOCATION: WireShape = WireShape::Struct(&[
-    ("documentIndex", &NUMBER),
-    ("start", &NUMBER),
-    ("end", &NUMBER),
-]);
-static DOCUMENT_PAGE_LOCATION: WireShape = WireShape::Struct(&[
-    ("documentIndex", &NUMBER),
-    ("start", &NUMBER),
-    ("end", &NUMBER),
-]);
-static DOCUMENT_CHUNK_LOCATION: WireShape = WireShape::Struct(&[
-    ("documentIndex", &NUMBER),
-    ("start", &NUMBER),
-    ("end", &NUMBER),
-]);
-static SEARCH_RESULT_LOCATION: WireShape = WireShape::Struct(&[
-    ("searchResultIndex", &NUMBER),
-    ("start", &NUMBER),
-    ("end", &NUMBER),
-]);
+static WEB_LOCATION: WireShape = WireShape::Struct(&[("url", &STRING), ("domain", &STRING)], &[]);
+static DOCUMENT_CHAR_LOCATION: WireShape = WireShape::Struct(
+    &[
+        ("documentIndex", &NUMBER),
+        ("start", &NUMBER),
+        ("end", &NUMBER),
+    ],
+    &[],
+);
+static DOCUMENT_PAGE_LOCATION: WireShape = WireShape::Struct(
+    &[
+        ("documentIndex", &NUMBER),
+        ("start", &NUMBER),
+        ("end", &NUMBER),
+    ],
+    &[],
+);
+static DOCUMENT_CHUNK_LOCATION: WireShape = WireShape::Struct(
+    &[
+        ("documentIndex", &NUMBER),
+        ("start", &NUMBER),
+        ("end", &NUMBER),
+    ],
+    &[],
+);
+static SEARCH_RESULT_LOCATION: WireShape = WireShape::Struct(
+    &[
+        ("searchResultIndex", &NUMBER),
+        ("start", &NUMBER),
+        ("end", &NUMBER),
+    ],
+    &[],
+);
 static CITATION_LOCATION: WireShape = WireShape::Union(&[
     ("web", &WEB_LOCATION),
     ("documentChar", &DOCUMENT_CHAR_LOCATION),
@@ -738,26 +747,33 @@ static CITATION_LOCATION: WireShape = WireShape::Union(&[
     ("documentChunk", &DOCUMENT_CHUNK_LOCATION),
     ("searchResultLocation", &SEARCH_RESULT_LOCATION),
 ]);
-static CITATION: WireShape = WireShape::Struct(&[
-    ("title", &STRING),
-    ("source", &STRING),
-    ("sourceContent", &CITATION_SOURCE_CONTENT_LIST),
-    ("location", &CITATION_LOCATION),
-]);
+static CITATION: WireShape = WireShape::Struct(
+    &[
+        ("title", &STRING),
+        ("source", &STRING),
+        ("sourceContent", &CITATION_SOURCE_CONTENT_LIST),
+        ("location", &CITATION_LOCATION),
+    ],
+    &[],
+);
 static CITATIONS: WireShape = WireShape::List(&CITATION);
-static CITATIONS_CONTENT_BLOCK: WireShape = WireShape::Struct(&[
-    ("content", &CITATION_GENERATED_CONTENT_LIST),
-    ("citations", &CITATIONS),
-]);
-static TOOL_REFERENCE: WireShape = WireShape::Struct(&[
-    ("type", &STRING),
-    ("name", &STRING),
-    ("serverName", &STRING),
-]);
-static TOOL_ADDITION_BLOCK: WireShape =
-    WireShape::StructRequired(&[("tool", &TOOL_REFERENCE)], &["tool"]);
-static TOOL_REMOVAL_BLOCK: WireShape =
-    WireShape::StructRequired(&[("tool", &TOOL_REFERENCE)], &["tool"]);
+static CITATIONS_CONTENT_BLOCK: WireShape = WireShape::Struct(
+    &[
+        ("content", &CITATION_GENERATED_CONTENT_LIST),
+        ("citations", &CITATIONS),
+    ],
+    &[],
+);
+static TOOL_REFERENCE: WireShape = WireShape::Struct(
+    &[
+        ("type", &STRING),
+        ("name", &STRING),
+        ("serverName", &STRING),
+    ],
+    &[],
+);
+static TOOL_ADDITION_BLOCK: WireShape = WireShape::Struct(&[("tool", &TOOL_REFERENCE)], &["tool"]);
+static TOOL_REMOVAL_BLOCK: WireShape = WireShape::Struct(&[("tool", &TOOL_REFERENCE)], &["tool"]);
 static CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("text", &STRING),
     ("image", &IMAGE_BLOCK),
@@ -775,7 +791,7 @@ static CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("toolRemoval", &TOOL_REMOVAL_BLOCK),
 ]);
 static CONTENT_BLOCKS: WireShape = WireShape::List(&CONTENT_BLOCK);
-static MESSAGE: WireShape = WireShape::StructRequired(
+static MESSAGE: WireShape = WireShape::Struct(
     &[("role", &STRING), ("content", &CONTENT_BLOCKS)],
     &["content"],
 );
@@ -786,14 +802,17 @@ static SYSTEM_CONTENT_BLOCK: WireShape = WireShape::Union(&[
     ("cachePoint", &CACHE_POINT_BLOCK),
 ]);
 static SYSTEM_CONTENT_BLOCKS: WireShape = WireShape::List(&SYSTEM_CONTENT_BLOCK);
-static INFERENCE_CONFIGURATION: WireShape = WireShape::Struct(&[
-    ("maxTokens", &NUMBER),
-    ("temperature", &NUMBER),
-    ("topP", &NUMBER),
-    ("stopSequences", &STRING_LIST),
-]);
+static INFERENCE_CONFIGURATION: WireShape = WireShape::Struct(
+    &[
+        ("maxTokens", &NUMBER),
+        ("temperature", &NUMBER),
+        ("topP", &NUMBER),
+        ("stopSequences", &STRING_LIST),
+    ],
+    &[],
+);
 static TOOL_INPUT_SCHEMA: WireShape = WireShape::Union(&[("json", &DOCUMENT)]);
-static TOOL_SPECIFICATION: WireShape = WireShape::StructRequired(
+static TOOL_SPECIFICATION: WireShape = WireShape::Struct(
     &[
         ("name", &STRING),
         ("inputSchema", &TOOL_INPUT_SCHEMA),
@@ -802,37 +821,40 @@ static TOOL_SPECIFICATION: WireShape = WireShape::StructRequired(
     ],
     &["inputSchema"],
 );
-static SYSTEM_TOOL: WireShape = WireShape::StructRequired(&[("name", &STRING)], &["name"]);
+static SYSTEM_TOOL: WireShape = WireShape::Struct(&[("name", &STRING)], &["name"]);
 static TOOL: WireShape = WireShape::Union(&[
     ("toolSpec", &TOOL_SPECIFICATION),
     ("systemTool", &SYSTEM_TOOL),
     ("cachePoint", &CACHE_POINT_BLOCK),
 ]);
 static TOOLS: WireShape = WireShape::List(&TOOL);
-static AUTO_TOOL_CHOICE: WireShape = WireShape::Struct(&[]);
-static ANY_TOOL_CHOICE: WireShape = WireShape::Struct(&[]);
-static SPECIFIC_TOOL_CHOICE: WireShape = WireShape::StructRequired(&[("name", &STRING)], &["name"]);
+static AUTO_TOOL_CHOICE: WireShape = WireShape::Struct(&[], &[]);
+static ANY_TOOL_CHOICE: WireShape = WireShape::Struct(&[], &[]);
+static SPECIFIC_TOOL_CHOICE: WireShape = WireShape::Struct(&[("name", &STRING)], &["name"]);
 static TOOL_CHOICE: WireShape = WireShape::Union(&[
     ("auto", &AUTO_TOOL_CHOICE),
     ("any", &ANY_TOOL_CHOICE),
     ("tool", &SPECIFIC_TOOL_CHOICE),
 ]);
-static TOOL_CONFIGURATION: WireShape = WireShape::StructRequired(
+static TOOL_CONFIGURATION: WireShape = WireShape::Struct(
     &[("tools", &TOOLS), ("toolChoice", &TOOL_CHOICE)],
     &["tools"],
 );
-static GUARDRAIL_STREAM_CONFIGURATION: WireShape = WireShape::Struct(&[
-    ("guardrailIdentifier", &STRING),
-    ("guardrailVersion", &STRING),
-    ("trace", &STRING),
-    ("streamProcessingMode", &STRING),
-]);
+static GUARDRAIL_STREAM_CONFIGURATION: WireShape = WireShape::Struct(
+    &[
+        ("guardrailIdentifier", &STRING),
+        ("guardrailVersion", &STRING),
+        ("trace", &STRING),
+        ("streamProcessingMode", &STRING),
+    ],
+    &[],
+);
 static PROMPT_VARIABLE_VALUES: WireShape = WireShape::Union(&[("text", &STRING)]);
 static PROMPT_VARIABLE_MAP: WireShape = WireShape::Map(&PROMPT_VARIABLE_VALUES);
 static REQUEST_METADATA: WireShape = WireShape::Map(&STRING);
-static PERFORMANCE_CONFIGURATION: WireShape = WireShape::Struct(&[("latency", &STRING)]);
-static SERVICE_TIER: WireShape = WireShape::StructRequired(&[("type", &STRING)], &["type"]);
-static JSON_SCHEMA_DEFINITION: WireShape = WireShape::StructRequired(
+static PERFORMANCE_CONFIGURATION: WireShape = WireShape::Struct(&[("latency", &STRING)], &[]);
+static SERVICE_TIER: WireShape = WireShape::Struct(&[("type", &STRING)], &["type"]);
+static JSON_SCHEMA_DEFINITION: WireShape = WireShape::Struct(
     &[
         ("schema", &STRING),
         ("name", &STRING),
@@ -842,29 +864,32 @@ static JSON_SCHEMA_DEFINITION: WireShape = WireShape::StructRequired(
 );
 static OUTPUT_FORMAT_STRUCTURE: WireShape =
     WireShape::Union(&[("jsonSchema", &JSON_SCHEMA_DEFINITION)]);
-static OUTPUT_FORMAT: WireShape = WireShape::StructRequired(
+static OUTPUT_FORMAT: WireShape = WireShape::Struct(
     &[("type", &STRING), ("structure", &OUTPUT_FORMAT_STRUCTURE)],
     &["structure"],
 );
 static OUTPUT_CONFIG: WireShape =
-    WireShape::Struct(&[("textFormat", &OUTPUT_FORMAT), ("effort", &STRING)]);
+    WireShape::Struct(&[("textFormat", &OUTPUT_FORMAT), ("effort", &STRING)], &[]);
 
 /// Body members in `ConverseStreamRequest` schema order, with the HTTP-labeled
 /// `modelId` omitted from the body.
-static CONVERSE_STREAM_BODY: WireShape = WireShape::Struct(&[
-    ("messages", &MESSAGES),
-    ("system", &SYSTEM_CONTENT_BLOCKS),
-    ("inferenceConfig", &INFERENCE_CONFIGURATION),
-    ("toolConfig", &TOOL_CONFIGURATION),
-    ("guardrailConfig", &GUARDRAIL_STREAM_CONFIGURATION),
-    ("additionalModelRequestFields", &DOCUMENT),
-    ("promptVariables", &PROMPT_VARIABLE_MAP),
-    ("additionalModelResponseFieldPaths", &STRING_LIST),
-    ("requestMetadata", &REQUEST_METADATA),
-    ("performanceConfig", &PERFORMANCE_CONFIGURATION),
-    ("serviceTier", &SERVICE_TIER),
-    ("outputConfig", &OUTPUT_CONFIG),
-]);
+static CONVERSE_STREAM_BODY: WireShape = WireShape::Struct(
+    &[
+        ("messages", &MESSAGES),
+        ("system", &SYSTEM_CONTENT_BLOCKS),
+        ("inferenceConfig", &INFERENCE_CONFIGURATION),
+        ("toolConfig", &TOOL_CONFIGURATION),
+        ("guardrailConfig", &GUARDRAIL_STREAM_CONFIGURATION),
+        ("additionalModelRequestFields", &DOCUMENT),
+        ("promptVariables", &PROMPT_VARIABLE_MAP),
+        ("additionalModelResponseFieldPaths", &STRING_LIST),
+        ("requestMetadata", &REQUEST_METADATA),
+        ("performanceConfig", &PERFORMANCE_CONFIGURATION),
+        ("serviceTier", &SERVICE_TIER),
+        ("outputConfig", &OUTPUT_CONFIG),
+    ],
+    &[],
+);
 
 fn malformed(path: &str, expected: &str) -> BedrockPrepareError {
     MalformedBedrockPayload::new(path, expected).into()
@@ -918,239 +943,173 @@ fn indexed_object_bytes(
     Ok(bytes)
 }
 
-fn convert_blob(
-    value: Value,
-    path: &str,
+/// Schema conversion state shared by every step: the SDK blob mode and the
+/// aggregate request budget.
+struct ShapeConverter {
     blob_representation: BlobRepresentation,
     charge_hook_blobs: bool,
-    blob_budget: &mut BlobBudget,
-) -> Result<Value, BedrockPrepareError> {
-    if charge_hook_blobs {
-        let bytes = match &value {
-            Value::String(text) => text.len(),
-            Value::Object(object) => object.len(),
-            _ => 0,
-        };
-        blob_budget.charge(bytes)?;
-    }
-    let bytes = match value {
-        Value::String(text) if blob_representation == BlobRepresentation::CompactBase64 => {
-            decode_js_base64(&text)?
-        }
-        Value::String(text) => text.into_bytes(),
-        Value::Object(object) => indexed_object_bytes(&object, path)?,
-        _ => return Err(malformed(path, "a blob byte object")),
-    };
-    Ok(Value::from(JS_BASE64_ENGINE.encode(bytes)))
+    blob_budget: BlobBudget,
 }
 
-fn convert_shape(
-    shape: &'static WireShape,
-    value: Value,
-    path: &str,
-    blob_representation: BlobRepresentation,
-    charge_hook_blobs: bool,
-    blob_budget: &mut BlobBudget,
-) -> Result<Option<Value>, BedrockPrepareError> {
-    if matches!(shape, WireShape::Document) {
-        return Ok(Some(value));
-    }
-    if value.is_null() {
-        return Ok(None);
-    }
-    match shape {
-        WireShape::String => match value {
-            Value::String(text) => Ok(Some(Value::String(text))),
-            _ => Err(malformed(path, "a string")),
-        },
-        WireShape::Number => match value {
-            Value::Number(number) => Ok(Some(Value::Number(number))),
-            _ => Err(malformed(path, "a number")),
-        },
-        WireShape::Boolean => match value {
-            Value::Bool(flag) => Ok(Some(Value::Bool(flag))),
-            _ => Err(malformed(path, "a boolean")),
-        },
-        WireShape::Document => Ok(Some(value)),
-        WireShape::Blob => convert_blob(
-            value,
-            path,
-            blob_representation,
-            charge_hook_blobs,
-            blob_budget,
-        )
-        .map(Some),
-        WireShape::List(item_shape) => convert_list(
-            item_shape,
-            value,
-            path,
-            blob_representation,
-            charge_hook_blobs,
-            blob_budget,
-        ),
-        WireShape::Map(value_shape) => convert_map(
-            value_shape,
-            value,
-            path,
-            blob_representation,
-            charge_hook_blobs,
-            blob_budget,
-        ),
-        WireShape::StructRequired(members, required) => convert_composite(
-            shape,
-            members,
-            required,
-            value,
-            path,
-            blob_representation,
-            charge_hook_blobs,
-            blob_budget,
-        ),
-        WireShape::Struct(members) | WireShape::Union(members) => convert_composite(
-            shape,
-            members,
-            &[],
-            value,
-            path,
-            blob_representation,
-            charge_hook_blobs,
-            blob_budget,
-        ),
-    }
-}
-
-fn convert_list(
-    item_shape: &'static WireShape,
-    value: Value,
-    path: &str,
-    blob_representation: BlobRepresentation,
-    charge_hook_blobs: bool,
-    blob_budget: &mut BlobBudget,
-) -> Result<Option<Value>, BedrockPrepareError> {
-    let Value::Array(items) = value else {
-        return Err(malformed(path, "an array"));
-    };
-    let mut converted = Vec::with_capacity(items.len());
-    for (index, item) in items.into_iter().enumerate() {
-        if item.is_null() {
-            continue;
+impl ShapeConverter {
+    fn convert_blob(&mut self, value: Value, path: &str) -> Result<Value, BedrockPrepareError> {
+        if self.charge_hook_blobs {
+            let bytes = match &value {
+                Value::String(text) => text.len(),
+                Value::Object(object) => object.len(),
+                _ => 0,
+            };
+            self.blob_budget.charge(bytes)?;
         }
-        if let Some(item) = convert_shape(
-            item_shape,
-            item,
-            &format!("{path}[{index}]"),
-            blob_representation,
-            charge_hook_blobs,
-            blob_budget,
-        )? {
-            converted.push(item);
-        }
-    }
-    Ok(Some(Value::Array(converted)))
-}
-
-fn convert_map(
-    value_shape: &'static WireShape,
-    value: Value,
-    path: &str,
-    blob_representation: BlobRepresentation,
-    charge_hook_blobs: bool,
-    blob_budget: &mut BlobBudget,
-) -> Result<Option<Value>, BedrockPrepareError> {
-    let Value::Object(object) = value else {
-        return Err(malformed(path, "an object"));
-    };
-    let mut converted = Map::new();
-    for (key, item) in object {
-        if item.is_null() {
-            continue;
-        }
-        if let Some(item) = convert_shape(
-            value_shape,
-            item,
-            &format!("{path}.{key}"),
-            blob_representation,
-            charge_hook_blobs,
-            blob_budget,
-        )? {
-            converted.insert(key, item);
-        }
-    }
-    Ok(Some(Value::Object(converted)))
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "schema conversion carries the shape, SDK blob mode and request budget together"
-)]
-fn convert_composite(
-    shape: &'static WireShape,
-    members: &'static [(&'static str, &'static WireShape)],
-    required: &'static [&'static str],
-    value: Value,
-    path: &str,
-    blob_representation: BlobRepresentation,
-    charge_hook_blobs: bool,
-    blob_budget: &mut BlobBudget,
-) -> Result<Option<Value>, BedrockPrepareError> {
-    let Value::Object(mut object) = value else {
-        return Err(malformed(path, "an object"));
-    };
-    for member in required {
-        if object.get(*member).is_none_or(Value::is_null) {
-            return Err(malformed(
-                &format!("{path}.{member}"),
-                "a value for a required member",
-            ));
-        }
-    }
-    let mut converted = Map::new();
-    for (member, member_shape) in members {
-        if object.get(*member).is_some_and(Value::is_null) {
-            // A null schema member is absent from the serializer output,
-            // but remains eligible for the SDK's `__type` overflow copy.
-            continue;
-        }
-        let Some(item) = object.shift_remove(*member) else {
-            continue;
-        };
-        if let Some(item) = convert_shape(
-            member_shape,
-            item,
-            &format!("{path}.{member}"),
-            blob_representation,
-            charge_hook_blobs,
-            blob_budget,
-        )? {
-            converted.insert((*member).to_owned(), item);
-        }
-    }
-    let has_type = object.get("__type").and_then(Value::as_str).is_some();
-    let unknown = object
-        .get("$unknown")
-        .and_then(Value::as_array)
-        .and_then(|unknown| Some((unknown.first()?.as_str()?, unknown.get(1)?)))
-        .map(|(key, item)| (key.to_owned(), item.clone()));
-    if converted.is_empty() && matches!(shape, WireShape::Union(_)) {
-        // The SDK's `else if` means `__type` passthrough does not run
-        // for an otherwise empty union, whether or not `$unknown` was usable.
-        if let Some((key, item)) = unknown {
-            converted.insert(key, item);
-        }
-    } else if has_type {
-        for (key, item) in object {
-            // `modelId` is an HTTP label only. The SDK's generic
-            // `__type` overflow would copy it into the body at the
-            // root; the slice contract reserves it for the path.
-            if path == "$" && key == "modelId" {
-                continue;
+        let bytes = match value {
+            Value::String(text)
+                if self.blob_representation == BlobRepresentation::CompactBase64 =>
+            {
+                decode_js_base64(&text)?
             }
-            if !converted.contains_key(&key) {
+            Value::String(text) => text.into_bytes(),
+            Value::Object(object) => indexed_object_bytes(&object, path)?,
+            _ => return Err(malformed(path, "a blob byte object")),
+        };
+        Ok(Value::from(JS_BASE64_ENGINE.encode(bytes)))
+    }
+
+    fn convert_shape(
+        &mut self,
+        shape: &'static WireShape,
+        value: Value,
+        path: &str,
+    ) -> Result<Option<Value>, BedrockPrepareError> {
+        // Documents pass through verbatim, including null. Every other shape
+        // treats null as absent.
+        if value.is_null() && !matches!(shape, WireShape::Document) {
+            return Ok(None);
+        }
+        match shape {
+            WireShape::String => match value {
+                Value::String(text) => Ok(Some(Value::String(text))),
+                _ => Err(malformed(path, "a string")),
+            },
+            WireShape::Number => match value {
+                Value::Number(number) => Ok(Some(Value::Number(number))),
+                _ => Err(malformed(path, "a number")),
+            },
+            WireShape::Boolean => match value {
+                Value::Bool(flag) => Ok(Some(Value::Bool(flag))),
+                _ => Err(malformed(path, "a boolean")),
+            },
+            WireShape::Document => Ok(Some(value)),
+            WireShape::Blob => self.convert_blob(value, path).map(Some),
+            WireShape::List(item_shape) => self.convert_list(item_shape, value, path),
+            WireShape::Map(value_shape) => self.convert_map(value_shape, value, path),
+            WireShape::Struct(members, required) => {
+                self.convert_composite(shape, members, required, value, path)
+            }
+            WireShape::Union(members) => self.convert_composite(shape, members, &[], value, path),
+        }
+    }
+
+    fn convert_list(
+        &mut self,
+        item_shape: &'static WireShape,
+        value: Value,
+        path: &str,
+    ) -> Result<Option<Value>, BedrockPrepareError> {
+        let Value::Array(items) = value else {
+            return Err(malformed(path, "an array"));
+        };
+        let mut converted = Vec::with_capacity(items.len());
+        for (index, item) in items.into_iter().enumerate() {
+            if let Some(item) = self.convert_shape(item_shape, item, &format!("{path}[{index}]"))? {
+                converted.push(item);
+            }
+        }
+        Ok(Some(Value::Array(converted)))
+    }
+
+    fn convert_map(
+        &mut self,
+        value_shape: &'static WireShape,
+        value: Value,
+        path: &str,
+    ) -> Result<Option<Value>, BedrockPrepareError> {
+        let Value::Object(object) = value else {
+            return Err(malformed(path, "an object"));
+        };
+        let mut converted = Map::new();
+        for (key, item) in object {
+            if let Some(item) = self.convert_shape(value_shape, item, &format!("{path}.{key}"))? {
                 converted.insert(key, item);
             }
         }
+        Ok(Some(Value::Object(converted)))
     }
-    Ok(Some(Value::Object(converted)))
+
+    fn convert_composite(
+        &mut self,
+        shape: &'static WireShape,
+        members: &'static [(&'static str, &'static WireShape)],
+        required: &'static [&'static str],
+        value: Value,
+        path: &str,
+    ) -> Result<Option<Value>, BedrockPrepareError> {
+        let Value::Object(mut object) = value else {
+            return Err(malformed(path, "an object"));
+        };
+        for member in required {
+            if object.get(*member).is_none_or(Value::is_null) {
+                return Err(malformed(
+                    &format!("{path}.{member}"),
+                    "a value for a required member",
+                ));
+            }
+        }
+        let mut converted = Map::new();
+        for (member, member_shape) in members {
+            if object.get(*member).is_some_and(Value::is_null) {
+                // A null schema member is absent from the serializer output,
+                // but remains eligible for the SDK's `__type` overflow copy.
+                continue;
+            }
+            let Some(item) = object.shift_remove(*member) else {
+                continue;
+            };
+            if let Some(item) =
+                self.convert_shape(member_shape, item, &format!("{path}.{member}"))?
+            {
+                converted.insert((*member).to_owned(), item);
+            }
+        }
+        let has_type = object.get("__type").and_then(Value::as_str).is_some();
+        let unknown = object
+            .get("$unknown")
+            .and_then(Value::as_array)
+            .and_then(|unknown| Some((unknown.first()?.as_str()?, unknown.get(1)?)))
+            .map(|(key, item)| (key.to_owned(), item.clone()));
+        if converted.is_empty() && matches!(shape, WireShape::Union(_)) {
+            // The SDK's `else if` means `__type` passthrough does not run
+            // for an otherwise empty union, whether or not `$unknown` was usable.
+            if let Some((key, item)) = unknown {
+                converted.insert(key, item);
+            }
+        } else if has_type {
+            copy_type_overflow(&mut converted, object, path);
+        }
+        Ok(Some(Value::Object(converted)))
+    }
+}
+
+/// Copy the keys the schema did not claim, as the SDK serializer does for an
+/// object carrying a string `__type`. `modelId` is an HTTP label only: the
+/// SDK's generic overflow would copy it into the body at the root, while the
+/// slice contract reserves it for the path.
+fn copy_type_overflow(converted: &mut Map<String, Value>, object: Map<String, Value>, path: &str) {
+    for (key, item) in object {
+        let root_model_id = path == "$" && key == "modelId";
+        if !root_model_id && !converted.contains_key(&key) {
+            converted.insert(key, item);
+        }
+    }
 }
 
 /// `extendedEncodeURIComponent`: `encodeURIComponent` plus the RFC 3986
@@ -1176,7 +1135,7 @@ pub(super) fn serialize_command_input(
     input: Value,
     blob_representation: BlobRepresentation,
     charge_hook_blobs: bool,
-    blob_budget: &mut BlobBudget,
+    blob_budget: BlobBudget,
 ) -> Result<WireCommand, BedrockPrepareError> {
     let object = input
         .as_object()
@@ -1193,15 +1152,14 @@ pub(super) fn serialize_command_input(
     if let Some(metadata) = object.get("requestMetadata").and_then(Value::as_object) {
         validate_request_metadata(metadata)?;
     }
-    let body = convert_shape(
-        &CONVERSE_STREAM_BODY,
-        input,
-        "$",
+    let mut converter = ShapeConverter {
         blob_representation,
         charge_hook_blobs,
         blob_budget,
-    )?
-    .ok_or_else(|| malformed("$", "a request object"))?;
+    };
+    let body = converter
+        .convert_shape(&CONVERSE_STREAM_BODY, input, "$")?
+        .ok_or_else(|| malformed("$", "a request object"))?;
     let body = crate::json::to_vec(&body)?;
     Ok(WireCommand {
         path: format!(

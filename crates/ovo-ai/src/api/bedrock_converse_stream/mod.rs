@@ -399,7 +399,7 @@ pub async fn prepare_payload(
         input,
         blob_representation,
         hook_replaced_payload,
-        &mut blob_budget,
+        blob_budget,
     )
     .map(|wire| BedrockPayload {
         path: wire.path,
