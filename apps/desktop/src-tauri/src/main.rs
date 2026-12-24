@@ -37,6 +37,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
 )]
 fn main() -> tauri::Result<()> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .manage(session::SessionHost::production())
         .invoke_handler(specta_builder().invoke_handler())
         .on_window_event(|window, event| {

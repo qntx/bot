@@ -15,6 +15,7 @@ authors      = ["QNTX <https://qntx.org>"]
 tauri                 = "2.12"
 tauri-build           = "2.7"
 tauri-specta          = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
+tauri-plugin-dialog   = "=2.8.4"
 specta                = "=2.0.0-rc.26"
 specta-typescript     = "=0.0.13"
 serde                 = { version = "1", features = ["derive"] }

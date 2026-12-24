@@ -22,11 +22,12 @@ ovo-host    = { path = "../../../crates/ovo-host", version = "=0.10.0" }
 ovo-session = { path = "../../../crates/ovo-session", version = "=0.10.0", default-features = false }
 ovo-tools   = { path = "../../../crates/ovo-tools", version = "=0.10.0", default-features = false }
 
-serde.workspace        = true
-specta.workspace       = true
-tauri.workspace        = true
-tauri-specta.workspace = true
-tokio                  = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
+serde.workspace               = true
+specta.workspace              = true
+tauri.workspace               = true
+tauri-plugin-dialog.workspace = true
+tauri-specta.workspace        = true
+tokio                         = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 
 [dev-dependencies]
 proptest.workspace          = true
