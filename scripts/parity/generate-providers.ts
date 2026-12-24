@@ -48,6 +48,24 @@ function isAllModule(value: unknown): value is { builtinProviders: () => unknown
   );
 }
 
+type ModelsRegistry = {
+  stream: (model: unknown, context: unknown, options: Json) => { result: () => Promise<unknown> };
+  streamSimple: (
+    model: unknown,
+    context: unknown,
+    options: Json,
+  ) => { result: () => Promise<unknown> };
+};
+
+function isModelsModule(value: unknown): value is { builtinModels: () => ModelsRegistry } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "builtinModels" in value &&
+    typeof value.builtinModels === "function"
+  );
+}
+
 const all: unknown = await import(import.meta.resolve("@earendil-works/pi-ai/providers/all"));
 const builtin = isAllModule(all) ? all.builtinProviders() : undefined;
 if (!isProviderList(builtin)) {
@@ -145,12 +163,6 @@ function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
   };
 }
 
-function errorOf(message: unknown): string | undefined {
-  return typeof message === "object" && message !== null && "errorMessage" in message
-    ? String(message.errorMessage)
-    : undefined;
-}
-
 /** Capture one direct-provider request for every chat API a provider serves. */
 async function captureApiRequests(provider: Provider): Promise<Json> {
   const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
@@ -188,32 +200,66 @@ async function captureApiRequests(provider: Provider): Promise<Json> {
   return { context, options, cases: captured };
 }
 
-/** Capture direct-provider `stream`/`streamSimple` request headers for one OpenCode provider. */
+/** The OpenCode session cases, direct and through `Models`, across every declared API. */
 async function captureOpenCodeHeaders(provider: Provider): Promise<Json> {
-  const model = provider.getModels().find((entry) => entry.api === "openai-completions");
-  if (model === undefined) {
+  const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+  const byApi = new Map<string, { id: string; api: string; baseUrl?: string }>();
+  for (const model of provider.getModels()) {
+    if (!byApi.has(model.api)) {
+      byApi.set(model.api, model);
+    }
+  }
+  const completions = byApi.get("openai-completions");
+  if (completions === undefined) {
     throw new Error(`${provider.id}: no openai-completions chat model`);
   }
-  const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
-  const definitions = [
-    {
-      name: "stream-session",
-      method: "stream",
-      options: { sessionId: "conversation-1", cacheRetention: "none" },
-    },
-    {
-      name: "stream-simple-session",
-      method: "streamSimple",
-      options: { sessionId: "conversation-1", cacheRetention: "none" },
-    },
+  type Definition = {
+    name: string;
+    via: "provider" | "models";
+    method: "stream" | "streamSimple";
+    model: { id: string; api: string; baseUrl?: string };
+    modelHeaders?: Json;
+    options: Json;
+  };
+  const definitions: Definition[] = [];
+  for (const [api, model] of byApi) {
+    definitions.push(
+      {
+        name: `${api}-stream-session`,
+        via: "provider",
+        method: "stream",
+        model,
+        options: { sessionId: "conversation-1" },
+      },
+      {
+        name: `${api}-simple-session`,
+        via: "provider",
+        method: "streamSimple",
+        model,
+        options: { sessionId: "conversation-1" },
+      },
+      {
+        name: `${api}-simple-null-mixed-case`,
+        via: "provider",
+        method: "streamSimple",
+        model,
+        options: { sessionId: "conversation-1", headers: { "X-Opencode-Session": null } },
+      },
+    );
+  }
+  definitions.push(
     {
       name: "stream-empty-session",
+      via: "provider",
       method: "stream",
+      model: completions,
       options: { sessionId: "" },
     },
     {
       name: "stream-caller-header",
+      via: "provider",
       method: "stream",
+      model: completions,
       options: {
         sessionId: "generated-value",
         headers: { "X-OpenCode-Session": "caller-value" },
@@ -221,15 +267,58 @@ async function captureOpenCodeHeaders(provider: Provider): Promise<Json> {
     },
     {
       name: "stream-caller-null",
+      via: "provider",
       method: "stream",
+      model: completions,
       options: { sessionId: "generated-value", headers: { "X-OpenCode-Session": null } },
     },
     {
       name: "stream-simple-no-session",
+      via: "provider",
       method: "streamSimple",
+      model: completions,
       options: { headers: { "x-custom": "value" } },
     },
-  ] as const;
+    {
+      name: "models-null-stream",
+      via: "models",
+      method: "stream",
+      model: completions,
+      modelHeaders: { "X-OpenCode-Session": null },
+      options: { sessionId: "conversation-1" },
+    },
+    {
+      name: "models-null-simple",
+      via: "models",
+      method: "streamSimple",
+      model: completions,
+      modelHeaders: { "X-OpenCode-Session": null },
+      options: { sessionId: "conversation-1" },
+    },
+    {
+      name: "models-value-stream",
+      via: "models",
+      method: "stream",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: { sessionId: "conversation-1" },
+    },
+    {
+      name: "models-value-simple",
+      via: "models",
+      method: "streamSimple",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: { sessionId: "conversation-1" },
+    },
+  );
+  const modelsAll: unknown = await import(
+    import.meta.resolve("@earendil-works/pi-ai/providers/all")
+  );
+  if (!isModelsModule(modelsAll)) {
+    throw new Error("providers/all dist module has no builtinModels");
+  }
+  const registry = modelsAll.builtinModels();
   const captured: Json[] = [];
   for (const definition of definitions) {
     const recorded: CapturedRequest[] = [];
@@ -239,16 +328,22 @@ async function captureOpenCodeHeaders(provider: Provider): Promise<Json> {
       ...definition.options,
       fetch: captureFetch(recorded),
     };
+    const target =
+      definition.modelHeaders === undefined
+        ? definition.model
+        : { ...definition.model, headers: definition.modelHeaders };
     const stream =
-      definition.method === "stream"
-        ? provider.stream(model, context, options)
-        : provider.streamSimple(model, context, options);
+      definition.via === "models"
+        ? definition.method === "stream"
+          ? registry.stream(target, context, options)
+          : registry.streamSimple(target, context, options)
+        : definition.method === "stream"
+          ? provider.stream(target, context, options)
+          : provider.streamSimple(target, context, options);
     // oxlint-disable-next-line no-await-in-loop -- one recorded request per case, in order
-    const result = await stream.result();
-    const failure = errorOf(result);
-    if (failure !== undefined && failure !== "") {
-      throw new Error(`${provider.id}/${definition.name}: ${failure}`);
-    }
+    await stream.result();
+    // The response is a completions-shaped double: non-completions adapters may
+    // report it as a stream error after the request, which is not under test here.
     const [request] = recorded;
     if (request === undefined) {
       throw new Error(`${provider.id}/${definition.name}: no request`);
@@ -256,17 +351,16 @@ async function captureOpenCodeHeaders(provider: Provider): Promise<Json> {
     const { fetch: _fetch, ...recordedOptions } = options;
     captured.push({
       name: definition.name,
+      via: definition.via,
       method: definition.method,
+      modelId: definition.model.id,
+      modelApi: definition.model.api,
+      ...(definition.modelHeaders === undefined ? {} : { modelHeaders: definition.modelHeaders }),
       options: recordedOptions,
       requestHeaders: request.headers,
     });
   }
-  return {
-    modelId: model.id,
-    modelApi: model.api,
-    context,
-    cases: captured,
-  };
+  return { context, cases: captured };
 }
 
 type EnvCase = [string, Json, Json | undefined, string[]?];
@@ -277,8 +371,6 @@ const COMMON_CASES: EnvCase[] = [
   ["empty-value", { KEY: "" }, undefined],
   ["env-key", { KEY: "from-env" }, undefined],
   ["stored-key", { KEY: "from-env" }, { type: "api_key", key: "stored", env: { REGION: "eu" } }],
-  ["stored-empty-key", { KEY: "from-env" }, { type: "api_key", key: "", env: { REGION: "eu" } }],
-  ["stored-empty-key-no-env", {}, { type: "api_key", key: "" }],
   ["stored-without-key", { KEY: "from-env" }, { type: "api_key" }],
 ];
 

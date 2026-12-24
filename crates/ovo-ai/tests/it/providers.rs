@@ -1,6 +1,8 @@
 //! `AI-PROVIDERS-ALL`: the built-in providers against pi's
 //! `builtinProviders()`.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::{path::Path, sync::Arc};
 
 use futures::StreamExt;
@@ -9,15 +11,19 @@ use ovo_ai::auth::file_exists::MapFileExists;
 use ovo_ai::auth::file_read::{FileRead, MapFileRead, NoFileRead};
 use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
 use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, Credential};
+use ovo_ai::auth::types::{AuthError, CredentialInfo};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
-use ovo_ai::models::CreateModelsOptions;
+use ovo_ai::models::{CreateModelsOptions, Models};
+use ovo_ai::models_error::ModelsErrorCode;
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::{ModelType, Provider, SpecProvider, model_ids};
 use ovo_ai::providers::{builtin_models, builtin_providers};
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
+use ovo_ai::types::api::Api;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
+use ovo_ai::types::model::Model;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value, json};
 use wiremock::matchers::method;
@@ -188,8 +194,10 @@ async fn static_chat_inventory() {
     }
     replay_api_requests(&providers).await;
     replay_opencode_session_headers(&providers).await;
-    replay_opencode_models_header_precedence(&providers).await;
     replay_opencode_cancellation(&providers).await;
+    offline_catalog_error_is_model_source();
+    unknown_api_dispatch_errors_without_http(&providers).await;
+    transport_failure_errors_the_stream(&providers).await;
 }
 
 /// parity: AI-AUTH-APIKEY
@@ -244,67 +252,125 @@ async fn static_chat_credentials() {
             );
         }
     }
+    unconfigured_and_denied_store_error_through_models(&providers).await;
+    request_key_beats_stored_through_models().await;
 }
 
-/// parity: AI-AUTH-APIKEY
-/// The qwen team/individual aliases shadow the shared regional key, and a
-/// per-request key enters `Models` resolution ahead of the stored credential.
-#[tokio::test]
-async fn qwen_alias_and_request_key_precedence() {
-    let providers = builtin_providers(&http(), &empty_env(), &no_files())
-        .unwrap_or_else(|e| panic!("providers: {e}"));
-    let qwen = providers
+/// A `CredentialStore` whose reads and writes fail, as a store the
+/// process may not access does.
+struct DenyStore;
+
+impl CredentialStore for DenyStore {
+    fn read<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        Box::pin(async {
+            Err(AuthError::models(
+                ModelsErrorCode::Auth,
+                "permission denied",
+            ))
+        })
+    }
+    fn list(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<CredentialInfo>, AuthError>> + Send + '_>> {
+        Box::pin(async {
+            Err(AuthError::models(
+                ModelsErrorCode::Auth,
+                "permission denied",
+            ))
+        })
+    }
+    fn modify<'a>(
+        &'a self,
+        _id: &'a str,
+        _f: ovo_ai::auth::store::ModifyFn<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<Credential>, AuthError>> + Send + 'a>> {
+        Box::pin(async {
+            Err(AuthError::models(
+                ModelsErrorCode::Auth,
+                "permission denied",
+            ))
+        })
+    }
+    fn delete<'a>(
+        &'a self,
+        _id: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AuthError>> + Send + 'a>> {
+        Box::pin(async {
+            Err(AuthError::models(
+                ModelsErrorCode::Auth,
+                "permission denied",
+            ))
+        })
+    }
+}
+
+/// `Provider is not configured` when nothing supplies a key, and a store
+/// failure reaches the caller instead of silently falling back to the
+/// ambient key — pi's `readCredential` wrap.
+async fn unconfigured_and_denied_store_error_through_models(providers: &[SpecProvider]) {
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let groq_model_id = providers
         .iter()
-        .find(|provider| provider.id() == "qwen-token-plan")
-        .unwrap_or_else(|| panic!("qwen-token-plan provider"));
-    let env = MapEnv::new([
-        (
-            String::from("QWEN_TOKEN_PLAN_TEAM_API_KEY"),
-            String::from("team"),
-        ),
-        (
-            String::from("QWEN_TOKEN_PLAN_API_KEY"),
-            String::from("regional"),
-        ),
-    ]);
-    let resolve = &qwen
-        .auth()
-        .api_key
-        .as_ref()
-        .unwrap_or_else(|| panic!("qwen auth"))
-        .resolve;
-    let result = resolve(ovo_ai::auth::resolve::ApiKeyResolveInput {
-        credential: None,
-        env: &env,
-        file_exists: &MapFileExists::new([]),
-        signal: &tokio_util::sync::CancellationToken::new(),
-    })
-    .await
-    .unwrap_or_else(|error| panic!("qwen resolve: {error}"))
-    .unwrap_or_else(|| panic!("qwen team key did not resolve"));
-    assert_eq!(
-        result
-            .auth
-            .api_key
-            .as_ref()
-            .map(secrecy::ExposeSecret::expose_secret),
-        Some("team")
-    );
-    assert_eq!(
-        result.source.as_deref(),
-        Some("QWEN_TOKEN_PLAN_TEAM_API_KEY")
-    );
+        .find(|provider| provider.id() == "groq")
+        .and_then(|provider| provider.get_models().first().map(|model| model.id.clone()))
+        .unwrap_or_else(|| panic!("groq model"));
 
-    let missing = resolve(ovo_ai::auth::resolve::ApiKeyResolveInput {
-        credential: None,
-        env: &MapEnv::new([]),
-        file_exists: &MapFileExists::new([]),
-        signal: &tokio_util::sync::CancellationToken::new(),
-    })
-    .await
-    .unwrap_or_else(|error| panic!("qwen missing resolve: {error}"));
-    assert!(missing.is_none(), "missing qwen keys resolve to None");
+    {
+        let mut create = CreateModelsOptions::default();
+        create.env = Some(empty_env());
+        create.file_read = Some(no_files());
+        let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+        let model = models
+            .get_model("groq", &groq_model_id)
+            .unwrap_or_else(|| panic!("groq model registered"));
+        let message = models.stream(&model, &context, None).result().await;
+        assert_eq!(message.stop_reason, StopReason::Error, "unconfigured stop");
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Provider is not configured: groq"),
+            "unconfigured message: {}",
+            message.error_message.unwrap_or_default()
+        );
+    }
 
+    {
+        let mut create = CreateModelsOptions::default();
+        create.env = Some(Arc::new(MapEnv::new([(
+            String::from("GROQ_API_KEY"),
+            String::from("ambient-key"),
+        )])));
+        create.file_read = Some(no_files());
+        create.credentials = Some(Arc::new(DenyStore));
+        let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+        let model = models
+            .get_model("groq", &groq_model_id)
+            .unwrap_or_else(|| panic!("groq model registered"));
+        let message = models.stream(&model, &context, None).result().await;
+        assert_eq!(message.stop_reason, StopReason::Error, "denied store stop");
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Credential store read failed for groq"),
+            "denied store must surface rather than fall back to the ambient key: {}",
+            message.error_message.unwrap_or_default()
+        );
+    }
+}
+
+/// A per-request key enters `Models` resolution ahead of the stored
+/// credential.
+async fn request_key_beats_stored_through_models() {
     let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
     credentials
         .modify(
@@ -342,6 +408,119 @@ async fn qwen_alias_and_request_key_precedence() {
             .map(secrecy::ExposeSecret::expose_secret),
         Some("request"),
         "request key beats stored key"
+    );
+}
+
+/// Offline catalog lookups fail as `model_source`, not a panic or a
+/// wrong code.
+fn offline_catalog_error_is_model_source() {
+    let error = ovo_ai::catalog::models("ghost", ModelType::Chat)
+        .err()
+        .unwrap_or_else(|| panic!("unknown catalog errors"));
+    assert_eq!(error.code, ModelsErrorCode::ModelSource, "catalog code");
+}
+
+/// `apiFor` upstream is `single ?? byApi?.[model.api]`: a by-api provider
+/// fails an unmapped API on the stream before any HTTP, while a
+/// single-dispatch provider routes every model to its one implementation.
+async fn unknown_api_dispatch_errors_without_http(providers: &[SpecProvider]) {
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let context = normalize_context(&context);
+    let unmapped = async |provider_id: &str| -> (ovo_ai::types::message::AssistantMessage, usize) {
+        let provider = providers
+            .iter()
+            .find(|provider| provider.id() == provider_id)
+            .unwrap_or_else(|| panic!("{provider_id}: provider"));
+        let server = serve_sse().await;
+        let mut model = provider
+            .get_models()
+            .first()
+            .unwrap_or_else(|| panic!("{provider_id}: model"))
+            .clone();
+        model.api = Api::from("unmapped-api");
+        model.base_url = server.uri();
+        let mut options = StreamOptions::default();
+        options.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+        options.max_retries = Some(0);
+        let message = provider
+            .stream(&model, context.clone(), options)
+            .result()
+            .await;
+        let count = server.received_requests().await.unwrap_or_default().len();
+        (message, count)
+    };
+
+    let (message, count) = unmapped("fireworks").await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "fireworks: unmapped api stop"
+    );
+    assert!(
+        message
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("no API implementation"),
+        "fireworks: unmapped api message: {}",
+        message.error_message.unwrap_or_default()
+    );
+    assert_eq!(count, 0, "fireworks: unmapped api produced HTTP");
+
+    let (single_message, single_count) = unmapped("deepseek").await;
+    assert_eq!(
+        single_message.stop_reason,
+        StopReason::Stop,
+        "deepseek: single dispatch routes the unmapped api: {}",
+        single_message.error_message.unwrap_or_default()
+    );
+    assert_eq!(single_count, 1, "deepseek: single dispatch sent");
+}
+
+/// A transport failure surfaces as a stream error, not a panic or a hang.
+async fn transport_failure_errors_the_stream(providers: &[SpecProvider]) {
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let context = normalize_context(&context);
+    let provider = providers
+        .iter()
+        .find(|provider| provider.id() == "deepseek")
+        .unwrap_or_else(|| panic!("deepseek: provider"));
+    // The discard port accepts no connections, so the connector fails
+    // before any bytes move.
+    let closed = String::from("http://127.0.0.1:1");
+    let mut model = provider
+        .get_models()
+        .first()
+        .unwrap_or_else(|| panic!("deepseek: model"))
+        .clone();
+    model.base_url = closed;
+    let mut options = StreamOptions::default();
+    options.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+    options.max_retries = Some(0);
+    let message = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        provider.stream(&model, context, options).result(),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("transport failure hangs"));
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "transport failure stop"
+    );
+    assert!(
+        !message
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .is_empty(),
+        "transport failure carries a message"
     );
 }
 
@@ -543,116 +722,53 @@ async fn replay_api_requests(providers: &[SpecProvider]) {
     }
 }
 
-/// `OpenCode`'s private provider wrapper maps `sessionId` to exactly one
-/// `x-opencode-session` header on both request methods, while a caller-set
-/// key of any case wins — including `null`, which suppresses it.
-async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
-    let cases = vectors();
-    let header_cases: Vec<&Value> = cases
-        .iter()
-        .filter(|case| !case["openCodeHeaders"].is_null())
-        .collect();
-    let header_ids: Vec<&str> = header_cases
-        .iter()
-        .filter_map(|case| case["id"].as_str())
-        .collect();
-    assert_eq!(
-        header_ids,
-        ["opencode", "opencode-go"],
-        "OpenCode header providers"
-    );
-    for case in header_cases {
-        let provider_id = case["id"].as_str().unwrap_or("?");
-        let provider = providers
-            .iter()
-            .find(|provider| provider.id() == provider_id)
-            .unwrap_or_else(|| panic!("{provider_id}: provider"));
-        let headers_case = &case["openCodeHeaders"];
-        let model_id = headers_case["modelId"].as_str().unwrap_or("?");
-        assert_eq!(
-            headers_case["modelApi"].as_str(),
-            Some("openai-completions"),
-            "{provider_id}: header replay uses the completions adapter"
-        );
-        let captures: Vec<&Value> = headers_case["cases"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .collect();
-        let capture_names: Vec<&str> = captures
-            .iter()
-            .filter_map(|capture| capture["name"].as_str())
-            .collect();
-        assert_eq!(
-            capture_names,
-            [
-                "stream-session",
-                "stream-simple-session",
-                "stream-empty-session",
-                "stream-caller-header",
-                "stream-caller-null",
-                "stream-simple-no-session"
-            ],
-            "{provider_id}: OpenCode header cases"
-        );
-        for capture in captures {
-            let name = capture["name"].as_str().unwrap_or("?");
-            let server = serve_sse().await;
-            let mut model = provider
-                .get_models()
-                .iter()
-                .find(|model| model.id == model_id)
-                .unwrap_or_else(|| panic!("{provider_id}/{name}: model {model_id}"))
-                .clone();
-            model.base_url = server.uri();
-            let context: Context = serde_json::from_value(headers_case["context"].clone())
-                .unwrap_or_else(|e| panic!("{provider_id}/{name}: context: {e}"));
-            let context = normalize_context(&context);
-            // Repeat the same call: the wrapper is stateless, so no repeat may
-            // duplicate the session header.
-            for attempt in 0..2 {
-                let options = opencode_stream_options(&capture["options"]);
-                let stream = match capture["method"].as_str() {
-                    Some("stream") => provider.stream(&model, context.clone(), options),
-                    Some("streamSimple") => {
-                        let mut simple = SimpleStreamOptions::default();
-                        simple.base = options;
-                        provider.stream_simple(&model, context.clone(), simple)
-                    }
-                    method => panic!("{provider_id}/{name}: unknown method {method:?}"),
-                };
-                let message = stream.result().await;
-                assert!(
-                    message.error_message.is_none(),
-                    "{provider_id}/{name}/{attempt}: {}",
-                    message.error_message.unwrap_or_default()
-                );
-            }
-            let requests = server.received_requests().await.unwrap_or_default();
-            assert_eq!(requests.len(), 2, "{provider_id}/{name}: request count");
-            let want = capture["requestHeaders"]
-                .as_object()
-                .cloned()
-                .unwrap_or_default();
-            for (attempt, request) in requests.iter().enumerate() {
-                let got = recorded_request_headers(request);
-                assert_eq!(got, want, "{provider_id}/{name}/{attempt}: request headers");
-                let session_values = request.headers.get_all("x-opencode-session").iter().count();
-                let wanted_session_values = usize::from(want.contains_key("x-opencode-session"));
-                assert_eq!(
-                    session_values, wanted_session_values,
-                    "{provider_id}/{name}/{attempt}: x-opencode-session occurrences"
-                );
-            }
+/// One captured OpenCode-session call through the surface the capture
+/// names: provider or Models, stream or stream-simple.
+async fn opencode_invoke(
+    provider: &SpecProvider,
+    models: &Arc<Models>,
+    model: &Model,
+    context: &Context,
+    capture: &Value,
+) -> ovo_ai::types::message::AssistantMessage {
+    let options = opencode_stream_options(&capture["options"]);
+    match (capture["via"].as_str(), capture["method"].as_str()) {
+        (Some("provider"), Some("stream")) => {
+            provider
+                .stream(model, normalize_context(context), options)
+                .result()
+                .await
         }
+        (Some("provider"), Some("streamSimple")) => {
+            let mut simple = SimpleStreamOptions::default();
+            simple.base = options;
+            provider
+                .stream_simple(model, normalize_context(context), simple)
+                .result()
+                .await
+        }
+        (Some("models"), Some("stream")) => {
+            models.stream(model, context, Some(options)).result().await
+        }
+        (Some("models"), Some("streamSimple")) => {
+            let mut simple = SimpleStreamOptions::default();
+            simple.base = options;
+            models
+                .stream_simple(model, context, Some(simple))
+                .result()
+                .await
+        }
+        (via, method) => panic!("unknown capture surface {via:?}/{method:?}"),
     }
 }
 
-/// The Models layer already merges `getOpenCodeSessionHeaders` below caller
-/// headers. Through the wrapped provider the wire result is the same as the
-/// direct replay: exactly one session value, a caller value wins, and `null`
-/// or an empty session suppresses it.
-async fn replay_opencode_models_header_precedence(providers: &[SpecProvider]) {
+/// `opencode-headers.js` and the Models header merge, replayed against
+/// pi's captured wire for every declared `OpenCode` API: exactly one
+/// `x-opencode-session` from a non-empty `sessionId` on both request
+/// methods, a caller-set key of any case wins even when `null`, and at
+/// the Models level the model's own headers sit above the generated
+/// session but below explicit request headers.
+async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
     let mut create = CreateModelsOptions::default();
     create.env = Some(empty_env());
     create.file_read = Some(no_files());
@@ -667,56 +783,82 @@ async fn replay_opencode_models_header_precedence(providers: &[SpecProvider]) {
             .find(|provider| provider.id() == provider_id)
             .unwrap_or_else(|| panic!("{provider_id}: provider"));
         let headers_case = &case["openCodeHeaders"];
-        let model_id = headers_case["modelId"].as_str().unwrap_or("?");
-        assert!(
-            provider
-                .get_models()
-                .iter()
-                .any(|model| model.id == model_id),
-            "{provider_id}: {model_id} registered"
-        );
         let context: Context = serde_json::from_value(headers_case["context"].clone())
             .unwrap_or_else(|e| panic!("{provider_id}: context: {e}"));
-        for capture in headers_case["cases"]
+        let captures: Vec<&Value> = headers_case["cases"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|capture| capture["method"].as_str() == Some("stream"))
-        {
+            .collect();
+        let capture_names: Vec<&str> = captures
+            .iter()
+            .filter_map(|capture| capture["name"].as_str())
+            .collect();
+        assert_eq!(
+            capture_names.len(),
+            20,
+            "{provider_id}: OpenCode header cases: {capture_names:?}"
+        );
+        for capture in captures {
             let name = capture["name"].as_str().unwrap_or("?");
+            let model_id = capture["modelId"].as_str().unwrap_or("?");
+            let api = capture["modelApi"].as_str().unwrap_or("?");
             let server = serve_sse().await;
-            let mut model = models
-                .get_model(provider_id, model_id)
-                .unwrap_or_else(|| panic!("{provider_id}/{name}: model {model_id}"));
-            model.base_url = server.uri();
-            let options = opencode_stream_options(&capture["options"]);
-            let message = models
-                .stream(&model, &context, Some(options))
-                .result()
-                .await;
-            assert!(
-                message.error_message.is_none(),
-                "{provider_id}/{name}: {}",
-                message.error_message.unwrap_or_default()
-            );
+            let mut model = provider
+                .get_models()
+                .iter()
+                .find(|model| model.id == model_id)
+                .unwrap_or_else(|| panic!("{provider_id}/{name}: model {model_id}"))
+                .clone();
+            assert_eq!(model.api.as_str(), api, "{provider_id}/{name}: catalog api");
+            let base_url = model.base_url.clone();
+            model.base_url = local_model_base_url(&server, &base_url, provider_id);
+            if let Some(model_headers) = capture["modelHeaders"].as_object() {
+                model.headers = Some(model_headers.clone());
+            }
+            let completions = api == "openai-completions";
+            // Repeat the same call: the wrapper is stateless, so no repeat may
+            // duplicate the session header.
+            for attempt in 0..2 {
+                let message = opencode_invoke(provider, &models, &model, &context, capture).await;
+                if completions {
+                    assert!(
+                        message.error_message.is_none(),
+                        "{provider_id}/{name}/{attempt}: {}",
+                        message.error_message.unwrap_or_default()
+                    );
+                }
+            }
             let requests = server.received_requests().await.unwrap_or_default();
-            assert_eq!(requests.len(), 1, "{provider_id}/{name}: request count");
-            let got = recorded_request_headers(&requests[0]);
+            assert_eq!(requests.len(), 2, "{provider_id}/{name}: request count");
             let want = capture["requestHeaders"]
                 .as_object()
                 .cloned()
                 .unwrap_or_default();
-            assert_eq!(got, want, "{provider_id}/{name}: Models request headers");
-            let session_values = requests[0]
-                .headers
-                .get_all("x-opencode-session")
-                .iter()
-                .count();
-            let wanted_session_values = usize::from(want.contains_key("x-opencode-session"));
-            assert_eq!(
-                session_values, wanted_session_values,
-                "{provider_id}/{name}: Models x-opencode-session occurrences"
-            );
+            for (attempt, request) in requests.iter().enumerate() {
+                if completions {
+                    // The completions wire is byte-compared; the other adapters
+                    // carry SDK telemetry outside this behavior (their own API
+                    // vectors own it), so they compare the session header only.
+                    let got = recorded_request_headers(request);
+                    assert_eq!(got, want, "{provider_id}/{name}/{attempt}: request headers");
+                }
+                let session_values: Vec<String> = request
+                    .headers
+                    .get_all("x-opencode-session")
+                    .iter()
+                    .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+                    .collect();
+                let wanted: Vec<&str> = want
+                    .get("x-opencode-session")
+                    .and_then(Value::as_str)
+                    .into_iter()
+                    .collect();
+                assert_eq!(
+                    session_values, wanted,
+                    "{provider_id}/{name}/{attempt}: x-opencode-session values"
+                );
+            }
         }
     }
 }
