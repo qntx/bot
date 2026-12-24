@@ -18,6 +18,9 @@ position. A replaceable built-in loses **all** its registrations if any tool,
 command or flag name conflicts with a non-replaceable owner in the same
 category. This produces one warning.
 
+Tool schemas must declare `"type": "object"` at the root. A missing type or
+a union alone can permit non-object arguments and fails registration.
+
 Across the remaining factories the first tool, flag or renderer wins. Tool
 conflicts produce diagnostics. Duplicate commands receive invocation names
 like `search:1` and `search:2`, advancing past names already taken. Inspect

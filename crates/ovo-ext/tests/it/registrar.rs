@@ -11,7 +11,7 @@ use ovo_ext::{
 };
 use ovo_session::{NewSessionOptions, Session, SystemSources};
 use proptest::prelude::*;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::time::{self, Instant};
 
 struct Factory<F> {
@@ -78,17 +78,20 @@ impl AgentTool for TestTool {
     }
 }
 
-fn tool(kind: &str) -> Arc<dyn AgentTool> {
+fn tool(schema: Value) -> Arc<dyn AgentTool> {
+    let Value::Object(parameters) = schema else {
+        panic!("expected a schema map")
+    };
     Arc::new(TestTool(Tool {
         name: "search".into(),
         description: String::new(),
-        parameters: std::iter::once(("type".into(), Value::from(kind))).collect(),
+        parameters,
         constrained_sampling: None,
     }))
 }
 
 fn all(r: &mut Registrar) -> Result<(), ExtensionError> {
-    r.register_tool(tool("object"))?;
+    r.register_tool(tool(json!({"type": "object"})))?;
     r.register_command(command("name"))?;
     r.register_flag(flag("verbose"))?;
     r.register_message_renderer("msg".into(), |_| View::Text("first".into()))?;
@@ -121,10 +124,16 @@ async fn registrar_transactions() {
     );
 
     let first = factory("first", ExtensionKind::Linked, |r| {
-        assert_eq!(
-            r.register_tool(tool("array")),
-            Err(ExtensionError::InvalidSchema)
-        );
+        for schema in [
+            json!({"type": "array"}),
+            json!({"anyOf": [{"type": "object"}, {"type": "null"}]}),
+            json!({}),
+        ] {
+            assert_eq!(
+                r.register_tool(tool(schema)),
+                Err(ExtensionError::InvalidSchema)
+            );
+        }
         assert_eq!(
             r.register_command(command("")),
             Err(ExtensionError::EmptyCommand)
@@ -216,7 +225,7 @@ proptest! {
             }
             factory(id, ExtensionKind::Builtin, move |r| {
                 match collision {
-                    "tool" => r.register_tool(tool("object"))?,
+                    "tool" => r.register_tool(tool(json!({"type": "object"})))?,
                     "command" => r.register_command(command("name"))?,
                     "flag" => r.register_flag(flag("verbose"))?,
                     _ => r.register_command(command("verbose"))?,
@@ -438,6 +447,42 @@ async fn notifications() {
         calls.load(Ordering::Relaxed),
         3,
         "only the first listener remains on the original runner"
+    );
+
+    lifecycle_failure(&session).await;
+}
+
+async fn lifecycle_failure(session: &Session) {
+    let failed = factory("broken", ExtensionKind::Linked, |r| {
+        r.on(Handler::SessionStart(Box::new(|_, _| {
+            Box::pin(std::future::ready(Err(ExtensionError::Failed)))
+        })));
+        Ok(())
+    });
+    let started = Arc::new(OnceLock::new());
+    let observed = Arc::clone(&started);
+    let later = factory("later", ExtensionKind::Linked, move |r| {
+        let seen = Arc::clone(&observed);
+        r.on(Handler::SessionStart(Box::new(move |header, _| {
+            seen.set(header.id().to_owned()).expect("one start");
+            Box::pin(std::future::ready(Ok(())))
+        })));
+        Ok(())
+    });
+    let runner = Runner::load(vec![failed, later]).await;
+    let errors = runner.notification_errors();
+    runner
+        .dispatch(ExtensionEvent::SessionStart(session.header().clone()))
+        .await
+        .expect("isolated failure");
+    assert_eq!(
+        started.get().map(String::as_str),
+        Some(session.header().id()),
+        "later listener ran"
+    );
+    assert!(
+        matches!(errors.borrow().as_ref(), Some(ExtensionError::At { owner, event: "session_start", source }) if owner == "broken" && **source == ExtensionError::Failed),
+        "missing lifecycle failure"
     );
 }
 

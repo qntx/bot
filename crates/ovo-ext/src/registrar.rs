@@ -133,15 +133,10 @@ impl Registrar {
     /// Register a callable tool.
     ///
     /// # Errors
-    /// Rejects an explicitly non-object parameter type. The schema itself is
-    /// already an object by construction in `ovo_ai::types::tool::Tool`.
+    /// Requires a root `"type": "object"` constraint on tool arguments.
     pub fn register_tool(&mut self, tool: Arc<dyn AgentTool>) -> Result<(), ExtensionError> {
         let declaration = tool.tool();
-        if declaration
-            .parameters
-            .get("type")
-            .is_some_and(|kind| kind != "object")
-        {
+        if declaration.parameters.get("type").and_then(Value::as_str) != Some("object") {
             return Err(ExtensionError::InvalidSchema);
         }
         let item = self.named(declaration.name.clone(), tool);
