@@ -85,32 +85,16 @@ fn uuid_v7_zero(timestamp_ms: i64, sequence: u64) -> String {
     out
 }
 
-/// Parsed `OVO_TEST_FAUX_SCRIPT`: model definitions and scripted responses.
-type FauxScript = (Vec<serde_json::Value>, Vec<serde_json::Value>);
-
 /// Read and parse `OVO_TEST_FAUX_SCRIPT`; `None` when unset.
 ///
 /// # Errors
 /// Malformed JSON or shape is a plain error message: this is a test-only
 /// path, the harness controls the input.
-pub(crate) fn script_from_env() -> Result<Option<FauxScript>, String> {
+pub(crate) fn script_from_env() -> Result<Option<ovo_testkit::faux::FauxScript>, String> {
     let Ok(path) = std::env::var("OVO_TEST_FAUX_SCRIPT") else {
         return Ok(None);
     };
-    let text = std::fs::read_to_string(&path).map_err(|e| format!("{path}: {e}"))?;
-    let json: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
-    let models = json
-        .get("models")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    let responses = json
-        .get("responses")
-        .and_then(serde_json::Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    Ok(Some((models, responses)))
+    ovo_testkit::faux::read_faux_script(path).map(Some)
 }
 
 type SharedLog = Arc<Mutex<()>>;
@@ -169,8 +153,7 @@ fn logging_step(
     log_path: Option<&str>,
     log: &SharedLog,
 ) -> Result<FauxResponseStep, String> {
-    let message: AssistantMessage = serde_json::from_value(response.clone())
-        .map_err(|e| format!("invalid scripted assistant message: {e}"))?;
+    let message: AssistantMessage = ovo_testkit::faux::faux_assistant_message_from_json(response)?;
     let log_path = log_path.map(str::to_owned);
     let log = Arc::clone(log);
     Ok(FauxResponseStep::Factory(Box::new(
@@ -202,44 +185,7 @@ pub(crate) fn register(
 ) -> Result<(), String> {
     let definitions = script_models
         .iter()
-        .map(|model| ovo_testkit::faux::FauxModelDefinition {
-            id: model
-                .get("id")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("faux-1")
-                .to_owned(),
-            name: None,
-            reasoning: model
-                .get("reasoning")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false),
-            context_window: model
-                .get("contextWindow")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(128_000),
-            max_tokens: model
-                .get("maxTokens")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(16_384),
-            input: model
-                .get("input")
-                .and_then(serde_json::Value::as_array)
-                .map(|input| {
-                    input
-                        .iter()
-                        .filter_map(|entry| match entry.as_str() {
-                            Some("text") => Some(ovo_ai::types::model::ModelInputModality::Text),
-                            Some("image") => Some(ovo_ai::types::model::ModelInputModality::Image),
-                            _ => None,
-                        })
-                        .collect()
-                }),
-            rank: model.get("rank").and_then(serde_json::Value::as_f64),
-            label: model
-                .get("label")
-                .and_then(serde_json::Value::as_str)
-                .map(str::to_owned),
-        })
+        .map(ovo_testkit::faux::faux_model_definition_from_json)
         .collect();
     let log_path = std::env::var("OVO_TEST_FAUX_LOG").ok();
     let log: SharedLog = Arc::new(Mutex::new(()));

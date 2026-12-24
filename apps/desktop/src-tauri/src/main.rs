@@ -3,8 +3,17 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod session;
+#[cfg(feature = "test-faux")]
+mod test_faux;
 
-use commands::{__specta__fn__app_info, app_info};
+use commands::{
+    __specta__fn__app_info, __specta__fn__session_close, __specta__fn__session_open,
+    __specta__fn__session_send, __specta__fn__session_state, __specta__fn__session_steer,
+    __specta__fn__session_stop, app_info, session_close, session_open, session_send, session_state,
+    session_steer, session_stop,
+};
+use tauri::Manager;
 
 /// The specta builder is shared between `invoke_handler` and the bindings
 /// test, so the exported types always match what the app registers.
@@ -13,7 +22,15 @@ use commands::{__specta__fn__app_info, app_info};
     reason = "collect_commands! emits a redundant fn-pointer cast"
 )]
 fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
-    tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![app_info])
+    tauri_specta::Builder::<tauri::Wry>::new().commands(tauri_specta::collect_commands![
+        app_info,
+        session_open,
+        session_send,
+        session_steer,
+        session_stop,
+        session_close,
+        session_state,
+    ])
 }
 
 #[expect(
@@ -22,7 +39,17 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
 )]
 fn main() -> tauri::Result<()> {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(session::SessionHost::production())
         .invoke_handler(specta_builder().invoke_handler())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
+                let host = window.state::<session::SessionHost>();
+                tauri::async_runtime::block_on(async {
+                    drop(host.close().await);
+                });
+            }
+        })
         .run(tauri::generate_context!())
 }
 

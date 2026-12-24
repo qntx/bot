@@ -1,3 +1,4 @@
+import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite-plus";
 import type { PluginOption } from "vite-plus";
@@ -5,7 +6,7 @@ import type { PluginOption } from "vite-plus";
 const host = process.env.TAURI_DEV_HOST;
 
 export default defineConfig({
-  plugins: [...react()] as PluginOption[],
+  plugins: [tailwindcss(), ...react()] as PluginOption[],
   // Tauri prints its own banner; a cleared screen hides the Rust errors.
   clearScreen: false,
   envPrefix: ["VITE_", "TAURI_ENV_*"],
@@ -18,7 +19,7 @@ export default defineConfig({
   },
   build: {
     // Tauri 2 webview floors: WKWebView on macOS, Chromium on Windows.
-    target: process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari13",
+    target: process.env.TAURI_ENV_PLATFORM === "windows" ? "chrome105" : "safari17",
     minify: process.env.TAURI_ENV_DEBUG === undefined,
     sourcemap: process.env.TAURI_ENV_DEBUG !== undefined,
   },
