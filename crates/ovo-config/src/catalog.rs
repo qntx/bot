@@ -7,7 +7,8 @@ use ovo_ai::types::model::ModelsStoreEntry;
 use serde_json::{Map, Value};
 
 use crate::storage::{
-    Create, DirMode, FileLock, LockError, LockOptions, auth_lock_options, ensure_dir, write_atomic,
+    Create, DirMode, FileLock, LockError, LockOptions, auth_lock_options, create_file_if_missing,
+    ensure_dir, write_atomic,
 };
 
 /// A JSON or schema failure in a models-store document.
@@ -163,7 +164,8 @@ impl CatalogStore {
             ensure_dir(parent, DirMode::Private).map_err(|source| self.io(source))?;
         }
         if !self.path.exists() {
-            write_atomic(&self.path, "{}", Create::Private).map_err(|source| self.io(source))?;
+            create_file_if_missing(&self.path, "{}", Create::Private)
+                .map_err(|source| self.io(source))?;
         }
         Ok(())
     }
@@ -228,5 +230,124 @@ impl CatalogStore {
         let (mut document, _lock) = self.load_locked()?;
         document.shift_remove(id);
         self.write_document(&document)
+    }
+}
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    reason = "catalog storage tests use unwrap for fixture setup"
+)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::storage::{RetryPolicy, auth_lock_options};
+
+    fn empty_entry() -> ModelsStoreEntry {
+        serde_json::from_value(serde_json::json!({
+            "models": [],
+            "checkedAt": 1
+        }))
+        .unwrap()
+    }
+
+    fn lock_path(path: &Path) -> PathBuf {
+        let real = std::fs::canonicalize(path).unwrap();
+        let mut lock = real.as_os_str().to_os_string();
+        lock.push(".lock");
+        PathBuf::from(lock)
+    }
+
+    #[test]
+    fn invalid_utf8_is_rejected_without_mutation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        std::fs::write(&path, [0xef, 0xbf]).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let store = CatalogStore::new(&path);
+
+        let error = store.read("alpha").unwrap_err();
+        assert!(
+            matches!(
+                error,
+                CatalogStoreError::Json {
+                    source: CatalogJsonError::InvalidUtf8,
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        let write_error = store.write("alpha", &empty_entry()).unwrap_err();
+        assert!(
+            matches!(
+                write_error,
+                CatalogStoreError::Json {
+                    source: CatalogJsonError::InvalidUtf8,
+                    ..
+                }
+            ),
+            "{write_error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn lock_timeout_errors_without_mutation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        std::fs::write(&path, "{}").unwrap();
+        let lock = lock_path(&path);
+        std::fs::create_dir(&lock).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let mut options = auth_lock_options();
+        options.retry = RetryPolicy::Backoff {
+            deadline: Duration::from_millis(50),
+        };
+        let store = CatalogStore::with_lock_options(&path, options);
+
+        let error = store.write("alpha", &empty_entry()).unwrap_err();
+        std::fs::remove_dir(&lock).unwrap();
+        assert!(
+            matches!(
+                error,
+                CatalogStoreError::Lock {
+                    source: LockError::Held { .. },
+                    ..
+                }
+            ),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn initialization_never_replaces_an_existing_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        std::fs::write(&path, "{\"alpha\":{\"models\":[]}}").unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        create_file_if_missing(&path, "{}", Create::Private).unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refused_lock_errors_without_mutation() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        std::fs::write(&path, "{}").unwrap();
+        let before = std::fs::read(&path).unwrap();
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o500)).unwrap();
+        let result = CatalogStore::new(&path).write("alpha", &empty_entry());
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let error = result.unwrap_err();
+        assert!(matches!(error, CatalogStoreError::Lock { .. }), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

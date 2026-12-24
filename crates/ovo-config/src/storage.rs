@@ -203,6 +203,45 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
     }))
 }
 
+/// Create `path` with `text` only when it does not exist. `create_new` is
+/// the atomic no-overwrite operation; a racing creator never replaces the
+/// first file.
+pub(crate) fn create_file_if_missing(path: &Path, text: &str, create: Create) -> io::Result<()> {
+    let target = write_target(path);
+    let Some(parent) = target.parent() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file path has no parent directory",
+        ));
+    };
+    ensure_dir(
+        parent,
+        if create == Create::Private {
+            DirMode::Private
+        } else {
+            DirMode::Default
+        },
+    )?;
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if create == Create::Private {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+    let mut file = match options.open(&target) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    sync_dir(parent)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetryPolicy {
     Fixed { attempts: u32, delay: Duration },
