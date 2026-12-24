@@ -368,6 +368,14 @@ const STRICT_SCHEMA: Case[] = [
     options: options(),
   },
   {
+    name: "tools-strict-prefer-unsupported-provider",
+    model: model(),
+    context: ctx([user("read")], "system", [
+      tool("read", { type: "json_schema", strict: "prefer" }),
+    ]),
+    options: options(),
+  },
+  {
     name: "tools-strict-require-unsupported-provider",
     model: model(),
     context: ctx([user("read")], "system", [
@@ -484,6 +492,24 @@ const CHOICES_AND_REASONING: Case[] = [
     model: reasoningModel({ thinkingLevelMap: { off: null, high: "high" } }),
     context: ctx([user("q")]),
     options: options(),
+  },
+  {
+    name: "simple-reasoning-max-mapped",
+    simple: true,
+    model: reasoningModel({
+      thinkingLevelMap: { off: "none", low: "low", medium: null, high: "high", max: "max" },
+    }),
+    context: ctx([user("q")]),
+    options: options({ reasoning: "max" }),
+  },
+  {
+    name: "simple-unsupported-medium-clamps-high",
+    simple: true,
+    model: reasoningModel({
+      thinkingLevelMap: { off: "none", low: "low", medium: null, high: "high", max: "max" },
+    }),
+    context: ctx([user("q")]),
+    options: options({ reasoning: "medium" }),
   },
   {
     name: "simple-clamps-unsupported-xhigh",
