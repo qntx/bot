@@ -559,10 +559,11 @@ where
     let elements = Vec::<Value>::deserialize(d)?;
     let mut models = Vec::new();
     for element in elements {
-        let unknown = matches!(
-            element.get("type").and_then(Value::as_str),
-            Some(kind) if !matches!(kind, "chat" | "image" | "classifier")
-        );
+        let unknown = match element.get("type") {
+            None | Some(Value::Null) => false,
+            Some(Value::String(kind)) => !matches!(kind.as_str(), "chat" | "image" | "classifier"),
+            Some(_) => true,
+        };
         if unknown {
             continue;
         }

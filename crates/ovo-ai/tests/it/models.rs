@@ -2243,6 +2243,7 @@ fn store_entry_drops_unknown_model_types() {
                 "contextWindow": 100, "maxTokens": 10,
             },
             {"type": "video", "id": "v", "name": "v"},
+            {"type": 7, "id": "n", "name": "n"},
         ],
         "checkedAt": -12,
         "lastModified": 1_234_567_890_123_i64,

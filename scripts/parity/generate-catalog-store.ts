@@ -552,8 +552,9 @@ const gamma = entry("gamma", "gamma-chat");
 
 const omittedType = model("remote", "remote-chat");
 const unknownType = { ...model("remote", "future-video"), type: "video" };
+const illTypedType = { ...model("remote", "future-numeric"), type: 7 };
 const remoteWithValidators: JsonObject = {
-  models: [omittedType, unknownType],
+  models: [omittedType, unknownType, illTypedType],
   checkedAt: -12,
   lastModified: 1_234_567_890_123,
   etag: '"W/quoted"',
