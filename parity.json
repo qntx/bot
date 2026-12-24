@@ -344,6 +344,18 @@
       "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
     },
     {
+      "id": "AI-API-MISTRAL",
+      "upstream": [
+        "packages/ai/src/api/mistral-conversations.ts",
+        "packages/ai/src/api/constrained-sampling.ts",
+        "packages/ai/src/api/transform-messages.ts",
+        "packages/ai/src/utils/hash.ts"
+      ],
+      "vectors": ["vectors/ai/mistral-request.json"],
+      "rust": ["crates/ovo-ai/tests/it/mistral.rs"],
+      "classes": ["sdk-headers"]
+    },
+    {
       "id": "AI-MODELS-REGISTRY",
       "upstream": ["packages/ai/src/models.ts", "packages/ai/src/models-store.ts"],
       "vectors": [],
