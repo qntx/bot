@@ -124,8 +124,9 @@
       "id": "AI-HTTP-RETRY",
       "upstream": [
         "packages/ai/src/utils/provider-retry.ts",
-        "node_modules/@anthropic-ai/sdk@0.129.0",
-        "node_modules/openai@7.19.0"
+        "packages/ai/package.json",
+        "packages/ai/src/api/anthropic-messages.ts",
+        "packages/ai/src/api/openai-completions.ts"
       ],
       "vectors": ["vectors/ai/http-retry.json"],
       "rust": ["crates/ovo-ai/tests/it/http_policy.rs"],
@@ -155,8 +156,9 @@
     {
       "id": "AI-HTTP-SSE",
       "upstream": [
-        "node_modules/@anthropic-ai/sdk@0.129.0 internal/decoders/line.js + core/streaming.js",
-        "node_modules/openai@7.19.0 internal/decoders/line.js + core/streaming.js"
+        "packages/ai/package.json",
+        "packages/ai/src/api/anthropic-messages.ts",
+        "packages/ai/src/api/openai-completions.ts"
       ],
       "vectors": ["vectors/ai/sse.json"],
       "rust": ["crates/ovo-ai/tests/it/http_sse.rs"],
@@ -766,7 +768,7 @@
       "id": "JSON-MODE",
       "upstream": [
         "packages/coding-agent/src/modes/print-mode.ts",
-        "packages/coding-agent/src/modes/output-guard.ts",
+        "packages/coding-agent/src/core/output-guard.ts",
         "packages/coding-agent/src/modes/diagnostics-stderr.ts",
         "packages/coding-agent/src/main.ts",
         "packages/coding-agent/src/cli/args.ts"
@@ -1053,7 +1055,7 @@
     },
     {
       "id": "SDK-JSONL",
-      "upstream": [],
+      "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
       "vectors": [],
       "rust": [],
       "classes": [],
@@ -1102,22 +1104,13 @@
       "AI-API-ANTHROPIC",
       "AI-TRANSFORM-MESSAGES"
     ],
-    "packages/ai/test/anthropic-federation-sdk.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-ANTHROPIC"
-    },
-    "packages/ai/test/anthropic-federation.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-ANTHROPIC"
-    },
+    "packages/ai/test/anthropic-federation-sdk.test.ts": ["AI-AUTH-APIKEY"],
+    "packages/ai/test/anthropic-federation.test.ts": ["AI-AUTH-APIKEY"],
     "packages/ai/test/anthropic-force-adaptive-thinking.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-long-cache-retention-e2e.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/anthropic-message-threads.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-ANTHROPIC"
-    },
+    "packages/ai/test/anthropic-message-threads.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-mid-conversation-effort.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-oauth.test.ts": {
       "milestone": "M5",
@@ -1143,10 +1136,7 @@
     "packages/ai/test/azure-openai-completions.test.ts": ["AI-API-AZURE", "AI-PROVIDERS-ALL"],
     "packages/ai/test/azure-openai-responses-reasoning-replay.test.ts": ["AI-API-AZURE"],
     "packages/ai/test/azure-openai-tool-choice.test.ts": ["AI-API-AZURE"],
-    "packages/ai/test/baseten-models.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDERS-ALL"
-    },
+    "packages/ai/test/baseten-models.test.ts": ["AI-PROVIDERS-ALL"],
     "packages/ai/test/bedrock-cache-write-1h-cost.test.ts": {
       "milestone": "M5",
       "capability": "AI-API-BEDROCK"
@@ -1212,7 +1202,7 @@
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
     "packages/ai/test/classifier-models.test.ts": {
-      "milestone": "M6",
+      "milestone": "M5",
       "capability": "AI-CLASSIFIER"
     },
     "packages/ai/test/clamp-max-tokens.test.ts": ["AI-SIMPLE-OPTIONS"],
@@ -1234,10 +1224,7 @@
     "packages/ai/test/compat-env.test.ts": {
       "excluded": "tests the legacy pi-ai API shim (src/compat.ts); ovo keeps no compatibility layer"
     },
-    "packages/ai/test/compat-schema.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDERS-ALL"
-    },
+    "packages/ai/test/compat-schema.test.ts": ["AI-PROVIDERS-ALL"],
     "packages/ai/test/constrained-sampling.test.ts": ["AI-CONSTRAINED-SAMPLING"],
     "packages/ai/test/context-estimate.test.ts": ["AI-ESTIMATE"],
     "packages/ai/test/context-overflow.test.ts": {
@@ -1259,10 +1246,7 @@
     "packages/ai/test/fireworks-model-generation.test.ts": {
       "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
-    "packages/ai/test/fireworks-models.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDERS-ALL"
-    },
+    "packages/ai/test/fireworks-models.test.ts": ["AI-PROVIDERS-ALL"],
     "packages/ai/test/github-copilot-anthropic.test.ts": {
       "milestone": "M5",
       "capability": "AI-API-COPILOT-HEADERS"
@@ -1271,10 +1255,7 @@
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
     },
-    "packages/ai/test/github-copilot-request-size-overflow.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDERS-ALL"
-    },
+    "packages/ai/test/github-copilot-request-size-overflow.test.ts": ["AI-PROVIDERS-ALL"],
     "packages/ai/test/google-ai-ultra-oauth.test.ts": {
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
@@ -1291,53 +1272,20 @@
       "milestone": "M5",
       "capability": "AI-API-GOOGLE-ULTRA"
     },
-    "packages/ai/test/google-raw-stop-reason.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE"
-    },
-    "packages/ai/test/google-shared-convert-tools.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE"
-    },
-    "packages/ai/test/google-shared-gemini3-unsigned-tool-call.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE"
-    },
-    "packages/ai/test/google-shared-image-tool-result-routing.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE"
-    },
-    "packages/ai/test/google-shared-retry.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE"
-    },
-    "packages/ai/test/google-shared-signed-empty-blocks.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE"
-    },
-    "packages/ai/test/google-stop-reason-continuation.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE"
-    },
-    "packages/ai/test/google-stream-errors.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE"
-    },
+    "packages/ai/test/google-raw-stop-reason.test.ts": ["AI-API-GOOGLE"],
+    "packages/ai/test/google-shared-convert-tools.test.ts": ["AI-API-GOOGLE"],
+    "packages/ai/test/google-shared-gemini3-unsigned-tool-call.test.ts": ["AI-API-GOOGLE"],
+    "packages/ai/test/google-shared-image-tool-result-routing.test.ts": ["AI-API-GOOGLE"],
+    "packages/ai/test/google-shared-retry.test.ts": ["AI-API-GOOGLE"],
+    "packages/ai/test/google-shared-signed-empty-blocks.test.ts": ["AI-API-GOOGLE"],
+    "packages/ai/test/google-stop-reason-continuation.test.ts": ["AI-API-GOOGLE"],
+    "packages/ai/test/google-stream-errors.test.ts": ["AI-API-GOOGLE"],
     "packages/ai/test/google-thinking-disable.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/google-thinking-level-map.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE"
-    },
-    "packages/ai/test/google-thinking-signature.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-GOOGLE"
-    },
-    "packages/ai/test/google-vertex-api-key-resolution.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-VERTEX"
-    },
+    "packages/ai/test/google-thinking-level-map.test.ts": ["AI-API-GOOGLE"],
+    "packages/ai/test/google-thinking-signature.test.ts": ["AI-API-GOOGLE"],
+    "packages/ai/test/google-vertex-api-key-resolution.test.ts": ["AI-API-VERTEX"],
     "packages/ai/test/identity.test.ts": ["AI-IDENTITY"],
     "packages/ai/test/image-model-data.test.ts": {
       "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
@@ -1346,7 +1294,7 @@
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
     "packages/ai/test/images-models.test.ts": {
-      "milestone": "M6",
+      "milestone": "M5",
       "capability": "AI-IMAGES"
     },
     "packages/ai/test/images.test.ts": {
@@ -1365,7 +1313,7 @@
       "excluded": "tests lazy dynamic imports of provider modules, a JavaScript bundling concern"
     },
     "packages/ai/test/llama-cpp-classify.test.ts": {
-      "milestone": "M6",
+      "milestone": "M5",
       "capability": "AI-CLASSIFIER"
     },
     "packages/ai/test/max-thinking.test.ts": {
@@ -1377,22 +1325,10 @@
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
     },
-    "packages/ai/test/mistral-http-transport.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-MISTRAL"
-    },
-    "packages/ai/test/mistral-raw-stop-reason.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-MISTRAL"
-    },
-    "packages/ai/test/mistral-reasoning-mode.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-MISTRAL"
-    },
-    "packages/ai/test/mistral-tool-schema.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-MISTRAL"
-    },
+    "packages/ai/test/mistral-http-transport.test.ts": ["AI-API-MISTRAL"],
+    "packages/ai/test/mistral-raw-stop-reason.test.ts": ["AI-API-MISTRAL"],
+    "packages/ai/test/mistral-reasoning-mode.test.ts": ["AI-API-MISTRAL"],
+    "packages/ai/test/mistral-tool-schema.test.ts": ["AI-API-MISTRAL"],
     "packages/ai/test/model-catalog-types.test.ts": {
       "excluded": "TypeScript type-level checks of the generated catalog wrappers"
     },
@@ -1466,7 +1402,7 @@
     "packages/ai/test/openai-completions-tool-result-images.test.ts": ["AI-API-OPENAI-COMPLETIONS"],
     "packages/ai/test/openai-completions-vllm-priority.test.ts": ["AI-API-OPENAI-COMPLETIONS"],
     "packages/ai/test/openai-decisions.test.ts": {
-      "milestone": "M6",
+      "milestone": "M5",
       "capability": "AI-CLASSIFIER"
     },
     "packages/ai/test/openai-reasoning-replay-e2e.test.ts": {
@@ -1495,20 +1431,17 @@
     "packages/ai/test/opencode-model-generation.test.ts": {
       "excluded": "tests the TypeScript catalog generator and its sources, which ovo consumes as built output"
     },
-    "packages/ai/test/opencode-provider-headers.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDERS-ALL"
-    },
+    "packages/ai/test/opencode-provider-headers.test.ts": ["AI-PROVIDERS-ALL"],
     "packages/ai/test/openrouter-cache-write-repro.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
     "packages/ai/test/openrouter-chat-images.test.ts": {
-      "milestone": "M6",
+      "milestone": "M5",
       "capability": "AI-IMAGES"
     },
     "packages/ai/test/openrouter-cost.test.ts": ["AI-OPENROUTER-COST"],
     "packages/ai/test/openrouter-images.test.ts": {
-      "milestone": "M6",
+      "milestone": "M5",
       "capability": "AI-IMAGES"
     },
     "packages/ai/test/openrouter-oauth.test.ts": {
@@ -1524,11 +1457,11 @@
     },
     "packages/ai/test/overflow.test.ts": ["AI-OVERFLOW"],
     "packages/ai/test/pi-decision.test.ts": {
-      "milestone": "M6",
+      "milestone": "M5",
       "capability": "AI-CLASSIFIER"
     },
     "packages/ai/test/pi-image.test.ts": {
-      "milestone": "M6",
+      "milestone": "M5",
       "capability": "AI-IMAGES"
     },
     "packages/ai/test/pi-messages.test.ts": {
@@ -1541,7 +1474,7 @@
       "AI-API-OPENAI-RESPONSES"
     ],
     "packages/ai/test/provider-error-body-passthrough.test.ts": {
-      "milestone": "M6",
+      "milestone": "M5",
       "capability": "AI-IMAGES"
     },
     "packages/ai/test/provider-error-body-regression.test.ts": [
@@ -1554,14 +1487,8 @@
       "AI-API-OPENAI-RESPONSES"
     ],
     "packages/ai/test/provider-retry.test.ts": ["AI-HTTP-RETRY"],
-    "packages/ai/test/providers.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDERS-ALL"
-    },
-    "packages/ai/test/qwen-token-plan-models.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDERS-ALL"
-    },
+    "packages/ai/test/providers.test.ts": ["AI-PROVIDERS-ALL"],
+    "packages/ai/test/qwen-token-plan-models.test.ts": ["AI-PROVIDERS-ALL"],
     "packages/ai/test/radius-oauth.test.ts": {
       "milestone": "M5",
       "capability": "AI-AUTH-OAUTH"
@@ -1591,10 +1518,7 @@
       "AI-API-OPENAI-COMPLETIONS-STREAM",
       "AI-API-OPENAI-RESPONSES"
     ],
-    "packages/ai/test/strict-tool-limits.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-CONSTRAINED-SAMPLING"
-    },
+    "packages/ai/test/strict-tool-limits.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/supports-xhigh.test.ts": ["AI-COST"],
     "packages/ai/test/system-message-replay.test.ts": ["AI-TRANSCRIPT"],
     "packages/ai/test/telemetry-options.test.ts": {
@@ -1604,10 +1528,7 @@
       "excluded": "pi-telemetry is replaced by tracing in the Rust port"
     },
     "packages/ai/test/text.test.ts": ["AI-TRANSCRIPT"],
-    "packages/ai/test/together-models.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDERS-ALL"
-    },
+    "packages/ai/test/together-models.test.ts": ["AI-PROVIDERS-ALL"],
     "packages/ai/test/tokens.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
@@ -1626,7 +1547,7 @@
     ],
     "packages/ai/test/transform-messages-cross-model-thinking.test.ts": ["AI-TRANSFORM-MESSAGES"],
     "packages/ai/test/typesafe-system-one.test.ts": {
-      "milestone": "M6",
+      "milestone": "M5",
       "capability": "AI-CLASSIFIER"
     },
     "packages/ai/test/unicode-surrogate.test.ts": {
@@ -1645,17 +1566,11 @@
     "packages/ai/test/xhigh.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/xiaomi-models.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDERS-ALL"
-    },
+    "packages/ai/test/xiaomi-models.test.ts": ["AI-PROVIDERS-ALL"],
     "packages/ai/test/xiaomi-token-plan-ams-anthropic-empty-signature-smoke.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
-    "packages/ai/test/zai-coding-plan-models.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-PROVIDERS-ALL"
-    },
+    "packages/ai/test/zai-coding-plan-models.test.ts": ["AI-PROVIDERS-ALL"],
     "packages/ai/test/zen.test.ts": {
       "e2e": "calls live provider APIs; ported to tests/e2e and run manually before release"
     },
@@ -1741,26 +1656,10 @@
       "RUNTIME-RECOVERY"
     ],
     "packages/coding-agent/test/settings-manager-compaction.test.ts": ["CONFIG-SETTINGS"],
-    "packages/coding-agent/test/sdk-session-manager.test.ts": {
-      "milestone": "M3",
-      "capability": "SESSION-MANAGER"
-    },
-    "packages/coding-agent/test/session-cwd.test.ts": {
-      "milestone": "M3",
-      "capability": "SESSION-MANAGER"
-    },
-    "packages/coding-agent/test/session-file-invalid.test.ts": {
-      "milestone": "M3",
-      "capability": "SESSION-MANAGER"
-    },
-    "packages/coding-agent/test/session-id-readonly.test.ts": {
-      "milestone": "M3",
-      "capability": "SESSION-MANAGER"
-    },
-    "packages/coding-agent/test/": {
-      "milestone": "M3",
-      "note": "split per file across M3 to M6 as each milestone starts"
-    },
+    "packages/coding-agent/test/sdk-session-manager.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-cwd.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-file-invalid.test.ts": ["SESSION-MANAGER"],
+    "packages/coding-agent/test/session-id-readonly.test.ts": ["SESSION-MANAGER"],
     "packages/agent/test/agent-loop.test.ts": ["AGENT-LOOP"],
     "packages/agent/test/agent.test.ts": ["AGENT-STATE"],
     "packages/agent/test/e2e.test.ts": ["AGENT-STATE"],
@@ -1768,7 +1667,8 @@
       "excluded": "type-level TypeBox inference check; Rust tools receive serde_json::Value params validated by ovo_schema"
     },
     "packages/agent/test/proxy.test.ts": {
-      "excluded": "streamProxy is out of scope for ovo-agent (ARCHITECTURE \u00a71, contract agent-loop \u00a78)"
+      "milestone": "M5",
+      "capability": "AGENT-PROXY"
     },
     "packages/coding-agent/test/tools.test.ts": [
       "TOOLS-READ",
@@ -1899,7 +1799,7 @@
       "COMPACT-BRANCH-SUMMARY"
     ],
     "packages/coding-agent/test/interactive-mode-tree-navigation.test.ts": {
-      "milestone": "M7"
+      "excluded": "OVO-030, terminal UI"
     },
     "packages/coding-agent/test/suite/agent-session-runtime.test.ts": [
       "RUNTIME-LIFECYCLE",
@@ -1917,6 +1817,800 @@
     "packages/coding-agent/test/interactive-mode-resume-missing-cwd.test.ts": ["RUNTIME-LIFECYCLE"],
     "packages/coding-agent/test/interactive-mode-import-command.test.ts": ["RUNTIME-LIFECYCLE"],
     "packages/coding-agent/test/suite/regressions/7290-json-stream-linear.test.ts": ["JSON-EVENTS"],
-    "packages/coding-agent/test/suite/regressions/7911-json-stream-usage.test.ts": ["JSON-EVENTS"]
+    "packages/coding-agent/test/suite/regressions/7911-json-stream-usage.test.ts": ["JSON-EVENTS"],
+    "packages/coding-agent/test/agent-session-concurrent.test.ts": ["HARNESS-SESSION"],
+    "packages/coding-agent/test/suite/agent-session-prompt.test.ts": ["HARNESS-SESSION"],
+    "packages/coding-agent/test/suite/agent-session-tool-orchestration.test.ts": [
+      "HARNESS-SESSION"
+    ],
+    "packages/coding-agent/test/suite/agent-session-tool-result-images.test.ts": [
+      "HARNESS-SESSION"
+    ],
+    "packages/coding-agent/test/suite/lax-message-content.test.ts": ["HARNESS-SESSION"],
+    "packages/coding-agent/test/suite/regressions/1717-2113-agent-session-event-settlement.test.ts": [
+      "HARNESS-SESSION"
+    ],
+    "packages/coding-agent/test/suite/regressions/6363-agent-settled-event.test.ts": [
+      "HARNESS-SESSION"
+    ],
+    "packages/coding-agent/test/test-harness.test.ts": ["HARNESS-SESSION"],
+    "packages/coding-agent/test/agent-session-queued-images.test.ts": ["RUNTIME-QUEUE"],
+    "packages/coding-agent/test/suite/regressions/2023-queued-slash-command-followup.test.ts": [
+      "RUNTIME-QUEUE"
+    ],
+    "packages/coding-agent/test/bash-executor-truncation.test.ts": ["RUNTIME-BASH"],
+    "packages/coding-agent/test/suite/regressions/9068-user-bash-fail-closed.test.ts": [
+      "RUNTIME-BASH"
+    ],
+    "packages/coding-agent/test/config-schemas.test.ts": ["CONFIG-SETTINGS"],
+    "packages/coding-agent/test/config-value-migration.test.ts": ["CONFIG-SETTINGS"],
+    "packages/coding-agent/test/suite/regressions/3616-settings-inmemory-reload.test.ts": [
+      "CONFIG-SETTINGS"
+    ],
+    "packages/coding-agent/test/suite/regressions/7572-provider-retry-settings-merge.test.ts": [
+      "CONFIG-SETTINGS"
+    ],
+    "packages/coding-agent/test/suite/regressions/7829-invalid-settings-warning.test.ts": [
+      "CONFIG-SETTINGS"
+    ],
+    "packages/coding-agent/test/resolve-config-value.test.ts": ["CONFIG-AUTH"],
+    "packages/coding-agent/test/runtime-credentials.test.ts": ["CONFIG-AUTH"],
+    "packages/coding-agent/test/suite/regressions/12164-stored-command-key-auth-status.test.ts": [
+      "CONFIG-AUTH"
+    ],
+    "packages/coding-agent/test/suite/regressions/5661-uppercase-header-values.test.ts": [
+      "CONFIG-AUTH"
+    ],
+    "packages/coding-agent/test/model-registry.test.ts": ["CONFIG-MODELS"],
+    "packages/coding-agent/test/provider-matching.test.ts": ["CONFIG-MODELS"],
+    "packages/coding-agent/test/suite/regressions/8337-utf8-bom-parsing.test.ts": ["CONFIG-MODELS"],
+    "packages/coding-agent/test/deleted-cwd.test.ts": ["HARNESS-PRINT"],
+    "packages/coding-agent/test/flush-stdout.test.ts": ["HARNESS-PRINT"],
+    "packages/coding-agent/test/suite/regressions/12133-sigbreak-shutdown.test.ts": [
+      "HARNESS-PRINT"
+    ],
+    "packages/coding-agent/test/suite/regressions/5724-sigterm-signal-exit.test.ts": [
+      "HARNESS-PRINT"
+    ],
+    "packages/coding-agent/test/max-thinking.test.ts": ["HARNESS-ARGS"],
+    "packages/coding-agent/test/startup-session-name.test.ts": ["HARNESS-ARGS"],
+    "packages/coding-agent/test/suite/regressions/3592-no-builtin-tools-keeps-extension-tools.test.ts": [
+      "HARNESS-ARGS"
+    ],
+    "packages/coding-agent/test/suite/regressions/5109-exclude-tools.test.ts": ["HARNESS-ARGS"],
+    "packages/coding-agent/test/exec-runtime-limit.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/exec-utf8-chunks.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/exec.test.ts": ["TOOLS-EXEC"],
+    "packages/coding-agent/test/image-resize-callers.test.ts": ["TOOLS-READ"],
+    "packages/coding-agent/test/image-resize-worker-teardown.test.ts": ["TOOLS-READ"],
+    "packages/coding-agent/test/tool-result-images.test.ts": ["TOOLS-READ"],
+    "packages/coding-agent/test/output-file-failures.test.ts": ["TOOLS-BASH"],
+    "packages/coding-agent/test/suite/regressions/12066-find-ancestor-glob.test.ts": ["TOOLS-FIND"],
+    "packages/coding-agent/test/stdout-cleanliness.test.ts": ["JSON-MODE"],
+    "packages/coding-agent/test/suite/print-mode-session-start-events.test.ts": ["JSON-MODE"],
+    "packages/coding-agent/test/suite/regressions/7925-toolcall-start-metadata.test.ts": [
+      "JSON-EVENTS"
+    ],
+    "packages/coding-agent/test/model-catalog-protocol.test.ts": ["AI-CATALOG-REMOTE"],
+    "packages/coding-agent/test/model-catalog-refresh.test.ts": ["AI-CATALOG-REMOTE"],
+    "packages/coding-agent/test/models-store.test.ts": ["AI-CATALOG-REMOTE"],
+    "packages/coding-agent/test/remote-catalog-provider.test.ts": ["AI-CATALOG-REMOTE"],
+    "packages/coding-agent/test/suite/regressions/7301-stalled-availability-refresh.test.ts": [
+      "AI-CATALOG-REMOTE"
+    ],
+    "packages/coding-agent/test/model-fallback-diagnostic.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/model-scope-session-replacement.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/preferred-providers.test.ts": ["HARNESS-PRINT-CONFIG"],
+    "packages/coding-agent/test/suite/regressions/3217-scoped-model-order.test.ts": [
+      "HARNESS-PRINT-CONFIG"
+    ],
+    "packages/coding-agent/test/suite/regressions/6949-unavailable-scoped-model.test.ts": [
+      "HARNESS-PRINT-CONFIG"
+    ],
+    "packages/coding-agent/test/suite/regressions/7153-scoped-models-refresh.test.ts": [
+      "HARNESS-PRINT-CONFIG"
+    ],
+    "packages/coding-agent/test/pi-user-agent.test.ts": ["AI-IDENTITY"],
+    "packages/coding-agent/test/sdk-client-identity.test.ts": ["AI-IDENTITY"],
+    "packages/coding-agent/test/source-info.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/suite/regressions/2781-skill-collision-precedence.test.ts": [
+      "HARNESS-RESOURCES"
+    ],
+    "packages/coding-agent/test/system-prompt-updates.test.ts": ["HARNESS-RESOURCES"],
+    "packages/coding-agent/test/suite/regressions/2753-reload-stale-resource-settings.test.ts": [
+      "RES-RELOAD"
+    ],
+    "packages/coding-agent/test/suite/regressions/6999-models-json-hot-reload.test.ts": [
+      "RES-RELOAD"
+    ],
+    "packages/coding-agent/test/suite/regressions/9221-reload-during-tool.test.ts": ["RES-RELOAD"],
+    "packages/coding-agent/test/suite/regressions/11692-dispose-waits-for-oauth-refresh.test.ts": [
+      "RUNTIME-LIFECYCLE"
+    ],
+    "packages/coding-agent/test/suite/regressions/2860-replaced-session-context.test.ts": [
+      "RUNTIME-LIFECYCLE"
+    ],
+    "packages/coding-agent/test/suite/regressions/startup-session-rebind-duplicate-subscription.test.ts": [
+      "RUNTIME-LIFECYCLE"
+    ],
+    "packages/coding-agent/test/usage-totals.test.ts": ["RUNTIME-STATS"],
+    "packages/coding-agent/test/suite/regressions/3317-network-connection-lost-retry.test.ts": [
+      "RUNTIME-RECOVERY"
+    ],
+    "packages/coding-agent/test/suite/regressions/6019-explicit-provider-retry-message.test.ts": [
+      "RUNTIME-RECOVERY"
+    ],
+    "packages/coding-agent/test/suite/regressions/6904-dns-transport-retry.test.ts": [
+      "RUNTIME-RECOVERY"
+    ],
+    "packages/coding-agent/test/suite/regressions/6324-branch-summary-ambient-auth.test.ts": [
+      "COMPACT-BRANCH-SUMMARY"
+    ],
+    "packages/coding-agent/test/suite/regressions/5998-blocked-tool-terminate.test.ts": [
+      "AGENT-LOOP"
+    ],
+    "packages/coding-agent/test/suite/regressions/8935-parallel-preflight-abort.test.ts": [
+      "AGENT-LOOP"
+    ],
+    "packages/coding-agent/test/rpc-client-clear-queue.test.ts": {
+      "milestone": "M4",
+      "capability": "SDK-RPC-CLIENT"
+    },
+    "packages/coding-agent/test/rpc-client-clone.test.ts": {
+      "milestone": "M4",
+      "capability": "SDK-RPC-CLIENT"
+    },
+    "packages/coding-agent/test/rpc-client-process-exit.test.ts": {
+      "milestone": "M4",
+      "capability": "SDK-RPC-CLIENT"
+    },
+    "packages/coding-agent/test/rpc-jsonl.test.ts": {
+      "milestone": "M4",
+      "capability": "RPC-FRAMING"
+    },
+    "packages/coding-agent/test/rpc-prompt-response-semantics.test.ts": {
+      "milestone": "M4",
+      "capability": "RPC-DISPOSITION"
+    },
+    "packages/coding-agent/test/suite/regressions/7150-rpc-prompt-during-compaction.test.ts": {
+      "milestone": "M4",
+      "capability": "RPC-DISPOSITION"
+    },
+    "packages/coding-agent/test/rpc-replacement-diagnostics.test.ts": {
+      "milestone": "M4",
+      "capability": "RPC-COMMANDS"
+    },
+    "packages/coding-agent/test/suite/regressions/10470-rpc-session-replacement-start-once.test.ts": {
+      "milestone": "M4",
+      "capability": "RPC-COMMANDS"
+    },
+    "packages/coding-agent/test/rpc.test.ts": {
+      "milestone": "M4",
+      "capability": "RPC-INTEROP"
+    },
+    "packages/coding-agent/test/suite/regressions/5868-rpc-unknown-command-id.test.ts": {
+      "milestone": "M4",
+      "capability": "RPC-RESPONSE"
+    },
+    "packages/coding-agent/test/auth-check.test.ts": {
+      "milestone": "M5",
+      "capability": "CLI-AUTH"
+    },
+    "packages/coding-agent/test/credential-print.test.ts": {
+      "milestone": "M5",
+      "capability": "CLI-AUTH"
+    },
+    "packages/coding-agent/test/auth-login.test.ts": {
+      "milestone": "M5",
+      "capability": "CLI-LOGIN"
+    },
+    "packages/coding-agent/test/auth-logout.test.ts": {
+      "milestone": "M5",
+      "capability": "CLI-LOGIN"
+    },
+    "packages/coding-agent/test/auth-terminal.test.ts": {
+      "milestone": "M5",
+      "capability": "CLI-LOGIN"
+    },
+    "packages/coding-agent/test/auth-url-copy.test.ts": {
+      "milestone": "M5",
+      "capability": "CLI-LOGIN"
+    },
+    "packages/coding-agent/test/cache-stats.test.ts": {
+      "milestone": "M5",
+      "capability": "RUNTIME-CACHE-WARM"
+    },
+    "packages/coding-agent/test/cache-warmer.test.ts": {
+      "milestone": "M5",
+      "capability": "RUNTIME-CACHE-WARM"
+    },
+    "packages/coding-agent/test/extensions-runner.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-REGISTRAR"
+    },
+    "packages/coding-agent/test/suite/regressions/7193-event-bus-lifecycle.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-REGISTRAR"
+    },
+    "packages/coding-agent/test/agent-session-dynamic-provider.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-PROVIDER"
+    },
+    "packages/coding-agent/test/llama-extension.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-PROVIDER"
+    },
+    "packages/coding-agent/test/llama-model-kind.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-PROVIDER"
+    },
+    "packages/coding-agent/test/model-runtime-modify-models-compat.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-PROVIDER"
+    },
+    "packages/coding-agent/test/suite/agent-session-model-extension.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-PROVIDER"
+    },
+    "packages/coding-agent/test/suite/regressions/8964-extension-provider-streaming.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-PROVIDER"
+    },
+    "packages/coding-agent/test/agent-session-dynamic-tools.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-TOOL-HOOKS"
+    },
+    "packages/coding-agent/test/suite/regressions/2835-tools-allowlist-filters-extension-tools.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-TOOL-HOOKS"
+    },
+    "packages/coding-agent/test/suite/regressions/6162-extension-active-tools-next-turn.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-TOOL-HOOKS"
+    },
+    "packages/coding-agent/test/suite/agent-session-boundaries.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-BOUNDARY"
+    },
+    "packages/coding-agent/test/suite/regressions/3982-message-end-cost-override.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-BOUNDARY"
+    },
+    "packages/coding-agent/test/branch-summary-extensions.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-EVENTS"
+    },
+    "packages/coding-agent/test/compaction-extensions.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-EVENTS"
+    },
+    "packages/coding-agent/test/suite/agent-session-extension-usage.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-EVENTS"
+    },
+    "packages/coding-agent/test/suite/regressions/11264-pi-events-handler-errors.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-EVENTS"
+    },
+    "packages/coding-agent/test/suite/regressions/5080-signal-shutdown-extension-cleanup.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-EVENTS"
+    },
+    "packages/coding-agent/test/suite/regressions/5943-session-start-notify.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-EVENTS"
+    },
+    "packages/coding-agent/test/extensions-input-event.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-COMPOSE"
+    },
+    "packages/coding-agent/test/suite/regressions/9789-context-handler-system-messages.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-COMPOSE"
+    },
+    "packages/coding-agent/test/suite/regressions/8537-custom-message-tool-result-ordering.test.ts": {
+      "milestone": "M5",
+      "capability": "EXT-SEND-MESSAGE"
+    },
+    "packages/coding-agent/test/export-html-ansi-links.test.ts": {
+      "milestone": "M5",
+      "capability": "SESSION-EXPORT"
+    },
+    "packages/coding-agent/test/export-html-cjk.test.ts": {
+      "milestone": "M5",
+      "capability": "SESSION-EXPORT"
+    },
+    "packages/coding-agent/test/export-html-cost.test.ts": {
+      "milestone": "M5",
+      "capability": "SESSION-EXPORT"
+    },
+    "packages/coding-agent/test/export-html-deep-tree.test.ts": {
+      "milestone": "M5",
+      "capability": "SESSION-EXPORT"
+    },
+    "packages/coding-agent/test/export-html-embedded-scripts.test.ts": {
+      "milestone": "M5",
+      "capability": "SESSION-EXPORT"
+    },
+    "packages/coding-agent/test/export-html-skill-block.test.ts": {
+      "milestone": "M5",
+      "capability": "SESSION-EXPORT"
+    },
+    "packages/coding-agent/test/export-html-system-messages.test.ts": {
+      "milestone": "M5",
+      "capability": "SESSION-EXPORT"
+    },
+    "packages/coding-agent/test/export-html-whitespace.test.ts": {
+      "milestone": "M5",
+      "capability": "SESSION-EXPORT"
+    },
+    "packages/coding-agent/test/export-html-xss.test.ts": {
+      "milestone": "M5",
+      "capability": "SESSION-EXPORT"
+    },
+    "packages/coding-agent/test/export-jsonl-share.test.ts": {
+      "milestone": "M5",
+      "capability": "SESSION-EXPORT"
+    },
+    "packages/coding-agent/test/mcp-command.test.ts": {
+      "milestone": "M5",
+      "capability": "MCP-CLI"
+    },
+    "packages/coding-agent/test/mcp-extension.test.ts": {
+      "milestone": "M5",
+      "capability": "MCP-TOOLS"
+    },
+    "packages/coding-agent/test/suite/agent-session-mcp.test.ts": {
+      "milestone": "M5",
+      "capability": "MCP-TOOLS"
+    },
+    "packages/coding-agent/test/mcp-oauth-refresh.test.ts": {
+      "milestone": "M5",
+      "capability": "MCP-TRANSPORT"
+    },
+    "packages/coding-agent/test/mcp-oauth-store.test.ts": {
+      "milestone": "M5",
+      "capability": "MCP-TRANSPORT"
+    },
+    "packages/coding-agent/test/suite/agent-session-mcp-oauth.test.ts": {
+      "milestone": "M5",
+      "capability": "MCP-TRANSPORT"
+    },
+    "packages/coding-agent/test/model-runtime-classifiers.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-CLASSIFIER"
+    },
+    "packages/coding-agent/test/model-runtime-cloudflare-compat.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-API-CLOUDFLARE"
+    },
+    "packages/coding-agent/test/suite/regressions/6768-copilot-compaction-base-url.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-API-COPILOT-HEADERS"
+    },
+    "packages/coding-agent/test/model-runtime-auth-options.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-AUTH-OAUTH"
+    },
+    "packages/coding-agent/test/model-runtime-credential-sync.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-AUTH-OAUTH"
+    },
+    "packages/coding-agent/test/suite/regressions/11520-sdk-summary-oauth-auth.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-AUTH-OAUTH"
+    },
+    "packages/coding-agent/test/suite/regressions/5433-extension-oauth-prompt-input.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-AUTH-OAUTH"
+    },
+    "packages/coding-agent/test/suite/regressions/7027-credential-refresh-hang.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-AUTH-OAUTH"
+    },
+    "packages/coding-agent/test/suite/regressions/8409-aborted-tool-auth-setup.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-AUTH-OAUTH"
+    },
+    "packages/coding-agent/test/model-runtime-images.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-IMAGES"
+    },
+    "packages/coding-agent/test/management-http.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-PROVIDER-DYNAMIC"
+    },
+    "packages/coding-agent/test/radius.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-PROVIDER-DYNAMIC"
+    },
+    "packages/coding-agent/test/nested-tool-calls.test.ts": {
+      "milestone": "M5",
+      "capability": "TOOL-NESTED"
+    },
+    "packages/coding-agent/test/suite/regressions/12124-websocket-connection-limit-retry.test.ts": {
+      "milestone": "M5",
+      "capability": "AI-API-CODEX"
+    },
+    "packages/coding-agent/test/suite/virtual-models.test.ts": {
+      "milestone": "M5",
+      "capability": "MODEL-VIRTUAL"
+    },
+    "packages/coding-agent/test/virtual-models.test.ts": {
+      "milestone": "M5",
+      "capability": "MODEL-VIRTUAL"
+    },
+    "packages/coding-agent/test/codemode-worker-admission.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/codemode-worker-config.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/compaction-extensions-example.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/config.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/crash-log.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/extensions-discovery.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/git-merge-and-resolve-extension.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/git-ssh-url.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/git-update.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/input-transform-streaming-example.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/jev-router-example.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/package-command-paths.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/package-distribution.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/package-manager-ssh.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/package-manager.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/plan-mode-extension.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/plan-mode-utils.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/resource-loader-theme.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/subagent-extension.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/suite/agent-session-codemode.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/suite/regressions/11156-pi-ai-models-virtual-module.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/suite/regressions/6260-inline-extension-naming.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/suite/regressions/7187-malformed-package-manifest.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/suite/regressions/8092-extension-realpath-jiti.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/suite/regressions/8237-node-sea-extension-loading.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/suite/regressions/8261-subagent-project-trust.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/suite/regressions/8423-extension-factory-failure.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/suite/regressions/9540-extension-loader-lazy.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/suite/regressions/extension-factory-cache.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/trigger-compact-extension.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/version-check.test.ts": {
+      "excluded": "OVO-005, pi packages and scripting"
+    },
+    "packages/coding-agent/test/assistant-message.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/bash-execution-width.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/bug-report.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/changelog.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/chat-viewport.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/clipboard-command.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/clipboard-image-bmp-conversion.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/clipboard-image-native-errors.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/clipboard-image.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/clipboard-paste-file-paths.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/clipboard.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/code-highlighter.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/codemode-renderer.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/collapsible-message-components.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/config-selector-keybindings.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/config-selector.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/custom-editor-keybindings.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/custom-message.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/diff.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/easter-egg-radius.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/extension-editor.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/extension-keybinding-hints.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/extension-selector.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/external-editor.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/first-time-setup-fork.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/first-time-setup.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/footer-data-provider.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/footer-width.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/format-resume-command.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-anthropic-warning.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-assistant-diagnostics.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-bug-report-hint.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-clone-command.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-compaction.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-extension-changelog.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-extension-dialogs.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-model-scope.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-paste.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-startup-input.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-status.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-mode-suspend.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/interactive-tui.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/llama-ui.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/login-dialog-device-code.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/mcp-manager-view.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/mermaid.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/model-search.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/model-selector.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/oauth-selector.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/output-pad.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/program-resume-reporter.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/program-status-reporter.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/scoped-models-selector.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/scrollbar-theme.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/session-selector-path-delete.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/session-selector-rename.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/session-selector-search.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/session-selector-selection.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/session-share.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/settings-selector.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/settings-submenu.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/startup-ui-program-status.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/status-indicator.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/suite/regressions/10285-mcp-tool-renderers.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/suite/regressions/12119-copy-after-abort-or-error.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/suite/regressions/2791-fswatch-error-crash.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/suite/regressions/4167-thinking-toggle-pending-tool-render.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/suite/regressions/5596-missing-theme-export.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/suite/regressions/7209-model-selector-filter-resets-selection.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/suite/regressions/7443-model-command-cached-match.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/suite/regressions/7731-tui-method-wrapping.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/suite/regressions/8611-thinking-toggle-pending-bash-output.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/syntax-highlight.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/system-theme.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/terminal-question.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/theme-controller.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/theme-detection.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/theme-export.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/theme-picker.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/theme-style.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/themed-text.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/thinking-selector.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/tool-execution-component.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/tool-renderer-examples.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/tree-selector.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/truncate-to-width.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/trust-selector.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/user-message.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/wsl.test.ts": {
+      "excluded": "OVO-030, terminal UI"
+    },
+    "packages/coding-agent/test/documentation.test.ts": {
+      "excluded": "pi documentation and reference generation"
+    },
+    "packages/coding-agent/test/references.test.ts": {
+      "excluded": "pi documentation and reference generation"
+    },
+    "packages/coding-agent/test/experimental.test.ts": {
+      "excluded": "pi executable packaging and environment"
+    },
+    "packages/coding-agent/test/restore-sandbox-env.test.ts": {
+      "excluded": "pi executable packaging and environment"
+    }
   }
 }
