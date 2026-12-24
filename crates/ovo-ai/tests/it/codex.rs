@@ -45,9 +45,12 @@ fn options(
         _ => serde_json::from_value(opts["reasoningEffort"].clone())
             .unwrap_or_else(|e| panic!("{e}")),
     };
-    full.reasoning_summary = opts["reasoningSummary"].as_str().map(str::to_owned);
-    full.text_verbosity = opts["textVerbosity"].as_str().map(str::to_owned);
-    full.tool_choice = opts["toolChoice"].as_str().map(str::to_owned);
+    full.reasoning_summary =
+        serde_json::from_value(opts["reasoningSummary"].clone()).unwrap_or_else(|e| panic!("{e}"));
+    full.text_verbosity =
+        serde_json::from_value(opts["textVerbosity"].clone()).unwrap_or_else(|e| panic!("{e}"));
+    full.tool_choice =
+        serde_json::from_value(opts["toolChoice"].clone()).unwrap_or_else(|e| panic!("{e}"));
     full.service_tier =
         serde_json::from_value(opts["serviceTier"].clone()).unwrap_or_else(|e| panic!("{e}"));
     full
@@ -129,7 +132,7 @@ async fn codex_request() {
 }
 
 #[tokio::test]
-async fn codex_rejects_invalid_routing_and_options() {
+async fn codex_rejects_invalid_routing() {
     let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
     let case = &vector_cases("vectors/ai/codex-request.json")[0];
     let model = serde_json::from_value(case["model"].clone()).unwrap();
@@ -172,19 +175,4 @@ async fn codex_rejects_invalid_routing_and_options() {
             .get("chatgpt-account-id")
             .is_some_and(|v| v == "route-b")
     );
-    for field in ["toolChoice", "reasoningSummary", "textVerbosity"] {
-        let mut invalid = opts.clone();
-        let option = match field {
-            "toolChoice" => &mut invalid.tool_choice,
-            "reasoningSummary" => &mut invalid.reasoning_summary,
-            _ => &mut invalid.text_verbosity,
-        };
-        *option = Some("invalid".into());
-        assert!(
-            api.prepare(&model, &context, &invalid)
-                .await
-                .unwrap_err()
-                .contains(field)
-        );
-    }
 }

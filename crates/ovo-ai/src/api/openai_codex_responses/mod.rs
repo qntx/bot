@@ -29,7 +29,88 @@ use crate::transcript::{TranscriptContext, get_declared_tools, resolve_transcrip
 use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevelMapValue};
 use crate::types::tool::ToolChoice;
 
-/// Codex-specific controls checked against pi's string literals at preparation.
+/// Codex reasoning summary mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum CodexReasoningSummary {
+    /// Let the provider choose.
+    Auto,
+    /// Request a concise summary.
+    Concise,
+    /// Request a detailed summary.
+    Detailed,
+    /// Disable summaries.
+    Off,
+    /// Enable summaries.
+    On,
+}
+
+impl CodexReasoningSummary {
+    /// The wire value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Concise => "concise",
+            Self::Detailed => "detailed",
+            Self::Off => "off",
+            Self::On => "on",
+        }
+    }
+}
+
+/// Verbosity of the generated text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum CodexTextVerbosity {
+    /// Keep the answer brief.
+    Low,
+    /// Use moderate detail.
+    Medium,
+    /// Provide a detailed answer.
+    High,
+}
+
+impl CodexTextVerbosity {
+    /// The wire value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+}
+
+/// Tool selection for a Codex request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum CodexToolChoice {
+    /// Let the model choose whether to call tools.
+    Auto,
+    /// Disable tool calls.
+    None,
+    /// Require a tool call.
+    Required,
+}
+
+impl CodexToolChoice {
+    /// The wire value.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::Required => "required",
+        }
+    }
+}
+
+/// Codex Responses stream options.
 #[derive(Clone, Default, Debug)]
 #[non_exhaustive]
 pub struct OpenAiCodexResponsesOptions {
@@ -37,14 +118,14 @@ pub struct OpenAiCodexResponsesOptions {
     pub base: StreamOptions,
     /// Explicit effort. Off maps to the provider's `none` level.
     pub reasoning_effort: Option<ModelThinkingLevel>,
-    /// `auto`, `concise`, `detailed`, `on` or `off`.
-    pub reasoning_summary: Option<String>,
+    /// Summary mode for an explicit effort. Defaults to auto.
+    pub reasoning_summary: Option<CodexReasoningSummary>,
     /// Requested processing tier.
     pub service_tier: Option<ServiceTier>,
-    /// `low`, `medium` or `high`.
-    pub text_verbosity: Option<String>,
-    /// `auto`, `none` or `required`.
-    pub tool_choice: Option<String>,
+    /// Text verbosity. Defaults to low.
+    pub text_verbosity: Option<CodexTextVerbosity>,
+    /// Tool selection. Defaults to auto.
+    pub tool_choice: Option<CodexToolChoice>,
 }
 
 impl OpenAiCodexResponsesOptions {
@@ -63,33 +144,11 @@ impl OpenAiCodexResponsesOptions {
             reasoning_effort: (model.reasoning || effort != ModelThinkingLevel::Off)
                 .then_some(effort),
             tool_choice: options.tool_choice.map(|choice| match choice {
-                ToolChoice::Auto => "auto".into(),
-                ToolChoice::None => "none".into(),
+                ToolChoice::Auto => CodexToolChoice::Auto,
+                ToolChoice::None => CodexToolChoice::None,
             }),
             ..Self::default()
         }
-    }
-
-    fn validate(&self) -> Result<(), String> {
-        if !matches!(
-            self.reasoning_summary.as_deref(),
-            None | Some("auto" | "concise" | "detailed" | "off" | "on")
-        ) {
-            return Err("Invalid Codex reasoningSummary".into());
-        }
-        if !matches!(
-            self.text_verbosity.as_deref(),
-            None | Some("low" | "medium" | "high")
-        ) {
-            return Err("Invalid Codex textVerbosity".into());
-        }
-        if !matches!(
-            self.tool_choice.as_deref(),
-            None | Some("auto" | "none" | "required")
-        ) {
-            return Err("Invalid Codex toolChoice".into());
-        }
-        Ok(())
     }
 }
 
@@ -132,7 +191,7 @@ impl OpenAiCodexResponsesApi {
     ///
     /// # Errors
     /// Returns a setup error for missing credentials, invalid routing claims,
-    /// unsupported options, conversion failures or an invalid HTTP envelope.
+    /// conversion failures or an invalid HTTP envelope.
     pub async fn prepare(
         &self,
         model: &Model,
@@ -147,7 +206,6 @@ impl OpenAiCodexResponsesApi {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| format!("No API key for provider: {}", model.provider.as_str()))?;
         let account = account_id(token).ok_or("Failed to extract accountId from token")?;
-        options.validate()?;
         let url = codex_url(&model.base_url)?;
         let compat = OpenAiResponsesCompat::with_strict_default(model, true);
         let transcript =
@@ -242,7 +300,7 @@ fn request_body(
     body.insert("input".into(), Value::Array(prompt.input));
     body.insert(
         "text".into(),
-        json!({ "verbosity": options.text_verbosity.as_deref().unwrap_or("low") }),
+        json!({ "verbosity": options.text_verbosity.unwrap_or(CodexTextVerbosity::Low).as_str() }),
     );
     body.insert("include".into(), json!(["reasoning.encrypted_content"]));
     if let Some(id) = session {
@@ -250,7 +308,12 @@ fn request_body(
     }
     body.insert(
         "tool_choice".into(),
-        Value::from(options.tool_choice.as_deref().unwrap_or("auto")),
+        Value::from(
+            options
+                .tool_choice
+                .unwrap_or(CodexToolChoice::Auto)
+                .as_str(),
+        ),
     );
     body.insert("parallel_tool_calls".into(), Value::Bool(true));
     if let Some(max) = base.max_tokens.filter(|n| supports_max && *n != 0) {
@@ -270,7 +333,7 @@ fn request_body(
     }
     if let Some(sent) = prompt.effort_baseline.as_deref().or(effort) {
         let reasoning = if options.reasoning_effort.is_some() {
-            json!({ "effort": sent, "summary": options.reasoning_summary.as_deref().unwrap_or("auto") })
+            json!({ "effort": sent, "summary": options.reasoning_summary.unwrap_or(CodexReasoningSummary::Auto).as_str() })
         } else {
             json!({ "effort": sent })
         };
