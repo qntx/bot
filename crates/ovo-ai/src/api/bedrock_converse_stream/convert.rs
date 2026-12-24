@@ -383,12 +383,32 @@ fn cache_point(cache_retention: CacheRetention) -> Value {
 
 /// `convertMessages`.
 ///
+/// User content becomes blocks in order, with one `<empty>` placeholder when
+/// a block list produced nothing but blank or unsupported blocks.
+fn convert_user_content(
+    content: &TextOrBlocksWithImages,
+) -> Result<Vec<Value>, BedrockPrepareError> {
+    let mut converted = Vec::new();
+    match content {
+        TextOrBlocksWithImages::Text(text) => {
+            converted.push(create_required_text_block(text));
+        }
+        TextOrBlocksWithImages::Blocks(blocks) => {
+            for content_block in blocks {
+                if let Some(block) = convert_user_content_block(content_block)? {
+                    converted.push(block);
+                }
+            }
+            if converted.is_empty() {
+                converted.push(json!({ "text": EMPTY_TEXT_PLACEHOLDER }));
+            }
+        }
+    }
+    Ok(converted)
+}
+
 /// # Errors
 /// Upstream's unsupported-image and invalid-base64 errors.
-#[expect(
-    clippy::excessive_nesting,
-    reason = "byte-parity port of upstream convertMessages; branch structure is kept aligned with the reference"
-)]
 pub(super) fn convert_messages(
     context: &TranscriptContext,
     model: &Model,
@@ -410,22 +430,7 @@ pub(super) fn convert_messages(
     while let Some(message) = transformed.get(index) {
         match message {
             Message::User(user) => {
-                let mut content = Vec::new();
-                match &user.content {
-                    TextOrBlocksWithImages::Text(text) => {
-                        content.push(create_required_text_block(text));
-                    }
-                    TextOrBlocksWithImages::Blocks(blocks) => {
-                        for content_block in blocks {
-                            if let Some(converted) = convert_user_content_block(content_block)? {
-                                content.push(converted);
-                            }
-                        }
-                        if content.is_empty() {
-                            content.push(json!({ "text": EMPTY_TEXT_PLACEHOLDER }));
-                        }
-                    }
-                }
+                let content = convert_user_content(&user.content)?;
                 result.push(json!({ "role": "user", "content": content }));
             }
             Message::Assistant(assistant) => {

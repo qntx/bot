@@ -424,9 +424,15 @@ async fn bedrock_required_members() {
             let accepted = accepted.clone();
             Box::pin(async move { Some(accepted) })
         }));
-        prepare_payload(&model, &transcript, &accept_options, &MapEnv::default(), false)
-            .await
-            .unwrap_or_else(|error| panic!("{name}: recorded payload rejected: {error}"));
+        prepare_payload(
+            &model,
+            &transcript,
+            &accept_options,
+            &MapEnv::default(),
+            false,
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{name}: recorded payload rejected: {error}"));
         for pointer in pointers.iter().filter_map(Value::as_str) {
             for null_instead_of_remove in [false, true] {
                 let mut mutated = replacement.clone();
