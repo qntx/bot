@@ -38,10 +38,10 @@ pub use stream::OpenAiResponsesApi;
 pub const API: &str = "openai-responses";
 
 /// Providers whose `call|item` tool call ids keep their item part.
-const OPENAI_TOOL_CALL_PROVIDERS: [&str; 3] = ["openai", "openai-codex", "opencode"];
+pub(crate) const OPENAI_TOOL_CALL_PROVIDERS: [&str; 3] = ["openai", "openai-codex", "opencode"];
 
 /// The Responses API rejects `max_output_tokens` below 16.
-const MIN_OUTPUT_TOKENS: u64 = 16;
+pub(crate) const MIN_OUTPUT_TOKENS: u64 = 16;
 
 /// The fixed `reasoning.effort` while `configuration_update` items carry
 /// the thinking level.
@@ -215,6 +215,10 @@ impl OpenAiResponsesCompat {
     /// `getCompat`.
     #[must_use]
     pub fn of(model: &Model) -> Self {
+        Self::with_strict_default(model, false)
+    }
+
+    pub(crate) fn with_strict_default(model: &Model, strict_default: bool) -> Self {
         let overrides = model.compat.as_ref();
         let flag = |key: &str, default: bool| {
             overrides
@@ -239,7 +243,7 @@ impl OpenAiResponsesCompat {
                     SessionAffinityFormat::parse,
                 ),
             supports_long_cache_retention: flag("supportsLongCacheRetention", true),
-            supports_strict_mode: flag("supportsStrictMode", false),
+            supports_strict_mode: flag("supportsStrictMode", strict_default),
             supports_openai_grammar_tools: flag("supportsOpenAIGrammarTools", false),
             supports_additional_tools: flag("supportsAdditionalTools", false),
             supports_tool_search: flag("supportsToolSearch", false),
@@ -262,6 +266,7 @@ impl OpenAiResponsesCompat {
     const fn tool_options(&self) -> ToolOptions {
         ToolOptions {
             supports_strict_mode: self.supports_strict_mode,
+            default_strict: Some(false),
             supports_openai_grammar_tools: self.supports_openai_grammar_tools,
         }
     }
@@ -375,7 +380,12 @@ fn build_params(
             supports_additional_tools: compat.supports_additional_tools,
             supports_tool_search: compat.supports_tool_search,
             tool_options: compat.tool_options(),
-            configuration_update_effort: configuration_update.as_deref(),
+            effort_updates: configuration_update
+                .as_deref()
+                .map(|current| convert::EffortUpdates {
+                    current,
+                    fixed_baseline: Some(CONFIGURATION_UPDATE_REQUEST_EFFORT),
+                }),
         },
     )?;
     // Sign in with ChatGPT rejects these request fields.
@@ -436,7 +446,7 @@ fn build_params(
             model,
             options,
             effort,
-            configuration_update.is_some(),
+            prepared.effort_baseline.as_deref(),
         );
     }
     // Last, so model and request sampling parameters override named fields.
@@ -457,18 +467,14 @@ fn insert_reasoning(
     model: &Model,
     options: &OpenAiResponsesOptions,
     effort: Option<&str>,
-    configuration_update: bool,
+    effort_baseline: Option<&str>,
 ) {
     const ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
     if let Some(effort) = effort {
         let requested = options
             .reasoning_effort
             .map_or(effort, |level| mapped_effort(model, level.as_str()));
-        let sent = if configuration_update {
-            CONFIGURATION_UPDATE_REQUEST_EFFORT
-        } else {
-            requested
-        };
+        let sent = effort_baseline.unwrap_or(requested);
         let summary = options
             .reasoning_summary
             .map_or("auto", ReasoningSummary::as_str);

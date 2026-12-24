@@ -31,6 +31,8 @@ mod azure;
 #[cfg(feature = "http")]
 mod azure_stream;
 mod catalog;
+#[cfg(feature = "http")]
+mod codex;
 mod constrained_sampling;
 mod construct;
 mod google;

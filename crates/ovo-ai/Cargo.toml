@@ -12,6 +12,7 @@ authors.workspace      = true
 readme = "README.md"
 
 [dependencies]
+base64              = { workspace = true, optional = true }
 serde.workspace     = true
 serde_json          = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 ryu-js.workspace    = true
@@ -46,7 +47,7 @@ workspace = true
 [features]
 default = ["runtime", "http", "host"]
 runtime = ["dep:tokio", "dep:tokio-util", "dep:futures", "dep:bytes", "dep:url"]
-http    = ["runtime", "dep:reqwest", "dep:jsonwebtoken"]
+http    = ["runtime", "dep:reqwest", "dep:jsonwebtoken", "dep:base64"]
 host    = ["runtime", "tokio/process", "dep:rustix"]
 
 [[test]]

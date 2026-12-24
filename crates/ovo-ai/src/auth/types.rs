@@ -95,9 +95,7 @@ impl std::fmt::Debug for OAuthCredential {
             .field("access", &"<redacted>")
             .field("refresh", &"<redacted>")
             .field("expires", &self.expires)
-            .field("extra", &self.extra)
-            .field("key_order", &self.key_order)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

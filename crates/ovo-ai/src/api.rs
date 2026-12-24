@@ -17,6 +17,8 @@ pub mod google_vertex;
 /// `mistral-conversations` — the Mistral Chat Completions API adapter.
 #[cfg(feature = "http")]
 pub mod mistral_conversations;
+#[cfg(feature = "http")]
+pub mod openai_codex_responses;
 /// `openai-completions` — the OpenAI Chat Completions API adapter.
 pub mod openai_completions;
 pub mod openai_prompt_cache;

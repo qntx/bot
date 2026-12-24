@@ -1,6 +1,4 @@
-//! API-key resolution — `env-api-keys.ts`/`helpers.ts`/`resolve.ts`
-//! for the M1 provider scope. OAuth flows are M5; the stored-OAuth
-//! branch surfaces a `ModelsError` here.
+//! API key and stored OAuth resolution.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -327,9 +325,24 @@ pub type OauthToAuthFuture = Pin<Box<dyn Future<Output = ModelAuth> + Send>>;
 /// `toAuth(credential)` — request auth from a valid credential.
 pub type OauthToAuth = Arc<dyn Fn(&OAuthCredential) -> OauthToAuthFuture + Send + Sync>;
 
-/// `OAuthAuth` — the M1 stub: `name` plus `toAuth`/`refresh` hooks so
-/// the stored-OAuth branch in `resolve_provider_auth` is modeled.
-/// Flows land in M5.
+/// Stored `ChatGPT` OAuth handler for the Codex provider.
+#[must_use]
+pub fn openai_codex_oauth() -> OAuthAuth {
+    OAuthAuth {
+        name: "OpenAI (ChatGPT Plus/Pro)".into(),
+        to_auth: Arc::new(|credential| {
+            let access = credential.access.clone();
+            Box::pin(async move {
+                ModelAuth {
+                    api_key: Some(access),
+                    ..ModelAuth::default()
+                }
+            })
+        }),
+    }
+}
+
+/// Provider conversion of a valid stored OAuth credential into request auth.
 pub struct OAuthAuth {
     /// Display name ("Anthropic (Claude Pro/Max)").
     pub name: String,

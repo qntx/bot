@@ -35,6 +35,17 @@ chat-completions requests offline: it returns the resolved URL, merged headers
 and exact request-body bytes for a typed transcript, including multimodal
 history, tools, reasoning controls, payload hooks and prompt-cache affinity.
 
+For offline Codex requests, configure a provider with only
+`auth::resolve::openai_codex_oauth()`. Each `Models::get_auth` reads the current
+stored credential. An empty access token or five minutes or less of remaining
+validity returns an OAuth error without attempting refresh. `check_auth` checks
+presence only. Pass the resolved `auth.api_key` to the base stream options of
+`api::openai_codex_responses::OpenAiCodexResponsesOptions`. With `http` enabled,
+`OpenAiCodexResponsesApi::prepare` returns the URL, sensitive SSE headers,
+uncompressed JSON bytes, grammar map and current provider effort. The token
+claim selects the account for routing only. Preparation performs no login,
+network request or credential write.
+
 ## Quick start
 
 ```rust,no_run
