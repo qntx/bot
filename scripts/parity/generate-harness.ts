@@ -185,6 +185,7 @@ type FauxCore = {
   streamSimple: unknown;
   setResponses: (responses: unknown[]) => void;
   getPendingResponseCount: () => number;
+  state: { callCount: number; deferredFetchCount: number; cancelledDeferred: unknown[] };
 };
 type FauxModule = {
   registerFauxProvider: (
@@ -329,6 +330,12 @@ type Scenario = {
    * file; the resulting lines are recorded in the case input.
    */
   seed?: (manager: SessionManager) => void;
+  /**
+   * Upstream mints this many summarization routing ids (`sessionId ?? uuidv7()`) whose stream then
+   * fails before dispatch, so no request records them. The replay feeds back explicit placeholders
+   * to keep consumption strict.
+   */
+  unobservedRoutingIds?: number;
   phases: Phase[];
 };
 
@@ -352,6 +359,66 @@ function scenarios(): Scenario[] {
         {
           create: { model: "faux-1" },
           prompts: [{ text: "Say hello.", responses: [reply([text("Hello!")])] }],
+        },
+      ],
+    },
+    {
+      name: "invalid-http-idle-timeout-prompt",
+      upstreamTests: [],
+      settings: { httpIdleTimeoutMs: -1 },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [{ text: "Say hello.", responses: [] }],
+        },
+      ],
+    },
+    {
+      name: "invalid-websocket-connect-timeout-prompt",
+      upstreamTests: [],
+      settings: { websocketConnectTimeoutMs: -1 },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [{ text: "Say hello.", responses: [] }],
+        },
+      ],
+    },
+    {
+      name: "invalid-http-idle-timeout-summary",
+      upstreamTests: [],
+      unobservedRoutingIds: 1,
+      settings: { httpIdleTimeoutMs: -1, compaction: { keepRecentTokens: 1 } },
+      seed: (manager) => {
+        seedUser(manager, `Seed 0: ${lorem("context", 50)}`, 0);
+        seedAssistant(manager, [text("Noted 0.")], 500);
+        seedUser(manager, `Seed 1: ${lorem("context", 50)}`, 1000);
+        seedAssistant(manager, [text("Noted 1.")], 1500);
+      },
+      phases: [
+        {
+          open: true,
+          create: { model: "faux-1" },
+          prompts: [{ compact: {}, at: 2000, responses: [] }],
+        },
+      ],
+    },
+    {
+      name: "invalid-websocket-connect-timeout-summary",
+      upstreamTests: [],
+      unobservedRoutingIds: 1,
+      settings: { websocketConnectTimeoutMs: -1, compaction: { keepRecentTokens: 1 } },
+      seed: (manager) => {
+        seedUser(manager, `Seed 0: ${lorem("context", 50)}`, 0);
+        seedAssistant(manager, [text("Noted 0.")], 500);
+        seedUser(manager, `Seed 1: ${lorem("context", 50)}`, 1000);
+        seedAssistant(manager, [text("Noted 1.")], 1500);
+      },
+      phases: [
+        {
+          open: true,
+          create: { model: "faux-1" },
+          prompts: [{ compact: {}, at: 2000, responses: [] }],
         },
       ],
     },
@@ -1431,6 +1498,18 @@ function seedAssistant(
   } as never);
 }
 
+const invalidDecisionPrompts = (firstResponses: JsonObject[]): Prompt[] => [
+  { text: "First turn.", at: 1000, responses: firstResponses },
+  { text: "Second turn.", at: 2000, responses: [] },
+];
+const invalidBetweenTurnsPrompts = (): Prompt[] => [
+  {
+    text: "Read note.txt.",
+    at: 1000,
+    responses: [toolUseAt(1000, call("read", { path: "note.txt" }, "call-read"))],
+  },
+];
+
 function compactionScenarios(): Scenario[] {
   const overflowError = (ms: number): JsonObject =>
     replyAt(ms, [], {
@@ -1438,7 +1517,108 @@ function compactionScenarios(): Scenario[] {
       errorMessage: "prompt is too long: 213462 tokens > 200000 maximum",
     });
   const smallThreshold = smallSettings(1500, 400);
+  const invalidReserve = { compaction: { reserveTokens: -1 } };
+  const invalidKeep = { compaction: { keepRecentTokens: -1 } };
+  const invalidOverride = {
+    compaction: { modelOverrides: { "faux/faux-1": -1 } },
+  };
+  const invalidCases = [
+    ["reserve", invalidReserve],
+    ["keep", invalidKeep],
+    ["override", invalidOverride],
+  ] as const;
   return [
+    ...invalidCases.flatMap(([label, settings]): Scenario[] => [
+      {
+        name: `invalid-compaction-${label}-manual`,
+        upstreamTests: [],
+        settings,
+        phases: [
+          {
+            create: { model: "faux-1" },
+            prompts: [{ compact: {}, responses: [] }],
+          },
+        ],
+      },
+      {
+        name: `invalid-compaction-${label}-after-and-before-prompt`,
+        upstreamTests: [],
+        settings,
+        phases: [
+          {
+            create: { model: "faux-1" },
+            prompts: invalidDecisionPrompts([replyAt(1000, [text("First answer.")])]),
+          },
+        ],
+      },
+      {
+        name: `invalid-compaction-${label}-between-turns`,
+        upstreamTests: [],
+        settings,
+        files: { "note.txt": "note\n" },
+        phases: [
+          {
+            create: { model: "faux-1" },
+            prompts: invalidBetweenTurnsPrompts(),
+          },
+        ],
+      },
+    ]),
+    {
+      name: "invalid-compaction-disabled-after-run",
+      upstreamTests: [],
+      settings: { compaction: { enabled: false, reserveTokens: -1 } },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            { text: "First turn.", at: 1000, responses: [replyAt(1000, [text("First answer.")])] },
+          ],
+        },
+      ],
+    },
+    {
+      // A valid first turn settles; the invalid value arrives through a
+      // reload, so the next prompt is rejected before it starts; the
+      // corrected file lets a third prompt dispatch in the same session.
+      name: "invalid-compaction-reload-corrected",
+      upstreamTests: [],
+      settingsFiles: { project: {} },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Valid turn.",
+              at: 1000,
+              responses: [replyAt(1000, [text("Valid answer.")])],
+              afterIdle: [
+                {
+                  type: "write",
+                  path: "work/.pi/settings.json",
+                  content: `${JSON.stringify({ compaction: { reserveTokens: -1 } })}\n`,
+                },
+                { type: "reload" },
+              ],
+            },
+            {
+              text: "Rejected turn.",
+              at: 2000,
+              responses: [],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: "{}\n" },
+                { type: "reload" },
+              ],
+            },
+            {
+              text: "Recovered turn.",
+              at: 3000,
+              responses: [replyAt(3000, [text("Recovered answer.")])],
+            },
+          ],
+        },
+      ],
+    },
     {
       name: "threshold-after-run",
       upstreamTests: [SUITE_COMPACTION, QUEUE_COMPACTION],
@@ -2476,6 +2656,10 @@ async function runScenario(scenario: Scenario): Promise<Case> {
       const prompts: Json[] = [];
       for (const prompt of phase.prompts) {
         now = T0 + (prompt.at ?? 0);
+        // Streams dispatched without a scripted response — or after the last
+        // one — record no request; the provider call count is the only
+        // observable of every dispatch, so the delta is part of the vector.
+        const callCountBefore = registration.state.callCount;
         const requests: Json[] = [];
         registration.setResponses(
           prompt.responses.map(
@@ -2726,6 +2910,7 @@ async function runScenario(scenario: Scenario): Promise<Case> {
                 unfiredActions: unfired,
               }),
           requests,
+          callCount: registration.state.callCount - callCountBefore,
           events: events.flatMap((event) => {
             if (prompt.omitBashChunkEvents === true && event.type === "bash_execution_update") {
               return [];
@@ -2799,6 +2984,9 @@ async function runScenario(scenario: Scenario): Promise<Case> {
         ? {}
         : { recordRetryOptions: scenario.recordRetryOptions }),
       ...(scenario.resources === undefined ? {} : { resources: scenario.resources }),
+      ...(scenario.unobservedRoutingIds === undefined
+        ? {}
+        : { unobservedRoutingIds: scenario.unobservedRoutingIds }),
       ...(scenario.agentFiles === undefined ? {} : { agentFiles: scenario.agentFiles }),
       ...(seed === undefined ? {} : { seed: normalize(seed, root) }),
       phases: toJson(scenario.phases),
@@ -4340,6 +4528,36 @@ function reloadScenarios(): Scenario[] {
     2,
   )}\n`;
   return [
+    {
+      // Both timeouts invalid with an explicit provider timeout: the recorded
+      // error names httpIdleTimeoutMs, proving the validation order. The
+      // corrected file works on the next request of the same session.
+      name: "invalid-timeouts-reload-corrected",
+      upstreamTests: [],
+      settingsFiles: {
+        project: {
+          httpIdleTimeoutMs: -1,
+          websocketConnectTimeoutMs: -1,
+          retry: { provider: { timeoutMs: 5000 } },
+        },
+      },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Rejected.",
+              responses: [],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: "{}\n" },
+                { type: "reload" },
+              ],
+            },
+            { text: "Corrected.", responses: [reply([text("Works.")])] },
+          ],
+        },
+      ],
+    },
     {
       // agent-session.ts L3907-L3949: settings reload syncs the queue modes and
       // newly added default tools activate, removed ones stay active.

@@ -43,6 +43,7 @@ use ovo_ai::retry::is_retryable_assistant_error;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::Model;
+use ovo_config::settings::SettingsValueError;
 use ovo_session::{
     Entry, LeafSelector, NewEntry, build_session_projection, entry_context_messages,
     latest_compaction,
@@ -51,7 +52,7 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 
 use super::events::CompactionReason;
-use super::{SessionEvent, Shared, compaction, finish_post_run};
+use super::{PromptError, SessionEvent, Shared, compaction, finish_post_run};
 use crate::compaction::CompactionSettings;
 
 /// `retry` settings snapshot (agent-session.ts L1294/L4013): the automatic
@@ -296,11 +297,28 @@ pub(super) async fn post_run_loop(
     mut handle: ovo_agent::RunHandle,
     context_window: u64,
     settled: oneshot::Sender<()>,
+    outcome: oneshot::Sender<Result<(), PromptError>>,
 ) {
-    while let Some(next) = post_run_step(&agent, &shared, &mut handle, context_window).await {
-        handle = next;
+    let mut result = Ok(());
+    loop {
+        match post_run_step(&agent, &shared, &mut handle, context_window).await {
+            Ok(Some(next)) => handle = next,
+            Ok(None) => break,
+            Err(error) => {
+                // An invalid compaction setting after the run stops the
+                // post-run loop; the run still settles as usual and the
+                // error is reported through the outcome afterwards.
+                result = Err(PromptError::Settings(error));
+                break;
+            }
+        }
     }
     finish_post_run(&shared, sender, settled).await;
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the prompt stream may be dropped before outcome() is awaited"
+    )]
+    let _ = outcome.send(result);
 }
 
 /// Continue the run when compaction succeeded; otherwise continue it when
@@ -313,19 +331,19 @@ async fn compaction_or_queue_continue(
     agent: &Arc<Agent>,
     shared: &Arc<Shared>,
     assistant: Option<&AssistantMessage>,
-) -> Option<ovo_agent::RunHandle> {
+) -> Result<Option<ovo_agent::RunHandle>, SettingsValueError> {
     if let Some(assistant) = assistant
-        && check_compaction(shared, assistant, true).await
+        && check_compaction(shared, assistant, true).await?
     {
         if shared.lock().abort_requested {
-            return None;
+            return Ok(None);
         }
-        return agent.continue_run().ok();
+        return Ok(agent.continue_run().ok());
     }
     if !shared.lock().abort_requested && agent.has_queued_messages() {
-        return agent.continue_run().ok();
+        return Ok(agent.continue_run().ok());
     }
-    None
+    Ok(None)
 }
 
 /// One iteration of the post-run loop. Returns `Some(next_handle)` when the
@@ -337,7 +355,7 @@ async fn post_run_step(
     shared: &Arc<Shared>,
     handle: &mut ovo_agent::RunHandle,
     context_window: u64,
-) -> Option<ovo_agent::RunHandle> {
+) -> Result<Option<ovo_agent::RunHandle>, SettingsValueError> {
     handle.await;
     let aborted = shared.lock().abort_requested;
     if aborted {
@@ -357,7 +375,7 @@ async fn post_run_step(
                 })
                 .await;
         }
-        return None;
+        return Ok(None);
     }
 
     let assistant = shared.lock().run_last_assistant.take();
@@ -457,9 +475,9 @@ async fn post_run_step(
         agent.replace_messages(projected);
     }
     if retry_backoff(shared, retry_attempt, cancel, retry).await {
-        return None;
+        return Ok(None);
     }
-    agent.continue_run().ok()
+    Ok(agent.continue_run().ok())
 }
 
 /// Sleep for the retry backoff, returning `true` if the retry was cancelled
@@ -596,12 +614,17 @@ pub(crate) async fn check_compaction(
     shared: &Arc<Shared>,
     assistant: &AssistantMessage,
     skip_aborted: bool,
-) -> bool {
-    let Some(model) = compaction::current_model(shared) else {
-        return false;
+) -> Result<bool, SettingsValueError> {
+    // `_checkCompaction` resolves `getCompactionSettings` first: an invalid
+    // value fails even when automatic compaction is off or nothing would
+    // compact (agent-session.ts L3194).
+    let model = compaction::current_model(shared);
+    let settings = shared.compaction_settings(model.as_ref())?;
+    let Some(model) = model else {
+        return Ok(false);
     };
     let Some(agent) = compaction::agent(shared) else {
-        return false;
+        return Ok(false);
     };
     let agent_messages = agent.state().messages;
     let overflow_attempted = shared.lock().overflow_recovery_attempted;
@@ -617,10 +640,10 @@ pub(crate) async fn check_compaction(
         })
         .await;
     let Some(branch_entries) = branch_entries else {
-        return false;
+        return Ok(false);
     };
     let decision = decide(
-        &shared.compaction_options(Some(&model)).settings,
+        &settings,
         assistant,
         skip_aborted,
         Some(&model),
@@ -629,7 +652,7 @@ pub(crate) async fn check_compaction(
         overflow_attempted,
     );
     match decision {
-        CompactionDecision::None => false,
+        CompactionDecision::None => Ok(false),
         CompactionDecision::Threshold => {
             compaction::run_auto_compaction(shared, CompactionReason::Threshold, false).await
         }
@@ -651,7 +674,7 @@ pub(crate) async fn check_compaction(
                     error_message: Some(message),
                 })
                 .await;
-            false
+            Ok(false)
         }
     }
 }

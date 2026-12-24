@@ -175,6 +175,31 @@ async fn runtime_plain_answer_persists_and_settles() {
     runtime.close().await;
 }
 
+/// A caller that only awaits the outcome never drains the event channel:
+/// the run must still settle once the events exceed the channel capacity.
+#[tokio::test(flavor = "current_thread")]
+async fn outcome_only_caller_does_not_deadlock_a_long_stream() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = faux_provider(FauxOptions {
+        token_size: Some(ovo_testkit::faux::FauxTokenSize {
+            min: Some(1),
+            max: Some(1),
+        }),
+        ..FauxOptions::default()
+    })
+    .expect("faux provider");
+    // One token is four UTF-16 units per chunk, so this answer produces far
+    // more message updates than the prompt channel's capacity of 256.
+    faux.set_responses(vec![text_message(&"x".repeat(2_000))]);
+    let runtime = runtime(temp.path(), &faux).await;
+    let run = support::prompt_run(&runtime, "long".to_owned(), Vec::new()).await;
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), run.outcome())
+        .await
+        .expect("outcome resolves without draining the events");
+    outcome.expect("run settles");
+    runtime.close().await;
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn runtime_real_tools_complete_multi_turn() {
     use ovo_ai::types::content::StopReason;

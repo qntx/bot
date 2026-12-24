@@ -40,6 +40,8 @@ mod http_client;
 mod http_policy;
 mod http_sse;
 mod json;
+#[cfg(feature = "http")]
+mod mistral;
 mod models;
 mod openai_completions;
 #[cfg(feature = "http")]

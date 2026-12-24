@@ -15,6 +15,7 @@ description: Repository structure and the role of each ovo crate, package and ap
   projection, listing and resume; files are interchangeable with pi 1.8.
 - **`crates/ovo-tools`** — the built-in tools `read`, `bash`, `powershell`,
   `edit`, `write`, `grep`, `find`, `ls` and the process `Executor`.
+- **`crates/ovo-ext`** — statically linked Rust extensions, registration and dispatch.
 - **`crates/ovo-harness`** — the coding-agent session runtime used by print
   mode: system prompt, tool selection, model selection, session persistence,
   resume and automatic retry.
@@ -34,7 +35,7 @@ description: Repository structure and the role of each ovo crate, package and ap
 ```text
 apps/desktop/       Tauri 2 shell — React frontend, ovo-desktop bin crate in src-tauri/
 packages/ovo/       @qntx/ovo TypeScript SDK
-crates/             ovo-ai, ovo-agent, ovo-session, ovo-tools, ovo-harness, ovo-cli, ovo-testkit
+crates/             ovo-ai, ovo-agent, ovo-session, ovo-tools, ovo-ext, ovo-harness, ovo-cli, ovo-testkit
 vectors/            frozen parity vectors (regenerate only with bun run vectors)
 scripts/            repository checks and parity tooling
 ```
