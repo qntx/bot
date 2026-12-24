@@ -332,12 +332,16 @@ async function runRefreshCase(testCase: Case): Promise<Case> {
                 candidate.provider === REFRESH_PROVIDER &&
                 ((candidate as { type?: string }).type ?? "chat") === "chat",
             ) as Array<Model<Api>>;
-            await context.publish({
-              update: () => {
-                dynamic = restored;
-                events.push(updateEvent(restored));
-              },
-            });
+            if (
+              !(await context.publish({
+                update: () => {
+                  dynamic = restored;
+                  events.push(updateEvent(restored));
+                },
+              }))
+            ) {
+              return;
+            }
           }
           if (!context.allowNetwork) {
             return;
@@ -359,6 +363,8 @@ async function runRefreshCase(testCase: Case): Promise<Case> {
               throw new ModelsError("model_source", spec.error);
             }
             const fetched = spec.models.map(runtimeModel);
+            // Unlike createProvider's cooperative signal check, the scripted late completion
+            // reaches publish so Models' own cancellation and generation guards decide it.
             await context.publish({
               persist: {
                 models: fetched,

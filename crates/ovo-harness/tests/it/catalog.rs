@@ -553,6 +553,9 @@ impl RefreshModels for SyntheticProvider {
                         .map(|id| any_chat_model(id))
                         .collect::<Vec<_>>();
                     let event = update_event(&fetched);
+                    // Unlike createProvider's cooperative signal check, the scripted late
+                    // completion reaches publish so Models' cancellation and generation
+                    // guards decide it.
                     let entry = ModelsStoreEntry {
                         models: fetched.clone(),
                         checked_at: Some(spec.checked_at),
