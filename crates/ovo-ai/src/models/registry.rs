@@ -21,18 +21,25 @@ use crate::types::model::{AnyModel, Model};
 /// entry or `None`.
 pub trait ModelsStore: Send + Sync {
     /// `read(providerId)`.
+    /// `read(providerId, { signal })`.
     fn read<'a>(
         &'a self,
         provider_id: &'a str,
+        signal: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>>;
-    /// `write(providerId, entry)`.
+    /// `write(providerId, entry, { signal })`.
     fn write<'a>(
         &'a self,
         provider_id: &'a str,
         entry: &'a ModelsStoreEntry,
+        signal: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<(), ModelsError>>;
-    /// `delete(providerId)`.
-    fn delete<'a>(&'a self, provider_id: &'a str) -> BoxFuture<'a, Result<(), ModelsError>>;
+    /// `delete(providerId, { signal })`.
+    fn delete<'a>(
+        &'a self,
+        provider_id: &'a str,
+        signal: Option<&'a CancellationToken>,
+    ) -> BoxFuture<'a, Result<(), ModelsError>>;
 }
 /// `InMemoryModelsStore` — the upstream default.
 #[derive(Debug, Default)]
@@ -50,6 +57,7 @@ impl ModelsStore for InMemoryModelsStore {
     fn read<'a>(
         &'a self,
         provider_id: &'a str,
+        _signal: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>> {
         Box::pin(async move {
             Ok(self
@@ -65,6 +73,7 @@ impl ModelsStore for InMemoryModelsStore {
         &'a self,
         provider_id: &'a str,
         entry: &'a ModelsStoreEntry,
+        _signal: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<(), ModelsError>> {
         Box::pin(async move {
             self.entries
@@ -75,7 +84,11 @@ impl ModelsStore for InMemoryModelsStore {
         })
     }
 
-    fn delete<'a>(&'a self, provider_id: &'a str) -> BoxFuture<'a, Result<(), ModelsError>> {
+    fn delete<'a>(
+        &'a self,
+        provider_id: &'a str,
+        _signal: Option<&'a CancellationToken>,
+    ) -> BoxFuture<'a, Result<(), ModelsError>> {
         Box::pin(async move {
             self.entries
                 .lock()

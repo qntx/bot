@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use ovo_ai::json::{from_str, to_string_pretty};
+use ovo_ai::json::{from_str, to_string_pretty_exact};
 use ovo_ai::types::model::ModelsStoreEntry;
 use serde_json::{Map, Value};
 
@@ -36,6 +36,24 @@ pub enum CatalogJsonError {
         /// Schema decode error.
         #[source]
         source: serde_json::Error,
+    },
+    /// One provider entry is not a JSON object.
+    #[error("Invalid models-store.json catalog for provider \"{provider}\": expected an object")]
+    EntryNotObject {
+        /// Provider id.
+        provider: String,
+    },
+    /// One persisted model carries a credential-bearing HTTP header.
+    #[error(
+        "Invalid models-store.json catalog for provider \"{provider}\": model \"{model}\" carries credential header \"{header}\""
+    )]
+    CredentialHeader {
+        /// Provider id.
+        provider: String,
+        /// Model id.
+        model: String,
+        /// Credential-bearing header name; values are never reported.
+        header: String,
     },
     /// A typed catalog entry cannot be represented as JSON.
     #[error("Failed to serialize models-store.json catalog: {source}")]
@@ -98,11 +116,51 @@ fn read_bytes(path: &Path) -> std::io::Result<Option<Vec<u8>>> {
     }
 }
 
+fn credential_header(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "authorization"
+        || lower.ends_with("-authorization")
+        || lower == "api-key"
+        || lower.ends_with("-api-key")
+        || lower.contains("apikey")
+}
+
+fn model_headers(model: &ovo_ai::types::model::AnyModel) -> (&str, Option<&Map<String, Value>>) {
+    (model.id(), model.headers())
+}
+
+fn reject_credential_headers(
+    provider: &str,
+    entry: &ModelsStoreEntry,
+) -> Result<(), CatalogJsonError> {
+    for model in &entry.models {
+        let (id, headers) = model_headers(model);
+        if let Some(header) =
+            headers.and_then(|headers| headers.keys().find(|name| credential_header(name)).cloned())
+        {
+            return Err(CatalogJsonError::CredentialHeader {
+                provider: provider.to_owned(),
+                model: id.to_owned(),
+                header,
+            });
+        }
+    }
+    Ok(())
+}
+
 fn decode_entry(provider: &str, value: &Value) -> Result<ModelsStoreEntry, CatalogJsonError> {
-    serde_json::from_value(value.clone()).map_err(|source| CatalogJsonError::Schema {
-        provider: provider.to_owned(),
-        source,
-    })
+    if !value.is_object() {
+        return Err(CatalogJsonError::EntryNotObject {
+            provider: provider.to_owned(),
+        });
+    }
+    let entry: ModelsStoreEntry =
+        serde_json::from_value(value.clone()).map_err(|source| CatalogJsonError::Schema {
+            provider: provider.to_owned(),
+            source,
+        })?;
+    reject_credential_headers(provider, &entry)?;
+    Ok(entry)
 }
 
 fn parse_document(path: &Path, bytes: &[u8]) -> Result<Map<String, Value>, CatalogStoreError> {
@@ -110,10 +168,10 @@ fn parse_document(path: &Path, bytes: &[u8]) -> Result<Map<String, Value>, Catal
         path: path.to_path_buf(),
         source,
     };
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     if bytes.is_empty() {
         return Ok(Map::new());
     }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let text =
         String::from_utf8(bytes.to_vec()).map_err(|_| json(CatalogJsonError::InvalidUtf8))?;
     let value =
@@ -160,7 +218,11 @@ impl CatalogStore {
     }
 
     fn ensure_file(&self) -> Result<(), CatalogStoreError> {
-        if let Some(parent) = self.path.parent() {
+        if let Some(parent) = self
+            .path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             ensure_dir(parent, DirMode::Private).map_err(|source| self.io(source))?;
         }
         if !self.path.exists() {
@@ -170,14 +232,23 @@ impl CatalogStore {
         Ok(())
     }
 
-    fn load_locked(&self) -> Result<(Map<String, Value>, FileLock), CatalogStoreError> {
+    fn cancelled(&self) -> CatalogStoreError {
+        CatalogStoreError::Lock {
+            path: self.path.clone(),
+            source: LockError::Cancelled,
+        }
+    }
+
+    fn load_locked_cancellable(
+        &self,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<(Map<String, Value>, FileLock), CatalogStoreError> {
         self.ensure_file()?;
-        let lock = FileLock::acquire(&self.path, &self.lock_options).map_err(|source| {
-            CatalogStoreError::Lock {
+        let lock = FileLock::acquire_cancellable(&self.path, &self.lock_options, cancelled)
+            .map_err(|source| CatalogStoreError::Lock {
                 path: self.path.clone(),
                 source,
-            }
-        })?;
+            })?;
         let bytes = read_bytes(&self.path)
             .map_err(|source| self.io(source))?
             .unwrap_or_default();
@@ -186,7 +257,7 @@ impl CatalogStore {
     }
 
     fn write_document(&self, document: &Map<String, Value>) -> Result<(), CatalogStoreError> {
-        let text = to_string_pretty(&Value::Object(document.clone())).map_err(|error| {
+        let text = to_string_pretty_exact(&Value::Object(document.clone())).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
         write_atomic(&self.path, &text, Create::Private).map_err(|source| self.io(source))
@@ -198,7 +269,32 @@ impl CatalogStore {
     /// Returns [`CatalogStoreError`] when the file cannot be accessed or
     /// locked, is not valid UTF-8/JSON, or any provider entry is malformed.
     pub fn read(&self, id: &str) -> Result<Option<ModelsStoreEntry>, CatalogStoreError> {
-        let (document, _lock) = self.load_locked()?;
+        self.read_inner(id, None)
+    }
+
+    /// [`Self::read`] with cooperative cancellation before and during lock
+    /// acquisition.
+    ///
+    /// # Errors
+    /// Returns [`CatalogStoreError::Lock`] with [`LockError::Cancelled`] when
+    /// cancellation arrives before the read completes.
+    pub fn read_cancellable(
+        &self,
+        id: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Option<ModelsStoreEntry>, CatalogStoreError> {
+        self.read_inner(id, Some(&cancelled))
+    }
+
+    fn read_inner(
+        &self,
+        id: &str,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<Option<ModelsStoreEntry>, CatalogStoreError> {
+        let (document, _lock) = self.load_locked_cancellable(cancelled)?;
+        if cancelled.is_some_and(|cancelled| cancelled()) {
+            return Err(self.cancelled());
+        }
         document
             .get(id)
             .map(|value| decode_entry(id, value).map_err(|source| self.json(source)))
@@ -213,10 +309,42 @@ impl CatalogStore {
     /// accessed, locked or validated, or when the replacement cannot be
     /// serialized or written. A failure never rewrites corrupt existing data.
     pub fn write(&self, id: &str, entry: &ModelsStoreEntry) -> Result<(), CatalogStoreError> {
-        let (mut document, _lock) = self.load_locked()?;
+        self.write_inner(id, entry, None)
+    }
+
+    /// [`Self::write`] with cooperative cancellation before and during lock
+    /// acquisition. Once the atomic replacement starts it always finishes, so
+    /// publication ordering is never broken by a truncated write.
+    ///
+    /// # Errors
+    /// Returns [`CatalogStoreError::Lock`] with [`LockError::Cancelled`] when
+    /// cancellation arrives before the mutation starts.
+    pub fn write_cancellable(
+        &self,
+        id: &str,
+        entry: &ModelsStoreEntry,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), CatalogStoreError> {
+        self.write_inner(id, entry, Some(&cancelled))
+    }
+
+    fn write_inner(
+        &self,
+        id: &str,
+        entry: &ModelsStoreEntry,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<(), CatalogStoreError> {
+        if cancelled.is_some_and(|cancelled| cancelled()) {
+            return Err(self.cancelled());
+        }
+        reject_credential_headers(id, entry).map_err(|source| self.json(source))?;
+        let (mut document, _lock) = self.load_locked_cancellable(cancelled)?;
         let value = serde_json::to_value(entry)
             .map_err(|source| self.json(CatalogJsonError::Serialize { source }))?;
         document.insert(id.to_owned(), value);
+        if cancelled.is_some_and(|cancelled| cancelled()) {
+            return Err(self.cancelled());
+        }
         self.write_document(&document)
     }
 
@@ -227,8 +355,33 @@ impl CatalogStore {
     /// accessed, locked or validated, or when the replacement cannot be
     /// written.
     pub fn delete(&self, id: &str) -> Result<(), CatalogStoreError> {
-        let (mut document, _lock) = self.load_locked()?;
+        self.delete_inner(id, None)
+    }
+
+    /// [`Self::delete`] with cooperative cancellation before and during lock
+    /// acquisition. Once the atomic replacement starts it always finishes.
+    ///
+    /// # Errors
+    /// Returns [`CatalogStoreError::Lock`] with [`LockError::Cancelled`] when
+    /// cancellation arrives before the mutation starts.
+    pub fn delete_cancellable(
+        &self,
+        id: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), CatalogStoreError> {
+        self.delete_inner(id, Some(&cancelled))
+    }
+
+    fn delete_inner(
+        &self,
+        id: &str,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<(), CatalogStoreError> {
+        let (mut document, _lock) = self.load_locked_cancellable(cancelled)?;
         document.shift_remove(id);
+        if cancelled.is_some_and(|cancelled| cancelled()) {
+            return Err(self.cancelled());
+        }
         self.write_document(&document)
     }
 }
@@ -330,6 +483,123 @@ mod tests {
 
         create_file_if_missing(&path, "{}", Create::Private).unwrap();
 
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    fn chat_model_json(id: &str) -> Value {
+        serde_json::json!({
+            "id": id,
+            "name": id,
+            "api": "synthetic-api",
+            "provider": "alpha",
+            "baseUrl": "https://catalog.test/v1",
+            "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "reasoning": false,
+            "contextWindow": 128_000,
+            "maxTokens": 16_384
+        })
+    }
+
+    #[test]
+    fn positional_entry_array_is_rejected_without_mutation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        std::fs::write(&path, r#"{"alpha":[[],1,2,"tag"]}"#).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let store = CatalogStore::new(&path);
+
+        assert!(store.read("alpha").is_err());
+        assert!(store.write("beta", &empty_entry()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn bom_only_is_rejected_without_mutation() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        std::fs::write(&path, [0xef, 0xbb, 0xbf]).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let store = CatalogStore::new(&path);
+
+        assert!(store.read("alpha").is_err());
+        assert!(store.write("alpha", &empty_entry()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn signed_integer_boundaries_survive_an_unrelated_edit() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        let store = CatalogStore::new(&path);
+        let entry = ModelsStoreEntry {
+            models: Vec::new(),
+            checked_at: Some(i64::MAX),
+            last_modified: Some(i64::MIN),
+            etag: None,
+        };
+
+        store.write("alpha", &entry).unwrap();
+        store.write("beta", &empty_entry()).unwrap();
+
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(&i64::MAX.to_string()), "{text}");
+        assert!(text.contains(&i64::MIN.to_string()), "{text}");
+        assert_eq!(store.read("alpha").unwrap(), Some(entry));
+    }
+
+    static CWD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    #[test]
+    fn bare_filename_uses_the_current_directory() {
+        let _guard = CWD_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let temp = tempfile::tempdir().unwrap();
+        let original = std::env::current_dir().unwrap();
+        std::env::set_current_dir(temp.path()).unwrap();
+        let result = std::panic::catch_unwind(|| {
+            std::fs::write("models-store.json", "{}").unwrap();
+            let store = CatalogStore::new(Path::new("models-store.json"));
+            store.write("alpha", &empty_entry()).unwrap();
+            assert_eq!(store.read("alpha").unwrap(), Some(empty_entry()));
+        });
+        std::env::set_current_dir(original).unwrap();
+        if let Err(payload) = result {
+            std::panic::resume_unwind(payload);
+        }
+    }
+
+    #[test]
+    fn credential_headers_are_rejected_on_write_and_load() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        std::fs::write(&path, "{}").unwrap();
+        let store = CatalogStore::new(&path);
+        let mut model = chat_model_json("secret-bearing");
+        model["headers"] = serde_json::json!({
+            "Authorization": "Bearer cached-secret",
+            "x-ordinary": "kept"
+        });
+        let entry: ModelsStoreEntry = serde_json::from_value(serde_json::json!({
+            "models": [model],
+            "checkedAt": 1
+        }))
+        .unwrap();
+
+        assert!(store.write("alpha", &entry).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+
+        let mut document = Map::new();
+        document.insert(String::from("alpha"), serde_json::to_value(&entry).unwrap());
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&Value::Object(document)).unwrap(),
+        )
+        .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(store.read("alpha").is_err());
+        assert!(store.write("beta", &empty_entry()).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 

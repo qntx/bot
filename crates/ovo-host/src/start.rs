@@ -97,6 +97,8 @@ async fn build_models(
     options: &HostOptions,
     diagnostics: &mut Vec<Diagnostic>,
     startup_settings: &ovo_config::SettingsManager,
+    report: &Report,
+    reported_catalog: &Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 ) -> Result<
     (
         Arc<ovo_ai::models::Models>,
@@ -173,9 +175,17 @@ async fn build_models(
     let mut failed = restore.errors.into_iter().collect::<Vec<_>>();
     failed.sort_by(|left, right| left.0.cmp(&right.0));
     for (provider, error) in failed {
-        diagnostics.push(Diagnostic::warning(format!(
+        let diagnostic = Diagnostic::warning(format!(
             "Model catalog restore failed for {provider}: {error}"
-        )));
+        ));
+        let key = format!("{}\0{}", diagnostic.kind.as_str(), diagnostic.message);
+        if reported_catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key)
+        {
+            report(diagnostic);
+        }
     }
 
     Ok((models, runtime_credentials))
@@ -265,6 +275,7 @@ struct HostSessionFactory {
     options: HostOptions,
     executor: Arc<dyn Executor>,
     report: Report,
+    reported_catalog: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     process_trusted: bool,
     policy: ovo_config::settings::DefaultProjectTrust,
 }
@@ -329,8 +340,14 @@ impl HostSessionFactory {
 
         validate_selection(selection)?;
 
-        let (models, runtime_credentials) =
-            build_models(&self.options, &mut diagnostics, &settings).await?;
+        let (models, runtime_credentials) = build_models(
+            &self.options,
+            &mut diagnostics,
+            &settings,
+            &self.report,
+            &self.reported_catalog,
+        )
+        .await?;
 
         let resolved = resolve_model(selection, &models, &self.report).await?;
 
@@ -567,6 +584,7 @@ async fn start_inner(
         options,
         executor,
         report: Arc::clone(&report),
+        reported_catalog: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
     });
     let request = SessionRequest::new(cwd, selected.manager);
     let mut runtime = AgentSessionRuntime::start(store, factory, request)

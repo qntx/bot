@@ -6,6 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use ovo_ai::auth::resolve::ApiKeyAuth;
 use ovo_ai::auth::types::{AuthResult, ModelAuth};
@@ -93,7 +94,7 @@ fn prepare_catalog_fixture(case: &Value, path: &Path) {
         fs::create_dir(&lock).expect("stale lock fixture");
         fs::write(lock.join("held"), "x").expect("stale lock content");
         let modified = std::time::SystemTime::now()
-            .checked_sub(std::time::Duration::from_secs(60))
+            .checked_sub(Duration::from_secs(60))
             .expect("stale lock timestamp");
         let times = fs::FileTimes::new().set_modified(modified);
         fs::set_times(&lock, times).expect("stale lock mtime");
@@ -368,23 +369,29 @@ impl RefreshShared {
 struct RecordingStore {
     inner: FileModelsStore,
     shared: Arc<RefreshShared>,
+    write_started: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl ModelsStore for RecordingStore {
     fn read<'a>(
         &'a self,
         provider_id: &'a str,
+        signal: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>> {
-        Box::pin(async move { self.inner.read(provider_id).await })
+        Box::pin(async move { self.inner.read(provider_id, signal).await })
     }
 
     fn write<'a>(
         &'a self,
         provider_id: &'a str,
         entry: &'a ModelsStoreEntry,
+        signal: Option<&'a CancellationToken>,
     ) -> BoxFuture<'a, Result<(), ModelsError>> {
         Box::pin(async move {
-            if let Err(error) = self.inner.write(provider_id, entry).await {
+            if let Some(hook) = &self.write_started {
+                hook();
+            }
+            if let Err(error) = self.inner.write(provider_id, entry, signal).await {
                 let mut event = store_write_event(provider_id, entry);
                 event["error"] = json!(true);
                 self.shared.push_event(event);
@@ -396,9 +403,13 @@ impl ModelsStore for RecordingStore {
         })
     }
 
-    fn delete<'a>(&'a self, provider_id: &'a str) -> BoxFuture<'a, Result<(), ModelsError>> {
+    fn delete<'a>(
+        &'a self,
+        provider_id: &'a str,
+        signal: Option<&'a CancellationToken>,
+    ) -> BoxFuture<'a, Result<(), ModelsError>> {
         Box::pin(async move {
-            self.inner.delete(provider_id).await?;
+            self.inner.delete(provider_id, signal).await?;
             self.shared.push_event(json!({
                 "event": "store-delete",
                 "provider": provider_id,
@@ -626,6 +637,7 @@ fn create_refresh_runtime(path: &Path, shared: &Arc<RefreshShared>) -> RefreshRu
     let store = Arc::new(RecordingStore {
         inner,
         shared: Arc::clone(shared),
+        write_started: None,
     });
     let mut options = CreateModelsOptions::default();
     options.models_store = Some(store);
@@ -773,11 +785,83 @@ async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
     })
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelled_write_waiting_for_lock_does_not_mutate_the_catalog() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let path = temp.path().join("models-store.json");
+    fs::write(&path, "{}").expect("initial catalog");
+    let before = fs::read(&path).expect("initial bytes");
+    let real = fs::canonicalize(&path).expect("canonical catalog path");
+    let mut lock_name = real.as_os_str().to_os_string();
+    lock_name.push(".lock");
+    let lock = PathBuf::from(lock_name);
+
+    let spec = NetworkSpec {
+        hold: true,
+        error: None,
+        models: vec![String::from("cancelled-remote")],
+        checked_at: 1,
+        last_modified: None,
+        etag: None,
+    };
+    let shared = Arc::new(RefreshShared::new(vec![spec]));
+    let catalog = CatalogStore::new(&path);
+    let write_started = Arc::new(Notify::new());
+    let hook = {
+        let lock = lock.clone();
+        let write_started = Arc::clone(&write_started);
+        move || {
+            fs::create_dir(&lock).expect("held catalog lock");
+            write_started.notify_one();
+        }
+    };
+    let store = Arc::new(RecordingStore {
+        inner: FileModelsStore::new(catalog),
+        shared: Arc::clone(&shared),
+        write_started: Some(Arc::new(hook)),
+    });
+    let mut options = CreateModelsOptions::default();
+    options.models_store = Some(store);
+    let models = create_models(options);
+    let provider = Arc::new(SyntheticProvider::new(Arc::clone(&shared)));
+    models.set_provider(provider);
+
+    let token = CancellationToken::new();
+    let pending = {
+        let models = Arc::clone(&models);
+        let refresh_token = token.clone();
+        tokio::spawn(async move {
+            let mut options = ModelsRefreshOptions::default();
+            options.signal = Some(refresh_token);
+            models.refresh(options).await
+        })
+    };
+    let gate = shared.gate(0);
+    gate.wait_entered().await;
+    gate.mark_released();
+    write_started.notified().await;
+    token.cancel();
+    fs::remove_dir(&lock).expect("release catalog lock");
+    let result = pending.await.expect("refresh task");
+    assert!(result.aborted);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    let mut mutated = false;
+    while std::time::Instant::now() < deadline {
+        if fs::read(&path).expect("catalog bytes") != before {
+            mutated = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!mutated, "cancelled queued write replaced the catalog");
+}
+
 /// parity: AI-CATALOG-REMOTE
 #[tokio::test(flavor = "multi_thread")]
 async fn catalog_store_interop() {
     let cases = vector_cases("vectors/harness/catalog.json");
-    assert_eq!(cases.len(), 18);
+    assert_eq!(cases.len(), 22);
     for case in &cases {
         let name = case["name"].as_str().expect("case name");
         let temp = tempfile::tempdir().expect("tempdir");

@@ -585,6 +585,28 @@ pub enum AnyModel {
     Classifier(ClassifierModel),
 }
 
+impl AnyModel {
+    /// The model identifier shared by every variant.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Chat(model) => model.id.as_str(),
+            Self::Image(model) => model.id.as_str(),
+            Self::Classifier(model) => model.id.as_str(),
+        }
+    }
+
+    /// Extra HTTP headers shared by every variant.
+    #[must_use]
+    pub fn headers(&self) -> Option<&Map<String, Value>> {
+        match self {
+            Self::Chat(model) => model.headers.as_ref(),
+            Self::Image(model) => model.headers.as_ref(),
+            Self::Classifier(model) => model.headers.as_ref(),
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for AnyModel {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = Value::deserialize(deserializer)?;

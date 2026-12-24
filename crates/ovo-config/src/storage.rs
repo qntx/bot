@@ -79,8 +79,11 @@ fn write_target(path: &Path) -> PathBuf {
     if let Ok(real) = fs::canonicalize(path) {
         return real;
     }
-    let Some(parent) = path.parent() else {
-        return path.to_path_buf();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
     };
     let Some(name) = path.file_name() else {
         return path.to_path_buf();
@@ -298,6 +301,8 @@ pub(crate) const fn auth_lock_options() -> LockOptions {
 pub enum LockError {
     #[error("lock file is already being held: {}", lock.display())]
     Held { lock: PathBuf },
+    #[error("lock acquisition was cancelled")]
+    Cancelled,
     #[error("failed to acquire lock {}: {source}", lock.display())]
     Io {
         lock: PathBuf,
@@ -349,6 +354,15 @@ impl FileLock {
         reason = "a synchronous proper-lockfile acquisition retries by sleeping briefly off the critical section"
     )]
     pub(crate) fn acquire(file: &Path, options: &LockOptions) -> Result<Self, LockError> {
+        Self::acquire_cancellable(file, options, None)
+    }
+
+    pub(crate) fn acquire_cancellable(
+        file: &Path,
+        options: &LockOptions,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<Self, LockError> {
+        let is_cancelled = || cancelled.is_some_and(|cancelled| cancelled());
         let realpath = if options.realpath {
             Some(fs::canonicalize(file))
         } else {
@@ -376,6 +390,9 @@ impl FileLock {
         let mut attempts = 0_u32;
         let mut backoff = Duration::from_millis(10);
         loop {
+            if is_cancelled() {
+                return Err(LockError::Cancelled);
+            }
             attempts += 1;
             let outcome = acquire_once(&lock, stale).map_err(|source| LockError::Io {
                 lock: lock.clone(),
@@ -394,11 +411,17 @@ impl FileLock {
                     if attempts >= max {
                         return Err(LockError::Held { lock });
                     }
+                    if is_cancelled() {
+                        return Err(LockError::Cancelled);
+                    }
                     thread::sleep(delay);
                 }
                 RetryPolicy::Backoff { deadline } => {
                     if started.elapsed() >= deadline {
                         return Err(LockError::Held { lock });
+                    }
+                    if is_cancelled() {
+                        return Err(LockError::Cancelled);
                     }
                     thread::sleep(backoff);
                     backoff = (backoff * 2).min(Duration::from_secs(1));

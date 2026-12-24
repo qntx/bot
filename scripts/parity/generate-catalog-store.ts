@@ -594,6 +594,15 @@ const malformedSchemaSeed = bytes(
   JSON.stringify({ broken: { models: [{ type: "chat" }], checkedAt: 0 } }),
 );
 const notObjectSeed = bytes(JSON.stringify(["not", "an", "object"]));
+const positionalEntrySeed = bytes(JSON.stringify({ alpha: [[], 1, 2, "tag"] }));
+const bomOnlySeed = "efbbbf";
+const credentialModel = {
+  ...model("dynamic", "cached-chat"),
+  headers: { Authorization: "Bearer cached-secret", "x-ordinary": "kept" },
+};
+const credentialSeed = bytes(
+  JSON.stringify({ dynamic: { models: [credentialModel], checkedAt: 1 } }, null, 2),
+);
 
 const upstreamCases: Case[] = [
   {
@@ -618,6 +627,33 @@ const upstreamCases: Case[] = [
     input: {
       seedHex: "",
       ops: [{ op: "read", instance: "reader", provider: "alpha" }],
+    },
+    expected: {},
+  },
+  {
+    name: "delete-existing-twice-preserves-neighbor",
+    upstream: "lane upstream FileModelsStore delete semantics",
+    input: {
+      ops: [
+        { op: "write", instance: "first", provider: "alpha", entry: alpha },
+        { op: "write", instance: "first", provider: "beta", entry: beta },
+        { op: "delete", instance: "first", provider: "alpha" },
+        { op: "delete", instance: "restarted", provider: "alpha" },
+        { op: "read", instance: "restarted", provider: "alpha" },
+        { op: "read", instance: "restarted", provider: "beta" },
+      ],
+    },
+    expected: {},
+  },
+  {
+    name: "bom-only-is-rejected",
+    upstream: "lane BOM-only input through upstream FileModelsStore",
+    input: {
+      seedHex: bomOnlySeed,
+      ops: [
+        { op: "read", instance: "reader", provider: "alpha" },
+        { op: "write", instance: "writer", provider: "alpha", entry: alpha },
+      ],
     },
     expected: {},
   },
@@ -832,6 +868,45 @@ const laneCases: Case[] = [
     expected: {
       ops: [{ error: true }],
       fileHex: notObjectSeed,
+    },
+  },
+  {
+    name: "positional-entry-is-not-a-catalog-entry",
+    upstream: "lane typed-edge schema rejection",
+    input: {
+      seedHex: positionalEntrySeed,
+      ops: [
+        { op: "read", instance: "reader", provider: "alpha" },
+        { op: "write", instance: "writer", provider: "beta", entry: beta },
+      ],
+    },
+    expected: {
+      ops: [{ error: true }, { error: true }],
+      fileHex: positionalEntrySeed,
+    },
+  },
+  {
+    name: "refresh-credential-headers-are-rejected-before-network",
+    upstream: "lane typed-edge secret rejection",
+    input: {
+      seedHex: credentialSeed,
+      sequence: {
+        network: [{ models: ["must-not-fetch"], checkedAt: 1000 }],
+        ops: [{ op: "refresh", allowNetwork: true }],
+      },
+    },
+    expected: {
+      steps: [
+        {
+          op: "refresh",
+          aborted: false,
+          errors: ["dynamic:model_source"],
+          models: ["embedded"],
+          networkCalls: 0,
+        },
+      ],
+      events: [],
+      fileHex: credentialSeed,
     },
   },
 ];

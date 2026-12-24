@@ -91,8 +91,13 @@ async fn publish_one(
         // Store failures reject the publish — the provider's refresh
         // fails with the store's `model_source` error.
         match publication.persist {
-            PersistAction::Delete => registry.store.delete(&provider_id).await?,
-            PersistAction::Write(entry) => registry.store.write(&provider_id, &entry).await?,
+            PersistAction::Delete => registry.store.delete(&provider_id, Some(&signal)).await?,
+            PersistAction::Write(entry) => {
+                registry
+                    .store
+                    .write(&provider_id, &entry, Some(&signal))
+                    .await?
+            }
             PersistAction::Unchanged => {}
         }
         if !live() {
@@ -281,7 +286,11 @@ impl Models {
         });
         // Store failures propagate unchanged into `errors` — the
         // provider's whole refresh operation fails.
-        let stored = self.registry.store.read(provider.id()).await?;
+        let stored = self
+            .registry
+            .store
+            .read(provider.id(), Some(signal))
+            .await?;
         self.refresh_phase(
             provider,
             RefreshPhase {
@@ -472,7 +481,7 @@ mod tests {
             !result.unwrap_or(true),
             "superseded publish must return false"
         );
-        let entry = models.registry.store.read("p").await;
+        let entry = models.registry.store.read("p", None).await;
         assert!(entry.is_ok(), "{entry:?}");
         assert!(
             entry.ok().flatten().is_none(),
@@ -556,6 +565,7 @@ mod tests {
         fn read<'a>(
             &'a self,
             _provider_id: &'a str,
+            _signal: Option<&'a CancellationToken>,
         ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>> {
             Box::pin(async { Ok(None) })
         }
@@ -563,10 +573,15 @@ mod tests {
             &'a self,
             _provider_id: &'a str,
             _entry: &'a ModelsStoreEntry,
+            _signal: Option<&'a CancellationToken>,
         ) -> BoxFuture<'a, Result<(), ModelsError>> {
             Box::pin(async move { fail_once(&self.failed) })
         }
-        fn delete<'a>(&'a self, _provider_id: &'a str) -> BoxFuture<'a, Result<(), ModelsError>> {
+        fn delete<'a>(
+            &'a self,
+            _provider_id: &'a str,
+            _signal: Option<&'a CancellationToken>,
+        ) -> BoxFuture<'a, Result<(), ModelsError>> {
             Box::pin(async { Ok(()) })
         }
     }
