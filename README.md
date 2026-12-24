@@ -6,6 +6,12 @@ bot is a local desktop AI bot built on the ovo Rust agent harness, with a TypeSc
 
 User documentation lives in [docs/](docs/); changes are tracked in [CHANGELOG.md](CHANGELOG.md); contributor rules live in [AGENTS.md](AGENTS.md).
 
+## CLI print modes
+
+`ovo -p "task"` runs a non-interactive coding task and prints the final assistant text.
+`ovo --mode json "task"` instead streams the session header and live runtime events as strict LF-delimited JSON on stdout; diagnostics stay on stderr, in-band assistant errors remain JSON events, and the runtime is disposed and stdout flushed before the process exits.
+See [docs/cli.mdx](docs/cli.mdx) and `ovo --help` for flags, output records and lifecycle details.
+
 ## License
 
 Licensed under either of:

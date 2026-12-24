@@ -43,7 +43,7 @@ pub use agent_session::{
     StreamingBehavior, TokenTotals, TreeNavigation,
 };
 pub use runtime::{
-    AgentSessionRuntime, CreatedSession, FactoryError, ForkPosition, RuntimeError, SessionFactory,
-    SessionRequest,
+    AgentSessionRuntime, CreatedSession, FactoryError, ForkPosition, RebindSession, RuntimeError,
+    SessionFactory, SessionRequest,
 };
 pub use writer::WriteError;

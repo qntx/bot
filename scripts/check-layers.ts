@@ -168,6 +168,35 @@ if (harnessPkg) {
 }
 forbid("ovo-harness", "-p ovo-harness -e normal", HTTP_STACK, "HTTP stack");
 
+// ovo-rpc owns the non-interactive modes downstream of the harness. It is
+// transport-free and may combine the harness with its lower layers, but it
+// never assembles host configuration or reaches ovo-host. The runtime-free
+// halves of ovo-ai/ovo-agent are enough for its typed records; async runtime
+// and process control arrive through the harness/tools layer it drives.
+const rpcPkg = cargoMetadata.packages.find((p) => p.name === "ovo-rpc");
+if (rpcPkg) {
+  const normal = rpcPkg.dependencies.filter((d) => d.kind === null);
+  const workspace = normal.filter((d) => d.name.startsWith("ovo-"));
+  const allowed = new Set(["ovo-ai", "ovo-agent", "ovo-tools", "ovo-harness"]);
+  const violations = workspace
+    .filter(
+      (d) =>
+        !allowed.has(d.name) ||
+        (["ovo-ai", "ovo-agent", "ovo-tools"].includes(d.name) && d.uses_default_features),
+    )
+    .map((d) => (d.uses_default_features ? `${d.name} (default features)` : d.name));
+  if (violations.length > 0) {
+    console.error(`ovo-rpc deps violate the layering: ${violations.join(", ")}`);
+    process.exitCode = 1;
+  } else {
+    console.log("layers: ovo-rpc workspace deps are clean");
+  }
+} else {
+  console.error("ovo-rpc not found in workspace metadata");
+  process.exitCode = 1;
+}
+forbid("ovo-rpc", "-p ovo-rpc -e normal", HTTP_STACK, "HTTP stack");
+
 // ovo-host is the host assembly layer: it is the one crate allowed to combine
 // the HTTP client, process environment, credentials, settings, trust, models,
 // resources, and session selection. Its workspace surface is the harness crate
@@ -229,6 +258,7 @@ if (cliPkg) {
     "ovo-tools",
     "ovo-harness",
     "ovo-host",
+    "ovo-rpc",
     "ovo-config",
   ]);
   const badWorkspace = workspace.filter((n) => !allowed.has(n));

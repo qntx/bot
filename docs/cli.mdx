@@ -26,7 +26,8 @@ positional messages, `@file`, `--`, `--model <pattern>` (`provider/id`,
 `--tools/-t <list>` (names, `*` patterns, or only `+name`/`-name`),
 `--no-tools/-nt`, `--continue/-c`, `--session <path|id>`, `--no-session`,
 `--session-dir <dir>`, `--agent-dir <dir>` (extracted before argument
-parsing, last one wins), `--models <patterns>` (model scope overrides
+parsing, last one wins), `--mode <mode>` (`text`, `json`, or `rpc`; the last
+valid value wins), `--models <patterns>` (model scope overrides
 `enabledModels`), `--list-models [search]`, `--exclude-tools/-xt <list>`,
 `--approve/-a`, `--no-approve/-na` (project trust override), `--version`,
 `--help`. Any other pi flag or subcommand is rejected with a message naming
@@ -34,7 +35,29 @@ it. Without `-p` (and with a terminal on stdin and stdout) `ovo` exits with
 "Interactive mode is not available in ovo yet". Exit codes: 0 success; 1 for
 an error or aborted response, a truncated response, or invalid arguments;
 143 SIGTERM, 129 SIGHUP, 130 SIGINT (ovo kills the tool process trees and
-saves the session first).
+saves the session first). `--mode json` selects print mode even without `-p`.
+
+## JSON mode
+
+`ovo --mode json` emits the live session on stdout as strict LF-delimited
+JSON. The first record is the session header (including its id and working
+directory, even with `--no-session`), followed by every subscribed runtime
+event in order: agent/turn/message lifecycle, reduced assistant stream
+updates, tool execution, retry, compaction and settlement. One record is one
+`JSON.stringify`-byte-compatible object plus LF; there are no partial lines
+or extra stdout records. Events are streamed while a prompt runs, and each
+prompt is drained before the next starts. Diagnostics are never mixed into
+stdout: startup and runtime failures are plain text on stderr with exit 1.
+An in-band assistant error, abort or truncated (`length`) response remains a
+JSON event and exits 0, unlike text mode. Stdout accepts bounded
+backpressure; a permanent stdout, projection or prompt failure stops the
+prompt, disposes the runtime once, flushes what was already accepted, and
+exits 1. A signal still ends the run with 143/129/130 after child-process
+cleanup and the final flush.
+
+```bash
+ovo --mode json "Summarize this repository"
+```
 
 Environment: `OVO_CODING_AGENT_DIR` (default `~/.ovo/agent`; pi's
 `PI_CODING_AGENT_DIR` renamed — pointing it at `~/.pi/agent` reads and writes
@@ -44,7 +67,7 @@ default: the directory of the `ovo` executable), and the providers' API-key
 variables. A key passed with `--api-key` is visible to other users in `ps`;
 prefer the environment.
 
-Implemented today: print mode with the six built-in providers of `ovo-ai`,
+Implemented today: text and JSON print modes with the six built-in providers of `ovo-ai`,
 the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 `ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
 `PATH` — ovo does not download them), sessions, resume, automatic retry of
@@ -66,7 +89,7 @@ discovery up the tree with git-worktree shadowing),
 gated by project trust, stricter than pi in one place: an untrusted
 project yields only the agent-dir context file where pi still reads the
 tree. Every resource file is capped at 4 MiB. Not yet implemented
-(absent, not stubbed): interactive mode, JSON and RPC modes, extensions,
+(absent, not stubbed): interactive mode, RPC mode, extensions,
 packages, themes, MCP, OAuth login/refresh (a stored OAuth credential
 reads as unconfigured), slash commands other than template/skill
 expansion, HTML export.

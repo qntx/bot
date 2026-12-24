@@ -47,7 +47,7 @@ fn set_dir_mode(_path: &Path, _mode: DirMode) -> io::Result<()> {
 }
 
 pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
-    if path.is_dir() {
+    if path.as_os_str().is_empty() || path.is_dir() {
         return Ok(());
     }
     if path.exists() {
@@ -58,7 +58,7 @@ pub(crate) fn ensure_dir(path: &Path, mode: DirMode) -> io::Result<()> {
     }
     let mut missing = Vec::new();
     let mut cursor = path;
-    while !cursor.exists() {
+    while !cursor.as_os_str().is_empty() && !cursor.exists() {
         missing.push(cursor);
         let Some(parent) = cursor.parent() else {
             break;
@@ -79,8 +79,11 @@ fn write_target(path: &Path) -> PathBuf {
     if let Ok(real) = fs::canonicalize(path) {
         return real;
     }
-    let Some(parent) = path.parent() else {
-        return path.to_path_buf();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
     };
     let Some(name) = path.file_name() else {
         return path.to_path_buf();
@@ -203,6 +206,45 @@ pub(crate) fn write_atomic(path: &Path, text: &str, create: Create) -> io::Resul
     }))
 }
 
+/// Create `path` with `text` only when it does not exist. `create_new` is
+/// the atomic no-overwrite operation; a racing creator never replaces the
+/// first file.
+pub(crate) fn create_file_if_missing(path: &Path, text: &str, create: Create) -> io::Result<()> {
+    let target = write_target(path);
+    let Some(parent) = target.parent() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "file path has no parent directory",
+        ));
+    };
+    ensure_dir(
+        parent,
+        if create == Create::Private {
+            DirMode::Private
+        } else {
+            DirMode::Default
+        },
+    )?;
+
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if create == Create::Private {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        options.mode(0o600);
+    }
+    let mut file = match options.open(&target) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    sync_dir(parent)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum RetryPolicy {
     Fixed { attempts: u32, delay: Duration },
@@ -259,6 +301,8 @@ pub(crate) const fn auth_lock_options() -> LockOptions {
 pub enum LockError {
     #[error("lock file is already being held: {}", lock.display())]
     Held { lock: PathBuf },
+    #[error("lock acquisition was cancelled")]
+    Cancelled,
     #[error("failed to acquire lock {}: {source}", lock.display())]
     Io {
         lock: PathBuf,
@@ -304,12 +348,21 @@ pub(crate) struct FileLock {
 }
 
 impl FileLock {
+    pub(crate) fn acquire(file: &Path, options: &LockOptions) -> Result<Self, LockError> {
+        Self::acquire_cancellable(file, options, None)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         clippy::excessive_nesting,
         reason = "a synchronous proper-lockfile acquisition retries by sleeping briefly off the critical section"
     )]
-    pub(crate) fn acquire(file: &Path, options: &LockOptions) -> Result<Self, LockError> {
+    pub(crate) fn acquire_cancellable(
+        file: &Path,
+        options: &LockOptions,
+        cancelled: Option<&dyn Fn() -> bool>,
+    ) -> Result<Self, LockError> {
+        let is_cancelled = || cancelled.is_some_and(|cancelled| cancelled());
         let realpath = if options.realpath {
             Some(fs::canonicalize(file))
         } else {
@@ -337,6 +390,9 @@ impl FileLock {
         let mut attempts = 0_u32;
         let mut backoff = Duration::from_millis(10);
         loop {
+            if is_cancelled() {
+                return Err(LockError::Cancelled);
+            }
             attempts += 1;
             let outcome = acquire_once(&lock, stale).map_err(|source| LockError::Io {
                 lock: lock.clone(),
@@ -355,11 +411,17 @@ impl FileLock {
                     if attempts >= max {
                         return Err(LockError::Held { lock });
                     }
+                    if is_cancelled() {
+                        return Err(LockError::Cancelled);
+                    }
                     thread::sleep(delay);
                 }
                 RetryPolicy::Backoff { deadline } => {
                     if started.elapsed() >= deadline {
                         return Err(LockError::Held { lock });
+                    }
+                    if is_cancelled() {
+                        return Err(LockError::Cancelled);
                     }
                     thread::sleep(backoff);
                     backoff = (backoff * 2).min(Duration::from_secs(1));

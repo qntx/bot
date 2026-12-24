@@ -9,8 +9,9 @@ use super::registry::{Models, Registry};
 use crate::auth::types::{ApiKeyCredential, Credential};
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::provider::{
-    BoxFuture, ModelsPublication, ModelsStoreEntry, PersistAction, Provider, RefreshModelsContext,
+    BoxFuture, ModelsPublication, PersistAction, Provider, RefreshModelsContext,
 };
+use crate::types::model::ModelsStoreEntry;
 
 /// `ModelsRefreshOptions` — `allowNetwork`, `providers`, `force`,
 /// `signal`.
@@ -90,8 +91,13 @@ async fn publish_one(
         // Store failures reject the publish — the provider's refresh
         // fails with the store's `model_source` error.
         match publication.persist {
-            PersistAction::Delete => registry.store.delete(&provider_id).await?,
-            PersistAction::Write(entry) => registry.store.write(&provider_id, &entry).await?,
+            PersistAction::Delete => registry.store.delete(&provider_id, Some(&signal)).await?,
+            PersistAction::Write(entry) => {
+                registry
+                    .store
+                    .write(&provider_id, &entry, Some(&signal))
+                    .await?;
+            }
             PersistAction::Unchanged => {}
         }
         if !live() {
@@ -280,7 +286,11 @@ impl Models {
         });
         // Store failures propagate unchanged into `errors` — the
         // provider's whole refresh operation fails.
-        let stored = self.registry.store.read(provider.id()).await?;
+        let stored = self
+            .registry
+            .store
+            .read(provider.id(), Some(signal))
+            .await?;
         self.refresh_phase(
             provider,
             RefreshPhase {
@@ -437,7 +447,7 @@ mod tests {
     use crate::provider::{Provider, ProviderAuth, RefreshModels, RefreshModelsContext};
     use crate::stream::AssistantStream;
     use crate::transcript::TranscriptContext;
-    use crate::types::model::Model;
+    use crate::types::model::{AnyModel, Model};
 
     /// B3 — a publication from a superseded generation returns
     /// `false` and does not write, even when its token was not
@@ -459,7 +469,9 @@ mod tests {
         let result = publish(ModelsPublication {
             persist: PersistAction::Write(ModelsStoreEntry {
                 models: Vec::new(),
-                checked_at: 0,
+                checked_at: Some(0),
+                last_modified: None,
+                etag: None,
             }),
             update: None,
         })
@@ -469,7 +481,7 @@ mod tests {
             !result.unwrap_or(true),
             "superseded publish must return false"
         );
-        let entry = models.registry.store.read("p").await;
+        let entry = models.registry.store.read("p", None).await;
         assert!(entry.is_ok(), "{entry:?}");
         assert!(
             entry.ok().flatten().is_none(),
@@ -480,6 +492,8 @@ mod tests {
     /// A provider with a `refreshModels` hook that publishes once.
     struct Refreshing {
         auth: ProviderAuth,
+        models: Arc<[Model]>,
+        all_models: Arc<[AnyModel]>,
     }
 
     impl Provider for Refreshing {
@@ -493,7 +507,10 @@ mod tests {
             &self.auth
         }
         fn get_models(&self) -> Arc<[Model]> {
-            Vec::new().into()
+            Arc::clone(&self.models)
+        }
+        fn get_all_models(&self) -> Arc<[AnyModel]> {
+            Arc::clone(&self.all_models)
         }
         fn stream(
             &self,
@@ -553,6 +570,7 @@ mod tests {
         fn read<'a>(
             &'a self,
             _provider_id: &'a str,
+            _signal: Option<&'a CancellationToken>,
         ) -> BoxFuture<'a, Result<Option<ModelsStoreEntry>, ModelsError>> {
             Box::pin(async { Ok(None) })
         }
@@ -560,10 +578,15 @@ mod tests {
             &'a self,
             _provider_id: &'a str,
             _entry: &'a ModelsStoreEntry,
+            _signal: Option<&'a CancellationToken>,
         ) -> BoxFuture<'a, Result<(), ModelsError>> {
             Box::pin(async move { fail_once(&self.failed) })
         }
-        fn delete<'a>(&'a self, _provider_id: &'a str) -> BoxFuture<'a, Result<(), ModelsError>> {
+        fn delete<'a>(
+            &'a self,
+            _provider_id: &'a str,
+            _signal: Option<&'a CancellationToken>,
+        ) -> BoxFuture<'a, Result<(), ModelsError>> {
             Box::pin(async { Ok(()) })
         }
     }
@@ -616,7 +639,9 @@ mod tests {
         let failing = models.publish_for("p", 1, CancellationToken::new())(ModelsPublication {
             persist: PersistAction::Write(ModelsStoreEntry {
                 models: Vec::new(),
-                checked_at: 0,
+                checked_at: Some(0),
+                last_modified: None,
+                etag: None,
             }),
             update: None,
         });
@@ -642,6 +667,8 @@ mod tests {
                 api_key: None,
                 oauth: None,
             },
+            models: Vec::<Model>::new().into(),
+            all_models: Vec::<AnyModel>::new().into(),
         }));
         let result = models.refresh(ModelsRefreshOptions::default()).await;
         assert!(result.errors.is_empty(), "{:?}", result.errors);
