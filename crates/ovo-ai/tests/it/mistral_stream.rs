@@ -263,3 +263,43 @@ async fn mistral_cancellation_keeps_split_utf8_partial() {
         assert_eq!(json!(message.content), json!([{"type":"text","text":"🌊"}]));
     }).await.unwrap();
 }
+
+// Wiremock always writes the canonical reason, so send this status line directly.
+#[tokio::test]
+async fn mistral_replays_custom_status_text() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let vectors = vector("vectors/ai/mistral-stream.json");
+    let case = &vectors["customStatus"];
+    let status = case["status"].as_u64().unwrap();
+    let body = case["body"].as_str().unwrap();
+    for (phrase, expected) in [
+        (
+            case["statusText"].as_str().unwrap(),
+            case["message"]["errorMessage"].as_str().unwrap(),
+        ),
+        (
+            "Rejected Bearer synthetic",
+            "Mistral API error (403): Rejected <redacted>",
+        ),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (api, model, context, options) =
+            fixture(format!("http://{}", listener.local_addr().unwrap()));
+        let stream = api.stream(&model, normalize_context(&context), options);
+        let response = format!(
+            "HTTP/1.1 {status} {phrase}\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            socket.read_exact(&mut [0; 4]).await.unwrap();
+            socket.write_all(response.as_bytes()).await.unwrap();
+            let message = stream.result().await;
+            assert_eq!(message.stop_reason, StopReason::Error);
+            assert_eq!(message.error_message.as_deref(), Some(expected));
+        })
+        .await
+        .unwrap();
+    }
+}

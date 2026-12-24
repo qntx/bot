@@ -2537,5 +2537,69 @@
         "errorMessage": "Mistral API error (503): Service Unavailable"
       }
     }
-  ]
+  ],
+  "customStatus": {
+    "name": "custom-status",
+    "status": 403,
+    "statusText": "Weird Reason",
+    "body": " ",
+    "requests": [
+      {
+        "path": "/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "content-type": "application/json",
+          "x-affinity": "session"
+        },
+        "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+      }
+    ],
+    "hooks": [
+      {
+        "model": "magistral-medium-latest",
+        "stream": true,
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "promptCacheKey": "session"
+      },
+      [
+        403,
+        "seen"
+      ]
+    ],
+    "events": [
+      {
+        "type": "error",
+        "reason": "error"
+      }
+    ],
+    "message": {
+      "role": "assistant",
+      "content": [],
+      "api": "mistral-conversations",
+      "provider": "mistral",
+      "model": "magistral-medium-latest",
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 0,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        }
+      },
+      "stopReason": "error",
+      "errorMessage": "Mistral API error (403): Weird Reason"
+    }
+  }
 }

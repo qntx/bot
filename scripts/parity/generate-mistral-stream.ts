@@ -179,7 +179,13 @@ const document = {
   model,
   context,
   cases: await Promise.all(cases.map(capture)),
+  customStatus: await capture({
+    name: "custom-status",
+    status: 403,
+    statusText: "Weird Reason",
+    body: " ",
+  }),
 };
 const target = "vectors/ai/mistral-stream.json";
 writeFileSync(target, `${JSON.stringify(document, null, 2)}\n`);
-console.log(target, document.cases.length);
+console.log(target, document.cases.length + 1);

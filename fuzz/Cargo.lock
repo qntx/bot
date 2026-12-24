@@ -1224,6 +1224,7 @@ version = "0.10.0"
 dependencies = [
  "bytes",
  "futures",
+ "hyper",
  "jsonwebtoken",
  "regex",
  "reqwest",

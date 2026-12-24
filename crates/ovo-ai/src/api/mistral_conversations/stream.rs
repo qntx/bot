@@ -118,15 +118,7 @@ impl MistralConversationsApi {
             let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
                 .await
                 .map_err(|error| error.to_string())?;
-            let body = redact(js_trim(&body), &request.headers);
-            let detail = if body.is_empty() {
-                status.canonical_reason().map_or_else(
-                    || format!("Request failed with status {}", status.as_u16()),
-                    str::to_owned,
-                )
-            } else {
-                truncate_error_text(&body, MAX_PROVIDER_ERROR_BODY_CHARS)
-            };
+            let detail = error_detail(&response, &body, &request.headers);
             return Err(format!("Mistral API error ({}): {detail}", status.as_u16()));
         }
         if matches!(status.as_u16(), 204 | 205) {
@@ -152,6 +144,32 @@ impl MistralConversationsApi {
                 .await?;
         }
         state.finish(sender).await
+    }
+}
+
+fn error_detail(response: &reqwest::Response, body: &str, headers: &Map<String, Value>) -> String {
+    let status = response.status();
+    let body = redact(js_trim(body), headers);
+    if body.is_empty() {
+        // Hyper stores only noncanonical HTTP/1 reason phrases. Fetch
+        // exposes statusText as a ByteString, one character per byte.
+        let phrase = response
+            .extensions()
+            .get::<hyper::ext::ReasonPhrase>()
+            .map(|phrase| {
+                phrase
+                    .as_bytes()
+                    .iter()
+                    .copied()
+                    .map(char::from)
+                    .collect::<String>()
+            });
+        match phrase.as_deref().or_else(|| status.canonical_reason()) {
+            None | Some("") => format!("Request failed with status {}", status.as_u16()),
+            Some(text) => redact(text, headers),
+        }
+    } else {
+        truncate_error_text(&body, MAX_PROVIDER_ERROR_BODY_CHARS)
     }
 }
 
