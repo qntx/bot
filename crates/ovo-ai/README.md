@@ -13,6 +13,7 @@ vectors.
 | `runtime` | yes     | Everything that needs an async runtime (tokio, futures): streams, providers, models registry, auth resolution, retries, HTTP. Without it only the runtime-free half remains: `types`, `json`, `text`, `transcript`, `cost`, `estimate`, `hash`, `identity`, `models_error`.               |
 | `http`    | yes     | Implies `runtime`. HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs.                                                                                                       |
 | `host`    | yes     | Implies `runtime`. Host-side capabilities: `ProcessFileExists`/`FileRead` for credential files and `ProcessCommandRunner` for `!command` config values. Without it there is no process filesystem or command implementation — `!command` values resolve exactly as a failed command does. |
+| `bedrock` | no      | Implies `http`. Adds offline Amazon Bedrock `ConverseStream` request preparation plus the opt-in AWS signing/credential dependency graph. No AWS crate is enabled by default.                                                                                                             |
 
 ## Providers and protocols
 
@@ -38,6 +39,13 @@ offline inspection and `stream_with` for Mistral-specific options. It sends
 one POST, reports redirects as errors to keep credentials on the original
 host, and applies `timeout_ms` (default 60 seconds) to response headers only.
 The shared idle timeout and cancellation signal also cover the response body.
+
+With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
+builds a Bedrock `ConverseStream` path and body offline, including transcript
+conversion, reasoning controls, cache points, tool configuration and the
+payload hook. Request metadata is an insertion-ordered string map validated
+against pi's documented limits. Transport, signing and provider registration
+are separate surfaces.
 
 ## Quick start
 

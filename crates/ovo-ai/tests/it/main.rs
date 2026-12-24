@@ -30,6 +30,8 @@ mod auth;
 mod azure;
 #[cfg(feature = "http")]
 mod azure_stream;
+#[cfg(feature = "bedrock")]
+mod bedrock;
 mod catalog;
 mod constrained_sampling;
 mod construct;

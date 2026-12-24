@@ -1,0 +1,7741 @@
+{
+	"generator": {
+		"script": "scripts/parity/generate-bedrock.ts",
+		"node": "v26.13.0",
+		"upstream": "@earendil-works/pi-ai@1.10.0"
+	},
+	"cases": [
+		{
+			"name": "claude-basic-cache",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "hello"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hello\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "claude-budget-thinking-custom",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "high",
+				"thinkingBudgets": {
+					"high": 4096
+				},
+				"maxTokens": 8192,
+				"temperature": 0.25
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "think"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 8192,
+					"temperature": 0.25
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "enabled",
+						"budget_tokens": 4096,
+						"display": "summarized"
+					},
+					"anthropic_beta": [
+						"interleaved-thinking-2025-05-14"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"think\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":8192,\"temperature\":0.25},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":4096,\"display\":\"summarized\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
+			}
+		},
+		{
+			"name": "claude-budget-interleaving-off",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "medium",
+				"interleavedThinking": false
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "think"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "enabled",
+						"budget_tokens": 8192,
+						"display": "summarized"
+					}
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"think\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":8192,\"display\":\"summarized\"}}}"
+			}
+		},
+		{
+			"name": "claude-budget-thinking-display-omitted",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "low",
+				"thinkingDisplay": "omitted"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "think"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "enabled",
+						"budget_tokens": 2048,
+						"display": "omitted"
+					},
+					"anthropic_beta": [
+						"interleaved-thinking-2025-05-14"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"think\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":2048,\"display\":\"omitted\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
+			}
+		},
+		{
+			"name": "claude-adaptive-native-xhigh",
+			"model": {
+				"id": "anthropic.claude-opus-4-7-v1:0",
+				"name": "Claude Opus 4.7",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "adaptive system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "xhigh"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-opus-4-7-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "think"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "adaptive system"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "adaptive",
+						"display": "summarized",
+						"block_binding": {
+							"prefix_mismatch_behavior": "drop_block"
+						}
+					},
+					"output_config": {
+						"effort": "xhigh"
+					},
+					"anthropic_beta": [
+						"thinking-binding-controls-2026-08-01"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-opus-4-7-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"think\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"adaptive system\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}},\"output_config\":{\"effort\":\"xhigh\"},\"anthropic_beta\":[\"thinking-binding-controls-2026-08-01\"]}}"
+			}
+		},
+		{
+			"name": "claude-adaptive-govcloud",
+			"model": {
+				"id": "anthropic.claude-opus-4-7-v1:0",
+				"name": "Claude Opus 4.7",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-gov-west-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "high"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-opus-4-7-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "think"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "adaptive"
+					},
+					"output_config": {
+						"effort": "high"
+					}
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-opus-4-7-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"think\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"high\"}}}"
+			}
+		},
+		{
+			"name": "claude-adaptive-govcloud-ambient-region",
+			"model": {
+				"id": "anthropic.claude-opus-4-7-v1:0",
+				"name": "Claude Opus 4.7",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "think",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "high"
+			},
+			"processEnv": {
+				"AWS_REGION": "us-gov-west-1"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-opus-4-7-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "think"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "adaptive"
+					},
+					"output_config": {
+						"effort": "high"
+					}
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-opus-4-7-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"think\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"adaptive\"},\"output_config\":{\"effort\":\"high\"}}}"
+			}
+		},
+		{
+			"name": "claude-adaptive-profile-name-normalized",
+			"model": {
+				"id": "arn:aws-bedrock:us-east-1:123456789012:application-inference-profile/profile-id",
+				"name": "Custom  Claude_Opus.4.7",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "profile system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "profile",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "xhigh"
+			},
+			"hookPayload": {
+				"modelId": "arn:aws-bedrock:us-east-1:123456789012:application-inference-profile/profile-id",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "profile"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "profile system"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "adaptive",
+						"display": "summarized",
+						"block_binding": {
+							"prefix_mismatch_behavior": "drop_block"
+						}
+					},
+					"output_config": {
+						"effort": "xhigh"
+					},
+					"anthropic_beta": [
+						"thinking-binding-controls-2026-08-01"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/arn%3Aaws-bedrock%3Aus-east-1%3A123456789012%3Aapplication-inference-profile%2Fprofile-id/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"profile\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"profile system\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}},\"output_config\":{\"effort\":\"xhigh\"},\"anthropic_beta\":[\"thinking-binding-controls-2026-08-01\"]}}"
+			}
+		},
+		{
+			"name": "simple-no-reasoning-tool-none",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "plain",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"apiKey": "synthetic-bedrock-token",
+				"toolChoice": "none"
+			},
+			"simple": true,
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "plain"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"plain\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "simple-budget-claude",
+			"simple": true,
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "simple thinking",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"apiKey": "synthetic-bedrock-token",
+				"reasoning": "high",
+				"thinkingBudgets": {
+					"high": 70000
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "simple thinking"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "enabled",
+						"budget_tokens": 62976,
+						"display": "summarized"
+					},
+					"anthropic_beta": [
+						"interleaved-thinking-2025-05-14"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"simple thinking\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":62976,\"display\":\"summarized\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
+			}
+		},
+		{
+			"name": "simple-high-usage-context-clamp",
+			"simple": true,
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "text",
+								"text": "prior answer"
+							}
+						],
+						"api": "bedrock-converse-stream",
+						"provider": "amazon-bedrock",
+						"model": "anthropic.claude-sonnet-4-5-v1:0",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 129997,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "continue",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"apiKey": "synthetic-bedrock-token",
+				"reasoning": "high",
+				"thinkingBudgets": {
+					"high": 70000
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"text": "prior answer"
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "continue"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 50500
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "enabled",
+						"budget_tokens": 49476,
+						"display": "summarized"
+					},
+					"anthropic_beta": [
+						"interleaved-thinking-2025-05-14"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"text\":\"prior answer\"}]},{\"role\":\"user\",\"content\":[{\"text\":\"continue\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":50500},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":49476,\"display\":\"summarized\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
+			}
+		},
+		{
+			"name": "simple-adaptive-claude",
+			"simple": true,
+			"model": {
+				"id": "anthropic.claude-opus-4-7-v1:0",
+				"name": "Claude Opus 4.7",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "simple adaptive",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"apiKey": "synthetic-bedrock-token",
+				"reasoning": "max"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-opus-4-7-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "simple adaptive"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "adaptive",
+						"display": "summarized",
+						"block_binding": {
+							"prefix_mismatch_behavior": "drop_block"
+						}
+					},
+					"output_config": {
+						"effort": "high"
+					},
+					"anthropic_beta": [
+						"thinking-binding-controls-2026-08-01"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-opus-4-7-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"simple adaptive\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"adaptive\",\"display\":\"summarized\",\"block_binding\":{\"prefix_mismatch_behavior\":\"drop_block\"}},\"output_config\":{\"effort\":\"high\"},\"anthropic_beta\":[\"thinking-binding-controls-2026-08-01\"]}}"
+			}
+		},
+		{
+			"name": "gpt-nested-effort",
+			"model": {
+				"id": "openai.gpt-5.2",
+				"name": "GPT 5.2",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "gpt",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "minimal"
+			},
+			"hookPayload": {
+				"modelId": "openai.gpt-5.2",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "gpt"
+							}
+						]
+					}
+				],
+				"inferenceConfig": {},
+				"additionalModelRequestFields": {
+					"reasoning": {
+						"effort": "low"
+					}
+				}
+			},
+			"request": {
+				"path": "/model/openai.gpt-5.2/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"gpt\"}]}],\"inferenceConfig\":{},\"additionalModelRequestFields\":{\"reasoning\":{\"effort\":\"low\"}}}"
+			}
+		},
+		{
+			"name": "gpt-oss-flat-xhigh",
+			"model": {
+				"id": "openai.gpt-oss-120b-1:0",
+				"name": "GPT OSS 120B",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "gpt oss",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "xhigh"
+			},
+			"hookPayload": {
+				"modelId": "openai.gpt-oss-120b-1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "gpt oss"
+							}
+						]
+					}
+				],
+				"inferenceConfig": {},
+				"additionalModelRequestFields": {
+					"reasoning_effort": "high"
+				}
+			},
+			"request": {
+				"path": "/model/openai.gpt-oss-120b-1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"gpt oss\"}]}],\"inferenceConfig\":{},\"additionalModelRequestFields\":{\"reasoning_effort\":\"high\"}}"
+			}
+		},
+		{
+			"name": "kimi-mapped-off",
+			"model": {
+				"id": "moonshotai.kimi-k3.1",
+				"name": "Kimi K3.1",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"thinkingLevelMap": {
+					"off": "none",
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "kimi",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "moonshotai.kimi-k3.1",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "kimi"
+							}
+						]
+					}
+				],
+				"inferenceConfig": {},
+				"additionalModelRequestFields": {
+					"reasoning_effort": "none"
+				}
+			},
+			"request": {
+				"path": "/model/moonshotai.kimi-k3.1/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"kimi\"}]}],\"inferenceConfig\":{},\"additionalModelRequestFields\":{\"reasoning_effort\":\"none\"}}"
+			}
+		},
+		{
+			"name": "nova-no-guessed-effort",
+			"model": {
+				"id": "amazon.nova-2-lite-v1:0",
+				"name": "Nova 2 Lite",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "nova",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "high"
+			},
+			"hookPayload": {
+				"modelId": "amazon.nova-2-lite-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "nova"
+							}
+						]
+					}
+				],
+				"inferenceConfig": {}
+			},
+			"request": {
+				"path": "/model/amazon.nova-2-lite-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"nova\"}]}],\"inferenceConfig\":{}}"
+			}
+		},
+		{
+			"name": "tools-strict-auto",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "tools system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						},
+						"constrainedSampling": {
+							"type": "json_schema",
+							"strict": "prefer"
+						}
+					}
+				]
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"toolChoice": "auto"
+			},
+			"expectHasPreferredStrictTools": true,
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "read"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "tools system"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"toolConfig": {
+					"tools": [
+						{
+							"toolSpec": {
+								"name": "read",
+								"description": "read tool",
+								"inputSchema": {
+									"json": {
+										"type": "object",
+										"properties": {
+											"path": {
+												"type": "string"
+											}
+										},
+										"required": [
+											"path"
+										],
+										"additionalProperties": false
+									}
+								},
+								"strict": true
+							}
+						}
+					],
+					"toolChoice": {
+						"auto": {}
+					}
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"read\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"tools system\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000},\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"read\",\"inputSchema\":{\"json\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"additionalProperties\":false}},\"description\":\"read tool\",\"strict\":true}}],\"toolChoice\":{\"auto\":{}}}}"
+			}
+		},
+		{
+			"name": "tools-none-suppressed",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "tools system",
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"toolChoice": "none"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "read"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "tools system"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"read\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"tools system\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "tools-any-choice",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"toolChoice": "any"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "read"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"toolConfig": {
+					"tools": [
+						{
+							"toolSpec": {
+								"name": "read",
+								"description": "read tool",
+								"inputSchema": {
+									"json": {
+										"type": "object",
+										"properties": {
+											"path": {
+												"type": "string"
+											}
+										},
+										"required": [
+											"path"
+										]
+									}
+								}
+							}
+						}
+					],
+					"toolChoice": {
+						"any": {}
+					}
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"read\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"read\",\"inputSchema\":{\"json\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},\"description\":\"read tool\"}}],\"toolChoice\":{\"any\":{}}}}"
+			}
+		},
+		{
+			"name": "tools-named-choice-disable-preferred",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						},
+						"constrainedSampling": {
+							"type": "json_schema",
+							"strict": "prefer"
+						}
+					}
+				]
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"toolChoice": {
+					"type": "tool",
+					"name": "read"
+				},
+				"sessionId": "bedrock-vector-strict-limit"
+			},
+			"disablePreferredStrictTools": true,
+			"expectHasPreferredStrictTools": false,
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "read"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"toolConfig": {
+					"tools": [
+						{
+							"toolSpec": {
+								"name": "read",
+								"description": "read tool",
+								"inputSchema": {
+									"json": {
+										"type": "object",
+										"properties": {
+											"path": {
+												"type": "string"
+											}
+										},
+										"required": [
+											"path"
+										]
+									}
+								}
+							}
+						}
+					],
+					"toolChoice": {
+						"tool": {
+							"name": "read"
+						}
+					}
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"read\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"read\",\"inputSchema\":{\"json\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}},\"description\":\"read tool\"}}],\"toolChoice\":{\"tool\":{\"name\":\"read\"}}}}"
+			}
+		},
+		{
+			"name": "tools-required-incompatible",
+			"model": {
+				"id": "amazon.nova-2-lite-v1:0",
+				"name": "Nova 2 Lite",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": false
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "read",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						},
+						"constrainedSampling": {
+							"type": "json_schema",
+							"strict": "require"
+						}
+					}
+				]
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"request": {
+				"error": "Tool \"read\" requires JSON-schema constrained sampling, but strict tools are unsupported."
+			}
+		},
+		{
+			"name": "history-tool-calls-and-results",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "use the tool",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "bad id/with🙂chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+								"name": "read",
+								"arguments": {
+									"path": "a",
+									"": {
+										"dropped": true
+									},
+									"nested": {
+										"": 1,
+										"keep": [
+											{
+												"": 2,
+												"yes": true
+											}
+										]
+									}
+								}
+							},
+							{
+								"type": "toolCall",
+								"id": "call-2",
+								"name": "read",
+								"arguments": {
+									"path": "b"
+								}
+							}
+						],
+						"api": "openai-responses",
+						"provider": "openai",
+						"model": "gpt-5.2",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "bad id/with🙂chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "result"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "call-2",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "second result"
+							}
+						],
+						"isError": false,
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "done",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							],
+							"": {
+								"nested": {
+									"": 1
+								},
+								"array": [
+									{
+										"": 2,
+										"yes": true
+									}
+								]
+							},
+							"nested": {
+								"": 3,
+								"inside": [
+									{
+										"": 4
+									}
+								]
+							}
+						}
+					}
+				]
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadPatch": {
+				"set": {
+					"messages": [
+						{
+							"role": "user",
+							"content": [
+								{
+									"text": "use the tool"
+								}
+							]
+						},
+						{
+							"role": "assistant",
+							"content": [
+								{
+									"toolUse": {
+										"toolUseId": "bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+										"name": "read",
+										"input": {
+											"path": "a",
+											"nested": {
+												"keep": [
+													{
+														"yes": true
+													}
+												],
+												"": {
+													"hook": [
+														{
+															"": 1
+														}
+													]
+												}
+											},
+											"": [
+												{
+													"": 2,
+													"yes": true
+												}
+											]
+										}
+									}
+								},
+								{
+									"toolUse": {
+										"toolUseId": "call-2",
+										"name": "read",
+										"input": {
+											"path": "b"
+										}
+									}
+								}
+							]
+						},
+						{
+							"role": "user",
+							"content": [
+								{
+									"toolResult": {
+										"toolUseId": "bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+										"content": [
+											{
+												"text": "result"
+											}
+										],
+										"status": "success"
+									}
+								},
+								{
+									"toolResult": {
+										"toolUseId": "call-2",
+										"content": [
+											{
+												"text": "second result"
+											}
+										],
+										"status": "success"
+									}
+								}
+							]
+						},
+						{
+							"role": "user",
+							"content": [
+								{
+									"text": "done"
+								},
+								{
+									"cachePoint": {
+										"type": "default"
+									}
+								}
+							]
+						}
+					],
+					"additionalModelRequestFields": {
+						"": {
+							"nested": {
+								"": 1
+							},
+							"array": [
+								{
+									"": 2,
+									"yes": true
+								}
+							]
+						},
+						"outer": {
+							"": [
+								{
+									"": 3
+								}
+							],
+							"keep": "yes"
+						}
+					}
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "use the tool"
+							}
+						]
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"toolUse": {
+									"toolUseId": "bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+									"name": "read",
+									"input": {
+										"path": "a",
+										"nested": {
+											"keep": [
+												{
+													"yes": true
+												}
+											]
+										}
+									}
+								}
+							},
+							{
+								"toolUse": {
+									"toolUseId": "call-2",
+									"name": "read",
+									"input": {
+										"path": "b"
+									}
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"toolResult": {
+									"toolUseId": "bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+									"content": [
+										{
+											"text": "result"
+										}
+									],
+									"status": "success"
+								}
+							},
+							{
+								"toolResult": {
+									"toolUseId": "call-2",
+									"content": [
+										{
+											"text": "second result"
+										}
+									],
+									"status": "success"
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "done"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"toolConfig": {
+					"tools": [
+						{
+							"toolSpec": {
+								"name": "read",
+								"description": "read tool",
+								"inputSchema": {
+									"json": {
+										"type": "object",
+										"properties": {
+											"path": {
+												"type": "string"
+											}
+										},
+										"required": [
+											"path"
+										],
+										"": {
+											"nested": {
+												"": 1
+											},
+											"array": [
+												{
+													"": 2,
+													"yes": true
+												}
+											]
+										},
+										"nested": {
+											"": 3,
+											"inside": [
+												{
+													"": 4
+												}
+											]
+										}
+									}
+								}
+							}
+						}
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"use the tool\"}]},{\"role\":\"assistant\",\"content\":[{\"toolUse\":{\"toolUseId\":\"bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"name\":\"read\",\"input\":{\"path\":\"a\",\"nested\":{\"keep\":[{\"yes\":true}],\"\":{\"hook\":[{\"\":1}]}},\"\":[{\"\":2,\"yes\":true}]}}},{\"toolUse\":{\"toolUseId\":\"call-2\",\"name\":\"read\",\"input\":{\"path\":\"b\"}}}]},{\"role\":\"user\",\"content\":[{\"toolResult\":{\"toolUseId\":\"bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"content\":[{\"text\":\"result\"}],\"status\":\"success\"}},{\"toolResult\":{\"toolUseId\":\"call-2\",\"content\":[{\"text\":\"second result\"}],\"status\":\"success\"}}]},{\"role\":\"user\",\"content\":[{\"text\":\"done\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"read\",\"inputSchema\":{\"json\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"\":{\"nested\":{\"\":1},\"array\":[{\"\":2,\"yes\":true}]},\"nested\":{\"\":3,\"inside\":[{\"\":4}]}}},\"description\":\"read tool\"}}]},\"additionalModelRequestFields\":{\"\":{\"nested\":{\"\":1},\"array\":[{\"\":2,\"yes\":true}]},\"outer\":{\"\":[{\"\":3}],\"keep\":\"yes\"}}}"
+			}
+		},
+		{
+			"name": "claude-error-result-images",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "call-1",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							}
+						],
+						"api": "bedrock-converse-stream",
+						"provider": "amazon-bedrock",
+						"model": "anthropic.claude-sonnet-4-5-v1:0",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "call-1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "failed"
+							},
+							{
+								"type": "image",
+								"mimeType": "image/png",
+								"data": "AAEC"
+							}
+						],
+						"isError": true,
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"toolUse": {
+									"toolUseId": "call-1",
+									"name": "read",
+									"input": {
+										"path": "a"
+									}
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"toolResult": {
+									"toolUseId": "call-1",
+									"content": [
+										{
+											"text": "failed"
+										},
+										{
+											"text": "(image attached after the tool results)"
+										}
+									],
+									"status": "error"
+								}
+							},
+							{
+								"text": "Images from the error result of tool call call-1 (read):"
+							},
+							{
+								"image": {
+									"source": {
+										"bytes": "AAEC"
+									},
+									"format": "png"
+								}
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"toolUse\":{\"toolUseId\":\"call-1\",\"name\":\"read\",\"input\":{\"path\":\"a\"}}}]},{\"role\":\"user\",\"content\":[{\"toolResult\":{\"toolUseId\":\"call-1\",\"content\":[{\"text\":\"failed\"},{\"text\":\"(image attached after the tool results)\"}],\"status\":\"error\"}},{\"text\":\"Images from the error result of tool call call-1 (read):\"},{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AAEC\"}}},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "nonclaude-error-result-images",
+			"model": {
+				"id": "amazon.nova-2-lite-v1:0",
+				"name": "Nova 2 Lite",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "call-1",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							}
+						],
+						"api": "bedrock-converse-stream",
+						"provider": "amazon-bedrock",
+						"model": "amazon.nova-2-lite-v1:0",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "call-1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "failed"
+							},
+							{
+								"type": "image",
+								"mimeType": "image/png",
+								"data": "AAEC"
+							}
+						],
+						"isError": true,
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "amazon.nova-2-lite-v1:0",
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"toolUse": {
+									"toolUseId": "call-1",
+									"name": "read",
+									"input": {
+										"path": "a"
+									}
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"toolResult": {
+									"toolUseId": "call-1",
+									"content": [
+										{
+											"text": "failed"
+										},
+										{
+											"image": {
+												"source": {
+													"bytes": "AAEC"
+												},
+												"format": "png"
+											}
+										}
+									],
+									"status": "error"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {}
+			},
+			"request": {
+				"path": "/model/amazon.nova-2-lite-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"toolUse\":{\"toolUseId\":\"call-1\",\"name\":\"read\",\"input\":{\"path\":\"a\"}}}]},{\"role\":\"user\",\"content\":[{\"toolResult\":{\"toolUseId\":\"call-1\",\"content\":[{\"text\":\"failed\"},{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AAEC\"}}}],\"status\":\"error\"}}]}],\"inferenceConfig\":{}}"
+			}
+		},
+		{
+			"name": "claude-reasoning-replay",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "signed reasoning",
+								"thinkingSignature": "signature-opaque"
+							},
+							{
+								"type": "thinking",
+								"thinking": "unsigned reasoning"
+							},
+							{
+								"type": "thinking",
+								"thinking": "",
+								"thinkingSignature": "AAE",
+								"redacted": true
+							},
+							{
+								"type": "thinking",
+								"thinking": "",
+								"thinkingSignature": "not base64!",
+								"redacted": true
+							}
+						],
+						"api": "bedrock-converse-stream",
+						"provider": "amazon-bedrock",
+						"model": "anthropic.claude-sonnet-4-5-v1:0",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "continue",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "high"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"reasoningContent": {
+									"reasoningText": {
+										"text": "signed reasoning",
+										"signature": "signature-opaque"
+									}
+								}
+							},
+							{
+								"text": "unsigned reasoning"
+							},
+							{
+								"reasoningContent": {
+									"redactedContent": "AAE="
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "continue"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "enabled",
+						"budget_tokens": 16384,
+						"display": "summarized"
+					},
+					"anthropic_beta": [
+						"interleaved-thinking-2025-05-14"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"reasoningContent\":{\"reasoningText\":{\"text\":\"signed reasoning\",\"signature\":\"signature-opaque\"}}},{\"text\":\"unsigned reasoning\"},{\"reasoningContent\":{\"redactedContent\":\"AAE=\"}}]},{\"role\":\"user\",\"content\":[{\"text\":\"continue\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16384,\"display\":\"summarized\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
+			}
+		},
+		{
+			"name": "claude-redacted-noncanonical-base64",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "",
+								"thinkingSignature": "AB==",
+								"redacted": true
+							}
+						],
+						"api": "bedrock-converse-stream",
+						"provider": "amazon-bedrock",
+						"model": "anthropic.claude-sonnet-4-5-v1:0",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "continue",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "high"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"reasoningContent": {
+									"redactedContent": "AA=="
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "continue"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"additionalModelRequestFields": {
+					"thinking": {
+						"type": "enabled",
+						"budget_tokens": 16384,
+						"display": "summarized"
+					},
+					"anthropic_beta": [
+						"interleaved-thinking-2025-05-14"
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"reasoningContent\":{\"redactedContent\":\"AA==\"}}]},{\"role\":\"user\",\"content\":[{\"text\":\"continue\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16384,\"display\":\"summarized\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
+			}
+		},
+		{
+			"name": "nonclaude-reasoning-replay",
+			"model": {
+				"id": "moonshotai.kimi-k3.1",
+				"name": "Kimi K3.1",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"thinkingLevelMap": {
+					"off": "none",
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "reasoning without signature",
+								"thinkingSignature": "dropped"
+							}
+						],
+						"api": "bedrock-converse-stream",
+						"provider": "amazon-bedrock",
+						"model": "moonshotai.kimi-k3.1",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "continue",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "low"
+			},
+			"hookPayload": {
+				"modelId": "moonshotai.kimi-k3.1",
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"reasoningContent": {
+									"reasoningText": {
+										"text": "reasoning without signature"
+									}
+								}
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "continue"
+							}
+						]
+					}
+				],
+				"inferenceConfig": {},
+				"additionalModelRequestFields": {
+					"reasoning_effort": "low"
+				}
+			},
+			"request": {
+				"path": "/model/moonshotai.kimi-k3.1/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"reasoningContent\":{\"reasoningText\":{\"text\":\"reasoning without signature\"}}}]},{\"role\":\"user\",\"content\":[{\"text\":\"continue\"}]}],\"inferenceConfig\":{},\"additionalModelRequestFields\":{\"reasoning_effort\":\"low\"}}"
+			}
+		},
+		{
+			"name": "reasoning-replay-disabled",
+			"model": {
+				"id": "moonshotai.kimi-k3.1",
+				"name": "Kimi K3.1",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"thinkingLevelMap": {
+					"off": "none",
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high"
+				},
+				"compat": {
+					"supportsReasoningReplay": false
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "must be skipped",
+								"thinkingSignature": "AAEC"
+							},
+							{
+								"type": "text",
+								"text": "visible answer"
+							}
+						],
+						"api": "bedrock-converse-stream",
+						"provider": "amazon-bedrock",
+						"model": "moonshotai.kimi-k3.1",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "stop",
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "continue",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"reasoning": "low"
+			},
+			"hookPayload": {
+				"modelId": "moonshotai.kimi-k3.1",
+				"messages": [
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"text": "visible answer"
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "continue"
+							}
+						]
+					}
+				],
+				"inferenceConfig": {},
+				"additionalModelRequestFields": {
+					"reasoning_effort": "low"
+				}
+			},
+			"request": {
+				"path": "/model/moonshotai.kimi-k3.1/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"assistant\",\"content\":[{\"text\":\"visible answer\"}]},{\"role\":\"user\",\"content\":[{\"text\":\"continue\"}]}],\"inferenceConfig\":{},\"additionalModelRequestFields\":{\"reasoning_effort\":\"low\"}}"
+			}
+		},
+		{
+			"name": "user-images-and-blanks",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "text",
+								"text": "   "
+							},
+							{
+								"type": "image",
+								"mimeType": "image/png",
+								"data": "AAEC"
+							},
+							{
+								"type": "text",
+								"text": "after image"
+							}
+						],
+						"timestamp": 0
+					},
+					{
+						"role": "user",
+						"content": "",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"image": {
+									"source": {
+										"bytes": "AAEC"
+									},
+									"format": "png"
+								}
+							},
+							{
+								"text": "after image"
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "<empty>"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AAEC\"}}},{\"text\":\"after image\"}]},{\"role\":\"user\",\"content\":[{\"text\":\"<empty>\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "user-image-noncanonical-base64",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "image",
+								"mimeType": "image/png",
+								"data": "AB=="
+							}
+						],
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"image": {
+									"source": {
+										"bytes": "AA=="
+									},
+									"format": "png"
+								}
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AA==\"}}},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "user-image-formats",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "image",
+								"mimeType": "image/jpeg",
+								"data": "AAEC"
+							},
+							{
+								"type": "image",
+								"mimeType": "image/jpg",
+								"data": "AAEC"
+							},
+							{
+								"type": "image",
+								"mimeType": "image/png",
+								"data": "AAEC"
+							},
+							{
+								"type": "image",
+								"mimeType": "image/gif",
+								"data": "AAEC"
+							},
+							{
+								"type": "image",
+								"mimeType": "image/webp",
+								"data": "AAEC"
+							}
+						],
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"image": {
+									"source": {
+										"bytes": "AAEC"
+									},
+									"format": "jpeg"
+								}
+							},
+							{
+								"image": {
+									"source": {
+										"bytes": "AAEC"
+									},
+									"format": "jpeg"
+								}
+							},
+							{
+								"image": {
+									"source": {
+										"bytes": "AAEC"
+									},
+									"format": "png"
+								}
+							},
+							{
+								"image": {
+									"source": {
+										"bytes": "AAEC"
+									},
+									"format": "gif"
+								}
+							},
+							{
+								"image": {
+									"source": {
+										"bytes": "AAEC"
+									},
+									"format": "webp"
+								}
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"image\":{\"format\":\"jpeg\",\"source\":{\"bytes\":\"AAEC\"}}},{\"image\":{\"format\":\"jpeg\",\"source\":{\"bytes\":\"AAEC\"}}},{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":\"AAEC\"}}},{\"image\":{\"format\":\"gif\",\"source\":{\"bytes\":\"AAEC\"}}},{\"image\":{\"format\":\"webp\",\"source\":{\"bytes\":\"AAEC\"}}},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "unsupported-image",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"type": "image",
+								"mimeType": "image/tiff",
+								"data": "AAEC"
+							}
+						],
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"request": {
+				"error": "Unknown image type: image/tiff"
+			}
+		},
+		{
+			"name": "cache-long",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "cache",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"cacheRetention": "long"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "cache"
+							},
+							{
+								"cachePoint": {
+									"type": "default",
+									"ttl": "1h"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					},
+					{
+						"cachePoint": {
+							"type": "default",
+							"ttl": "1h"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"cache\"},{\"cachePoint\":{\"type\":\"default\",\"ttl\":\"1h\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\",\"ttl\":\"1h\"}}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "cache-none",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "cache",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"cacheRetention": "none"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "cache"
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"cache\"}]}],\"system\":[{\"text\":\"system prompt\"}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "cache-long-from-ambient-env",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "cache",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"processEnv": {
+				"PI_CACHE_RETENTION": "long"
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "cache"
+							},
+							{
+								"cachePoint": {
+									"type": "default",
+									"ttl": "1h"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					},
+					{
+						"cachePoint": {
+							"type": "default",
+							"ttl": "1h"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"cache\"},{\"cachePoint\":{\"type\":\"default\",\"ttl\":\"1h\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\",\"ttl\":\"1h\"}}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "cache-forced-from-ambient-env",
+			"model": {
+				"id": "amazon.nova-2-lite-v1:0",
+				"name": "Nova 2 Lite",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "cache",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"processEnv": {
+				"AWS_BEDROCK_FORCE_CACHE": "1"
+			},
+			"hookPayload": {
+				"modelId": "amazon.nova-2-lite-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "cache"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {}
+			},
+			"request": {
+				"path": "/model/amazon.nova-2-lite-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"cache\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{}}"
+			}
+		},
+		{
+			"name": "cache-scoped-env-overrides-ambient",
+			"model": {
+				"id": "amazon.nova-2-lite-v1:0",
+				"name": "Nova 2 Lite",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "cache",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1",
+					"AWS_BEDROCK_FORCE_CACHE": "0"
+				}
+			},
+			"processEnv": {
+				"AWS_BEDROCK_FORCE_CACHE": "1"
+			},
+			"hookPayload": {
+				"modelId": "amazon.nova-2-lite-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "cache"
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					}
+				],
+				"inferenceConfig": {}
+			},
+			"request": {
+				"path": "/model/amazon.nova-2-lite-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"cache\"}]}],\"system\":[{\"text\":\"system prompt\"}],\"inferenceConfig\":{}}"
+			}
+		},
+		{
+			"name": "cache-forced-nonclaude",
+			"model": {
+				"id": "amazon.nova-2-lite-v1:0",
+				"name": "Nova 2 Lite",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "cache",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1",
+					"AWS_BEDROCK_FORCE_CACHE": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "amazon.nova-2-lite-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "cache"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {}
+			},
+			"request": {
+				"path": "/model/amazon.nova-2-lite-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"cache\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{}}"
+			}
+		},
+		{
+			"name": "collapsed-system-messages",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "base prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "first",
+						"timestamp": 0
+					},
+					{
+						"role": "system",
+						"content": "later instruction",
+						"sections": {
+							"extra": "section text",
+							"gone": null
+						},
+						"timestamp": 1
+					},
+					{
+						"role": "user",
+						"content": "second",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "first"
+							}
+						]
+					},
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "second"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "base prompt\n\nlater instruction\n\nsection text"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"first\"}]},{\"role\":\"user\",\"content\":[{\"text\":\"second\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"base prompt\\n\\nlater instruction\\n\\nsection text\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "request-metadata",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "metadata",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"requestMetadata": {
+					"team": "vectors",
+					"workload": "bedrock-request"
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "metadata"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"requestMetadata": {
+					"team": "vectors",
+					"workload": "bedrock-request"
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"metadata\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"requestMetadata\":{\"team\":\"vectors\",\"workload\":\"bedrock-request\"}}"
+			}
+		},
+		{
+			"name": "payload-reordered-schema-fields",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hook",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadPatch": {
+				"delete": [
+					"inferenceConfig",
+					"toolConfig"
+				],
+				"set": {
+					"requestMetadata": {
+						"hook": "yes"
+					},
+					"additionalModelRequestFields": {
+						"hook_field": true
+					},
+					"toolConfig": {
+						"tools": [
+							{
+								"toolSpec": {
+									"description": "hook",
+									"inputSchema": {
+										"json": {
+											"type": "object"
+										}
+									},
+									"name": "hooked"
+								}
+							}
+						]
+					},
+					"inferenceConfig": {
+						"temperature": 0.5,
+						"maxTokens": 123
+					}
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "hook"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				},
+				"toolConfig": {
+					"tools": [
+						{
+							"toolSpec": {
+								"name": "read",
+								"description": "read tool",
+								"inputSchema": {
+									"json": {
+										"type": "object",
+										"properties": {
+											"path": {
+												"type": "string"
+											}
+										},
+										"required": [
+											"path"
+										]
+									}
+								}
+							}
+						}
+					]
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hook\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":123,\"temperature\":0.5},\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"hooked\",\"inputSchema\":{\"json\":{\"type\":\"object\"}},\"description\":\"hook\"}}]},\"additionalModelRequestFields\":{\"hook_field\":true},\"requestMetadata\":{\"hook\":\"yes\"}}"
+			}
+		},
+		{
+			"name": "payload-unknown-union-fields",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hook",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadPatch": {
+				"set": {
+					"messages": [
+						{
+							"role": "user",
+							"content": [
+								{
+									"$unknown": [
+										"mystery",
+										{
+											"x": 1
+										}
+									]
+								},
+								{
+									"__type": "com.amazonaws.bedrockruntime#Unknown",
+									"mystery": {
+										"x": 2
+									}
+								},
+								{
+									"text": "kept",
+									"__type": "custom",
+									"extra": {
+										"": [
+											3
+										]
+									}
+								},
+								{
+									"$unknown": [
+										"text",
+										"raw"
+									]
+								},
+								{
+									"$unknown": [
+										"toolUse",
+										{
+											"toolUseId": "u",
+											"name": "read"
+										}
+									]
+								},
+								{
+									"image": {
+										"format": "png",
+										"source": {
+											"$unknown": [
+												"bytes",
+												{
+													"0": 1
+												}
+											]
+										}
+									}
+								}
+							]
+						}
+					]
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "hook"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"mystery\":{\"x\":1}},{},{\"text\":\"kept\",\"__type\":\"custom\",\"extra\":{\"\":[3]}},{\"text\":\"raw\"},{\"toolUse\":{\"toolUseId\":\"u\",\"name\":\"read\"}},{\"image\":{\"format\":\"png\",\"source\":{\"bytes\":{\"0\":1}}}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "payload-delete-model-id",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hook",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadPatch": {
+				"delete": [
+					"modelId"
+				],
+				"set": {}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "hook"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"error": "No value provided for input HTTP label: modelId."
+			}
+		},
+		{
+			"name": "encoded-model-id",
+			"model": {
+				"id": "arn:aws-bedrock:us-east-1:123456789012:inference-profile/Claude Sonnet_4.5:test!",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "encode",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"hookPayload": {
+				"modelId": "arn:aws-bedrock:us-east-1:123456789012:inference-profile/Claude Sonnet_4.5:test!",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "encode"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/arn%3Aaws-bedrock%3Aus-east-1%3A123456789012%3Ainference-profile%2FClaude%20Sonnet_4.5%3Atest%21/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"encode\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
+			"name": "required-members-inferenceconfiguration",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"inferenceConfig": {}
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"inferenceConfig\":{}}"
+			}
+		},
+		{
+			"name": "required-members-toolconfiguration",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"toolConfig": {
+					"tools": []
+				}
+			},
+			"requiredMemberPointers": [
+				"/toolConfig/tools"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"toolConfig\":{\"tools\":[]}}"
+			}
+		},
+		{
+			"name": "required-members-guardrailstreamconfiguration",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"guardrailConfig": {}
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"guardrailConfig\":{}}"
+			}
+		},
+		{
+			"name": "required-members-performanceconfiguration",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"performanceConfig": {}
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"performanceConfig\":{}}"
+			}
+		},
+		{
+			"name": "required-members-servicetier",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"serviceTier": {
+					"type": ""
+				}
+			},
+			"requiredMemberPointers": [
+				"/serviceTier/type"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"serviceTier\":{\"type\":\"\"}}"
+			}
+		},
+		{
+			"name": "required-members-outputconfig",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"outputConfig": {}
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"outputConfig\":{}}"
+			}
+		},
+		{
+			"name": "required-members-message",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": []
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/role",
+				"/messages/0/content"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[]}]}"
+			}
+		},
+		{
+			"name": "required-members-outputformat",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"outputConfig": {
+					"textFormat": {
+						"type": "",
+						"structure": {}
+					}
+				}
+			},
+			"requiredMemberPointers": [
+				"/outputConfig/textFormat/type",
+				"/outputConfig/textFormat/structure"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"outputConfig\":{\"textFormat\":{\"type\":\"\",\"structure\":{}}}}"
+			}
+		},
+		{
+			"name": "required-members-cachepointblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"system": [
+					{
+						"cachePoint": {
+							"type": ""
+						}
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/system/0/cachePoint/type"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"system\":[{\"cachePoint\":{\"type\":\"\"}}]}"
+			}
+		},
+		{
+			"name": "required-members-autotoolchoice",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"toolConfig": {
+					"tools": [],
+					"toolChoice": {
+						"auto": {}
+					}
+				}
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"toolConfig\":{\"tools\":[],\"toolChoice\":{\"auto\":{}}}}"
+			}
+		},
+		{
+			"name": "required-members-anytoolchoice",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"toolConfig": {
+					"tools": [],
+					"toolChoice": {
+						"any": {}
+					}
+				}
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"toolConfig\":{\"tools\":[],\"toolChoice\":{\"any\":{}}}}"
+			}
+		},
+		{
+			"name": "required-members-specifictoolchoice",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"toolConfig": {
+					"tools": [],
+					"toolChoice": {
+						"tool": {
+							"name": ""
+						}
+					}
+				}
+			},
+			"requiredMemberPointers": [
+				"/toolConfig/toolChoice/tool/name"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"toolConfig\":{\"tools\":[],\"toolChoice\":{\"tool\":{\"name\":\"\"}}}}"
+			}
+		},
+		{
+			"name": "required-members-guardrailconversetextblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"system": [
+					{
+						"guardContent": {
+							"text": {
+								"text": ""
+							}
+						}
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/system/0/guardContent/text/text"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"system\":[{\"guardContent\":{\"text\":{\"text\":\"\"}}}]}"
+			}
+		},
+		{
+			"name": "required-members-guardrailconverseimageblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"system": [
+					{
+						"guardContent": {
+							"image": {
+								"format": "",
+								"source": {}
+							}
+						}
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/system/0/guardContent/image/format",
+				"/system/0/guardContent/image/source"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"system\":[{\"guardContent\":{\"image\":{\"format\":\"\",\"source\":{}}}}]}"
+			}
+		},
+		{
+			"name": "required-members-toolspecification",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"toolConfig": {
+					"tools": [
+						{
+							"toolSpec": {
+								"name": "",
+								"inputSchema": {}
+							}
+						}
+					]
+				}
+			},
+			"requiredMemberPointers": [
+				"/toolConfig/tools/0/toolSpec/name",
+				"/toolConfig/tools/0/toolSpec/inputSchema"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"\",\"inputSchema\":{}}}]}}"
+			}
+		},
+		{
+			"name": "required-members-systemtool",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"toolConfig": {
+					"tools": [
+						{
+							"systemTool": {
+								"name": ""
+							}
+						}
+					]
+				}
+			},
+			"requiredMemberPointers": [
+				"/toolConfig/tools/0/systemTool/name"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"toolConfig\":{\"tools\":[{\"systemTool\":{\"name\":\"\"}}]}}"
+			}
+		},
+		{
+			"name": "required-members-jsonschemadefinition",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"outputConfig": {
+					"textFormat": {
+						"type": "",
+						"structure": {
+							"jsonSchema": {
+								"schema": ""
+							}
+						}
+					}
+				}
+			},
+			"requiredMemberPointers": [
+				"/outputConfig/textFormat/structure/jsonSchema/schema"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"outputConfig\":{\"textFormat\":{\"type\":\"\",\"structure\":{\"jsonSchema\":{\"schema\":\"\"}}}}}"
+			}
+		},
+		{
+			"name": "required-members-imageblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"image": {
+									"format": "",
+									"source": {}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/image/format",
+				"/messages/0/content/0/image/source"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"image\":{\"format\":\"\",\"source\":{}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-documentblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"document": {
+									"name": "",
+									"source": {}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/document/name",
+				"/messages/0/content/0/document/source"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"document\":{\"name\":\"\",\"source\":{}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-videoblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"video": {
+									"format": "",
+									"source": {}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/video/format",
+				"/messages/0/content/0/video/source"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"video\":{\"format\":\"\",\"source\":{}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-audioblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"audio": {
+									"format": "",
+									"source": {}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/audio/format",
+				"/messages/0/content/0/audio/source"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"audio\":{\"format\":\"\",\"source\":{}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-tooluseblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"toolUse": {
+									"toolUseId": "",
+									"name": "",
+									"input": {}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/toolUse/toolUseId",
+				"/messages/0/content/0/toolUse/name",
+				"/messages/0/content/0/toolUse/input"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"toolUse\":{\"toolUseId\":\"\",\"name\":\"\",\"input\":{}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-toolresultblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"toolResult": {
+									"toolUseId": "",
+									"content": []
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/toolResult/toolUseId",
+				"/messages/0/content/0/toolResult/content"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"toolResult\":{\"toolUseId\":\"\",\"content\":[]}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-citationscontentblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"citationsContent": {}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"citationsContent\":{}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-searchresultblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"searchResult": {
+									"source": "",
+									"title": "",
+									"content": []
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/searchResult/source",
+				"/messages/0/content/0/searchResult/title",
+				"/messages/0/content/0/searchResult/content"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"searchResult\":{\"source\":\"\",\"title\":\"\",\"content\":[]}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-tooladditionblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"toolAddition": {
+									"tool": {}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/toolAddition/tool"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"toolAddition\":{\"tool\":{}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-toolremovalblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"toolRemoval": {
+									"tool": {}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/toolRemoval/tool"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"toolRemoval\":{\"tool\":{}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-errorblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"image": {
+									"format": "",
+									"source": {},
+									"error": {}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"image\":{\"format\":\"\",\"source\":{},\"error\":{}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-citationsconfig",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"document": {
+									"name": "",
+									"source": {},
+									"citations": {
+										"enabled": false
+									}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/document/citations/enabled"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"document\":{\"name\":\"\",\"source\":{},\"citations\":{\"enabled\":false}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-reasoningtextblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"reasoningContent": {
+									"reasoningText": {
+										"text": ""
+									}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/reasoningContent/reasoningText/text"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"reasoningContent\":{\"reasoningText\":{\"text\":\"\"}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-toolreference",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"toolAddition": {
+									"tool": {}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"toolAddition\":{\"tool\":{}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-s3location",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"image": {
+									"format": "",
+									"source": {
+										"s3Location": {
+											"uri": ""
+										}
+									}
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/image/source/s3Location/uri"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"image\":{\"format\":\"\",\"source\":{\"s3Location\":{\"uri\":\"\"}}}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-citation",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"citationsContent": {
+									"citations": [
+										{}
+									]
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"citationsContent\":{\"citations\":[{}]}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-searchresultcontentblock",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"searchResult": {
+									"source": "",
+									"title": "",
+									"content": [
+										{
+											"text": ""
+										}
+									]
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [
+				"/messages/0/content/0/searchResult/content/0/text"
+			],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"searchResult\":{\"source\":\"\",\"title\":\"\",\"content\":[{\"text\":\"\"}]}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-weblocation",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"citationsContent": {
+									"citations": [
+										{
+											"location": {
+												"web": {}
+											}
+										}
+									]
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"citationsContent\":{\"citations\":[{\"location\":{\"web\":{}}}]}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-documentcharlocation",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"citationsContent": {
+									"citations": [
+										{
+											"location": {
+												"documentChar": {}
+											}
+										}
+									]
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"citationsContent\":{\"citations\":[{\"location\":{\"documentChar\":{}}}]}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-documentpagelocation",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"citationsContent": {
+									"citations": [
+										{
+											"location": {
+												"documentPage": {}
+											}
+										}
+									]
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"citationsContent\":{\"citations\":[{\"location\":{\"documentPage\":{}}}]}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-documentchunklocation",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"citationsContent": {
+									"citations": [
+										{
+											"location": {
+												"documentChunk": {}
+											}
+										}
+									]
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"citationsContent\":{\"citations\":[{\"location\":{\"documentChunk\":{}}}]}}]}]}"
+			}
+		},
+		{
+			"name": "required-members-searchresultlocation",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "schema",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadReplace": {
+				"modelId": "",
+				"messages": [
+					{
+						"role": "",
+						"content": [
+							{
+								"citationsContent": {
+									"citations": [
+										{
+											"location": {
+												"searchResultLocation": {}
+											}
+										}
+									]
+								}
+							}
+						]
+					}
+				]
+			},
+			"requiredMemberPointers": [],
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "schema"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model//converse-stream",
+				"body": "{\"messages\":[{\"role\":\"\",\"content\":[{\"citationsContent\":{\"citations\":[{\"location\":{\"searchResultLocation\":{}}}]}}]}]}"
+			}
+		}
+	]
+}
