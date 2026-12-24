@@ -88,6 +88,12 @@ impl AgentDir {
         self.path.join("trust.json")
     }
 
+    /// `<agent>/mcp.json`.
+    #[must_use]
+    pub fn mcp_path(&self) -> PathBuf {
+        self.path.join("mcp.json")
+    }
+
     /// `<agent>/keybindings.json`.
     #[must_use]
     pub fn keybindings_path(&self) -> PathBuf {
