@@ -276,7 +276,7 @@ impl CatalogStore {
     /// acquisition.
     ///
     /// # Errors
-    /// Returns [`CatalogStoreError::Lock`] with [`LockError::Cancelled`] when
+    /// Returns [`CatalogStoreError::Lock`] with lock cancellation when
     /// cancellation arrives before the read completes.
     pub fn read_cancellable(
         &self,
@@ -317,7 +317,7 @@ impl CatalogStore {
     /// publication ordering is never broken by a truncated write.
     ///
     /// # Errors
-    /// Returns [`CatalogStoreError::Lock`] with [`LockError::Cancelled`] when
+    /// Returns [`CatalogStoreError::Lock`] with lock cancellation when
     /// cancellation arrives before the mutation starts.
     pub fn write_cancellable(
         &self,
@@ -362,7 +362,7 @@ impl CatalogStore {
     /// acquisition. Once the atomic replacement starts it always finishes.
     ///
     /// # Errors
-    /// Returns [`CatalogStoreError::Lock`] with [`LockError::Cancelled`] when
+    /// Returns [`CatalogStoreError::Lock`] with lock cancellation when
     /// cancellation arrives before the mutation starts.
     pub fn delete_cancellable(
         &self,
