@@ -619,6 +619,9 @@ const HOOKS: Case[] = [
         messages: wireProbeMessages,
         topP: 0.8,
         randomSeed: 7,
+        presencePenalty: 0.1,
+        frequencyPenalty: 0.2,
+        parallelToolCalls: true,
         responseFormat: {
           type: "json_schema",
           jsonSchema: {
