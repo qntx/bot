@@ -157,29 +157,20 @@ impl std::fmt::Debug for AzureRequest {
 /// written to Debug output or a stored diagnostic. The transport URL itself
 /// is never rewritten here.
 fn redact_url_for_diagnostics(raw: &str) -> String {
-    if let Ok(mut url) = url::Url::parse(raw) {
+    if let Ok(mut url) = url::Url::parse(raw)
+        && url.host_str().is_some()
+    {
         url.set_query(None);
         url.set_fragment(None);
         let _username_result = url.set_username("");
         let _password_result = url.set_password(None);
-        return url.to_string().trim_end_matches('/').to_owned();
+        return url.to_string();
     }
-
+    if raw.contains('@') {
+        return String::from("[redacted URL]");
+    }
     let end = raw.find(['?', '#']).unwrap_or(raw.len());
-    let without_query = &raw[..end];
-    let authority_start = without_query.find("://").map_or(0, |scheme| scheme + 3);
-    let rest = &without_query[authority_start..];
-    let authority_len = rest.find('/').unwrap_or(rest.len());
-    let authority = &rest[..authority_len];
-    let Some(at) = authority.rfind('@') else {
-        return without_query.to_owned();
-    };
-    format!(
-        "{}{}{}",
-        &without_query[..authority_start],
-        &authority[at + 1..],
-        &rest[authority_len..]
-    )
+    raw[..end].to_owned()
 }
 
 /// The endpoint and deployment captured as one request snapshot. Keeping

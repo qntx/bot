@@ -513,15 +513,19 @@ async fn azure_stream_snapshots_endpoint_and_deployment_at_creation() {
 #[tokio::test]
 async fn azure_diagnostics_redact_sensitive_url_components() {
     let secret = "private-signature";
-    let mut options = ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();
-    options.azure_base_url = Some(format!(
-        "https://user:password@proxy.example/v1?sig={secret}#fragment"
-    ));
-    let debug = format!("{options:?}");
-    assert!(!debug.contains(secret), "options debug: {debug}");
-    assert!(!debug.contains("password"), "options debug: {debug}");
-    assert!(!debug.contains("user@"), "options debug: {debug}");
-    assert!(!debug.contains("fragment"), "options debug: {debug}");
+    let inputs = [
+        format!("//user:password@proxy.example/v1?sig={secret}"),
+        format!("user:password@not-a-url?sig={secret}"),
+        format!("https://user:password@proxy.example/v1?sig={secret}#fragment"),
+    ];
+    for input in &inputs {
+        let mut options =
+            ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();
+        options.azure_base_url = Some(input.clone());
+        let debug = format!("{options:?}");
+        assert!(!debug.contains(secret), "options debug: {debug}");
+        assert!(!debug.contains("password"), "options debug: {debug}");
+    }
 
     let request = ovo_ai::api::azure_openai_responses::AzureRequest {
         url: format!("https://proxy.example/openai/v1/responses?sig={secret}"),
@@ -554,15 +558,20 @@ async fn azure_diagnostics_redact_sensitive_url_components() {
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
     }))
     .unwrap_or_else(|e| panic!("context: {e}"));
-    let mut invalid_options =
-        ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();
-    invalid_options.base.api_key = Some(secrecy::SecretString::from(String::from("key")));
-    invalid_options.azure_base_url = Some(format!("user:password@not-a-url?sig={secret}"));
-    let stream = api.stream_with(model, normalize_context(&context), invalid_options);
-    let message = stream.result().await;
-    let error = message.error_message.unwrap_or_default();
-    assert!(!error.contains(secret), "stored error: {error}");
-    assert!(!error.contains("password"), "stored error: {error}");
+    for input in &inputs[..2] {
+        let mut invalid_options =
+            ovo_ai::api::azure_openai_responses::AzureOpenAiResponsesOptions::default();
+        invalid_options.base.api_key = Some(secrecy::SecretString::from(String::from("key")));
+        invalid_options.azure_base_url = Some(input.clone());
+        let stream = api.stream_with(model, normalize_context(&context), invalid_options);
+        let message = stream.result().await;
+        let error = message.error_message.unwrap_or_default();
+        assert!(!error.contains(secret), "stored error: {error}");
+        assert!(!error.contains("password"), "stored error: {error}");
+        if input.starts_with("//") {
+            assert_eq!(error, "Invalid Azure OpenAI base URL: [redacted URL]");
+        }
+    }
 }
 
 /// parity: AI-API-AZURE

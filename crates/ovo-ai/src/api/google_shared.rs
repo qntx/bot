@@ -2041,13 +2041,7 @@ pub(crate) mod stream {
                 return Err(String::from("Request aborted"));
             }
             Err(crate::http::client::SendError::Provider(error)) => {
-                let sdk_message = sdk_error_message(&error);
-                if let Some(message) =
-                    crate::http::client::retry_delay_cap_error_message(&error, &sdk_message)
-                {
-                    return Err(message);
-                }
-                return Err(sdk_message);
+                return Err(sdk_error_message(&error));
             }
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         };

@@ -164,6 +164,7 @@ type Case = {
   sse?: string;
   status?: number;
   body?: string;
+  headers?: Record<string, string>;
   simple?: boolean;
   options?: Json;
   abort?: "before" | "on-response";
@@ -553,6 +554,13 @@ const CASES: Case[] = [
     body: JSON.stringify({ error: { message: "Bad key" } }),
   },
   {
+    name: "http-429-retry-delay-over-cap",
+    status: 429,
+    headers: { "retry-after": "61" },
+    body: JSON.stringify({ error: { message: "busy" } }),
+    options: { maxRetries: 1 },
+  },
+  {
     name: "http-429-usage-limit",
     status: 429,
     body: JSON.stringify({
@@ -600,7 +608,7 @@ function respond(testCase: Case): Response {
   if (testCase.status !== undefined) {
     return new Response(testCase.body ?? "", {
       status: testCase.status,
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...testCase.headers },
     });
   }
   return new Response(testCase.sse ?? "", {
