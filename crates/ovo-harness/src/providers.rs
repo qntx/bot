@@ -26,6 +26,101 @@ use serde_json::{Map, Value};
 
 use crate::diagnostics::Diagnostic;
 
+/// Async [`ovo_ai::models::ModelsStore`] over the blocking
+/// [`ovo_config::CatalogStore`].
+///
+/// Every filesystem operation runs in `tokio::task::spawn_blocking`; the
+/// store itself remains synchronous and lock preserving. Failures are
+/// `model_source` errors because the persisted catalog is one model source.
+pub struct FileModelsStore {
+    store: Arc<ovo_config::CatalogStore>,
+}
+
+impl std::fmt::Debug for FileModelsStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileModelsStore").finish_non_exhaustive()
+    }
+}
+
+impl FileModelsStore {
+    /// Wrap `store`.
+    #[must_use]
+    pub fn new(store: ovo_config::CatalogStore) -> Self {
+        Self {
+            store: Arc::new(store),
+        }
+    }
+
+    fn store_error(
+        provider_id: &str,
+        operation: &str,
+        error: &ovo_config::catalog::CatalogStoreError,
+    ) -> ovo_ai::models_error::ModelsError {
+        ovo_ai::models_error::ModelsError::with_cause(
+            ovo_ai::models_error::ModelsErrorCode::ModelSource,
+            format!("Model catalog store {operation} failed for {provider_id}"),
+            &error.to_string(),
+        )
+    }
+
+    fn join_error(error: &tokio::task::JoinError) -> ovo_ai::models_error::ModelsError {
+        ovo_ai::models_error::ModelsError::with_cause(
+            ovo_ai::models_error::ModelsErrorCode::ModelSource,
+            "Model catalog store task failed",
+            &error.to_string(),
+        )
+    }
+}
+
+impl ovo_ai::models::ModelsStore for FileModelsStore {
+    fn read<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> ovo_ai::provider::BoxFuture<
+        'a,
+        Result<Option<ovo_ai::types::model::ModelsStoreEntry>, ovo_ai::models_error::ModelsError>,
+    > {
+        Box::pin(async move {
+            let store = Arc::clone(&self.store);
+            let provider = provider_id.to_owned();
+            tokio::task::spawn_blocking(move || store.read(&provider))
+                .await
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::store_error(provider_id, "read", &error))
+        })
+    }
+
+    fn write<'a>(
+        &'a self,
+        provider_id: &'a str,
+        entry: &'a ovo_ai::types::model::ModelsStoreEntry,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ai::models_error::ModelsError>> {
+        Box::pin(async move {
+            let store = Arc::clone(&self.store);
+            let provider = provider_id.to_owned();
+            let entry = entry.clone();
+            tokio::task::spawn_blocking(move || store.write(&provider, &entry))
+                .await
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::store_error(provider_id, "write", &error))
+        })
+    }
+
+    fn delete<'a>(
+        &'a self,
+        provider_id: &'a str,
+    ) -> ovo_ai::provider::BoxFuture<'a, Result<(), ovo_ai::models_error::ModelsError>> {
+        Box::pin(async move {
+            let store = Arc::clone(&self.store);
+            let provider = provider_id.to_owned();
+            tokio::task::spawn_blocking(move || store.delete(&provider))
+                .await
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::store_error(provider_id, "delete", &error))
+        })
+    }
+}
+
 /// `resolveConfigValueOrThrow` — the async form over ovo-ai's runner and
 /// cache, with upstream's exact error texts.
 async fn resolve_or_throw(
