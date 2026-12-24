@@ -952,6 +952,62 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn provider_error_mid_stream_reaches_the_window() {
+        let (_temp, work, agent) = fixture();
+        let responses = vec![FauxResponseStep::Message(Box::new(
+            faux_assistant_message_with(
+                vec![faux_text("partial answer")],
+                &FauxMessageOptions {
+                    stop_reason: Some(ovo_ai::types::content::StopReason::Error),
+                    error_message: Some("provider exploded".to_owned()),
+                    ..FauxMessageOptions::default()
+                },
+            ),
+        ))];
+        let host = SessionHost::for_test(agent, vec![scripted_registration(responses, None)]);
+        let (channel, updates) = capture_channel();
+        host.open(work, channel).await.expect("open");
+
+        host.send("start".to_owned()).await.expect("send");
+        wait_for_idle(&host).await;
+
+        let events = captured(&updates);
+        let text_index = events
+            .iter()
+            .rposition(
+                |event| matches!(event, SessionUpdate::Text { text } if text == "partial answer"),
+            )
+            .expect("partial text");
+        let error_index = events
+            .iter()
+            .position(|event| matches!(event, SessionUpdate::Error { message } if message == "provider exploded"))
+            .expect("provider error");
+        assert!(text_index < error_index);
+        assert!(matches!(
+            events.last(),
+            Some(SessionUpdate::RunEnded { aborted: false })
+        ));
+        host.close().await.expect("close");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_a_deleted_folder_is_a_typed_error() {
+        let (_temp, work, agent) = fixture();
+        let missing = work.join("deleted");
+        std::fs::create_dir(&missing).expect("folder");
+        std::fs::remove_dir(&missing).expect("delete folder");
+        let host = SessionHost::for_test(agent, Vec::new());
+        let (channel, _updates) = capture_channel();
+
+        let error = host
+            .open(missing, channel)
+            .await
+            .expect_err("deleted folder");
+        assert!(matches!(error, SessionError::Open { .. }));
+        assert!(!host.state().await.open);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn prompt_without_a_session_is_a_typed_error() {
         let (_temp, _work, agent) = fixture();
         let host = SessionHost::for_test(agent, Vec::new());
