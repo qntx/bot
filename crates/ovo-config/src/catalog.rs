@@ -585,6 +585,59 @@ mod tests {
     }
 
     #[test]
+    fn credential_headers_are_rejected_for_every_model_type() {
+        let image = serde_json::json!({
+            "type": "image",
+            "id": "image-header-carrier",
+            "name": "image-header-carrier",
+            "api": "test-images",
+            "provider": "alpha",
+            "baseUrl": "https://catalog.test/v1",
+            "input": ["text"],
+            "output": ["image"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}
+        });
+        let classifier = serde_json::json!({
+            "type": "classifier",
+            "id": "classifier-header-carrier",
+            "name": "classifier-header-carrier",
+            "api": "test-classifier",
+            "provider": "alpha",
+            "baseUrl": "https://catalog.test/v1",
+            "input": ["text"],
+            "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+            "contextWindow": 1_000
+        });
+        for mut model in [chat_model_json("chat-header-carrier"), image, classifier] {
+            model.as_object_mut().unwrap().insert(
+                String::from("headers"),
+                serde_json::json!({"Cookie": "marker"}),
+            );
+            let entry: ModelsStoreEntry = serde_json::from_value(serde_json::json!({
+                "models": [model],
+                "checkedAt": 1
+            }))
+            .unwrap();
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("models-store.json");
+            std::fs::write(&path, "{}").unwrap();
+            let store = CatalogStore::new(&path);
+
+            assert!(store.write("alpha", &entry).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "{}");
+
+            let mut document = Map::new();
+            document.insert(String::from("alpha"), serde_json::to_value(&entry).unwrap());
+            std::fs::write(
+                &path,
+                to_string_pretty_exact(&Value::Object(document)).unwrap(),
+            )
+            .unwrap();
+            assert!(store.read("alpha").is_err());
+        }
+    }
+
+    #[test]
     fn credential_headers_are_rejected_on_write_and_load() {
         for header in [
             "Cookie",
@@ -592,6 +645,7 @@ mod tests {
             "Authorization",
             "cf-aig-authorization",
             "X-Goog-Api-Key",
+            "X-ApiKey",
             "X-Auth-Token",
             "X-Client-Secret",
         ] {

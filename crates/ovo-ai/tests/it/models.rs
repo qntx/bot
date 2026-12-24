@@ -721,7 +721,7 @@ async fn pre_aborted_signal_never_reaches_the_provider() {
 }
 
 #[tokio::test]
-async fn work_through_a_handwritten_provider_without_get_all_models() {
+async fn work_through_a_handwritten_provider() {
     let faux = faux_provider(FauxOptions {
         provider: Some(String::from("handwritten")),
         ..FauxOptions::default()
