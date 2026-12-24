@@ -18,7 +18,7 @@ use crate::types::model::AnyModel;
 pub const PIN: &str = include_str!("../catalog/PIN").trim_ascii();
 
 /// The embedded catalog files, by provider id.
-const CATALOGS: [(&str, &str); 35] = [
+const CATALOGS: [(&str, &str); 36] = [
     ("ant-ling", include_str!("../catalog/ant-ling.json")),
     ("anthropic", include_str!("../catalog/anthropic.json")),
     ("azure", include_str!("../catalog/azure.json")),
@@ -37,6 +37,7 @@ const CATALOGS: [(&str, &str); 35] = [
     ("meta", include_str!("../catalog/meta.json")),
     ("minimax", include_str!("../catalog/minimax.json")),
     ("minimax-cn", include_str!("../catalog/minimax-cn.json")),
+    ("mistral", include_str!("../catalog/mistral.json")),
     ("moonshotai", include_str!("../catalog/moonshotai.json")),
     (
         "moonshotai-cn",

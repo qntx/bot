@@ -30,6 +30,8 @@ mod auth;
 mod azure;
 #[cfg(feature = "http")]
 mod azure_stream;
+#[cfg(feature = "bedrock")]
+mod bedrock;
 mod catalog;
 #[cfg(feature = "http")]
 mod codex;
@@ -44,6 +46,8 @@ mod http_sse;
 mod json;
 #[cfg(feature = "http")]
 mod mistral;
+#[cfg(feature = "http")]
+mod mistral_stream;
 mod models;
 mod openai_completions;
 #[cfg(feature = "http")]

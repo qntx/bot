@@ -244,7 +244,10 @@ impl std::fmt::Debug for StreamOptions {
                 "headers",
                 &self.headers.as_ref().map(|h| h.keys().collect::<Vec<_>>()),
             )
-            .field("session_id", &self.session_id)
+            .field(
+                "session_id",
+                &self.session_id.as_ref().map(|_| "<redacted>"),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -257,7 +260,10 @@ impl std::fmt::Debug for RequestOptions {
                 "headers",
                 &self.headers.as_ref().map(|h| h.keys().collect::<Vec<_>>()),
             )
-            .field("session_id", &self.session_id)
+            .field(
+                "session_id",
+                &self.session_id.as_ref().map(|_| "<redacted>"),
+            )
             .finish_non_exhaustive()
     }
 }
