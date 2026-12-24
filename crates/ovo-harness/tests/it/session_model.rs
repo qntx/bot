@@ -16,7 +16,7 @@ use proptest::prelude::*;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use super::{compacting_runtime, provider, runtime, support, text_message, waiting_step};
+use super::{provider, runtime, support, text_message, waiting_step};
 
 async fn step(session: &AgentSession) {
     assert!(
@@ -42,8 +42,7 @@ async fn bounded<T>(session: &AgentSession, future: impl Future<Output = T>) -> 
 
 type Events = Box<dyn Stream<Item = SessionEvent> + Send + Unpin>;
 
-async fn pressure(stop_prompt: bool, release_by_drop: bool) {
-    let temp = tempfile::tempdir().expect("tempdir");
+fn deltas() -> ovo_testkit::faux::FauxProvider {
     let faux = faux_provider(FauxOptions {
         token_size: Some(FauxTokenSize {
             min: Some(1),
@@ -53,6 +52,12 @@ async fn pressure(stop_prompt: bool, release_by_drop: bool) {
     })
     .expect("provider");
     faux.set_responses(vec![text_message(&"x".repeat(4 * 257))]);
+    faux
+}
+
+async fn pressure(stop_prompt: bool, release_by_drop: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = deltas();
     let session = runtime(temp.path(), &faux).await;
     let subscription = session.subscribe();
     let run = support::prompt_run(&session, "long".to_owned(), Vec::new()).await;
@@ -72,7 +77,9 @@ async fn pressure(stop_prompt: bool, release_by_drop: bool) {
             "event 257 leaked past unread reader"
         );
     }
-    let first = stopped.next().await.expect("release one");
+    let first = bounded(&session, stopped.next())
+        .await
+        .expect("release one");
     seen.push(bounded(&session, fast.next()).await.expect("event 257"));
     step(&session).await;
     assert!(
@@ -107,7 +114,11 @@ async fn pressure(stop_prompt: bool, release_by_drop: bool) {
         ),
         "producer failed to settle"
     );
-    let count = seen.iter().filter(|event| matches!(event, SessionEvent::MessageUpdate { assistant_message_event: ovo_ai::stream::AssistantMessageEvent::TextDelta { .. }, .. })).count();
+    let count = seen.iter().filter(|event| {
+        matches!(event, SessionEvent::MessageUpdate {
+            assistant_message_event: ovo_ai::stream::AssistantMessageEvent::TextDelta { .. }, ..
+        })
+    }).count();
     assert_eq!(count, 257, "each single-token delta delivered once");
     if reader.is_some() {
         assert_eq!(slow, seen, "both routes must agree");
@@ -139,7 +150,8 @@ async fn summary_pressure(navigate: bool) {
         faux_assistant_message_with(vec![faux_text("held")], &FauxMessageOptions::default()),
         entered.clone(),
     )]);
-    let session = compacting_runtime(temp.path(), &faux).await;
+    let workers = Arc::new(Workers::default());
+    let session = scripted(temp.path(), &faux, Arc::new(Shell), workers.clone()).await;
     let mut run: Events = if navigate {
         let target = target(&session).await;
         let mut options = NavigateTreeOptions::default();
@@ -149,6 +161,7 @@ async fn summary_pressure(navigate: bool) {
         Box::new(session.compact(None).await)
     };
     bounded(&session, entered.notified()).await;
+    let shell = fill_shell(&session).await;
     for index in 0..257 {
         assert!(
             bounded(&session, session.steer(index.to_string(), Vec::new()))
@@ -158,8 +171,20 @@ async fn summary_pressure(navigate: bool) {
         );
     }
     bounded(&session, session.abort()).await;
+    let result = bounded(&session, shell)
+        .await
+        .expect("shell released by route retirement");
+    assert!(
+        !result.cancelled,
+        "summary cancellation must not abort shell"
+    );
+    let mut chunks = 0;
     let mut expected = Vec::new();
     while let Some(event) = bounded(&session, run.next()).await {
+        if let SessionEvent::BashExecutionUpdate { delta, .. } = &event {
+            assert_eq!(*delta, format!("{chunks}\n"), "shell order");
+            chunks += 1;
+        }
         if let SessionEvent::QueueUpdate {
             steering,
             follow_up,
@@ -170,7 +195,12 @@ async fn summary_pressure(navigate: bool) {
             assert_eq!(follow_up, Vec::<String>::new(), "unexpected follow-up");
         }
     }
+    assert_eq!(
+        chunks, 256,
+        "only the first 256 chunks preceded summary completion"
+    );
     assert_eq!(expected.len(), 257, "missing queue update");
+    workers.join(&session).await;
     session.close().await;
 }
 
@@ -280,6 +310,37 @@ async fn scripted(
     AgentSession::new(options, manager).await.expect("runtime")
 }
 
+async fn fill_shell(
+    session: &AgentSession,
+) -> futures::future::BoxFuture<'_, Result<ovo_tools::UserBashResult, ovo_tools::UserBashError>> {
+    let chunks = Arc::new(AtomicUsize::new(0));
+    let observed = chunks.clone();
+    let shell = session.execute_bash_with_callback(
+        "output".to_owned(),
+        ovo_harness::BashExecutionOptions::default(),
+        move |_| {
+            observed.fetch_add(1, Ordering::Relaxed);
+        },
+    );
+    let mut shell = Box::pin(shell);
+    for _ in 0..4096 {
+        assert!(
+            shell.as_mut().now_or_never().is_none(),
+            "shell passed the full reader"
+        );
+        if chunks.load(Ordering::Relaxed) >= 257 {
+            break;
+        }
+        step(session).await;
+    }
+    assert_eq!(
+        chunks.load(Ordering::Relaxed),
+        257,
+        "exactly one pending chunk"
+    );
+    shell
+}
+
 #[tokio::test(start_paused = true)]
 async fn shell_output_waits_until_cancelled() {
     for close in [false, true] {
@@ -292,30 +353,7 @@ async fn shell_output_waits_until_cancelled() {
         )
         .await;
         let mut unread = session.subscribe();
-        let chunks = AtomicUsize::new(0);
-        let shell = session.execute_bash_with_callback(
-            "output".to_owned(),
-            ovo_harness::BashExecutionOptions::default(),
-            |_| {
-                chunks.fetch_add(1, Ordering::Relaxed);
-            },
-        );
-        tokio::pin!(shell);
-        for _ in 0..4096 {
-            assert!(
-                shell.as_mut().now_or_never().is_none(),
-                "shell passed the full reader"
-            );
-            if chunks.load(Ordering::Relaxed) >= 257 {
-                break;
-            }
-            step(&session).await;
-        }
-        assert_eq!(
-            chunks.load(Ordering::Relaxed),
-            257,
-            "exactly one pending chunk"
-        );
+        let shell = fill_shell(&session).await;
         if close {
             bounded(&session, session.close()).await;
         } else {
@@ -361,8 +399,7 @@ impl Workers {
 
 async fn full_commands(close: bool) {
     let temp = tempfile::tempdir().expect("tempdir");
-    let faux = provider();
-    faux.set_responses(vec![text_message(&"x".repeat(32_768))]);
+    let faux = deltas();
     let workers = Arc::new(Workers::default());
     let session = scripted(temp.path(), &faux, Arc::new(Shell), workers.clone()).await;
     let mut unread = session.subscribe();
