@@ -6,6 +6,7 @@
  * stream-simple calls. Run with `node scripts/parity/generate-providers.ts`.
  */
 import { readdirSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 
 type Json = Record<string, unknown>;
@@ -165,6 +166,91 @@ function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
   };
 }
 
+type WireRequest = {
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body: string;
+};
+
+/**
+ * Record one loopback HTTP request. SDK and undici transport headers are left out for the same
+ * machine-independence reason as in `captureFetch`; application headers stay byte-frozen.
+ */
+async function captureWireRequest(
+  invoke: (origin: string) => Promise<unknown>,
+  label: string,
+): Promise<WireRequest> {
+  const recorded: WireRequest[] = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      const headers: Record<string, string> = {};
+      for (const [key, raw] of Object.entries(request.headers)) {
+        const value = Array.isArray(raw) ? raw.join(",") : raw;
+        if (
+          value === undefined ||
+          key.startsWith("x-stainless-") ||
+          (key === "user-agent" && value.startsWith("pi/")) ||
+          [
+            "accept-encoding",
+            "accept-language",
+            "cache-control",
+            "connection",
+            "content-length",
+            "host",
+            "pragma",
+            "sec-fetch-mode",
+          ].includes(key)
+        ) {
+          continue;
+        }
+        headers[key] = value;
+      }
+      recorded.push({
+        method: request.method ?? "GET",
+        path: request.url ?? "/",
+        headers,
+        body: Buffer.concat(chunks).toString("utf8"),
+      });
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(SSE);
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (typeof address === "string" || address === null) {
+    throw new Error(`${label}: loopback server has no port`);
+  }
+  try {
+    await invoke(`http://127.0.0.1:${address.port}`);
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error === undefined ? resolve() : reject(error)));
+    });
+  }
+  const [request] = recorded;
+  if (request === undefined) {
+    throw new Error(`${label}: no loopback request`);
+  }
+  return request;
+}
+
+/** Move a catalog base URL to the loopback origin without rewriting its path. */
+function loopbackBaseUrl(baseUrl: string | undefined, origin: string): string | undefined {
+  if (baseUrl === undefined) {
+    return undefined;
+  }
+  const path = baseUrl.replace(/^https?:\/\/[^/]+/, "");
+  return `${origin}${path}`;
+}
+
 /** Capture one direct-provider request for every chat API a provider serves. */
 async function captureApiRequests(provider: Provider): Promise<Json> {
   const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
@@ -200,6 +286,142 @@ async function captureApiRequests(provider: Provider): Promise<Json> {
     });
   }
   return { context, options, cases: captured };
+}
+
+const copilotToolResult = (image: boolean) => ({
+  role: "toolResult",
+  toolCallId: "c1",
+  toolName: "read",
+  content: image
+    ? [{ type: "image", data: "aGk=", mimeType: "image/png" }]
+    : [{ type: "text", text: "ok" }],
+  isError: false,
+  timestamp: 0,
+});
+
+/**
+ * Copilot's dynamic headers on every chat protocol, plus one non-Copilot control per protocol. Both
+ * sides go through the real adapters against a loopback server, so the frozen headers are the bytes
+ * pi puts on the wire rather than a reconstruction of ovo's own dispatch.
+ */
+async function captureCopilotHeaders(
+  copilot: Provider,
+  controls: Record<string, Provider>,
+): Promise<Json> {
+  const usage = {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  const user = { role: "user", content: "hi", timestamp: 0 };
+  const assistant = {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "a" } }],
+    api: "openai-completions",
+    provider: "github-copilot",
+    model: "m",
+    usage,
+    stopReason: "toolUse",
+    timestamp: 0,
+  };
+  const scenarios = [
+    { name: "empty", context: { messages: [] } },
+    { name: "user-last", context: { messages: [user] } },
+    {
+      name: "after-tool",
+      context: { messages: [user, assistant, copilotToolResult(false)] },
+    },
+    {
+      name: "tool-image",
+      context: { messages: [user, assistant, copilotToolResult(true)] },
+    },
+  ];
+  const preferredModel: Record<string, string> = {
+    "anthropic-messages": "claude-haiku-4.5",
+    "openai-completions": "gemini-4-carbon",
+    "openai-responses": "grok-4.5",
+  };
+  const cases: Json[] = [];
+  for (const [api, controlProvider] of Object.entries(controls)) {
+    const wanted = preferredModel[api];
+    if (wanted === undefined) {
+      throw new Error(`github-copilot/${api}: no preferred model recorded`);
+    }
+    const model = copilot.getModels().find((entry) => entry.api === api && entry.id === wanted);
+    if (model === undefined) {
+      throw new Error(`github-copilot/${api}: catalog lacks ${wanted}`);
+    }
+    for (const scenario of scenarios) {
+      // oxlint-disable-next-line no-await-in-loop -- one loopback capture per scenario, in order
+      const request = await captureWireRequest(async (origin) => {
+        const target = {
+          ...model,
+          baseUrl: loopbackBaseUrl(model.baseUrl, origin),
+        };
+        let failure: unknown;
+        try {
+          await copilot
+            .stream(target, scenario.context, { apiKey: "sk-test", maxRetries: 0 })
+            .result();
+        } catch (error) {
+          failure = error;
+        }
+        return failure;
+      }, `github-copilot/${api}/${scenario.name}`);
+      cases.push({
+        name: `${api}-${scenario.name}`,
+        control: false,
+        provider: "github-copilot",
+        api,
+        modelId: model.id,
+        modelBaseUrl: model.baseUrl ?? null,
+        context: scenario.context,
+        method: request.method,
+        path: request.path,
+        requestHeaders: request.headers,
+        requestBody: request.body,
+      });
+    }
+
+    const controlModel = controlProvider.getModels().find((entry) => entry.api === api);
+    if (controlModel === undefined) {
+      throw new Error(`${controlProvider.id}: no ${api} control model`);
+    }
+    const controlContext = scenarios[0]?.context;
+    // oxlint-disable-next-line no-await-in-loop -- one loopback control per protocol, in order
+    const request = await captureWireRequest(async (origin) => {
+      const target = {
+        ...controlModel,
+        baseUrl: loopbackBaseUrl(controlModel.baseUrl, origin),
+      };
+      let failure: unknown;
+      try {
+        await controlProvider
+          .stream(target, controlContext, { apiKey: "sk-test", maxRetries: 0 })
+          .result();
+      } catch (error) {
+        failure = error;
+      }
+      return failure;
+    }, `${controlProvider.id}/${api}/control`);
+    cases.push({
+      name: `${api}-control`,
+      control: true,
+      provider: controlProvider.id,
+      api,
+      modelId: controlModel.id,
+      modelBaseUrl: controlModel.baseUrl ?? null,
+      context: controlContext,
+      method: request.method,
+      path: request.path,
+      requestHeaders: request.headers,
+      requestBody: request.body,
+    });
+  }
+  return { cases };
 }
 
 /**
@@ -648,6 +870,14 @@ function forProvider(env: Json, provider: string): Json {
 }
 
 const cases: Json[] = [];
+const providersById = new Map(builtin.map((provider) => [provider.id, provider]));
+const controlProvider = (id: string): Provider => {
+  const provider = providersById.get(id);
+  if (provider === undefined) {
+    throw new Error(`builtinProviders() lacks control provider ${id}`);
+  }
+  return provider;
+};
 for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
   const { apiKey } = provider.auth;
   const resolutions: Json[] = [];
@@ -692,6 +922,15 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
       ? null
       : // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
         await captureApiRequests(provider);
+  const copilotHeaders =
+    provider.id === "github-copilot"
+      ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
+        await captureCopilotHeaders(provider, {
+          "anthropic-messages": controlProvider("anthropic"),
+          "openai-completions": controlProvider("deepseek"),
+          "openai-responses": controlProvider("openai"),
+        })
+      : undefined;
   const openCodeHeaders =
     provider.id === "opencode" || provider.id === "opencode-go"
       ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
@@ -706,6 +945,7 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
     oauth: provider.auth.oauth?.name ?? null,
     resolutions,
     apiRequests,
+    ...(copilotHeaders === undefined ? {} : { copilotHeaders }),
     ...(openCodeHeaders === undefined ? {} : { openCodeHeaders }),
   });
 }

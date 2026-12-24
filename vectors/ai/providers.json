@@ -954,6 +954,708 @@
             "path": "/responses"
           }
         ]
+      },
+      "copilotHeaders": {
+        "cases": [
+          {
+            "name": "anthropic-messages-empty",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"claude-haiku-4.5\",\"messages\":[],\"max_tokens\":64000,\"stream\":true}"
+          },
+          {
+            "name": "anthropic-messages-user-last",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"claude-haiku-4.5\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+          },
+          {
+            "name": "anthropic-messages-after-tool",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ok"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"claude-haiku-4.5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"read\",\"input\":{\"path\":\"a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":\"ok\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+          },
+          {
+            "name": "anthropic-messages-tool-image",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "image",
+                      "data": "aGk=",
+                      "mimeType": "image/png"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "copilot-vision-request": "true",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"claude-haiku-4.5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"read\",\"input\":{\"path\":\"a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":[{\"type\":\"text\",\"text\":\"(see attached image)\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aGk=\"}}],\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+          },
+          {
+            "name": "anthropic-messages-control",
+            "control": true,
+            "provider": "anthropic",
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "modelBaseUrl": "https://api.anthropic.com",
+            "context": {
+              "messages": []
+            },
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "x-api-key": "sk-test",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "content-type": "application/json",
+              "anthropic-beta": "server-side-fallback-2026-07-01"
+            },
+            "requestBody": "{\"model\":\"claude-fable-5\",\"messages\":[],\"max_tokens\":128000,\"stream\":true,\"fallbacks\":[{\"model\":\"claude-opus-4-8\"},{\"model\":\"claude-opus-5\"}]}"
+          },
+          {
+            "name": "openai-completions-empty",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"gemini-4-carbon\",\"messages\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+          },
+          {
+            "name": "openai-completions-user-last",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"gemini-4-carbon\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+          },
+          {
+            "name": "openai-completions-after-tool",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ok"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"gemini-4-carbon\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"ok\",\"tool_call_id\":\"c1\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+          },
+          {
+            "name": "openai-completions-tool-image",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "image",
+                      "data": "aGk=",
+                      "mimeType": "image/png"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "copilot-vision-request": "true",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"gemini-4-carbon\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"(see attached image)\",\"tool_call_id\":\"c1\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Attached image(s) from tool result:\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,aGk=\"}}]}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+          },
+          {
+            "name": "openai-completions-control",
+            "control": true,
+            "provider": "deepseek",
+            "api": "openai-completions",
+            "modelId": "deepseek-flash",
+            "modelBaseUrl": "https://api.deepseek.com",
+            "context": {
+              "messages": []
+            },
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"deepseek-flash\",\"messages\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"thinking\":{\"type\":\"disabled\"}}"
+          },
+          {
+            "name": "openai-responses-empty",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-responses",
+            "modelId": "grok-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "method": "POST",
+            "path": "/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"grok-4.5\",\"input\":[],\"stream\":true,\"store\":false}"
+          },
+          {
+            "name": "openai-responses-user-last",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-responses",
+            "modelId": "grok-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "method": "POST",
+            "path": "/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"grok-4.5\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"store\":false}"
+          },
+          {
+            "name": "openai-responses-after-tool",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-responses",
+            "modelId": "grok-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ok"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "method": "POST",
+            "path": "/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"grok-4.5\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]},{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"}],\"stream\":true,\"store\":false}"
+          },
+          {
+            "name": "openai-responses-tool-image",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-responses",
+            "modelId": "grok-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "image",
+                      "data": "aGk=",
+                      "mimeType": "image/png"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "method": "POST",
+            "path": "/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "copilot-vision-request": "true",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"grok-4.5\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]},{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":[{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,aGk=\"}]}],\"stream\":true,\"store\":false}"
+          },
+          {
+            "name": "openai-responses-control",
+            "control": true,
+            "provider": "openai",
+            "api": "openai-responses",
+            "modelId": "chat-latest",
+            "modelBaseUrl": "https://api.openai.com/v1",
+            "context": {
+              "messages": []
+            },
+            "method": "POST",
+            "path": "/v1/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"chat-latest\",\"input\":[],\"stream\":true,\"store\":false,\"reasoning\":{\"effort\":\"none\"}}"
+          }
+        ]
       }
     },
     {
