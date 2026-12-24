@@ -91,13 +91,20 @@ fn oauth_is_fresh(expires: f64, now_ms: f64) -> bool {
 }
 
 impl Models {
-    async fn read_credential(&self, id: &str) -> Result<Option<Credential>, ModelsError> {
-        // A host store's error can contain credential material.
-        self.registry.credentials.read(id).await.map_err(|_| {
-            ModelsError::new(
-                ModelsErrorCode::Auth,
-                format!("Credential store read failed for {id}"),
-            )
+    pub(super) async fn read_credential(
+        &self,
+        provider: &dyn Provider,
+    ) -> Result<Option<Credential>, ModelsError> {
+        let id = provider.id();
+        self.registry.credentials.read(id).await.map_err(|error| {
+            let message = format!("Credential store read failed for {id}");
+            // OAuth store errors can contain token and account data. Preserve pi's
+            // cause detail for API-key providers.
+            if provider.auth().oauth.is_some() {
+                ModelsError::new(ModelsErrorCode::Auth, message)
+            } else {
+                ModelsError::with_cause(ModelsErrorCode::Auth, message, &error.to_string())
+            }
         })
     }
 
@@ -184,7 +191,7 @@ impl Models {
             .map_err(|e| crate::auth::types::AuthError::models(ModelsErrorCode::Auth, e));
         }
 
-        let stored = self.read_credential(provider.id()).await?;
+        let stored = self.read_credential(provider).await?;
         match stored {
             Some(Credential::ApiKey(credential)) => {
                 let merged = match overrides.env.as_ref() {
@@ -416,7 +423,7 @@ impl Models {
         let Some(provider) = self.get_provider(provider_id) else {
             return Ok(None);
         };
-        let credential = self.read_credential(provider_id).await?;
+        let credential = self.read_credential(provider.as_ref()).await?;
         self.check_provider_auth(provider.as_ref(), credential.as_ref())
             .await
     }
@@ -462,7 +469,7 @@ impl Models {
         // provider; `join_all` keeps provider order (upstream
         // `getAuthenticatedProviders`).
         let checks = providers.into_iter().map(|provider| async move {
-            let credential = self.read_credential(provider.id()).await?;
+            let credential = self.read_credential(provider.as_ref()).await?;
             let check = self
                 .check_provider_auth(provider.as_ref(), credential.as_ref())
                 .await?;
