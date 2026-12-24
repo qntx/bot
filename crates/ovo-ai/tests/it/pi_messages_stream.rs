@@ -4,20 +4,26 @@
 //! compared with the mock-fetch capture.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::StreamExt;
 use ovo_ai::api::pi_messages::PiMessagesApi;
 use ovo_ai::auth::env::MapEnv;
+use ovo_ai::auth::resolve::ApiKeyAuth;
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
-use ovo_ai::provider::ChatApi;
-use ovo_ai::stream::AssistantMessageEvent;
+use ovo_ai::provider::{
+    ApiDispatch, ChatApi, Provider, ProviderAuth, ProviderSpec, create_provider,
+};
+use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
 use ovo_ai::transcript::normalize_context;
+use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::Message;
-use ovo_ai::types::model::{Model, ThinkingLevel};
+use ovo_ai::types::model::{AnyModel, Model, ThinkingLevel};
 use ovo_testkit::support::{js_value_eq, vector};
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -137,6 +143,84 @@ fn engine_error_text(expected: &Value) -> bool {
         .is_some_and(|text| text.contains("in JSON at position"))
 }
 
+async fn collect_replay(mut stream: AssistantStream) -> (Vec<Value>, Value) {
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        let mut value = json!(event);
+        match event {
+            AssistantMessageEvent::Error { .. } => {
+                value
+                    .as_object_mut()
+                    .unwrap_or_else(|| panic!("event serialization is an object"))
+                    .shift_remove("errorMessage");
+            }
+            AssistantMessageEvent::TextEnd { content_index, .. } => {
+                if let ovo_ai::types::content::AssistantContentBlock::Text(block) =
+                    &stream.partial().content[content_index]
+                    && let Some(signature) = &block.text_signature
+                {
+                    value["contentSignature"] = json!(signature);
+                }
+            }
+            AssistantMessageEvent::ThinkingEnd { content_index, .. } => {
+                if let ovo_ai::types::content::AssistantContentBlock::Thinking(block) =
+                    &stream.partial().content[content_index]
+                {
+                    if let Some(signature) = &block.thinking_signature {
+                        value["contentSignature"] = json!(signature);
+                    }
+                    if let Some(redacted) = block.redacted {
+                        value["redacted"] = json!(redacted);
+                    }
+                }
+            }
+            AssistantMessageEvent::ToolcallStart { content_index } => {
+                if let ovo_ai::types::content::AssistantContentBlock::ToolCall(block) =
+                    &stream.partial().content[content_index]
+                {
+                    value["id"] = json!(block.id);
+                    value["toolName"] = json!(block.name);
+                }
+                value["block"] = json!(stream.partial().content[content_index]);
+            }
+            AssistantMessageEvent::ToolcallDelta { content_index, .. }
+            | AssistantMessageEvent::ToolcallEnd { content_index, .. } => {
+                value["block"] = json!(stream.partial().content[content_index]);
+            }
+            _ => {}
+        }
+        events.push(value);
+    }
+    let mut message = json!(Message::Assistant(Box::new(stream.result().await)));
+    for key in ["timestamp", "durationMs"] {
+        message
+            .as_object_mut()
+            .unwrap_or_else(|| panic!("message serialization is an object"))
+            .shift_remove(key);
+    }
+    (events, message)
+}
+
+fn expected_message(case: &Value, base_url: &str, status: u16) -> Value {
+    let mut expected = case["message"].clone();
+    // pi does not redact provider-controlled error text; ovo does. The
+    // fixture key is the ordinary ASCII token `synthetic`, so the
+    // structured denial that echoes it differs exactly by the redaction.
+    replace_strings(&mut expected, "synthetic", "<redacted>");
+    if let Some(phrase) = case.get("statusText").and_then(Value::as_str)
+        && let Some(canonical) = reqwest::StatusCode::from_u16(status)
+            .ok()
+            .and_then(|status| status.canonical_reason())
+        && phrase != canonical
+    {
+        // Wiremock writes the canonical reason. The separate customStatus
+        // replay sends a noncanonical reason on a raw socket.
+        replace_strings(&mut expected, phrase, canonical);
+    }
+    rewrite_diagnostic_url(&mut expected, base_url);
+    expected
+}
+
 /// parity: AI-API-PI-MESSAGES
 #[tokio::test]
 async fn pi_messages_stream_replays_upstream_events() {
@@ -153,7 +237,7 @@ async fn pi_messages_stream_replays_upstream_events() {
         .await;
         let (api, model, context, mut options) = fixture(server.uri());
         let hooks = capture_hooks(&mut options);
-        let mut stream = if case["simple"] == true {
+        let stream = if case["simple"] == true {
             let mut simple = SimpleStreamOptions::default();
             simple.base = options;
             simple.reasoning = Some(ThinkingLevel::High);
@@ -162,54 +246,7 @@ async fn pi_messages_stream_replays_upstream_events() {
         } else {
             api.stream(&model, normalize_context(&context), options)
         };
-        let mut events = Vec::new();
-        while let Some(event) = stream.next().await {
-            let mut value = json!(event);
-            match event {
-                AssistantMessageEvent::Error { .. } => {
-                    value.as_object_mut().unwrap().shift_remove("errorMessage");
-                }
-                AssistantMessageEvent::TextEnd { content_index, .. } => {
-                    if let ovo_ai::types::content::AssistantContentBlock::Text(block) =
-                        &stream.partial().content[content_index]
-                        && let Some(signature) = &block.text_signature
-                    {
-                        value["contentSignature"] = json!(signature);
-                    }
-                }
-                AssistantMessageEvent::ThinkingEnd { content_index, .. } => {
-                    if let ovo_ai::types::content::AssistantContentBlock::Thinking(block) =
-                        &stream.partial().content[content_index]
-                    {
-                        if let Some(signature) = &block.thinking_signature {
-                            value["contentSignature"] = json!(signature);
-                        }
-                        if let Some(redacted) = block.redacted {
-                            value["redacted"] = json!(redacted);
-                        }
-                    }
-                }
-                AssistantMessageEvent::ToolcallStart { content_index } => {
-                    if let ovo_ai::types::content::AssistantContentBlock::ToolCall(block) =
-                        &stream.partial().content[content_index]
-                    {
-                        value["id"] = json!(block.id);
-                        value["toolName"] = json!(block.name);
-                    }
-                    value["block"] = json!(stream.partial().content[content_index]);
-                }
-                AssistantMessageEvent::ToolcallDelta { content_index, .. }
-                | AssistantMessageEvent::ToolcallEnd { content_index, .. } => {
-                    value["block"] = json!(stream.partial().content[content_index]);
-                }
-                _ => {}
-            }
-            events.push(value);
-        }
-        let mut message = json!(Message::Assistant(Box::new(stream.result().await)));
-        for key in ["timestamp", "durationMs"] {
-            message.as_object_mut().unwrap().shift_remove(key);
-        }
+        let (events, mut message) = collect_replay(stream).await;
         if name == "server-error-without-message" {
             // OVO-019: AssistantMessageEvent::Error carries a String, so the
             // absent upstream errorMessage becomes empty text before the fold.
@@ -219,22 +256,7 @@ async fn pi_messages_stream_replays_upstream_events() {
                 .unwrap()
                 .shift_remove("errorMessage");
         }
-        let mut expected_message = case["message"].clone();
-        // pi does not redact provider-controlled error text; ovo does. The
-        // fixture key is the ordinary ASCII token `synthetic`, so the
-        // structured denial that echoes it differs exactly by the redaction.
-        replace_strings(&mut expected_message, "synthetic", "<redacted>");
-        if let Some(phrase) = case.get("statusText").and_then(Value::as_str)
-            && let Some(canonical) = reqwest::StatusCode::from_u16(status)
-                .ok()
-                .and_then(|status| status.canonical_reason())
-            && phrase != canonical
-        {
-            // Wiremock writes the canonical reason. The separate customStatus
-            // replay sends a noncanonical reason on a raw socket.
-            replace_strings(&mut expected_message, phrase, canonical);
-        }
-        rewrite_diagnostic_url(&mut expected_message, &server.uri());
+        let mut expected_message = expected_message(case, &server.uri(), status);
         scrub_diagnostic_times(&mut message);
         scrub_diagnostic_times(&mut expected_message);
         if let Some(object) = expected_message
@@ -287,4 +309,328 @@ async fn pi_messages_stream_replays_upstream_events() {
             );
         }
     }
+}
+
+// Wiremock always writes the canonical reason, so send this status line directly.
+#[tokio::test]
+async fn pi_messages_replays_custom_status_text() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let vectors = vector("vectors/ai/pi-messages-stream.json");
+    let case = &vectors["customStatus"];
+    let status = case["status"].as_u64().unwrap();
+    let phrase = case["statusText"].as_str().unwrap();
+    let body = case["body"].as_str().unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (api, model, context, options) =
+        fixture(format!("http://{}", listener.local_addr().unwrap()));
+    let stream = api.stream(&model, normalize_context(&context), options);
+    let response = format!(
+        "HTTP/1.1 {status} {phrase}\r\nContent-Length: {}\r\nx-trace: seen\r\n\r\n{body}",
+        body.len()
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0; 4]).await.unwrap();
+        socket.write_all(response.as_bytes()).await.unwrap();
+        let message = stream.result().await;
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert_eq!(
+            message.error_message.as_deref(),
+            case["message"]["errorMessage"].as_str()
+        );
+        let diagnostic = message
+            .diagnostics
+            .as_ref()
+            .and_then(|diagnostics| diagnostics.first())
+            .unwrap_or_else(|| panic!("missing response diagnostic"));
+        let details = diagnostic.details.as_ref().unwrap();
+        assert_eq!(details["statusText"].as_str(), Some(phrase));
+    })
+    .await
+    .unwrap();
+}
+
+fn contains_string(value: &Value, needle: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(needle),
+        Value::Array(entries) => entries.iter().any(|entry| contains_string(entry, needle)),
+        Value::Object(entries) => entries
+            .iter()
+            .any(|(key, entry)| key.contains(needle) || contains_string(entry, needle)),
+        _ => false,
+    }
+}
+
+#[tokio::test]
+async fn pi_messages_redacts_before_diagnostics_and_truncation() {
+    let server = serve(ResponseTemplate::new(401).set_body_string(
+        r#"{"error":{"message":"Bearer synthetic and other-credential","code":"synthetic"}}"#,
+    ))
+    .await;
+    let (api, model, context, mut options) = fixture(server.uri());
+    options.headers = Some(
+        json!({"x-api-key": "other-credential"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    let value = json!(message);
+    assert!(!contains_string(&value, "synthetic"), "{value}");
+    assert!(!contains_string(&value, "other-credential"), "{value}");
+    assert!(contains_string(&value, "<redacted>"), "{value}");
+
+    let padding = "a".repeat(8185);
+    let truncation_server = serve(
+        ResponseTemplate::new(401)
+            .set_body_string(format!("{padding}Bearer syntheticzzzzzzzzzzzzzzzzzzzz")),
+    )
+    .await;
+    let (truncation_api, truncation_model, truncation_context, truncation_options) =
+        fixture(truncation_server.uri());
+    let truncated_message = truncation_api
+        .stream(
+            &truncation_model,
+            normalize_context(&truncation_context),
+            truncation_options,
+        )
+        .result()
+        .await;
+    let diagnostic = truncated_message
+        .diagnostics
+        .as_ref()
+        .and_then(|diagnostics| diagnostics.first())
+        .unwrap_or_else(|| panic!("missing response diagnostic"));
+    let body = diagnostic.details.as_ref().unwrap()["body"]
+        .as_str()
+        .unwrap_or_default();
+    assert_eq!(
+        body,
+        format!("{}<redact…", "a".repeat(8185)),
+        "redaction must happen before the UTF-16 truncation"
+    );
+}
+
+fn sse_records(records: &[&str]) -> String {
+    let mut body = String::new();
+    for record in records {
+        body.push_str("data: ");
+        body.push_str(record);
+        body.push_str("\r\n\r\n");
+    }
+    body
+}
+
+#[tokio::test]
+async fn pi_messages_rejects_invalid_block_order() {
+    let start = r#"{"type":"start"}"#;
+    let cases = [
+        (
+            "missing-index",
+            sse_records(&[start, r#"{"type":"text_start"}"#]),
+            "Invalid contentIndex undefined in pi-messages text_start event",
+        ),
+        (
+            "repeated-stream-start",
+            sse_records(&[start, start]),
+            "pi-messages start event repeated",
+        ),
+        (
+            "repeated-block-start",
+            sse_records(&[
+                start,
+                r#"{"type":"text_start","contentIndex":0}"#,
+                r#"{"type":"thinking_start","contentIndex":0}"#,
+            ]),
+            "pi-messages thinking_start event repeats contentIndex 0",
+        ),
+        (
+            "mismatched-delta",
+            sse_records(&[
+                start,
+                r#"{"type":"thinking_start","contentIndex":0}"#,
+                r#"{"type":"text_delta","contentIndex":0,"delta":"x"}"#,
+            ]),
+            "pi-messages text_delta event at contentIndex 0 does not match the thinking block",
+        ),
+        (
+            "delta-after-end",
+            sse_records(&[
+                start,
+                r#"{"type":"text_start","contentIndex":0}"#,
+                r#"{"type":"text_end","contentIndex":0,"content":"x"}"#,
+                r#"{"type":"text_delta","contentIndex":0,"delta":"x"}"#,
+            ]),
+            "pi-messages text_delta event at contentIndex 0 uses a closed text block",
+        ),
+        (
+            "missing-stream-start",
+            sse_records(&[
+                r#"{"type":"done","reason":"stop","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}}"#,
+            ]),
+            "pi-messages done event before the start event",
+        ),
+    ];
+    for (name, body, expected) in cases {
+        let server =
+            serve(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")).await;
+        let (api, model, context, options) = fixture(server.uri());
+        let message = api
+            .stream(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        assert_eq!(message.stop_reason, StopReason::Error, "{name}");
+        assert_eq!(message.error_message.as_deref(), Some(expected), "{name}");
+        assert_eq!(
+            message.content,
+            Vec::new(),
+            "{name}: partial must be replaced"
+        );
+    }
+}
+
+#[tokio::test]
+async fn pi_messages_cancellation_replaces_open_partial() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (api, model, context, mut options) =
+        fixture(format!("http://{}", listener.local_addr().unwrap()));
+    let signal = CancellationToken::new();
+    options.signal = Some(signal.clone());
+    let mut stream = api.stream(&model, normalize_context(&context), options);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0; 4]).await.unwrap();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await
+            .unwrap();
+        let data = sse_records(&[
+            r#"{"type":"start"}"#,
+            r#"{"type":"text_start","contentIndex":0}"#,
+            r#"{"type":"text_delta","contentIndex":0,"delta":"partial"}"#,
+        ]);
+        socket
+            .write_all(format!("{:x}\r\n{data}\r\n", data.len()).as_bytes())
+            .await
+            .unwrap();
+        assert!(matches!(
+            stream.next().await,
+            Some(AssistantMessageEvent::Start)
+        ));
+        assert!(matches!(
+            stream.next().await,
+            Some(AssistantMessageEvent::TextStart { .. })
+        ));
+        assert!(matches!(
+            stream.next().await,
+            Some(AssistantMessageEvent::TextDelta { .. })
+        ));
+        signal.cancel();
+        assert!(matches!(
+            stream.next().await,
+            Some(AssistantMessageEvent::Error {
+                reason: ovo_ai::stream::ErrorReason::Aborted,
+                ..
+            })
+        ));
+        assert!(stream.next().await.is_none());
+        let message = stream.result().await;
+        assert_eq!(message.stop_reason, StopReason::Aborted);
+        assert_eq!(
+            message.error_message.as_deref(),
+            Some("This operation was aborted")
+        );
+        assert_eq!(message.content, Vec::new());
+        assert_eq!(message.usage.total_tokens, 0);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn pi_messages_local_failures_are_terminal() {
+    let (api, model, context, mut options) = fixture(String::from("http://127.0.0.1:0"));
+    let message = api
+        .stream(&model, normalize_context(&context), options.clone())
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    assert!(message.error_message.is_some_and(|text| !text.is_empty()));
+    assert_eq!(message.content, Vec::new());
+
+    options.api_key = None;
+    let key_message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(key_message.stop_reason, StopReason::Error);
+    assert_eq!(
+        key_message.error_message.as_deref(),
+        Some("No API key provided for provider \"radius\"")
+    );
+}
+
+#[tokio::test]
+async fn pi_messages_create_provider_dispatch_streams() {
+    let vectors = vector("vectors/ai/pi-messages-stream.json");
+    let case = vectors["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["name"] == "simple")
+        .unwrap();
+    let server = serve(
+        ResponseTemplate::new(200)
+            .insert_header("x-trace", "seen")
+            .set_body_raw(case["body"].as_str().unwrap(), "text/event-stream"),
+    )
+    .await;
+    let (api, mut model, context, options) = fixture(server.uri());
+    model.base_url = server.uri();
+    let spec = ProviderSpec {
+        id: String::from("radius"),
+        name: None,
+        base_url: Some(server.uri()),
+        headers: None,
+        auth: ProviderAuth {
+            api_key: Some(ApiKeyAuth::env_api_key(
+                "Radius API key",
+                &["RADIUS_API_KEY"],
+            )),
+            oauth: None,
+        },
+        models: vec![AnyModel::Chat(Box::new(model.clone()))],
+        api: Some(ApiDispatch::Single(Arc::new(api))),
+        images: std::collections::BTreeMap::new(),
+        classifiers: std::collections::BTreeMap::new(),
+        fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
+    };
+    let provider = create_provider(spec).unwrap_or_else(|error| panic!("spec: {error}"));
+    assert_eq!(
+        provider
+            .auth()
+            .api_key
+            .as_ref()
+            .map(|auth| auth.name.as_str()),
+        Some("Radius API key")
+    );
+    let mut stream = provider.stream(&model, normalize_context(&context), options);
+    while stream.next().await.is_some() {}
+    let message = stream.result().await;
+    assert_eq!(message.stop_reason, StopReason::Stop);
+    assert_eq!(
+        message.content.first().and_then(|block| match block {
+            ovo_ai::types::content::AssistantContentBlock::Text(text) => Some(text.text.as_str()),
+            _ => None,
+        }),
+        Some("yes")
+    );
 }

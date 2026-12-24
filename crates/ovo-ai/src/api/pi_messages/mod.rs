@@ -1,6 +1,8 @@
-//! `pi-messages` — pi's own message protocol as spoken by the Radius
-//! gateway: one POST of `{ model, context, options }` to `<baseUrl>/messages`
-//! and an SSE stream of serialized assistant-message events.
+//! `pi-messages`, pi's own message protocol.
+//!
+//! The Radius gateway takes one POST of `{ model, context, options }` to
+//! `<baseUrl>/messages` and answers with an SSE stream of serialized
+//! assistant-message events.
 
 mod stream;
 

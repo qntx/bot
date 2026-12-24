@@ -161,7 +161,7 @@ pub(super) enum PayloadMerge {
     /// `params = nextParams` — replace entirely.
     Replace,
     /// Replace entirely, except that `null` fails before transport because
-    /// the OpenAI SDK reads `body.stream` while building the request.
+    /// the `OpenAI` SDK reads `body.stream` while building the request.
     ReplaceReadingStream,
 }
 

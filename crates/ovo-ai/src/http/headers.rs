@@ -48,7 +48,7 @@ pub(crate) fn trim_http_whitespace(value: &str) -> &str {
     value.trim_matches(|ch| matches!(ch, '\t' | '\n' | '\r' | ' '))
 }
 
-/// WebIDL's ByteString conversion error for header names and values. The
+/// `WebIDL`'s `ByteString` conversion error for header names and values. The
 /// text carries only the index and code unit, never the offending value.
 #[cfg(feature = "http")]
 pub(crate) fn byte_string_error(value: &str) -> Option<String> {

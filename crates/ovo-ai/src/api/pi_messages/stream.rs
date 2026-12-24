@@ -128,19 +128,19 @@ impl PiMessagesApi {
 
         let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
         let mut converter = EventConverter::default();
-        while let Some(event) = events.next().await {
-            let event = event.map_err(|error| LocalFailure::new(error.to_string()))?;
-            let data = match js_trim(&event.data) {
+        while let Some(sse_event) = events.next().await {
+            let sse_event = sse_event.map_err(|error| LocalFailure::new(error.to_string()))?;
+            let data = match js_trim(&sse_event.data) {
                 "" | "[DONE]" => continue,
                 data => data,
             };
             let raw: Value = crate::json::from_str(data)
                 .map_err(|error| LocalFailure::new(error.to_string()))?;
             on_provider_stream_event(&options.base, &raw, model).await;
-            let event: PiMessagesEvent = serde_json::from_value(raw)
+            let wire_event: PiMessagesEvent = serde_json::from_value(raw)
                 .map_err(|error| LocalFailure::new(error.to_string()))?;
             if let Some(terminal) = converter
-                .apply(event, sender)
+                .apply(wire_event, sender)
                 .await
                 .map_err(LocalFailure::new)?
             {
@@ -177,7 +177,7 @@ enum ServerTerminal {
 /// terminal message, carrying a response diagnostic only for HTTP errors.
 struct LocalFailure {
     message: String,
-    diagnostic: Option<AssistantMessageDiagnostic>,
+    diagnostic: Option<Box<AssistantMessageDiagnostic>>,
 }
 
 impl LocalFailure {
@@ -214,7 +214,7 @@ async fn finish_stream(
                 message
                     .diagnostics
                     .get_or_insert_with(Vec::new)
-                    .push(diagnostic);
+                    .push(*diagnostic);
             }
             sender
                 .replace_then_error(message, reason, failure.message)
@@ -224,7 +224,7 @@ async fn finish_stream(
     sent.ok();
 }
 
-/// Preserve the response reason phrase as fetch's ByteString `statusText`:
+/// Preserve the response reason phrase as fetch's `ByteString` `statusText`:
 /// one Unicode character per byte for a noncanonical HTTP/1 phrase.
 fn response_status_text(response: &reqwest::Response) -> String {
     response
@@ -335,7 +335,7 @@ fn response_failure(
     };
     LocalFailure {
         message,
-        diagnostic: Some(diagnostic),
+        diagnostic: Some(Box::new(diagnostic)),
     }
 }
 
@@ -417,6 +417,44 @@ impl PiMessagesRewriteImpact {
     }
 }
 
+/// A wire `contentIndex`, distinguishing a missing field (`undefined` in
+/// upstream's error text) from JSON null.
+#[derive(Clone, Debug, Default)]
+enum WireContentIndex {
+    #[default]
+    Undefined,
+    Value(Value),
+}
+
+impl<'de> Deserialize<'de> for WireContentIndex {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        Value::deserialize(deserializer).map(Self::Value)
+    }
+}
+
+/// Terminal metadata common to pi's `done` and `error` records.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TerminalFields {
+    usage: Usage,
+    response_id: Option<String>,
+    response_model: Option<String>,
+    provider_thinking_level: Option<String>,
+    rewrite: Option<PiMessagesRewriteImpact>,
+}
+
+/// An error record is the common terminal metadata plus its optional message.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ErrorTerminalFields {
+    #[serde(flatten)]
+    terminal: TerminalFields,
+    error_message: Option<String>,
+}
+
 /// `PiMessagesEvent` from the private protocol. `contentIndex` stays a raw
 /// value until validation so range errors can keep pi's exact message for
 /// strings, nulls, fractions and negative numbers.
@@ -428,18 +466,21 @@ enum PiMessagesEvent {
     #[serde(rename = "text_start")]
     TextStart {
         #[serde(rename = "contentIndex")]
-        content_index: Value,
+        #[serde(default)]
+        content_index: WireContentIndex,
     },
     #[serde(rename = "text_delta")]
     TextDelta {
         #[serde(rename = "contentIndex")]
-        content_index: Value,
+        #[serde(default)]
+        content_index: WireContentIndex,
         delta: String,
     },
     #[serde(rename = "text_end")]
     TextEnd {
         #[serde(rename = "contentIndex")]
-        content_index: Value,
+        #[serde(default)]
+        content_index: WireContentIndex,
         content: String,
         #[serde(rename = "contentSignature")]
         content_signature: Option<String>,
@@ -447,18 +488,21 @@ enum PiMessagesEvent {
     #[serde(rename = "thinking_start")]
     ThinkingStart {
         #[serde(rename = "contentIndex")]
-        content_index: Value,
+        #[serde(default)]
+        content_index: WireContentIndex,
     },
     #[serde(rename = "thinking_delta")]
     ThinkingDelta {
         #[serde(rename = "contentIndex")]
-        content_index: Value,
+        #[serde(default)]
+        content_index: WireContentIndex,
         delta: String,
     },
     #[serde(rename = "thinking_end")]
     ThinkingEnd {
         #[serde(rename = "contentIndex")]
-        content_index: Value,
+        #[serde(default)]
+        content_index: WireContentIndex,
         content: String,
         #[serde(rename = "contentSignature")]
         content_signature: Option<String>,
@@ -467,7 +511,8 @@ enum PiMessagesEvent {
     #[serde(rename = "toolcall_start")]
     ToolcallStart {
         #[serde(rename = "contentIndex")]
-        content_index: Value,
+        #[serde(default)]
+        content_index: WireContentIndex,
         id: String,
         #[serde(rename = "toolName")]
         tool_name: String,
@@ -475,41 +520,29 @@ enum PiMessagesEvent {
     #[serde(rename = "toolcall_delta")]
     ToolcallDelta {
         #[serde(rename = "contentIndex")]
-        content_index: Value,
+        #[serde(default)]
+        content_index: WireContentIndex,
         delta: String,
     },
     #[serde(rename = "toolcall_end")]
     ToolcallEnd {
         #[serde(rename = "contentIndex")]
-        content_index: Value,
+        #[serde(default)]
+        content_index: WireContentIndex,
         #[serde(rename = "toolCall")]
         tool_call: ToolCall,
     },
     #[serde(rename = "done")]
     Done {
         reason: PiDoneReason,
-        usage: Usage,
-        #[serde(rename = "responseId")]
-        response_id: Option<String>,
-        #[serde(rename = "responseModel")]
-        response_model: Option<String>,
-        #[serde(rename = "providerThinkingLevel")]
-        provider_thinking_level: Option<String>,
-        rewrite: Option<PiMessagesRewriteImpact>,
+        #[serde(flatten)]
+        fields: TerminalFields,
     },
     #[serde(rename = "error")]
     Error {
         reason: PiErrorReason,
-        usage: Usage,
-        #[serde(rename = "errorMessage")]
-        error_message: Option<String>,
-        #[serde(rename = "responseId")]
-        response_id: Option<String>,
-        #[serde(rename = "responseModel")]
-        response_model: Option<String>,
-        #[serde(rename = "providerThinkingLevel")]
-        provider_thinking_level: Option<String>,
-        rewrite: Option<PiMessagesRewriteImpact>,
+        #[serde(flatten)]
+        fields: ErrorTerminalFields,
     },
 }
 
@@ -554,6 +587,164 @@ struct WireBlock {
     open: bool,
 }
 
+fn empty_tool_call(id: String, name: String) -> ToolCall {
+    ToolCall {
+        id,
+        name,
+        arguments: Map::new(),
+        thought_signature: None,
+        namespace: None,
+        arguments_error: None,
+    }
+}
+
+struct IndexedEvent {
+    content_index: WireContentIndex,
+    event_type: &'static str,
+    action: IndexedAction,
+}
+
+enum IndexedAction {
+    Start(StartBlock),
+    Delta { kind: WireBlockKind, delta: String },
+    End(EndBlock),
+}
+
+enum WireAction {
+    StreamStart,
+    Indexed(IndexedEvent),
+    Done {
+        reason: PiDoneReason,
+        fields: TerminalFields,
+    },
+    Error {
+        reason: PiErrorReason,
+        error_message: Option<String>,
+        fields: TerminalFields,
+    },
+}
+
+const fn indexed(
+    content_index: WireContentIndex,
+    event_type: &'static str,
+    action: IndexedAction,
+) -> WireAction {
+    WireAction::Indexed(IndexedEvent {
+        content_index,
+        event_type,
+        action,
+    })
+}
+
+impl PiMessagesEvent {
+    /// Normalize the twelve wire variants into the four operations the
+    /// converter performs: stream start, indexed block operations and the
+    /// two terminal records.
+    fn into_action(self) -> WireAction {
+        match self {
+            Self::Start => WireAction::StreamStart,
+            Self::TextStart { content_index } => indexed(
+                content_index,
+                "text_start",
+                IndexedAction::Start(StartBlock::Text),
+            ),
+            Self::ThinkingStart { content_index } => indexed(
+                content_index,
+                "thinking_start",
+                IndexedAction::Start(StartBlock::Thinking),
+            ),
+            Self::ToolcallStart {
+                content_index,
+                id,
+                tool_name,
+            } => indexed(
+                content_index,
+                "toolcall_start",
+                IndexedAction::Start(StartBlock::ToolCall(empty_tool_call(id, tool_name))),
+            ),
+            Self::TextDelta {
+                content_index,
+                delta,
+            } => indexed(
+                content_index,
+                "text_delta",
+                IndexedAction::Delta {
+                    kind: WireBlockKind::Text,
+                    delta,
+                },
+            ),
+            Self::ThinkingDelta {
+                content_index,
+                delta,
+            } => indexed(
+                content_index,
+                "thinking_delta",
+                IndexedAction::Delta {
+                    kind: WireBlockKind::Thinking,
+                    delta,
+                },
+            ),
+            Self::ToolcallDelta {
+                content_index,
+                delta,
+            } => indexed(
+                content_index,
+                "toolcall_delta",
+                IndexedAction::Delta {
+                    kind: WireBlockKind::ToolCall,
+                    delta,
+                },
+            ),
+            Self::TextEnd {
+                content_index,
+                content,
+                content_signature,
+            } => indexed(
+                content_index,
+                "text_end",
+                IndexedAction::End(EndBlock::Text {
+                    content,
+                    content_signature,
+                }),
+            ),
+            Self::ThinkingEnd {
+                content_index,
+                content,
+                content_signature,
+                redacted,
+            } => indexed(
+                content_index,
+                "thinking_end",
+                IndexedAction::End(EndBlock::Thinking {
+                    content,
+                    content_signature,
+                    redacted,
+                }),
+            ),
+            Self::ToolcallEnd {
+                content_index,
+                tool_call,
+            } => indexed(
+                content_index,
+                "toolcall_end",
+                IndexedAction::End(EndBlock::ToolCall(tool_call)),
+            ),
+            Self::Done { reason, fields } => WireAction::Done { reason, fields },
+            Self::Error { reason, fields } => {
+                let ErrorTerminalFields {
+                    terminal,
+                    error_message,
+                } = fields;
+                WireAction::Error {
+                    reason,
+                    error_message,
+                    fields: terminal,
+                }
+            }
+        }
+    }
+}
+
 /// Stateful validation of the content-index protocol before the sender's
 /// ordering assertions can be reached.
 #[derive(Default)]
@@ -568,105 +759,119 @@ impl EventConverter {
         event: PiMessagesEvent,
         sender: &mut AssistantStreamSender,
     ) -> Result<Option<ServerTerminal>, String> {
-        if !matches!(event, PiMessagesEvent::Start) && !self.started {
+        let stream_start = matches!(event, PiMessagesEvent::Start);
+        let type_name = event.type_name();
+        if !stream_start && !self.started {
             return Err(format!(
-                "pi-messages {} event before the start event",
-                event.type_name()
+                "pi-messages {type_name} event before the start event"
             ));
         }
-        match event {
-            PiMessagesEvent::Start => {
-                if self.started {
-                    return Err(String::from("pi-messages start event repeated"));
-                }
-                self.started = true;
-                sender.start().await.map_err(|_| closed())?;
-                Ok(None)
+        match event.into_action() {
+            WireAction::StreamStart => self.start(sender).await,
+            WireAction::Indexed(event) => self.indexed(sender, event).await,
+            WireAction::Done { reason, fields } => {
+                terminal_metadata(sender, fields).await?;
+                Ok(Some(ServerTerminal::Done {
+                    reason: DoneReason::from(reason),
+                }))
             }
-            PiMessagesEvent::TextStart { content_index } => {
-                let index = self.start_index(&content_index, "text_start")?;
-                self.blocks.push(WireBlock {
-                    kind: WireBlockKind::Text,
-                    open: true,
-                });
-                debug_assert_eq!(index, sender.text_start().await.map_err(|_| closed())?);
-                Ok(None)
-            }
-            PiMessagesEvent::ThinkingStart { content_index } => {
-                let index = self.start_index(&content_index, "thinking_start")?;
-                self.blocks.push(WireBlock {
-                    kind: WireBlockKind::Thinking,
-                    open: true,
-                });
-                debug_assert_eq!(index, sender.thinking_start().await.map_err(|_| closed())?);
-                Ok(None)
-            }
-            PiMessagesEvent::ToolcallStart {
-                content_index,
-                id,
-                tool_name,
+            WireAction::Error {
+                reason,
+                error_message,
+                fields,
             } => {
-                let index = self.start_index(&content_index, "toolcall_start")?;
-                self.blocks.push(WireBlock {
-                    kind: WireBlockKind::ToolCall,
-                    open: true,
-                });
-                let call = ToolCall {
-                    id,
-                    name: tool_name,
-                    arguments: Map::new(),
-                    thought_signature: None,
-                    namespace: None,
-                    arguments_error: None,
-                };
-                debug_assert_eq!(
-                    index,
-                    sender.toolcall_start(call).await.map_err(|_| closed())?
-                );
-                Ok(None)
+                terminal_metadata(sender, fields).await?;
+                Ok(Some(ServerTerminal::Error {
+                    reason: ErrorReason::from(reason),
+                    error_message: error_message.unwrap_or_default(),
+                }))
             }
-            PiMessagesEvent::TextDelta {
-                content_index,
-                delta,
-            } => {
-                let index = self.open_index(&content_index, WireBlockKind::Text, "text_delta")?;
-                sender
-                    .text_delta(index, &delta)
+        }
+    }
+
+    async fn indexed(
+        &mut self,
+        sender: &mut AssistantStreamSender,
+        event: IndexedEvent,
+    ) -> Result<Option<ServerTerminal>, String> {
+        match event.action {
+            IndexedAction::Start(block) => {
+                self.start_block(sender, block, &event.content_index, event.event_type)
                     .await
-                    .map_err(|_| closed())?;
-                Ok(None)
             }
-            PiMessagesEvent::ThinkingDelta {
-                content_index,
-                delta,
-            } => {
-                let index =
-                    self.open_index(&content_index, WireBlockKind::Thinking, "thinking_delta")?;
-                sender
-                    .thinking_delta(index, &delta)
+            IndexedAction::Delta { kind, delta } => {
+                self.delta(sender, kind, &event.content_index, &delta, event.event_type)
                     .await
-                    .map_err(|_| closed())?;
-                Ok(None)
             }
-            PiMessagesEvent::ToolcallDelta {
-                content_index,
-                delta,
-            } => {
-                let index =
-                    self.open_index(&content_index, WireBlockKind::ToolCall, "toolcall_delta")?;
-                sender
-                    .toolcall_delta(index, &delta)
+            IndexedAction::End(block) => {
+                self.end_block(sender, block, &event.content_index, event.event_type)
                     .await
-                    .map_err(|_| closed())?;
-                Ok(None)
             }
-            PiMessagesEvent::TextEnd {
-                content_index,
+        }
+    }
+
+    async fn start(
+        &mut self,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<Option<ServerTerminal>, String> {
+        if self.started {
+            return Err(String::from("pi-messages start event repeated"));
+        }
+        self.started = true;
+        sender.start().await.map_err(|_| closed())?;
+        Ok(None)
+    }
+
+    async fn start_block(
+        &mut self,
+        sender: &mut AssistantStreamSender,
+        block: StartBlock,
+        raw_index: &WireContentIndex,
+        event_type: &str,
+    ) -> Result<Option<ServerTerminal>, String> {
+        self.start_index(raw_index, event_type)?;
+        let kind = block.kind();
+        self.blocks.push(WireBlock { kind, open: true });
+        match block {
+            StartBlock::Text => sender.text_start().await.map(|_| ()),
+            StartBlock::Thinking => sender.thinking_start().await.map(|_| ()),
+            StartBlock::ToolCall(call) => sender.toolcall_start(call).await.map(|_| ()),
+        }
+        .map_err(|_| closed())?;
+        Ok(None)
+    }
+
+    async fn delta(
+        &self,
+        sender: &mut AssistantStreamSender,
+        kind: WireBlockKind,
+        raw_index: &WireContentIndex,
+        delta: &str,
+        event_type: &str,
+    ) -> Result<Option<ServerTerminal>, String> {
+        let index = self.open_index(raw_index, kind, event_type)?;
+        match kind {
+            WireBlockKind::Text => sender.text_delta(index, delta).await,
+            WireBlockKind::Thinking => sender.thinking_delta(index, delta).await,
+            WireBlockKind::ToolCall => sender.toolcall_delta(index, delta).await,
+        }
+        .map_err(|_| closed())?;
+        Ok(None)
+    }
+
+    async fn end_block(
+        &mut self,
+        sender: &mut AssistantStreamSender,
+        block: EndBlock,
+        raw_index: &WireContentIndex,
+        event_type: &str,
+    ) -> Result<Option<ServerTerminal>, String> {
+        let index = self.end_index(raw_index, block.kind(), event_type)?;
+        match block {
+            EndBlock::Text {
                 content,
                 content_signature,
             } => {
-                let index = self.open_index(&content_index, WireBlockKind::Text, "text_end")?;
-                self.blocks[index].open = false;
                 sender
                     .text_end(
                         index,
@@ -676,18 +881,12 @@ impl EventConverter {
                         },
                     )
                     .await
-                    .map_err(|_| closed())?;
-                Ok(None)
             }
-            PiMessagesEvent::ThinkingEnd {
-                content_index,
+            EndBlock::Thinking {
                 content,
                 content_signature,
                 redacted,
             } => {
-                let index =
-                    self.open_index(&content_index, WireBlockKind::Thinking, "thinking_end")?;
-                self.blocks[index].open = false;
                 sender
                     .thinking_end(
                         index,
@@ -698,74 +897,31 @@ impl EventConverter {
                         },
                     )
                     .await
-                    .map_err(|_| closed())?;
-                Ok(None)
             }
-            PiMessagesEvent::ToolcallEnd {
-                content_index,
-                tool_call,
-            } => {
-                let index =
-                    self.open_index(&content_index, WireBlockKind::ToolCall, "toolcall_end")?;
-                self.blocks[index].open = false;
-                sender
-                    .toolcall_end_direct(index, tool_call)
-                    .await
-                    .map_err(|_| closed())?;
-                Ok(None)
-            }
-            PiMessagesEvent::Done {
-                reason,
-                usage,
-                response_id,
-                response_model,
-                provider_thinking_level,
-                rewrite,
-            } => {
-                terminal_metadata(
-                    sender,
-                    usage,
-                    response_id,
-                    response_model,
-                    provider_thinking_level,
-                    rewrite,
-                )
-                .await?;
-                Ok(Some(ServerTerminal::Done {
-                    reason: DoneReason::from(reason),
-                }))
-            }
-            PiMessagesEvent::Error {
-                reason,
-                usage,
-                error_message,
-                response_id,
-                response_model,
-                provider_thinking_level,
-                rewrite,
-            } => {
-                terminal_metadata(
-                    sender,
-                    usage,
-                    response_id,
-                    response_model,
-                    provider_thinking_level,
-                    rewrite,
-                )
-                .await?;
-                Ok(Some(ServerTerminal::Error {
-                    reason: ErrorReason::from(reason),
-                    error_message: error_message.unwrap_or_default(),
-                }))
-            }
+            EndBlock::ToolCall(call) => sender.toolcall_end_direct(index, call).await,
         }
+        .map_err(|_| closed())?;
+        Ok(None)
     }
 
     /// pi's range rule: a start may add the next block; every other indexed
     /// record must address an existing one. Non-numbers, fractions, negative
     /// numbers, sparse starts and oversized indexes keep upstream's text.
-    fn content_index(&self, raw: &Value, start: bool, event_type: &str) -> Result<usize, String> {
-        let number = raw
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "number is checked as a nonnegative integer no greater than the block count before conversion"
+    )]
+    fn content_index(
+        &self,
+        raw: &WireContentIndex,
+        start: bool,
+        event_type: &str,
+    ) -> Result<usize, String> {
+        let WireContentIndex::Value(value) = raw else {
+            return invalid_content_index(raw, event_type);
+        };
+        let number = value
             .as_f64()
             .filter(|index| index.is_finite() && index.fract() == 0.0 && *index >= 0.0);
         let Some(number) = number else {
@@ -789,36 +945,109 @@ impl EventConverter {
         Ok(index)
     }
 
-    fn start_index(&self, raw: &Value, event_type: &str) -> Result<usize, String> {
+    fn start_index(&self, raw: &WireContentIndex, event_type: &str) -> Result<usize, String> {
         self.content_index(raw, true, event_type)
     }
 
     fn open_index(
         &self,
-        raw: &Value,
+        raw: &WireContentIndex,
         kind: WireBlockKind,
         event_type: &str,
     ) -> Result<usize, String> {
         let index = self.content_index(raw, false, event_type)?;
-        let block = &self.blocks[index];
-        if block.kind != kind {
-            return Err(format!(
-                "pi-messages {event_type} event at contentIndex {index} does not match the {} block",
-                block.kind.name()
-            ));
-        }
-        if !block.open {
-            return Err(format!(
-                "pi-messages {event_type} event at contentIndex {index} uses a closed {} block",
-                kind.name()
-            ));
-        }
+        let Some(block) = self.blocks.get(index) else {
+            return invalid_content_index(raw, event_type);
+        };
+        validate_open(block, index, kind, event_type)?;
+        Ok(index)
+    }
+
+    /// Validate an end record and close its block in the same lookup, so no
+    /// unchecked indexing stands between validation and the state change.
+    fn end_index(
+        &mut self,
+        raw: &WireContentIndex,
+        kind: WireBlockKind,
+        event_type: &str,
+    ) -> Result<usize, String> {
+        let index = self.content_index(raw, false, event_type)?;
+        let Some(block) = self.blocks.get_mut(index) else {
+            return invalid_content_index(raw, event_type);
+        };
+        validate_open(block, index, kind, event_type)?;
+        block.open = false;
         Ok(index)
     }
 }
 
-fn invalid_content_index<T>(raw: &Value, event_type: &str) -> Result<T, String> {
-    let printed = crate::json::to_string(raw).map_err(|error| error.to_string())?;
+fn validate_open(
+    block: &WireBlock,
+    index: usize,
+    kind: WireBlockKind,
+    event_type: &str,
+) -> Result<(), String> {
+    if block.kind != kind {
+        return Err(format!(
+            "pi-messages {event_type} event at contentIndex {index} does not match the {} block",
+            block.kind.name()
+        ));
+    }
+    if !block.open {
+        return Err(format!(
+            "pi-messages {event_type} event at contentIndex {index} uses a closed {} block",
+            kind.name()
+        ));
+    }
+    Ok(())
+}
+
+enum StartBlock {
+    Text,
+    Thinking,
+    ToolCall(ToolCall),
+}
+
+impl StartBlock {
+    const fn kind(&self) -> WireBlockKind {
+        match self {
+            Self::Text => WireBlockKind::Text,
+            Self::Thinking => WireBlockKind::Thinking,
+            Self::ToolCall(_) => WireBlockKind::ToolCall,
+        }
+    }
+}
+
+enum EndBlock {
+    Text {
+        content: String,
+        content_signature: Option<String>,
+    },
+    Thinking {
+        content: String,
+        content_signature: Option<String>,
+        redacted: Option<bool>,
+    },
+    ToolCall(ToolCall),
+}
+
+impl EndBlock {
+    const fn kind(&self) -> WireBlockKind {
+        match self {
+            Self::Text { .. } => WireBlockKind::Text,
+            Self::Thinking { .. } => WireBlockKind::Thinking,
+            Self::ToolCall(_) => WireBlockKind::ToolCall,
+        }
+    }
+}
+
+fn invalid_content_index<T>(raw: &WireContentIndex, event_type: &str) -> Result<T, String> {
+    let printed = match raw {
+        WireContentIndex::Undefined => String::from("undefined"),
+        WireContentIndex::Value(value) => {
+            crate::json::to_string(value).map_err(|error| error.to_string())?
+        }
+    };
     Err(format!(
         "Invalid contentIndex {printed} in pi-messages {event_type} event"
     ))
@@ -826,23 +1055,19 @@ fn invalid_content_index<T>(raw: &Value, event_type: &str) -> Result<T, String> 
 
 async fn terminal_metadata(
     sender: &mut AssistantStreamSender,
-    usage: Usage,
-    response_id: Option<String>,
-    response_model: Option<String>,
-    provider_thinking_level: Option<String>,
-    rewrite: Option<PiMessagesRewriteImpact>,
+    fields: TerminalFields,
 ) -> Result<(), String> {
-    send(sender, Metadata::Usage(usage)).await?;
-    if let Some(response_id) = response_id {
+    send(sender, Metadata::Usage(fields.usage)).await?;
+    if let Some(response_id) = fields.response_id {
         send(sender, Metadata::ResponseId(response_id)).await?;
     }
-    if let Some(response_model) = response_model {
+    if let Some(response_model) = fields.response_model {
         send(sender, Metadata::ResponseModel(response_model)).await?;
     }
-    if let Some(level) = provider_thinking_level {
+    if let Some(level) = fields.provider_thinking_level {
         send(sender, Metadata::ProviderThinkingLevel(level)).await?;
     }
-    if let Some(rewrite) = rewrite {
+    if let Some(rewrite) = fields.rewrite {
         send(
             sender,
             Metadata::Diagnostic(AssistantMessageDiagnostic {
