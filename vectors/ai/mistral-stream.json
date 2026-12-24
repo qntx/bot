@@ -1,0 +1,2605 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-mistral-stream.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-ai@1.10.0"
+  },
+  "model": {
+    "id": "magistral-medium-latest",
+    "name": "Magistral",
+    "api": "mistral-conversations",
+    "provider": "mistral",
+    "baseUrl": "https://api.mistral.ai",
+    "input": [
+      "text"
+    ],
+    "cost": {
+      "input": 2,
+      "output": 5,
+      "cacheRead": 0.2,
+      "cacheWrite": 0
+    },
+    "reasoning": true,
+    "contextWindow": 128000,
+    "maxTokens": 4096
+  },
+  "context": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi",
+        "timestamp": 0
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "interleaved",
+      "body": "data:   \n\ndata: {\"id\":\"\",\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"text\":\"a\"},{},{\"text\":\"!\"}]},\"\",{\"type\":\"text\",\"text\":\"\"}]}}]}\r\n\r\ndata: {\"id\":\"kept\",\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"text\":\"b\"},{},{\"text\":\"!\"}]},\"Hi 🌊\",{\"type\":\"text\",\"text\":\" there\"}]}}]}\r\n\r\ndata: {\"id\":\"ignored\",\"choices\":[{\"delta\":{\"content\":\".\",\"tool_calls\":[{\"index\":2,\"id\":\"null\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"fi\"}},{\"index\":1,\"function\":{\"name\":\"search\",\"arguments\":\"{\\\"limit\\\":\"}},{\"id\":\"2\",\"function\":{\"name\":\"object\",\"arguments\":{\"z\":1,\"a\":\"ok\"}}}]}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"arguments\":\"2}\"}},{\"index\":2,\"id\":\"late\",\"function\":{\"arguments\":\"le\\\"}\"}}]}}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":[{\"type\":\"thinking\",\"thinking\":[{\"text\":\"end\"},{},{\"text\":\"!\"}]}]},\"finish_reason\":\"tool_calls\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":4},\"total_tokens\":18}}\r\n\r\ndata:  [DONE] \n\ndata: bad\n\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "id": "",
+          "choices": [
+            {
+              "delta": {
+                "content": [
+                  {
+                    "type": "thinking",
+                    "thinking": [
+                      {
+                        "text": "a"
+                      },
+                      {},
+                      {
+                        "text": "!"
+                      }
+                    ]
+                  },
+                  "",
+                  {
+                    "type": "text",
+                    "text": ""
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "kept",
+          "choices": [
+            {
+              "delta": {
+                "content": [
+                  {
+                    "type": "thinking",
+                    "thinking": [
+                      {
+                        "text": "b"
+                      },
+                      {},
+                      {
+                        "text": "!"
+                      }
+                    ]
+                  },
+                  "Hi 🌊",
+                  {
+                    "type": "text",
+                    "text": " there"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "id": "ignored",
+          "choices": [
+            {
+              "delta": {
+                "content": ".",
+                "tool_calls": [
+                  {
+                    "index": 2,
+                    "id": "null",
+                    "function": {
+                      "name": "read",
+                      "arguments": "{\"path\":\"fi"
+                    }
+                  },
+                  {
+                    "index": 1,
+                    "function": {
+                      "name": "search",
+                      "arguments": "{\"limit\":"
+                    }
+                  },
+                  {
+                    "id": "2",
+                    "function": {
+                      "name": "object",
+                      "arguments": {
+                        "z": 1,
+                        "a": "ok"
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {
+                "tool_calls": [
+                  {
+                    "index": 1,
+                    "function": {
+                      "arguments": "2}"
+                    }
+                  },
+                  {
+                    "index": 2,
+                    "id": "late",
+                    "function": {
+                      "arguments": "le\"}"
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {
+                "content": [
+                  {
+                    "type": "thinking",
+                    "thinking": [
+                      {
+                        "text": "end"
+                      },
+                      {},
+                      {
+                        "text": "!"
+                      }
+                    ]
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "prompt_tokens_details": {
+              "cached_tokens": 4
+            },
+            "total_tokens": 18
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "a!"
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "b!"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "a!b!"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "Hi 🌊"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": " there"
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "Hi 🌊 there."
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 2,
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall2",
+            "name": "read",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "{\"path\":\"fi",
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall2",
+            "name": "read",
+            "arguments": {
+              "path": "fi"
+            }
+          }
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 3,
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall1",
+            "name": "search",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 3,
+          "delta": "{\"limit\":",
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall1",
+            "name": "search",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 4,
+          "block": {
+            "type": "toolCall",
+            "id": "2",
+            "name": "object",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 4,
+          "delta": "{\"z\":1,\"a\":\"ok\"}",
+          "block": {
+            "type": "toolCall",
+            "id": "2",
+            "name": "object",
+            "arguments": {
+              "z": 1,
+              "a": "ok"
+            }
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 3,
+          "delta": "2}",
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall1",
+            "name": "search",
+            "arguments": {
+              "limit": 2
+            }
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "le\"}",
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall2",
+            "name": "read",
+            "arguments": {
+              "path": "file"
+            }
+          }
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 5
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 5,
+          "delta": "end!"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 5,
+          "content": "end!"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 2,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "toolcall2",
+            "name": "read",
+            "arguments": {
+              "path": "file"
+            }
+          },
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall2",
+            "name": "read",
+            "arguments": {
+              "path": "file"
+            }
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 3,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "toolcall1",
+            "name": "search",
+            "arguments": {
+              "limit": 2
+            }
+          },
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall1",
+            "name": "search",
+            "arguments": {
+              "limit": 2
+            }
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 4,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "2",
+            "name": "object",
+            "arguments": {
+              "z": 1,
+              "a": "ok"
+            }
+          },
+          "block": {
+            "type": "toolCall",
+            "id": "2",
+            "name": "object",
+            "arguments": {
+              "z": 1,
+              "a": "ok"
+            }
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "a!b!"
+          },
+          {
+            "type": "text",
+            "text": "Hi 🌊 there."
+          },
+          {
+            "type": "toolCall",
+            "id": "toolcall2",
+            "name": "read",
+            "arguments": {
+              "path": "file"
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "toolcall1",
+            "name": "search",
+            "arguments": {
+              "limit": 2
+            }
+          },
+          {
+            "type": "toolCall",
+            "id": "2",
+            "name": "object",
+            "arguments": {
+              "z": 1,
+              "a": "ok"
+            }
+          },
+          {
+            "type": "thinking",
+            "thinking": "end!"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 6,
+          "output": 2,
+          "cacheRead": 4,
+          "cacheWrite": 0,
+          "totalTokens": 18,
+          "cost": {
+            "input": 0.000012,
+            "output": 0.00001,
+            "cacheRead": 8.000000000000001e-7,
+            "cacheWrite": 0,
+            "total": 0.0000228,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "toolUse",
+        "responseId": "kept",
+        "rawStopReason": "tool_calls"
+      }
+    },
+    {
+      "name": "simple",
+      "simple": true,
+      "body": "data: {\"choices\":[{\"delta\":{\"content\":\"yes\"},\"finish_reason\":\"stop\"}]}",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"max_tokens\":4096,\"prompt_mode\":\"reasoning\",\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "maxTokens": 4096,
+          "promptMode": "reasoning",
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "choices": [
+            {
+              "delta": {
+                "content": "yes"
+              },
+              "finish_reason": "stop"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "yes"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "yes"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "yes"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "stop"
+      }
+    },
+    {
+      "name": "by-id",
+      "body": "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"id\":\"x\",\"function\":{\"name\":\"f\",\"arguments\":\"{\"}},{\"id\":\"x\",\"function\":{\"arguments\":\"}\"}},{\"id\":null,\"function\":{\"name\":\"g\",\"arguments\":\"[]\"}}]},\"finish_reason\":\"tool_calls\"}]}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "choices": [
+            {
+              "delta": {
+                "tool_calls": [
+                  {
+                    "id": "x",
+                    "function": {
+                      "name": "f",
+                      "arguments": "{"
+                    }
+                  },
+                  {
+                    "id": "x",
+                    "function": {
+                      "arguments": "}"
+                    }
+                  },
+                  {
+                    "id": null,
+                    "function": {
+                      "name": "g",
+                      "arguments": "[]"
+                    }
+                  }
+                ]
+              },
+              "finish_reason": "tool_calls"
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 0,
+          "block": {
+            "type": "toolCall",
+            "id": "x",
+            "name": "f",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "{",
+          "block": {
+            "type": "toolCall",
+            "id": "x",
+            "name": "f",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "}",
+          "block": {
+            "type": "toolCall",
+            "id": "x",
+            "name": "f",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 1,
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall0",
+            "name": "g",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 1,
+          "delta": "[]",
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall0",
+            "name": "g",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 0,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "x",
+            "name": "f",
+            "arguments": {}
+          },
+          "block": {
+            "type": "toolCall",
+            "id": "x",
+            "name": "f",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 1,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "toolcall0",
+            "name": "g",
+            "arguments": {},
+            "argumentsError": "Tool arguments must be a JSON object\n\nReceived arguments:\n[]"
+          },
+          "block": {
+            "type": "toolCall",
+            "id": "toolcall0",
+            "name": "g",
+            "arguments": {},
+            "argumentsError": "Tool arguments must be a JSON object\n\nReceived arguments:\n[]"
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "x",
+            "name": "f",
+            "arguments": {}
+          },
+          {
+            "type": "toolCall",
+            "id": "toolcall0",
+            "name": "g",
+            "arguments": {},
+            "argumentsError": "Tool arguments must be a JSON object\n\nReceived arguments:\n[]"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "rawStopReason": "tool_calls"
+      }
+    },
+    {
+      "name": "stop",
+      "body": "data: {\"id\":\"first\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"num_cached_tokens\":1}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "id": "first",
+          "choices": [
+            {
+              "delta": {
+                "content": "partial"
+              },
+              "finish_reason": ""
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "num_cached_tokens": 1
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "partial"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 9,
+          "output": 2,
+          "cacheRead": 1,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000018,
+            "output": 0.00001,
+            "cacheRead": 2.0000000000000002e-7,
+            "cacheWrite": 0,
+            "total": 0.000028200000000000004,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "responseId": "first",
+        "rawStopReason": "stop"
+      }
+    },
+    {
+      "name": "length",
+      "body": "data: {\"id\":\"first\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"num_cached_tokens\":1}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "id": "first",
+          "choices": [
+            {
+              "delta": {
+                "content": "partial"
+              },
+              "finish_reason": ""
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "length"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "num_cached_tokens": 1
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "partial"
+        },
+        {
+          "type": "done",
+          "reason": "length"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 9,
+          "output": 2,
+          "cacheRead": 1,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000018,
+            "output": 0.00001,
+            "cacheRead": 2.0000000000000002e-7,
+            "cacheWrite": 0,
+            "total": 0.000028200000000000004,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "length",
+        "responseId": "first",
+        "rawStopReason": "length"
+      }
+    },
+    {
+      "name": "model_length",
+      "body": "data: {\"id\":\"first\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"model_length\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"num_cached_tokens\":1}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "id": "first",
+          "choices": [
+            {
+              "delta": {
+                "content": "partial"
+              },
+              "finish_reason": ""
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "model_length"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "num_cached_tokens": 1
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "partial"
+        },
+        {
+          "type": "done",
+          "reason": "length"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 9,
+          "output": 2,
+          "cacheRead": 1,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000018,
+            "output": 0.00001,
+            "cacheRead": 2.0000000000000002e-7,
+            "cacheWrite": 0,
+            "total": 0.000028200000000000004,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "length",
+        "responseId": "first",
+        "rawStopReason": "model_length"
+      }
+    },
+    {
+      "name": "error",
+      "body": "data: {\"id\":\"first\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"error\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"num_cached_tokens\":1}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "id": "first",
+          "choices": [
+            {
+              "delta": {
+                "content": "partial"
+              },
+              "finish_reason": ""
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "error"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "num_cached_tokens": 1
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "partial"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 9,
+          "output": 2,
+          "cacheRead": 1,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000018,
+            "output": 0.00001,
+            "cacheRead": 2.0000000000000002e-7,
+            "cacheWrite": 0,
+            "total": 0.000028200000000000004,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "error",
+        "responseId": "first",
+        "rawStopReason": "error",
+        "errorMessage": "Provider stopped with: error"
+      }
+    },
+    {
+      "name": "unknown",
+      "body": "data: {\"id\":\"first\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"unknown\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"num_cached_tokens\":1}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "id": "first",
+          "choices": [
+            {
+              "delta": {
+                "content": "partial"
+              },
+              "finish_reason": ""
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "unknown"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "num_cached_tokens": 1
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "partial"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 9,
+          "output": 2,
+          "cacheRead": 1,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000018,
+            "output": 0.00001,
+            "cacheRead": 2.0000000000000002e-7,
+            "cacheWrite": 0,
+            "total": 0.000028200000000000004,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "error",
+        "responseId": "first",
+        "rawStopReason": "unknown",
+        "errorMessage": "Provider stopped with: unknown"
+      }
+    },
+    {
+      "name": "cache-0",
+      "body": "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"promptTokensDetails\":{\"cachedTokens\":3},\"prompt_tokens_details\":{\"cached_tokens\":8}}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "length"
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "promptTokensDetails": {
+              "cachedTokens": 3
+            },
+            "prompt_tokens_details": {
+              "cached_tokens": 8
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 7,
+          "output": 2,
+          "cacheRead": 3,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000014,
+            "output": 0.00001,
+            "cacheRead": 6.000000000000001e-7,
+            "cacheWrite": 0,
+            "total": 0.0000246,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "stop"
+      }
+    },
+    {
+      "name": "cache-1",
+      "body": "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"prompt_tokens_details\":{\"cached_tokens\":20}}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "length"
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "prompt_tokens_details": {
+              "cached_tokens": 20
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 0,
+          "output": 2,
+          "cacheRead": 10,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0,
+            "output": 0.00001,
+            "cacheRead": 0.0000020000000000000003,
+            "cacheWrite": 0,
+            "total": 0.000012,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "stop"
+      }
+    },
+    {
+      "name": "cache-2",
+      "body": "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"promptTokenDetails\":{\"cachedTokens\":4}}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "length"
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "promptTokenDetails": {
+              "cachedTokens": 4
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 6,
+          "output": 2,
+          "cacheRead": 4,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000012,
+            "output": 0.00001,
+            "cacheRead": 8.000000000000001e-7,
+            "cacheWrite": 0,
+            "total": 0.0000228,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "stop"
+      }
+    },
+    {
+      "name": "cache-3",
+      "body": "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"prompt_token_details\":{\"cached_tokens\":5}}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "length"
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "prompt_token_details": {
+              "cached_tokens": 5
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 5,
+          "output": 2,
+          "cacheRead": 5,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000009999999999999999,
+            "output": 0.00001,
+            "cacheRead": 0.0000010000000000000002,
+            "cacheWrite": 0,
+            "total": 0.000021,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "stop"
+      }
+    },
+    {
+      "name": "cache-4",
+      "body": "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"numCachedTokens\":6}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "length"
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "numCachedTokens": 6
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 4,
+          "output": 2,
+          "cacheRead": 6,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000008,
+            "output": 0.00001,
+            "cacheRead": 0.0000012000000000000002,
+            "cacheWrite": 0,
+            "total": 0.0000192,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "stop"
+      }
+    },
+    {
+      "name": "cache-5",
+      "body": "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"num_cached_tokens\":-1}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "length"
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "num_cached_tokens": -1
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 10,
+          "output": 2,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000019999999999999998,
+            "output": 0.00001,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0.000029999999999999997,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "stop"
+      }
+    },
+    {
+      "name": "cache-6",
+      "body": "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\r\n\r\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\r\n\r\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"numCachedTokens\":\"5\",\"num_cached_tokens\":8}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "length"
+            }
+          ]
+        },
+        {
+          "choices": [
+            {
+              "delta": {},
+              "finish_reason": "stop"
+            }
+          ]
+        },
+        {
+          "choices": [],
+          "usage": {
+            "prompt_tokens": 10,
+            "completion_tokens": 2,
+            "numCachedTokens": "5",
+            "num_cached_tokens": 8
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 10,
+          "output": 2,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 12,
+          "cost": {
+            "input": 0.000019999999999999998,
+            "output": 0.00001,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0.000029999999999999997,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "stop"
+      }
+    },
+    {
+      "name": "missing-finish",
+      "body": "data: {\"id\":\"first\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"\"}]}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "id": "first",
+          "choices": [
+            {
+              "delta": {
+                "content": "partial"
+              },
+              "finish_reason": ""
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "partial"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "responseId": "first",
+        "errorMessage": "Mistral stream ended without a finish reason"
+      }
+    },
+    {
+      "name": "missing-choices",
+      "body": "data: {\"id\":\"first\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"\"}]}\r\n\r\ndata: {\"usage\":{}}\r\n\r\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "id": "first",
+          "choices": [
+            {
+              "delta": {
+                "content": "partial"
+              },
+              "finish_reason": ""
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "responseId": "first",
+        "errorMessage": "Invalid Mistral streaming event"
+      }
+    },
+    {
+      "name": "malformed",
+      "body": "data: {\"id\":\"first\",\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"\"}]}\r\n\r\ndata: {bad}\n\n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ],
+        {
+          "id": "first",
+          "choices": [
+            {
+              "delta": {
+                "content": "partial"
+              },
+              "finish_reason": ""
+            }
+          ]
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "responseId": "first",
+        "errorMessage": "Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+      }
+    },
+    {
+      "name": "empty",
+      "body": "",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          200,
+          "seen"
+        ]
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Mistral stream ended without a finish reason"
+      }
+    },
+    {
+      "name": "no-body",
+      "status": 204,
+      "body": "",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          204,
+          "seen"
+        ]
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Mistral response has no body"
+      }
+    },
+    {
+      "name": "denied",
+      "status": 403,
+      "body": "  denied \n",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          403,
+          "seen"
+        ]
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Mistral API error (403): denied"
+      }
+    },
+    {
+      "name": "no-retries",
+      "status": 503,
+      "statusText": "Service Unavailable",
+      "body": "  ",
+      "requests": [
+        {
+          "path": "/v1/chat/completions",
+          "method": "POST",
+          "headers": {
+            "accept": "text/event-stream",
+            "content-type": "application/json",
+            "x-affinity": "session"
+          },
+          "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+        }
+      ],
+      "hooks": [
+        {
+          "model": "magistral-medium-latest",
+          "stream": true,
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi"
+            }
+          ],
+          "promptCacheKey": "session"
+        },
+        [
+          503,
+          "seen"
+        ]
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "mistral-conversations",
+        "provider": "mistral",
+        "model": "magistral-medium-latest",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Mistral API error (503): Service Unavailable"
+      }
+    }
+  ],
+  "customStatus": {
+    "name": "custom-status",
+    "status": 403,
+    "statusText": "Weird Reason",
+    "body": " ",
+    "requests": [
+      {
+        "path": "/v1/chat/completions",
+        "method": "POST",
+        "headers": {
+          "accept": "text/event-stream",
+          "content-type": "application/json",
+          "x-affinity": "session"
+        },
+        "body": "{\"model\":\"magistral-medium-latest\",\"stream\":true,\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"prompt_cache_key\":\"session\"}"
+      }
+    ],
+    "hooks": [
+      {
+        "model": "magistral-medium-latest",
+        "stream": true,
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi"
+          }
+        ],
+        "promptCacheKey": "session"
+      },
+      [
+        403,
+        "seen"
+      ]
+    ],
+    "events": [
+      {
+        "type": "error",
+        "reason": "error"
+      }
+    ],
+    "message": {
+      "role": "assistant",
+      "content": [],
+      "api": "mistral-conversations",
+      "provider": "mistral",
+      "model": "magistral-medium-latest",
+      "usage": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0,
+        "totalTokens": 0,
+        "cost": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "total": 0
+        }
+      },
+      "stopReason": "error",
+      "errorMessage": "Mistral API error (403): Weird Reason"
+    }
+  }
+}

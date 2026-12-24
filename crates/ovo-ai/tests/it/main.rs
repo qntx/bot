@@ -44,6 +44,8 @@ mod http_sse;
 mod json;
 #[cfg(feature = "http")]
 mod mistral;
+#[cfg(feature = "http")]
+mod mistral_stream;
 mod models;
 mod openai_completions;
 #[cfg(feature = "http")]

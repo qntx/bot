@@ -17,24 +17,28 @@ vectors.
 
 ## Providers and protocols
 
-The crate ships 35 built-in providers — `ant-ling`, `anthropic`,
+The crate ships 36 built-in providers — `ant-ling`, `anthropic`,
 `azure`, `baseten`, `cerebras`, `deepseek`, `fireworks`, `google`,
 `google-vertex`, `groq`, `huggingface`, `kimi-coding`, `meta`, `minimax`,
-`minimax-cn`, `moonshotai`, `moonshotai-cn`, `nvidia`, `openai`,
+`minimax-cn`, `mistral`, `moonshotai`, `moonshotai-cn`, `nvidia`, `openai`,
 `opencode`, `opencode-go`, `openrouter`, `qwen-token-plan`,
 `qwen-token-plan-cn`, `qwen-token-plan-individual`,
 `qwen-token-plan-individual-cn`, `together`, `vercel-ai-gateway`, `xai`,
 `xiaomi`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`,
-`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over six streaming API
+`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over seven streaming API
 families: `anthropic-messages`, `azure-openai-responses`,
-`openai-completions`, `openai-responses`, `google-generative-ai` and
-`google-vertex`. Model catalogs for every provider are embedded at
-`catalog/<provider>.json`.
+`openai-completions`, `openai-responses`, `google-generative-ai`,
+`google-vertex` and `mistral-conversations`. Model catalogs for every provider
+are embedded at `catalog/<provider>.json`.
 
-`api::mistral_conversations::MistralConversationsApi` prepares native Mistral
-chat-completions requests offline: it returns the resolved URL, merged headers
-and exact request-body bytes for a typed transcript, including multimodal
-history, tools, reasoning controls, payload hooks and prompt-cache affinity.
+The `mistral` provider resolves the request key, stored credential or
+`MISTRAL_API_KEY` in that order. It streams text, thinking, interleaved tool
+calls and usage with cache-adjusted costs. The native adapter
+`api::mistral_conversations::MistralConversationsApi` exposes `prepare` for
+offline inspection and `stream_with` for Mistral-specific options. It sends
+one POST, reports redirects as errors to keep credentials on the original
+host, and applies `timeout_ms` (default 60 seconds) to response headers only.
+The shared idle timeout and cancellation signal also cover the response body.
 
 With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
 builds a Bedrock `ConverseStream` path and body offline, including transcript

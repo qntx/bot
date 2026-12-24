@@ -257,6 +257,24 @@ impl HttpClient {
         }
     }
 
+    /// One POST without redirects or retries. The deadline covers headers only.
+    /// All statuses leave the body unread for the adapter's response hook.
+    pub(crate) async fn send_single(
+        &self,
+        url: &str,
+        body: &Bytes,
+        headers: &[(&str, &str)],
+        timeout: Duration,
+        token: &CancellationToken,
+    ) -> Result<reqwest::Response, SendError> {
+        let client = self.client_for(url, true)?;
+        let sent = send_once(&client, url, body, headers, timeout, token).await?;
+        match sent.response {
+            Some(response) => Ok(response),
+            None => Err(give_up(None, sent.failure, token, None).await),
+        }
+    }
+
     /// POST `body` (built with `crate::json::to_vec`) with `headers`.
     ///
     /// Retries per the provider retry policy (`retry-after(-ms)` delays,
@@ -328,7 +346,7 @@ impl HttpClient {
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
-            let sent = send_once(&client, url, body, headers, policy, token).await?;
+            let sent = send_once(&client, url, body, headers, policy.timeout, token).await?;
             let response = match sent.response {
                 Some(response) if response.status().is_success() => return Ok(response),
                 response => response,
@@ -439,7 +457,7 @@ fn decide(
     }
 }
 
-/// One send, cancelled by `token` and limited by `policy.timeout` until the
+/// One send, cancelled by `token` and limited by `timeout` until the
 /// headers arrive. Timeouts and connect failures report no status so the
 /// retry decision treats them as retryable.
 async fn send_once(
@@ -447,11 +465,11 @@ async fn send_once(
     url: &str,
     body: &Bytes,
     headers: &[(&str, &str)],
-    policy: &RequestPolicy,
+    timeout: Duration,
     token: &CancellationToken,
 ) -> Result<Attempt, SendError> {
     let builder = request(client, url, body, headers)?;
-    let send = tokio::time::timeout(policy.timeout, builder.send());
+    let send = tokio::time::timeout(timeout, builder.send());
     let outcome = tokio::select! {
         outcome = send => outcome,
         () = token.cancelled() => return Err(SendError::Aborted),
@@ -558,7 +576,7 @@ fn now_ms() -> f64 {
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// Read at most `cap` bytes of the response body, lossy-decoded.
-async fn read_capped_body(
+pub(crate) async fn read_capped_body(
     response: &mut reqwest::Response,
     cap: usize,
     token: &CancellationToken,
