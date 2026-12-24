@@ -1,0 +1,62 @@
+//! In-process extensions for Rust hosts. See [Runner] for loading.
+
+use ovo_ai::provider::BoxFuture;
+
+mod registrar;
+mod runner;
+
+pub use registrar::{Contribution, Flag, FlagKind, Registrar};
+pub use runner::Runner;
+
+/// A statically linked factory. Start background work only on session start.
+pub trait Extension: Send + Sync {
+    /// Stable, public owner identifier for contributions and diagnostics.
+    fn id(&self) -> &str;
+
+    /// Load phase and collision policy.
+    fn kind(&self) -> ExtensionKind {
+        ExtensionKind::Linked
+    }
+
+    /// Stage contributions. Returning an error discards the whole batch.
+    fn register<'a>(&'a self, r: &'a mut Registrar) -> BoxFuture<'a, Result<(), ExtensionError>>;
+}
+
+/// Source of an extension.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExtensionKind {
+    /// Explicitly linked by the host.
+    Linked,
+    /// Built-in loaded after linked factories.
+    Builtin,
+    /// Built-in that yields its entire registration on a name conflict.
+    Replaceable,
+}
+
+/// Failures contain public metadata only, never operation arguments.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ExtensionError {
+    /// The factory or handler could not complete.
+    #[error("extension failed")]
+    Failed,
+    /// The runner adds the owner and operation to the failure.
+    #[error("{owner} ({event}): {source}")]
+    At {
+        /// Extension identifier.
+        owner: String,
+        /// Registration phase or event type.
+        event: &'static str,
+        /// Cause.
+        source: Box<Self>,
+    },
+}
+
+impl ExtensionError {
+    fn at(self, owner: &str, event: &'static str) -> Self {
+        Self::At {
+            owner: owner.into(),
+            event,
+            source: Box::new(self),
+        }
+    }
+}

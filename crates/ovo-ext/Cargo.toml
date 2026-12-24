@@ -1,0 +1,24 @@
+[package]
+name                   = "ovo-ext"
+description            = "In-process extension API for ovo"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+authors.workspace      = true
+readme                 = "README.md"
+
+[dependencies]
+ovo-ai              = { path = "../ovo-ai", version = "=0.10.0", default-features = false, features = ["runtime"] }
+thiserror.workspace = true
+
+[[test]]
+name = "it"
+path = "tests/it/main.rs"
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt", "test-util"] }
+
+[lints]
+workspace = true

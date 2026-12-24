@@ -2895,6 +2895,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ovo-ext"
+version = "0.10.0"
+dependencies = [
+ "ovo-ai",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "ovo-harness"
 version = "0.10.0"
 dependencies = [
