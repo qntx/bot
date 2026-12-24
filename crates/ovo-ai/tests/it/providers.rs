@@ -188,6 +188,7 @@ async fn static_chat_inventory() {
     }
     replay_api_requests(&providers).await;
     replay_opencode_session_headers(&providers).await;
+    replay_opencode_models_header_precedence(&providers).await;
     replay_opencode_cancellation(&providers).await;
 }
 
@@ -621,6 +622,79 @@ async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
                     "{provider_id}/{name}/{attempt}: x-opencode-session occurrences"
                 );
             }
+        }
+    }
+}
+
+/// The Models layer already merges `getOpenCodeSessionHeaders` below caller
+/// headers. Through the wrapped provider the wire result is the same as the
+/// direct replay: exactly one session value, a caller value wins, and `null`
+/// or an empty session suppresses it.
+async fn replay_opencode_models_header_precedence(providers: &[SpecProvider]) {
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(empty_env());
+    create.file_read = Some(no_files());
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    for case in vectors()
+        .iter()
+        .filter(|case| !case["openCodeHeaders"].is_null())
+    {
+        let provider_id = case["id"].as_str().unwrap_or("?");
+        let provider = providers
+            .iter()
+            .find(|provider| provider.id() == provider_id)
+            .unwrap_or_else(|| panic!("{provider_id}: provider"));
+        let headers_case = &case["openCodeHeaders"];
+        let model_id = headers_case["modelId"].as_str().unwrap_or("?");
+        assert!(
+            provider
+                .get_models()
+                .iter()
+                .any(|model| model.id == model_id),
+            "{provider_id}: {model_id} registered"
+        );
+        let context: Context = serde_json::from_value(headers_case["context"].clone())
+            .unwrap_or_else(|e| panic!("{provider_id}: context: {e}"));
+        for capture in headers_case["cases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|capture| capture["method"].as_str() == Some("stream"))
+        {
+            let name = capture["name"].as_str().unwrap_or("?");
+            let server = serve_sse().await;
+            let mut model = models
+                .get_model(provider_id, model_id)
+                .unwrap_or_else(|| panic!("{provider_id}/{name}: model {model_id}"));
+            model.base_url = server.uri();
+            let options = opencode_stream_options(&capture["options"]);
+            let message = models
+                .stream(&model, &context, Some(options))
+                .result()
+                .await;
+            assert!(
+                message.error_message.is_none(),
+                "{provider_id}/{name}: {}",
+                message.error_message.unwrap_or_default()
+            );
+            let requests = server.received_requests().await.unwrap_or_default();
+            assert_eq!(requests.len(), 1, "{provider_id}/{name}: request count");
+            let got = recorded_request_headers(&requests[0]);
+            let want = capture["requestHeaders"]
+                .as_object()
+                .cloned()
+                .unwrap_or_default();
+            assert_eq!(got, want, "{provider_id}/{name}: Models request headers");
+            let session_values = requests[0]
+                .headers
+                .get_all("x-opencode-session")
+                .iter()
+                .count();
+            let wanted_session_values = usize::from(want.contains_key("x-opencode-session"));
+            assert_eq!(
+                session_values, wanted_session_values,
+                "{provider_id}/{name}: Models x-opencode-session occurrences"
+            );
         }
     }
 }
