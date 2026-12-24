@@ -111,6 +111,8 @@ async fn starts_and_reports_settings_model_and_resource_warnings_in_order() {
                 "warning: models.json error: Failed to parse models.json: key must be a string at line 1 column 3\n\nFile: {}",
                 agent.join("models.json").display()
             ),
+            #[cfg(windows)]
+            "warning: Process sandbox unavailable on Windows. Commands are blocked.".to_owned(),
         ]
     );
 }
@@ -425,6 +427,186 @@ fn in_memory_options(work: std::path::PathBuf, agent: std::path::PathBuf) -> Hos
     );
     options.session.mode = SessionMode::InMemory;
     options
+}
+
+#[derive(Default)]
+struct Recorder {
+    accepts: bool,
+    requests: Mutex<Vec<ovo_tools::ExecRequest>>,
+}
+
+impl ovo_tools::Executor for Recorder {
+    fn accepts_sandbox_policy(&self) -> bool {
+        self.accepts
+    }
+
+    fn exec(&self, request: ovo_tools::ExecRequest) -> ovo_tools::ExecRun {
+        self.requests.lock().expect("requests").push(request);
+        Box::pin(futures::stream::iter([ovo_tools::ExecEvent::Exit(Ok(
+            ovo_tools::ExecExit::new(Some(0)),
+        ))]))
+    }
+}
+
+async fn run_bash(
+    runtime: &ovo_harness::AgentSessionRuntime,
+) -> Result<ovo_tools::UserBashResult, ovo_tools::UserBashError> {
+    runtime
+        .session()
+        .execute_bash("true".into(), ovo_harness::BashExecutionOptions::default())
+        .await
+}
+
+impl Recorder {
+    fn take_request(&self) -> ovo_tools::ExecRequest {
+        self.requests
+            .lock()
+            .expect("requests")
+            .pop()
+            .expect("dispatch")
+    }
+}
+
+#[tokio::test]
+async fn sandbox_session_policy() {
+    let (_temp, work, agent) = fixture();
+    let settings = agent.join("settings.json");
+    let executor = Arc::new(Recorder {
+        accepts: true,
+        ..Recorder::default()
+    });
+    let mut options = in_memory_options(work.clone(), agent.clone());
+    options.trust_override = Some(true);
+    std::fs::create_dir(work.join(".ovo")).expect("project");
+    let project = work.join(".ovo/settings.json");
+    let on = r#"{"processSandbox":true}"#;
+    let off = r#"{"processSandbox":false}"#;
+    std::fs::write(&project, on).expect("project settings");
+    for content in [None, Some(""), Some("{}"), Some(off)] {
+        if let Some(content) = content {
+            std::fs::write(&settings, content).expect("settings");
+        }
+        let runtime = start(options.clone(), Arc::<Recorder>::clone(&executor), |_| {})
+            .await
+            .expect("session");
+        run_bash(&runtime).await.expect("off");
+        assert_eq!(executor.take_request().policy.sandbox, None);
+        runtime.dispose().await;
+    }
+    for invalid in [
+        "{",
+        r#"{"processSandbox":null}"#,
+        r#"{"processSandbox":"true"}"#,
+    ] {
+        std::fs::write(&settings, invalid).expect("settings");
+        let runtime = start(options.clone(), Arc::<Recorder>::clone(&executor), |_| {})
+            .await
+            .expect("session");
+        let error = run_bash(&runtime)
+            .await
+            .expect_err("invalid policy blocks commands");
+        assert_eq!(
+            error.to_string(),
+            "Cannot determine processSandbox from global settings. Command blocked."
+        );
+        assert!(executor.requests.lock().expect("requests").is_empty());
+        runtime.dispose().await;
+    }
+    std::fs::write(&settings, on).expect("settings");
+    std::fs::write(&project, off).expect("project settings");
+    for (cwd, backend) in [
+        (work.clone(), Arc::new(Recorder::default())),
+        (work.join("missing"), Arc::clone(&executor)),
+    ] {
+        let refused = start(
+            in_memory_options(cwd, agent.clone()),
+            Arc::<Recorder>::clone(&backend),
+            |_| {},
+        )
+        .await
+        .expect("session");
+        let error = run_bash(&refused).await.expect_err("unavailable");
+        assert!(matches!(
+            error,
+            ovo_tools::UserBashError::Exec(ovo_tools::ExecError::SandboxUnavailable)
+        ));
+        assert!(backend.requests.lock().expect("requests").is_empty());
+        refused.dispose().await;
+    }
+
+    let mut runtime = start(options, Arc::<Recorder>::clone(&executor), |_| {})
+        .await
+        .expect("session");
+    std::fs::write(&settings, off).expect("settings");
+    runtime.session().reload().expect("reload");
+    run_bash(&runtime).await.expect("snapshot");
+    let mut expected = ovo_tools::SandboxPolicy {
+        writable_roots: vec![
+            work.canonicalize().expect("work"),
+            std::env::temp_dir().canonicalize().expect("temp"),
+            #[cfg(unix)]
+            std::path::Path::new("/tmp").canonicalize().expect("/tmp"),
+        ],
+        allow_network: false,
+    };
+    expected.writable_roots.dedup();
+    assert_eq!(
+        executor.take_request().policy.sandbox.as_ref(),
+        Some(&expected)
+    );
+    runtime.new_session(None).await.expect("new session");
+    run_bash(&runtime).await.expect("now off");
+    assert_eq!(executor.take_request().policy.sandbox, None);
+    std::fs::write(&settings, on).expect("settings");
+    let other = work.join("replacement");
+    std::fs::create_dir(&other).expect("other cwd");
+    runtime
+        .switch_session(&agent.join("other.jsonl"), Some(&other))
+        .await
+        .expect("switch");
+    run_bash(&runtime).await.expect("replacement");
+    *expected.writable_roots.first_mut().expect("cwd") =
+        other.canonicalize().expect("replacement cwd");
+    assert_eq!(executor.take_request().policy.sandbox, Some(expected));
+    runtime.dispose().await;
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn sandbox_windows_notice() {
+    for (settings, blocked) in [
+        ("{}", false),
+        (r#"{"processSandbox":true}"#, true),
+        (r#"{"processSandbox":null}"#, true),
+    ] {
+        let (_temp, work, agent) = fixture();
+        std::fs::write(agent.join("settings.json"), settings).expect("settings");
+        let diagnostics = Arc::new(Mutex::new(Vec::new()));
+        let runtime = start(
+            in_memory_options(work, agent),
+            Arc::new(ovo_tools::LocalExecutor::new()),
+            push_diag(&diagnostics),
+        )
+        .await
+        .expect("session");
+        let expected = if blocked {
+            let error = run_bash(&runtime).await.expect_err("blocked");
+            assert!(matches!(
+                error,
+                ovo_tools::UserBashError::Exec(
+                    ovo_tools::ExecError::SandboxUnavailable | ovo_tools::ExecError::Backend(_)
+                )
+            ));
+            "Process sandbox unavailable on Windows. Commands are blocked."
+        } else {
+            "Process sandbox unavailable on Windows. Commands run unrestricted."
+        };
+        assert_eq!(
+            *diagnostics.lock().expect("warnings"),
+            [Diagnostic::warning(expected)]
+        );
+        runtime.dispose().await;
+    }
 }
 
 fn assert_tree_excludes(directory: &std::path::Path, needle: &[u8]) {

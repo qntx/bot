@@ -265,6 +265,10 @@ const fn resolved_timeout(seconds: Duration) -> Duration {
 }
 
 impl Executor for LocalExecutor {
+    fn accepts_sandbox_policy(&self) -> bool {
+        true
+    }
+
     fn exec(&self, request: ExecRequest) -> ExecRun {
         let (sender, receiver) = mpsc::unbounded_channel();
         let tracked = Arc::clone(&self.pids);
@@ -291,12 +295,16 @@ async fn run_local(
     sender: mpsc::UnboundedSender<PipeBytes>,
     tracked: Arc<StdMutex<HashSet<u32>>>,
 ) -> Result<ExecExit, ExecError> {
+    if request.signal.is_cancelled() {
+        return Err(ExecError::Aborted);
+    }
+    #[cfg(not(target_os = "macos"))]
+    if request.policy.sandbox.is_some() {
+        return Err(ExecError::SandboxUnavailable);
+    }
     let direct_program = matches!(request.command, crate::ExecCommand::Program { .. });
     let (config, command, shell_name) = match request.command.clone() {
         crate::exec::ExecCommand::Shell { shell, command } => {
-            if request.signal.is_cancelled() {
-                return Err(ExecError::Aborted);
-            }
             // Shell lookup uses synchronous `which`/`git` subprocesses upstream.
             // Running it in spawn_blocking keeps those short blocking calls off the
             // async worker while this future is being polled.
@@ -326,9 +334,6 @@ async fn run_local(
             (config, command, String::from(name))
         }
         crate::exec::ExecCommand::Program { program, args } => {
-            if request.signal.is_cancelled() {
-                return Err(ExecError::Aborted);
-            }
             let name = program.to_string_lossy().into_owned();
             (
                 crate::exec::ShellConfig {
@@ -341,6 +346,13 @@ async fn run_local(
             )
         }
     };
+    #[cfg(target_os = "macos")]
+    let mut process = match &request.policy.sandbox {
+        Some(policy) => super::macos::command(policy, &config.shell).await?,
+        None => Command::new(&config.shell),
+    };
+    #[cfg(not(target_os = "macos"))]
+    let mut process = Command::new(&config.shell);
     let cwd_text = request.policy.cwd.to_string_lossy().into_owned();
     if crate::fs_access::access_exists(&cwd_text).await.is_err() {
         return Err(ExecError::WorkingDirectoryMissing {
@@ -348,7 +360,6 @@ async fn run_local(
             shell_name,
         });
     }
-    let mut process = Command::new(&config.shell);
     match config.transport {
         CommandTransport::Argv => {
             process.args(&config.args);
@@ -383,6 +394,7 @@ async fn run_local(
     process.process_group(0);
     let mut child = match process.spawn() {
         Ok(child) => child,
+        Err(_) if request.policy.sandbox.is_some() => return Err(ExecError::SandboxUnavailable),
         Err(source) => {
             return Err(ExecError::Spawn {
                 program: config.shell.clone(),
