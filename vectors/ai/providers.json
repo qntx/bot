@@ -1787,6 +1787,109 @@
       }
     },
     {
+      "id": "mistral",
+      "name": "Mistral",
+      "baseUrl": "https://api.mistral.ai",
+      "headers": null,
+      "apiKeyAuth": "Mistral API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "MISTRAL_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "MISTRAL_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "MISTRAL_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "MISTRAL_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "MISTRAL_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "MISTRAL_API_KEY"
+          }
+        }
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "mistral-conversations",
+            "modelId": "codestral-2508",
+            "baseUrl": "https://api.mistral.ai",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
+    },
+    {
       "id": "moonshotai",
       "name": "Moonshot AI",
       "baseUrl": "https://api.moonshot.ai/v1",

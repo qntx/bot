@@ -13,6 +13,7 @@ use crate::api::anthropic_messages::{AnthropicMessagesApi, AnthropicMessagesSett
 use crate::api::azure_openai_responses::AzureOpenAiResponsesApi;
 use crate::api::google_generative_ai::GoogleGenerativeAiApi;
 use crate::api::google_vertex::GoogleVertexApi;
+use crate::api::mistral_conversations::MistralConversationsApi;
 use crate::api::openai_completions::OpenAiCompletionsApi;
 use crate::api::openai_responses::OpenAiResponsesApi;
 use crate::auth::env::{Env, env_get};
@@ -55,6 +56,7 @@ pub fn builtin_providers(
         meta(http)?,
         minimax(http)?,
         minimax_cn(http)?,
+        mistral(http)?,
         moonshotai(http)?,
         moonshotai_cn(http)?,
         nvidia(http)?,
@@ -468,6 +470,20 @@ pub fn minimax_cn(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
         Some("https://api.minimaxi.com/anthropic"),
         ApiKeyAuth::env_api_key("MiniMax CN API key", &["MINIMAX_CN_API_KEY"]),
         anthropic_messages(http),
+    )
+}
+
+/// `mistralProvider` — native Chat Completions with API-key authentication.
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn mistral(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "mistral",
+        "Mistral",
+        Some("https://api.mistral.ai"),
+        ApiKeyAuth::env_api_key("Mistral API key", &["MISTRAL_API_KEY"]),
+        ApiDispatch::Single(Arc::new(MistralConversationsApi::new(Arc::clone(http)))),
     )
 }
 
