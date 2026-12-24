@@ -194,6 +194,65 @@ const emptyKeyTool = (name: string) => ({
   },
 });
 
+// A hook replacement can reintroduce empty document keys after pi's tool-input
+// sanitizer has already run. This full message list replaces the history case's
+// converted messages and proves those hook-returned keys survive serialization.
+const hookMessagesWithEmptyToolInput = () => [
+  {
+    role: "user",
+    content: [{ text: "use the tool" }],
+  },
+  {
+    role: "assistant",
+    content: [
+      {
+        toolUse: {
+          toolUseId: "bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          name: "read",
+          input: {
+            path: "a",
+            nested: {
+              keep: [{ yes: true }],
+              "": { hook: [{ "": 1 }] },
+            },
+            "": [{ "": 2, yes: true }],
+          },
+        },
+      },
+      {
+        toolUse: {
+          toolUseId: "call-2",
+          name: "read",
+          input: { path: "b" },
+        },
+      },
+    ],
+  },
+  {
+    role: "user",
+    content: [
+      {
+        toolResult: {
+          toolUseId: "bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          content: [{ text: "result" }],
+          status: "success",
+        },
+      },
+      {
+        toolResult: {
+          toolUseId: "call-2",
+          content: [{ text: "second result" }],
+          status: "success",
+        },
+      },
+    ],
+  },
+  {
+    role: "user",
+    content: [{ text: "done" }, { cachePoint: { type: "default" } }],
+  },
+];
+
 const assistant = (model: Record<string, unknown>, content: unknown[]) => ({
   role: "assistant",
   content,
@@ -287,6 +346,15 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
     context: ctx([user("profile")], "profile system"),
     options: { ...BASE_OPTIONS, reasoning: "xhigh" },
   },
+  // streamSimple rebuilds generic StreamOptions and drops Bedrock-only bearerToken;
+  // apiKey is the simple path's synthetic credential input.
+  {
+    name: "simple-no-reasoning-tool-none",
+    model: CLAUDE_BUDGET,
+    context: ctx([user("plain")], "system prompt", [tool("read")]),
+    options: { ...BASE_OPTIONS, apiKey: "synthetic-bedrock-token", toolChoice: "none" },
+    simple: true,
+  },
   {
     name: "simple-budget-claude",
     simple: true,
@@ -296,7 +364,7 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
       ...BASE_OPTIONS,
       apiKey: "synthetic-bedrock-token",
       reasoning: "high",
-      thinkingBudgets: { high: 12_000 },
+      thinkingBudgets: { high: 70_000 },
     },
   },
   {
@@ -407,6 +475,7 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
     options: BASE_OPTIONS,
     payloadPatch: {
       set: {
+        messages: hookMessagesWithEmptyToolInput(),
         additionalModelRequestFields: {
           "": { nested: { "": 1 }, array: [{ "": 2, yes: true }] },
           outer: { "": [{ "": 3 }], keep: "yes" },
@@ -591,6 +660,26 @@ const REQUEST_CASES: Array<Record<string, unknown>> = [
           ],
         },
         inferenceConfig: { temperature: 0.5, maxTokens: 123 },
+      },
+    },
+  },
+  {
+    name: "payload-unknown-union-fields",
+    model: CLAUDE_BUDGET,
+    context: ctx([user("hook")]),
+    options: BASE_OPTIONS,
+    payloadPatch: {
+      set: {
+        messages: [
+          {
+            role: "user",
+            content: [
+              { $unknown: ["mystery", { x: 1 }] },
+              { __type: "com.amazonaws.bedrockruntime#Unknown", mystery: { x: 2 } },
+              { text: "kept", __type: "custom", extra: { "": [3] } },
+            ],
+          },
+        ],
       },
     },
   },

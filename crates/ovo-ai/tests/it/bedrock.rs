@@ -154,6 +154,26 @@ async fn bedrock_request() {
             case["disablePreferredStrictTools"].as_bool() == Some(true),
         )
         .await;
+        let seen_values = {
+            let seen = seen
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            seen.clone()
+        };
+        let expected_hook = case.get("hookPayload").filter(|value| !value.is_null());
+        if let Some(expected_hook) = expected_hook {
+            assert_eq!(seen_values.len(), 1, "{name}: payload hook call count");
+            let actual_hook = ovo_ai::json::to_string(&seen_values[0])
+                .unwrap_or_else(|error| panic!("{name}: hook payload json: {error}"));
+            let expected_hook = ovo_ai::json::to_string(expected_hook)
+                .unwrap_or_else(|error| panic!("{name}: expected hook json: {error}"));
+            assert_eq!(actual_hook, expected_hook, "{name}: hook payload");
+        } else {
+            assert!(
+                seen_values.is_empty(),
+                "{name}: payload hook unexpectedly ran"
+            );
+        }
         if let Some(expected_error) = case["request"]["error"].as_str() {
             assert_eq!(
                 prepared.err().as_deref(),
@@ -180,26 +200,6 @@ async fn bedrock_request() {
             case["expectHasPreferredStrictTools"].as_bool() == Some(true),
             "{name}: preferred strict tools flag"
         );
-        let seen_values = {
-            let seen = seen
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            seen.clone()
-        };
-        let expected_hook = case.get("hookPayload").filter(|value| !value.is_null());
-        if let Some(expected_hook) = expected_hook {
-            assert_eq!(seen_values.len(), 1, "{name}: payload hook call count");
-            let actual_hook = ovo_ai::json::to_string(&seen_values[0])
-                .unwrap_or_else(|error| panic!("{name}: hook payload json: {error}"));
-            let expected_hook = ovo_ai::json::to_string(expected_hook)
-                .unwrap_or_else(|error| panic!("{name}: expected hook json: {error}"));
-            assert_eq!(actual_hook, expected_hook, "{name}: hook payload");
-        } else {
-            assert!(
-                seen_values.is_empty(),
-                "{name}: payload hook unexpectedly ran"
-            );
-        }
     }
 }
 
@@ -270,4 +270,15 @@ fn bedrock_options_debug_redacts_private_contents() {
     let debug = format!("{options:?}");
     assert!(!debug.contains("bedrock-secret"), "{debug}");
     assert!(!debug.contains("metadata-secret"), "{debug}");
+
+    let payload = ovo_ai::api::bedrock_converse_stream::BedrockPayload {
+        path: "/model/model-id/converse-stream".to_owned(),
+        body: b"private prompt contents".to_vec(),
+        has_preferred_strict_tools: false,
+    };
+    let payload_debug = format!("{payload:?}");
+    assert!(
+        !payload_debug.contains("private prompt contents"),
+        "{payload_debug}"
+    );
 }

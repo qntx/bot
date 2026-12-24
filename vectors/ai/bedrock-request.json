@@ -684,6 +684,104 @@
 			}
 		},
 		{
+			"name": "simple-no-reasoning-tool-none",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"systemPrompt": "system prompt",
+				"messages": [
+					{
+						"role": "user",
+						"content": "plain",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				},
+				"apiKey": "synthetic-bedrock-token",
+				"toolChoice": "none"
+			},
+			"simple": true,
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "plain"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"system": [
+					{
+						"text": "system prompt"
+					},
+					{
+						"cachePoint": {
+							"type": "default"
+						}
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"plain\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+			}
+		},
+		{
 			"name": "simple-budget-claude",
 			"simple": true,
 			"model": {
@@ -729,7 +827,7 @@
 				"apiKey": "synthetic-bedrock-token",
 				"reasoning": "high",
 				"thinkingBudgets": {
-					"high": 12000
+					"high": 70000
 				}
 			},
 			"hookPayload": {
@@ -765,7 +863,7 @@
 				"additionalModelRequestFields": {
 					"thinking": {
 						"type": "enabled",
-						"budget_tokens": 12000,
+						"budget_tokens": 62976,
 						"display": "summarized"
 					},
 					"anthropic_beta": [
@@ -775,7 +873,7 @@
 			},
 			"request": {
 				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
-				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"simple thinking\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":12000,\"display\":\"summarized\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"simple thinking\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"system\":[{\"text\":\"system prompt\"},{\"cachePoint\":{\"type\":\"default\"}}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":62976,\"display\":\"summarized\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
 			}
 		},
 		{
@@ -1804,6 +1902,99 @@
 			},
 			"payloadPatch": {
 				"set": {
+					"messages": [
+						{
+							"role": "user",
+							"content": [
+								{
+									"text": "use the tool"
+								}
+							]
+						},
+						{
+							"role": "assistant",
+							"content": [
+								{
+									"toolUse": {
+										"toolUseId": "bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+										"name": "read",
+										"input": {
+											"path": "a",
+											"nested": {
+												"keep": [
+													{
+														"yes": true
+													}
+												],
+												"": {
+													"hook": [
+														{
+															"": 1
+														}
+													]
+												}
+											},
+											"": [
+												{
+													"": 2,
+													"yes": true
+												}
+											]
+										}
+									}
+								},
+								{
+									"toolUse": {
+										"toolUseId": "call-2",
+										"name": "read",
+										"input": {
+											"path": "b"
+										}
+									}
+								}
+							]
+						},
+						{
+							"role": "user",
+							"content": [
+								{
+									"toolResult": {
+										"toolUseId": "bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+										"content": [
+											{
+												"text": "result"
+											}
+										],
+										"status": "success"
+									}
+								},
+								{
+									"toolResult": {
+										"toolUseId": "call-2",
+										"content": [
+											{
+												"text": "second result"
+											}
+										],
+										"status": "success"
+									}
+								}
+							]
+						},
+						{
+							"role": "user",
+							"content": [
+								{
+									"text": "done"
+								},
+								{
+									"cachePoint": {
+										"type": "default"
+									}
+								}
+							]
+						}
+					],
 					"additionalModelRequestFields": {
 						"": {
 							"nested": {
@@ -1957,7 +2148,7 @@
 			},
 			"request": {
 				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
-				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"use the tool\"}]},{\"role\":\"assistant\",\"content\":[{\"toolUse\":{\"toolUseId\":\"bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"name\":\"read\",\"input\":{\"path\":\"a\",\"nested\":{\"keep\":[{\"yes\":true}]}}}},{\"toolUse\":{\"toolUseId\":\"call-2\",\"name\":\"read\",\"input\":{\"path\":\"b\"}}}]},{\"role\":\"user\",\"content\":[{\"toolResult\":{\"toolUseId\":\"bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"content\":[{\"text\":\"result\"}],\"status\":\"success\"}},{\"toolResult\":{\"toolUseId\":\"call-2\",\"content\":[{\"text\":\"second result\"}],\"status\":\"success\"}}]},{\"role\":\"user\",\"content\":[{\"text\":\"done\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"read\",\"inputSchema\":{\"json\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"\":{\"nested\":{\"\":1},\"array\":[{\"\":2,\"yes\":true}]},\"nested\":{\"\":3,\"inside\":[{\"\":4}]}}},\"description\":\"read tool\"}}]},\"additionalModelRequestFields\":{\"\":{\"nested\":{\"\":1},\"array\":[{\"\":2,\"yes\":true}]},\"outer\":{\"\":[{\"\":3}],\"keep\":\"yes\"}}}"
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"use the tool\"}]},{\"role\":\"assistant\",\"content\":[{\"toolUse\":{\"toolUseId\":\"bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"name\":\"read\",\"input\":{\"path\":\"a\",\"nested\":{\"keep\":[{\"yes\":true}],\"\":{\"hook\":[{\"\":1}]}},\"\":[{\"\":2,\"yes\":true}]}}},{\"toolUse\":{\"toolUseId\":\"call-2\",\"name\":\"read\",\"input\":{\"path\":\"b\"}}}]},{\"role\":\"user\",\"content\":[{\"toolResult\":{\"toolUseId\":\"bad_id_with__chars_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"content\":[{\"text\":\"result\"}],\"status\":\"success\"}},{\"toolResult\":{\"toolUseId\":\"call-2\",\"content\":[{\"text\":\"second result\"}],\"status\":\"success\"}}]},{\"role\":\"user\",\"content\":[{\"text\":\"done\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"read\",\"inputSchema\":{\"json\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"],\"\":{\"nested\":{\"\":1},\"array\":[{\"\":2,\"yes\":true}]},\"nested\":{\"\":3,\"inside\":[{\"\":4}]}}},\"description\":\"read tool\"}}]},\"additionalModelRequestFields\":{\"\":{\"nested\":{\"\":1},\"array\":[{\"\":2,\"yes\":true}]},\"outer\":{\"\":[{\"\":3}],\"keep\":\"yes\"}}}"
 			}
 		},
 		{
@@ -3702,6 +3893,108 @@
 			"request": {
 				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
 				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hook\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":123,\"temperature\":0.5},\"toolConfig\":{\"tools\":[{\"toolSpec\":{\"name\":\"hooked\",\"inputSchema\":{\"json\":{\"type\":\"object\"}},\"description\":\"hook\"}}]},\"additionalModelRequestFields\":{\"hook_field\":true},\"requestMetadata\":{\"hook\":\"yes\"}}"
+			}
+		},
+		{
+			"name": "payload-unknown-union-fields",
+			"model": {
+				"id": "anthropic.claude-sonnet-4-5-v1:0",
+				"name": "Claude Sonnet 4.5",
+				"api": "bedrock-converse-stream",
+				"provider": "amazon-bedrock",
+				"baseUrl": "https://bedrock-runtime.us-east-1.amazonaws.com",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.1,
+					"cacheWrite": 1
+				},
+				"reasoning": true,
+				"contextWindow": 200000,
+				"maxTokens": 64000,
+				"compat": {
+					"supportsStrictMode": true
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hook",
+						"timestamp": 0
+					}
+				],
+				"tools": []
+			},
+			"options": {
+				"bearerToken": "synthetic-bedrock-token",
+				"region": "us-east-1",
+				"env": {
+					"AWS_BEDROCK_FORCE_HTTP1": "1"
+				}
+			},
+			"payloadPatch": {
+				"set": {
+					"messages": [
+						{
+							"role": "user",
+							"content": [
+								{
+									"$unknown": [
+										"mystery",
+										{
+											"x": 1
+										}
+									]
+								},
+								{
+									"__type": "com.amazonaws.bedrockruntime#Unknown",
+									"mystery": {
+										"x": 2
+									}
+								},
+								{
+									"text": "kept",
+									"__type": "custom",
+									"extra": {
+										"": [
+											3
+										]
+									}
+								}
+							]
+						}
+					]
+				}
+			},
+			"hookPayload": {
+				"modelId": "anthropic.claude-sonnet-4-5-v1:0",
+				"messages": [
+					{
+						"role": "user",
+						"content": [
+							{
+								"text": "hook"
+							},
+							{
+								"cachePoint": {
+									"type": "default"
+								}
+							}
+						]
+					}
+				],
+				"inferenceConfig": {
+					"maxTokens": 64000
+				}
+			},
+			"request": {
+				"path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+				"body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"mystery\":{\"x\":1}},{},{\"text\":\"kept\",\"__type\":\"custom\",\"extra\":{\"\":[3]}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
 			}
 		},
 		{

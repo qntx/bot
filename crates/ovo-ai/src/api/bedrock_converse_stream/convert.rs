@@ -856,11 +856,12 @@ fn convert_shape(
                 .get("$unknown")
                 .and_then(Value::as_array)
                 .and_then(|unknown| Some((unknown.first()?.as_str()?, unknown.get(1)?)));
-            if converted.is_empty()
-                && matches!(shape, WireShape::Union(_))
-                && let Some((key, item)) = unknown
-            {
-                converted.insert(key.to_owned(), item.clone());
+            if converted.is_empty() && matches!(shape, WireShape::Union(_)) {
+                // The SDK's `else if` means `__type` passthrough does not run
+                // for an otherwise empty union, whether or not `$unknown` was usable.
+                if let Some((key, item)) = unknown {
+                    converted.insert(key.to_owned(), item.clone());
+                }
             } else if has_type {
                 for (key, item) in object {
                     if written_schema_keys.contains(key.as_str()) {

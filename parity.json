@@ -348,7 +348,7 @@
       "upstream": ["packages/ai/src/api/bedrock-converse-stream.ts"],
       "vectors": ["vectors/ai/bedrock-request.json"],
       "rust": ["crates/ovo-ai/tests/it/bedrock.rs"],
-      "classes": ["key-order"]
+      "classes": []
     },
     {
       "id": "AI-MODELS-REGISTRY",

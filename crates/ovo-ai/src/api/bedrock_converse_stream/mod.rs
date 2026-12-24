@@ -61,9 +61,9 @@ pub struct BedrockOptions {
     pub interleaved_thinking: Option<bool>,
     /// Claude thinking display control.
     pub thinking_display: Option<BedrockThinkingDisplay>,
-    /// Cost-allocation request metadata. Upstream's service contract is at
-    /// most 50 pairs, keys of at most 64 characters without an `aws:` prefix,
-    /// and values of at most 256 characters.
+    /// Cost-allocation request metadata. pi's documented caller contract is
+    /// at most 50 pairs, keys of at most 64 characters without an `aws:`
+    /// prefix, and values of at most 256 characters.
     pub request_metadata: Option<Map<String, Value>>,
 }
 
