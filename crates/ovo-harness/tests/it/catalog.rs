@@ -835,8 +835,8 @@ async fn replay_refresh_case(case: &Value, root: &Path) -> Value {
     })
 }
 
-#[test]
-fn api_key_only_override_reuses_snapshots_until_publication() {
+#[tokio::test(flavor = "multi_thread")]
+async fn api_key_only_override_reuses_snapshots_until_publication() {
     let shared = Arc::new(RefreshShared::new(Vec::new()));
     let base = Arc::new(SyntheticProvider::new(shared));
     let models = create_models(CreateModelsOptions::default());
@@ -866,6 +866,15 @@ fn api_key_only_override_reuses_snapshots_until_publication() {
     let first_all = composed.get_all_models();
     let second_all = composed.get_all_models();
     assert!(Arc::ptr_eq(&first_all, &second_all));
+
+    let mut refresh_options = ModelsRefreshOptions::default();
+    refresh_options.allow_network = Some(false);
+    let refresh = models.refresh(refresh_options).await;
+    assert!(refresh.errors.is_empty(), "{:?}", refresh.errors);
+    let no_op_chat = composed.get_models();
+    let no_op_all = composed.get_all_models();
+    assert!(Arc::ptr_eq(&first_chat, &no_op_chat));
+    assert!(Arc::ptr_eq(&first_all, &no_op_all));
 
     base.publish_for_test(vec![any_chat_model("published")]);
     let published_chat = composed.get_models();

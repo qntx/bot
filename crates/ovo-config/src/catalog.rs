@@ -126,22 +126,22 @@ fn credential_header(name: &str) -> bool {
         || lower.contains("secret")
 }
 
-fn model_headers(model: &ovo_ai::types::model::AnyModel) -> (&str, Option<&Map<String, Value>>) {
-    (model.id(), model.headers())
-}
-
-fn reject_credential_headers(
-    provider: &str,
-    entry: &ModelsStoreEntry,
-) -> Result<(), CatalogJsonError> {
-    for model in &entry.models {
-        let (id, headers) = model_headers(model);
-        if let Some(header) =
-            headers.and_then(|headers| headers.keys().find(|name| credential_header(name)).cloned())
-        {
+fn reject_credential_headers(provider: &str, entry: &Value) -> Result<(), CatalogJsonError> {
+    let Some(models) = entry.get("models").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for (index, model) in models.iter().enumerate() {
+        let Some(headers) = model.get("headers").and_then(Value::as_object) else {
+            continue;
+        };
+        if let Some(header) = headers.keys().find(|name| credential_header(name)).cloned() {
+            let id = model
+                .get("id")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("#{index}"), str::to_owned);
             return Err(CatalogJsonError::CredentialHeader {
                 provider: provider.to_owned(),
-                model: id.to_owned(),
+                model: id,
                 header,
             });
         }
@@ -155,13 +155,11 @@ fn decode_entry(provider: &str, value: &Value) -> Result<ModelsStoreEntry, Catal
             provider: provider.to_owned(),
         });
     }
-    let entry: ModelsStoreEntry =
-        serde_json::from_value(value.clone()).map_err(|source| CatalogJsonError::Schema {
-            provider: provider.to_owned(),
-            source,
-        })?;
-    reject_credential_headers(provider, &entry)?;
-    Ok(entry)
+    reject_credential_headers(provider, value)?;
+    serde_json::from_value(value.clone()).map_err(|source| CatalogJsonError::Schema {
+        provider: provider.to_owned(),
+        source,
+    })
 }
 
 fn parse_document(path: &Path, bytes: &[u8]) -> Result<Map<String, Value>, CatalogStoreError> {
@@ -338,10 +336,10 @@ impl CatalogStore {
         entry: &ModelsStoreEntry,
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<(), CatalogStoreError> {
-        reject_credential_headers(id, entry).map_err(|source| self.json(source))?;
-        let (mut document, _lock) = self.load_locked_cancellable(cancelled)?;
         let value = serde_json::to_value(entry)
             .map_err(|source| self.json(CatalogJsonError::Serialize { source }))?;
+        reject_credential_headers(id, &value).map_err(|source| self.json(source))?;
+        let (mut document, _lock) = self.load_locked_cancellable(cancelled)?;
         document.insert(id.to_owned(), value);
         if cancelled.is_some_and(|cancelled| cancelled()) {
             return Err(self.cancelled());
@@ -692,6 +690,86 @@ mod tests {
                     && headers.get("X-Title").and_then(Value::as_str) == Some("kept")
             })
         }));
+    }
+
+    #[test]
+    fn unknown_type_credential_headers_fail_the_whole_document() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        let document = serde_json::json!({
+            "alpha": {
+                "models": [{
+                    "type": "video",
+                    "id": "video-model",
+                    "headers": {"Cookie": "cached-cookie-marker"}
+                }],
+                "checkedAt": 1
+            }
+        });
+        std::fs::write(&path, to_string_pretty_exact(&document).unwrap()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let store = CatalogStore::new(&path);
+        let operations = [
+            store.read("alpha").map(|_| ()),
+            store.read("beta").map(|_| ()),
+            store.write("beta", &empty_entry()),
+            store.delete("beta"),
+        ];
+        for error in operations {
+            let error = error.unwrap_err();
+            assert!(
+                matches!(
+                    error,
+                    CatalogStoreError::Json {
+                        source: CatalogJsonError::CredentialHeader { .. },
+                        ..
+                    }
+                ),
+                "not a credential-header error: {error}"
+            );
+            let error = error.to_string();
+            assert!(
+                error.contains("provider \"alpha\""),
+                "provider missing: {error}"
+            );
+            assert!(
+                error.contains("model \"video-model\""),
+                "model missing: {error}"
+            );
+            assert!(
+                error.contains("header \"Cookie\""),
+                "header missing: {error}"
+            );
+            assert!(
+                !error.contains("cached-cookie-marker"),
+                "credential value leaked: {error}"
+            );
+        }
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn unknown_type_ordinary_headers_survive_an_unrelated_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        let document = serde_json::json!({
+            "alpha": {
+                "models": [{
+                    "type": "video",
+                    "id": "video-model",
+                    "headers": {"x-ordinary": "kept"}
+                }],
+                "checkedAt": 1
+            }
+        });
+        std::fs::write(&path, to_string_pretty_exact(&document).unwrap()).unwrap();
+        let store = CatalogStore::new(&path);
+
+        store.write("beta", &empty_entry()).unwrap();
+
+        let after: Value = from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(after["alpha"], document["alpha"]);
+        assert!(after.get("beta").is_some());
     }
 
     #[test]

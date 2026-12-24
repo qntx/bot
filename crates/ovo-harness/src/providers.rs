@@ -589,11 +589,10 @@ impl std::fmt::Debug for ModelsConfigProvider {
 
 impl ModelsConfigProvider {
     fn compose_snapshot(
-        base: &Arc<dyn Provider>,
+        base_snapshot: Arc<[ovo_ai::types::model::AnyModel]>,
         config: &Arc<ovo_config::models::ModelsConfig>,
         provider_id: &str,
     ) -> Result<ComposedCatalog, String> {
-        let base_snapshot = base.get_all_models();
         let provider_config = config
             .provider(provider_id)
             .ok_or_else(|| format!("Provider {provider_id}: missing models.json entry"))?;
@@ -624,7 +623,7 @@ impl ModelsConfigProvider {
         name: Option<String>,
         base_url: Option<String>,
     ) -> Result<Self, String> {
-        let catalog = Self::compose_snapshot(&base, &config, provider_id)?;
+        let catalog = Self::compose_snapshot(base.get_all_models(), &config, provider_id)?;
         Ok(Self {
             base,
             config,
@@ -635,43 +634,49 @@ impl ModelsConfigProvider {
         })
     }
 
+    fn update_catalog(
+        &self,
+    ) -> Result<
+        (
+            Arc<[ovo_ai::types::model::AnyModel]>,
+            Arc<[ovo_ai::types::model::Model]>,
+        ),
+        String,
+    > {
+        let mut catalog = self
+            .catalog
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let base_snapshot = self.base.get_all_models();
+        if Arc::ptr_eq(&catalog.base_snapshot, &base_snapshot) {
+            return Ok((Arc::clone(&catalog.all), Arc::clone(&catalog.chat)));
+        }
+        let next = Self::compose_snapshot(base_snapshot, &self.config, &self.provider_id)?;
+        let pair = (Arc::clone(&next.all), Arc::clone(&next.chat));
+        *catalog = next;
+        Ok(pair)
+    }
+
     fn catalog(
         &self,
     ) -> (
         Arc<[ovo_ai::types::model::AnyModel]>,
         Arc<[ovo_ai::types::model::Model]>,
     ) {
-        let base_snapshot = self.base.get_all_models();
-        let mut catalog = self
-            .catalog
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Provider accessors are infallible. Composition is validated at
-        // registration; a programmatic provider can still emit a value JSON
-        // cannot represent later, so keep the last valid snapshot here.
-        // `refresh` recomposes and surfaces that failure as model_validation.
-        if !Arc::ptr_eq(&catalog.base_snapshot, &base_snapshot)
-            && let Ok(next) = Self::compose_snapshot(&self.base, &self.config, &self.provider_id)
-        {
-            *catalog = next;
-        }
-        (Arc::clone(&catalog.all), Arc::clone(&catalog.chat))
-    }
-
-    fn recompose(&self) -> Result<(), ovo_ai::models_error::ModelsError> {
-        Self::compose_snapshot(&self.base, &self.config, &self.provider_id)
-            .map(|next| {
-                *self
+        match self.update_catalog() {
+            Ok(pair) => pair,
+            Err(_) => {
+                // Provider accessors are infallible. Composition is validated
+                // at registration; a programmatic provider can still emit a
+                // value JSON cannot represent later, so keep the last valid
+                // snapshot here while `refresh` surfaces the failure.
+                let catalog = self
                     .catalog
                     .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = next;
-            })
-            .map_err(|error| {
-                ovo_ai::models_error::ModelsError::new(
-                    ovo_ai::models_error::ModelsErrorCode::ModelValidation,
-                    error,
-                )
-            })
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (Arc::clone(&catalog.all), Arc::clone(&catalog.chat))
+            }
+        }
     }
 }
 
@@ -684,7 +689,12 @@ impl RefreshModels for ModelsConfigProvider {
             if let Some(refresh) = self.base.refresh_models() {
                 refresh.refresh(context).await?;
             }
-            self.recompose()
+            self.update_catalog().map(|_| ()).map_err(|error| {
+                ovo_ai::models_error::ModelsError::new(
+                    ovo_ai::models_error::ModelsErrorCode::ModelValidation,
+                    error,
+                )
+            })
         })
     }
 }
