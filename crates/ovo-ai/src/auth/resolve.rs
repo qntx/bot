@@ -150,19 +150,15 @@ pub fn get_env_api_key(provider: &str, env: &dyn Env) -> Option<String> {
     keys.first().and_then(|k| env_get(env, k))
 }
 
-/// `envApiKeyAuth` resolve step — a non-empty stored key wins; else
-/// the first non-empty env var in order; `None` = not configured.
+/// `envApiKeyAuth` resolve step — a stored key wins; else the first
+/// set env var in order; `None` = not configured.
 #[must_use]
 pub fn resolve_api_key_env(
     env_vars: &[&str],
     credential: Option<&ApiKeyCredential>,
     env: &dyn Env,
 ) -> Option<AuthResult> {
-    use secrecy::ExposeSecret as _;
-    if let Some(key) = credential
-        .and_then(|c| c.key.as_ref())
-        .filter(|key| !key.expose_secret().is_empty())
-    {
+    if let Some(key) = credential.and_then(|c| c.key.as_ref()) {
         return Some(AuthResult {
             auth: ModelAuth {
                 api_key: Some(key.clone()),

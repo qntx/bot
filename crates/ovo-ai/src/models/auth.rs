@@ -170,7 +170,17 @@ impl Models {
             .map_err(|e| crate::auth::types::AuthError::models(ModelsErrorCode::Auth, e));
         }
 
-        let stored = self.registry.credentials.read(provider.id()).await?;
+        let stored = self
+            .registry
+            .credentials
+            .read(provider.id())
+            .await
+            .map_err(|e| {
+                crate::auth::types::AuthError::models(
+                    ModelsErrorCode::Auth,
+                    format!("Credential store read failed for {}: {e}", provider.id()),
+                )
+            })?;
         match stored {
             Some(Credential::ApiKey(credential)) => {
                 let merged = match overrides.env.as_ref() {
@@ -275,8 +285,17 @@ impl Models {
                     .map(|(k, v)| (k, serde_json::Value::from(v)))
                     .collect::<serde_json::Map<String, serde_json::Value>>()
             });
+        // `getAuth` merges `model.headers` over the resolved auth headers;
+        // here they sit in the same position: above the generated session
+        // headers and below explicit request headers.
+        let model_headers = match model {
+            AnyModel::Chat(m) => m.headers.as_ref(),
+            AnyModel::Image(m) => m.headers.as_ref(),
+            AnyModel::Classifier(m) => m.headers.as_ref(),
+        };
+        let auth_headers = merge_headers(resolution.auth.headers.as_ref(), model_headers);
         let headers = merge_headers(
-            merge_headers(session_headers.as_ref(), resolution.auth.headers.as_ref()).as_ref(),
+            merge_headers(session_headers.as_ref(), auth_headers.as_ref()).as_ref(),
             options.and_then(|o| o.headers.as_ref()),
         );
         let headers = match options.and_then(|o| o.transform_headers.as_ref()) {

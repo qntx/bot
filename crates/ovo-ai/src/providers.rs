@@ -1029,7 +1029,7 @@ fn provider(
     })
 }
 
-/// `anthropicApiKeyAuth().resolve`: a non-empty stored key, else
+/// `anthropicApiKeyAuth().resolve`: a stored key, else
 /// `ANTHROPIC_AUTH_TOKEN` as a bearer header, else the OAuth token or API
 /// key, else workload identity federation. Federation comes last so keys
 /// keep winning, as in the Anthropic SDK; the identity-token exchange is
@@ -1044,13 +1044,7 @@ fn resolve_anthropic_auth_inner(
     credential: Option<&ApiKeyCredential>,
     env: &dyn Env,
 ) -> Option<AuthResult> {
-    use secrecy::ExposeSecret as _;
-    if let Some(credential) = credential.filter(|credential| {
-        credential
-            .key
-            .as_ref()
-            .is_some_and(|key| !key.expose_secret().is_empty())
-    }) {
+    if let Some(credential) = credential.filter(|credential| credential.key.is_some()) {
         return crate::auth::resolve::resolve_api_key_env(&[], Some(credential), env);
     }
     if let Some(token) = env_get(env, "ANTHROPIC_AUTH_TOKEN") {
