@@ -1,6 +1,6 @@
 //! RUNTIME-BASH action-vector replay.
 
-use futures::StreamExt as _;
+use futures::{FutureExt, StreamExt};
 use ovo_testkit::support::vector_cases;
 use serde_json::Value;
 
@@ -124,7 +124,7 @@ async fn execute_bash_callback_and_public_record_match_upstream_surface() {
     );
 
     let mut event_output = String::new();
-    while let Ok(event) = subscription.try_recv() {
+    while let Some(Some(event)) = subscription.next().now_or_never() {
         if let ovo_harness::SessionEvent::BashExecutionUpdate { delta, .. } = event {
             event_output.push_str(&delta);
         }
