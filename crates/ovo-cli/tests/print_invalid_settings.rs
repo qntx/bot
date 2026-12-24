@@ -34,12 +34,37 @@ struct PrintRun {
     stderr: String,
     exit_code: Option<i32>,
     requests: String,
+    user_messages: usize,
+}
+
+fn count_user_messages(agent_dir: &std::path::Path) -> usize {
+    fn visit(dir: &std::path::Path, count: &mut usize) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                visit(&path, count);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+                && let Ok(text) = std::fs::read_to_string(&path)
+            {
+                *count += text
+                    .lines()
+                    .filter(|line| line.contains("\"role\":\"user\""))
+                    .count();
+            }
+        }
+    }
+    let mut count = 0;
+    visit(agent_dir, &mut count);
+    count
 }
 
 fn print_run(settings: &str, prompts: &[&str], responses: &[serde_json::Value]) -> PrintRun {
     let root = tempfile::tempdir().expect("tempdir");
     let work = root.path().join("work");
-    for dir in ["work/.ovo", "agent", "home", "tmp"] {
+    for dir in ["work", "agent", "home", "tmp"] {
         std::fs::create_dir_all(root.path().join(dir)).expect("mkdir");
     }
     std::fs::write(root.path().join("agent/settings.json"), settings).expect("settings");
@@ -82,26 +107,34 @@ fn print_run(settings: &str, prompts: &[&str], responses: &[serde_json::Value]) 
         stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         exit_code: output.status.code(),
         requests: std::fs::read_to_string(&log).unwrap_or_default(),
+        user_messages: count_user_messages(&root.path().join("agent")),
     }
 }
 
 /// A successful answer followed by the post-run compaction check failure: the
-/// answer reaches stdout, the plain settings error reaches stderr, exit 1.
+/// failure replaces the answer on stdout, the plain settings error reaches
+/// stderr, exit 1 — matching the pinned upstream print mode, which the
+/// reviewer verified behaves the same.
 #[test]
-#[ignore = "post-run compaction errors do not reach print-mode outcome yet; see pull request"]
 fn print_reports_post_run_settings_error_after_the_answer() {
     let run = print_run(
         r#"{"compaction":{"reserveTokens":-1}}"#,
         &["Answer."],
         &[answer("The answer.")],
     );
-    assert_eq!(run.stdout, "The answer.\n", "answer on stdout");
+    assert_eq!(run.stdout, "", "the failure replaces the answer on stdout");
     assert_eq!(
         run.stderr,
         "Invalid compaction.reserveTokens setting: -1. Expected a non-negative safe integer.\n",
         "plain error on stderr"
     );
     assert_eq!(run.exit_code, Some(1), "exit code");
+    let dispatches = run.requests.lines().count();
+    assert_eq!(
+        dispatches, 1,
+        "the answer request dispatched once: {}",
+        run.requests
+    );
 }
 
 /// One rejected prompt: empty stdout, the exact error on stderr, exit 1.
@@ -120,24 +153,34 @@ fn print_invalid_timeout_single_prompt() {
     assert_eq!(run.exit_code, Some(1), "exit code");
 }
 
-/// With several prompts the failure of the first skips the later input: the
-/// second scripted answer is never consumed.
+/// With several prompts the rejected outcome of the first skips the later
+/// input: only the first user message reaches the persisted session and the
+/// second scripted answer is never consumed. A timeout failure cannot prove
+/// this — it is a transcript error whose prompt resolves, so the loop
+/// continues; the post-run compaction error rejects the prompt.
 #[test]
 fn print_invalid_settings_skip_later_prompts() {
     let run = print_run(
-        r#"{"httpIdleTimeoutMs":-1}"#,
+        r#"{"compaction":{"reserveTokens":-1}}"#,
         &["First.", "Second."],
         &[answer("One."), answer("Two.")],
     );
     assert_eq!(run.stdout, "", "stdout stays empty");
-    assert_eq!(
-        run.stderr, "Invalid httpIdleTimeoutMs setting: -1\n",
-        "exactly one error: the second prompt never runs"
+    assert!(
+        run.stderr
+            .contains("Invalid compaction.reserveTokens setting"),
+        "stderr carries the error: {}",
+        run.stderr
     );
     assert_eq!(run.exit_code, Some(1), "exit code");
-    assert!(
-        run.requests.is_empty(),
-        "no prompt dispatches: {}",
+    let dispatches = run.requests.lines().count();
+    assert_eq!(
+        dispatches, 1,
+        "the second prompt never dispatches: {}",
         run.requests
+    );
+    assert_eq!(
+        run.user_messages, 1,
+        "only the first user message is persisted"
     );
 }

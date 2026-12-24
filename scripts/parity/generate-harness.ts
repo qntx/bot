@@ -423,36 +423,6 @@ function scenarios(): Scenario[] {
       ],
     },
     {
-      // Both timeouts invalid with an explicit provider timeout: the recorded
-      // error names httpIdleTimeoutMs, proving the validation order. The
-      // corrected file works on the next request of the same session.
-      name: "invalid-timeouts-reload-corrected",
-      upstreamTests: [],
-      settingsFiles: {
-        project: {
-          httpIdleTimeoutMs: -1,
-          websocketConnectTimeoutMs: -1,
-          retry: { provider: { timeoutMs: 5000 } },
-        },
-      },
-      phases: [
-        {
-          create: { model: "faux-1" },
-          prompts: [
-            {
-              text: "Rejected.",
-              responses: [],
-              afterIdle: [
-                { type: "write", path: "work/.pi/settings.json", content: "{}\n" },
-                { type: "reload" },
-              ],
-            },
-            { text: "Corrected.", responses: [reply([text("Works.")])] },
-          ],
-        },
-      ],
-    },
-    {
       name: "default-model-selection",
       upstreamTests: ["packages/coding-agent/test/sdk-session-manager.test.ts"],
       models: [{ id: "faux-1" }, { id: "faux-2" }],
@@ -1608,29 +1578,42 @@ function compactionScenarios(): Scenario[] {
       ],
     },
     {
-      // The first turn settles and the invalid value surfaces in the post-run
-      // check; the corrected file compacts and validates on the next request
-      // of the same session.
+      // A valid first turn settles; the invalid value arrives through a
+      // reload, so the next prompt is rejected before it starts; the
+      // corrected file lets a third prompt dispatch in the same session.
       name: "invalid-compaction-reload-corrected",
       upstreamTests: [],
-      settingsFiles: { project: { compaction: { reserveTokens: -1 } } },
+      settingsFiles: { project: {} },
       phases: [
         {
           create: { model: "faux-1" },
           prompts: [
             {
-              text: "First turn.",
+              text: "Valid turn.",
               at: 1000,
-              responses: [replyAt(1000, [text("First answer.")])],
+              responses: [replyAt(1000, [text("Valid answer.")])],
+              afterIdle: [
+                {
+                  type: "write",
+                  path: "work/.pi/settings.json",
+                  content: `${JSON.stringify({ compaction: { reserveTokens: -1 } })}\n`,
+                },
+                { type: "reload" },
+              ],
+            },
+            {
+              text: "Rejected turn.",
+              at: 2000,
+              responses: [],
               afterIdle: [
                 { type: "write", path: "work/.pi/settings.json", content: "{}\n" },
                 { type: "reload" },
               ],
             },
             {
-              text: "Second turn.",
-              at: 2000,
-              responses: [replyAt(2000, [text("Second answer.")])],
+              text: "Recovered turn.",
+              at: 3000,
+              responses: [replyAt(3000, [text("Recovered answer.")])],
             },
           ],
         },
@@ -4545,6 +4528,36 @@ function reloadScenarios(): Scenario[] {
     2,
   )}\n`;
   return [
+    {
+      // Both timeouts invalid with an explicit provider timeout: the recorded
+      // error names httpIdleTimeoutMs, proving the validation order. The
+      // corrected file works on the next request of the same session.
+      name: "invalid-timeouts-reload-corrected",
+      upstreamTests: [],
+      settingsFiles: {
+        project: {
+          httpIdleTimeoutMs: -1,
+          websocketConnectTimeoutMs: -1,
+          retry: { provider: { timeoutMs: 5000 } },
+        },
+      },
+      phases: [
+        {
+          create: { model: "faux-1" },
+          prompts: [
+            {
+              text: "Rejected.",
+              responses: [],
+              afterIdle: [
+                { type: "write", path: "work/.pi/settings.json", content: "{}\n" },
+                { type: "reload" },
+              ],
+            },
+            { text: "Corrected.", responses: [reply([text("Works.")])] },
+          ],
+        },
+      ],
+    },
     {
       // agent-session.ts L3907-L3949: settings reload syncs the queue modes and
       // newly added default tools activate, removed ones stay active.

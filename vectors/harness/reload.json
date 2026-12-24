@@ -6,6 +6,1879 @@
   },
   "cases": [
     {
+      "name": "invalid-timeouts-reload-corrected",
+      "input": {
+        "upstreamTests": [],
+        "t0": 1767323045678,
+        "packageDir": "/pi-package",
+        "models": [
+          {
+            "id": "faux-1"
+          }
+        ],
+        "auth": true,
+        "files": {},
+        "settingsFiles": {
+          "project": {
+            "httpIdleTimeoutMs": -1,
+            "websocketConnectTimeoutMs": -1,
+            "retry": {
+              "provider": {
+                "timeoutMs": 5000
+              }
+            }
+          }
+        },
+        "phases": [
+          {
+            "create": {
+              "model": "faux-1"
+            },
+            "prompts": [
+              {
+                "text": "Rejected.",
+                "responses": [],
+                "afterIdle": [
+                  {
+                    "type": "write",
+                    "path": "work/.pi/settings.json",
+                    "content": "{}\n"
+                  },
+                  {
+                    "type": "reload"
+                  }
+                ]
+              },
+              {
+                "text": "Corrected.",
+                "responses": [
+                  {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Works."
+                      }
+                    ],
+                    "api": "faux",
+                    "provider": "faux",
+                    "model": "faux-1",
+                    "usage": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 0,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "stop",
+                    "timestamp": 1767323045678
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "phases": [
+          {
+            "created": {
+              "model": "faux/faux-1",
+              "thinkingLevel": "off",
+              "activeTools": [
+                "read",
+                "bash",
+                "edit",
+                "write"
+              ],
+              "systemPrompt": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>\n\n<cwd>\n$ROOT/work\n</cwd>",
+              "modelFallbackMessage": null
+            },
+            "prompts": [
+              {
+                "actionResults": [
+                  {
+                    "written": "work/.pi/settings.json"
+                  },
+                  {
+                    "error": null,
+                    "state": {
+                      "steeringMode": "one-at-a-time",
+                      "followUpMode": "one-at-a-time",
+                      "activeTools": [
+                        "read",
+                        "bash",
+                        "edit",
+                        "write"
+                      ],
+                      "systemPrompt": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>\n\n<cwd>\n$ROOT/work\n</cwd>"
+                    }
+                  }
+                ],
+                "unfiredActions": 0,
+                "requests": [],
+                "callCount": 0,
+                "events": [
+                  {
+                    "type": "agent_start"
+                  },
+                  {
+                    "type": "turn_start"
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "system",
+                      "content": "",
+                      "sections": {
+                        "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                        "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>",
+                        "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                        "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                        "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                        "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                      },
+                      "timestamp": 1767323045678,
+                      "toolsAdded": [
+                        {
+                          "name": "read",
+                          "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                          "parameters": {
+                            "type": "object",
+                            "required": [
+                              "path"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "description": "Path to the file to read (relative or absolute)"
+                              },
+                              "offset": {
+                                "type": "number",
+                                "description": "Line number to start reading from (1-indexed)"
+                              },
+                              "limit": {
+                                "type": "number",
+                                "description": "Maximum number of lines to read"
+                              }
+                            }
+                          },
+                          "constrainedSampling": {
+                            "type": "json_schema",
+                            "strict": "prefer"
+                          }
+                        },
+                        {
+                          "name": "bash",
+                          "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                          "parameters": {
+                            "type": "object",
+                            "required": [
+                              "command"
+                            ],
+                            "properties": {
+                              "command": {
+                                "type": "string",
+                                "description": "Shell command to execute"
+                              },
+                              "timeout": {
+                                "type": "number",
+                                "description": "Timeout in seconds (optional, no default timeout)"
+                              }
+                            }
+                          },
+                          "constrainedSampling": {
+                            "type": "json_schema",
+                            "strict": "prefer"
+                          }
+                        },
+                        {
+                          "name": "edit",
+                          "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+                          "parameters": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "edits"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "description": "Path to the file to edit (relative or absolute)"
+                              },
+                              "edits": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "required": [
+                                    "oldText",
+                                    "newText"
+                                  ],
+                                  "properties": {
+                                    "oldText": {
+                                      "type": "string",
+                                      "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                                    },
+                                    "newText": {
+                                      "type": "string",
+                                      "description": "Replacement text for this targeted edit."
+                                    }
+                                  }
+                                },
+                                "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+                              }
+                            }
+                          },
+                          "constrainedSampling": {
+                            "type": "json_schema",
+                            "strict": "prefer"
+                          }
+                        },
+                        {
+                          "name": "write",
+                          "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                          "parameters": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "content"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "description": "Path to the file to write (relative or absolute)"
+                              },
+                              "content": {
+                                "type": "string",
+                                "description": "Content to write to the file"
+                              }
+                            }
+                          },
+                          "constrainedSampling": {
+                            "type": "json_schema",
+                            "strict": "prefer"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "system",
+                      "content": "",
+                      "sections": {
+                        "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                        "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>",
+                        "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                        "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                        "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                        "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                      },
+                      "timestamp": 1767323045678,
+                      "toolsAdded": [
+                        {
+                          "name": "read",
+                          "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                          "parameters": {
+                            "type": "object",
+                            "required": [
+                              "path"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "description": "Path to the file to read (relative or absolute)"
+                              },
+                              "offset": {
+                                "type": "number",
+                                "description": "Line number to start reading from (1-indexed)"
+                              },
+                              "limit": {
+                                "type": "number",
+                                "description": "Maximum number of lines to read"
+                              }
+                            }
+                          },
+                          "constrainedSampling": {
+                            "type": "json_schema",
+                            "strict": "prefer"
+                          }
+                        },
+                        {
+                          "name": "bash",
+                          "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                          "parameters": {
+                            "type": "object",
+                            "required": [
+                              "command"
+                            ],
+                            "properties": {
+                              "command": {
+                                "type": "string",
+                                "description": "Shell command to execute"
+                              },
+                              "timeout": {
+                                "type": "number",
+                                "description": "Timeout in seconds (optional, no default timeout)"
+                              }
+                            }
+                          },
+                          "constrainedSampling": {
+                            "type": "json_schema",
+                            "strict": "prefer"
+                          }
+                        },
+                        {
+                          "name": "edit",
+                          "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+                          "parameters": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "edits"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "description": "Path to the file to edit (relative or absolute)"
+                              },
+                              "edits": {
+                                "type": "array",
+                                "items": {
+                                  "type": "object",
+                                  "required": [
+                                    "oldText",
+                                    "newText"
+                                  ],
+                                  "properties": {
+                                    "oldText": {
+                                      "type": "string",
+                                      "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                                    },
+                                    "newText": {
+                                      "type": "string",
+                                      "description": "Replacement text for this targeted edit."
+                                    }
+                                  }
+                                },
+                                "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+                              }
+                            }
+                          },
+                          "constrainedSampling": {
+                            "type": "json_schema",
+                            "strict": "prefer"
+                          }
+                        },
+                        {
+                          "name": "write",
+                          "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                          "parameters": {
+                            "type": "object",
+                            "required": [
+                              "path",
+                              "content"
+                            ],
+                            "properties": {
+                              "path": {
+                                "type": "string",
+                                "description": "Path to the file to write (relative or absolute)"
+                              },
+                              "content": {
+                                "type": "string",
+                                "description": "Content to write to the file"
+                              }
+                            }
+                          },
+                          "constrainedSampling": {
+                            "type": "json_schema",
+                            "strict": "prefer"
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Rejected."
+                        }
+                      ],
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Rejected."
+                        }
+                      ],
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "turn_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    },
+                    "toolResults": []
+                  },
+                  {
+                    "type": "agent_end",
+                    "messages": [
+                      {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": ""
+                          }
+                        ],
+                        "api": "faux-harness",
+                        "provider": "faux",
+                        "model": "faux-1",
+                        "usage": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 0,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "error",
+                        "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                        "timestamp": 1767323045678
+                      }
+                    ],
+                    "willRetry": true
+                  },
+                  {
+                    "type": "auto_retry_start",
+                    "attempt": 1,
+                    "maxAttempts": 3,
+                    "delayMs": 2000,
+                    "errorMessage": "Invalid httpIdleTimeoutMs setting: -1"
+                  },
+                  {
+                    "type": "entry_appended",
+                    "entry": {
+                      "type": "context_edit",
+                      "id": "00000006",
+                      "parentId": "00000005",
+                      "timestamp": "2026-01-02T03:04:05.678Z",
+                      "targetId": "00000005",
+                      "replacement": null
+                    }
+                  },
+                  {
+                    "type": "agent_start"
+                  },
+                  {
+                    "type": "turn_start"
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "turn_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    },
+                    "toolResults": []
+                  },
+                  {
+                    "type": "agent_end",
+                    "messages": [
+                      {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": ""
+                          }
+                        ],
+                        "api": "faux-harness",
+                        "provider": "faux",
+                        "model": "faux-1",
+                        "usage": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 0,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "error",
+                        "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                        "timestamp": 1767323045678
+                      }
+                    ],
+                    "willRetry": true
+                  },
+                  {
+                    "type": "auto_retry_start",
+                    "attempt": 2,
+                    "maxAttempts": 3,
+                    "delayMs": 4000,
+                    "errorMessage": "Invalid httpIdleTimeoutMs setting: -1"
+                  },
+                  {
+                    "type": "entry_appended",
+                    "entry": {
+                      "type": "context_edit",
+                      "id": "00000008",
+                      "parentId": "00000007",
+                      "timestamp": "2026-01-02T03:04:05.678Z",
+                      "targetId": "00000007",
+                      "replacement": null
+                    }
+                  },
+                  {
+                    "type": "agent_start"
+                  },
+                  {
+                    "type": "turn_start"
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "turn_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    },
+                    "toolResults": []
+                  },
+                  {
+                    "type": "agent_end",
+                    "messages": [
+                      {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": ""
+                          }
+                        ],
+                        "api": "faux-harness",
+                        "provider": "faux",
+                        "model": "faux-1",
+                        "usage": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 0,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "error",
+                        "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                        "timestamp": 1767323045678
+                      }
+                    ],
+                    "willRetry": true
+                  },
+                  {
+                    "type": "auto_retry_start",
+                    "attempt": 3,
+                    "maxAttempts": 3,
+                    "delayMs": 8000,
+                    "errorMessage": "Invalid httpIdleTimeoutMs setting: -1"
+                  },
+                  {
+                    "type": "entry_appended",
+                    "entry": {
+                      "type": "context_edit",
+                      "id": "0000000a",
+                      "parentId": "00000009",
+                      "timestamp": "2026-01-02T03:04:05.678Z",
+                      "targetId": "00000009",
+                      "replacement": null
+                    }
+                  },
+                  {
+                    "type": "agent_start"
+                  },
+                  {
+                    "type": "turn_start"
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "turn_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": ""
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "totalTokens": 0,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "error",
+                      "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                      "timestamp": 1767323045678
+                    },
+                    "toolResults": []
+                  },
+                  {
+                    "type": "agent_end",
+                    "messages": [
+                      {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": ""
+                          }
+                        ],
+                        "api": "faux-harness",
+                        "provider": "faux",
+                        "model": "faux-1",
+                        "usage": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "totalTokens": 0,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "error",
+                        "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                        "timestamp": 1767323045678
+                      }
+                    ],
+                    "willRetry": false
+                  },
+                  {
+                    "type": "auto_retry_end",
+                    "success": false,
+                    "attempt": 3,
+                    "finalError": "Invalid httpIdleTimeoutMs setting: -1"
+                  },
+                  {
+                    "type": "agent_settled",
+                    "aborted": false
+                  }
+                ],
+                "error": null,
+                "print": {
+                  "stdout": "",
+                  "stderr": "Invalid httpIdleTimeoutMs setting: -1\n",
+                  "exitCode": 1
+                },
+                "systemPrompt": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>\n\n<cwd>\n$ROOT/work\n</cwd>",
+                "activeTools": [
+                  "read",
+                  "bash",
+                  "edit",
+                  "write"
+                ],
+                "pendingResponses": 0
+              },
+              {
+                "requests": [
+                  {
+                    "context": {
+                      "messages": [
+                        {
+                          "role": "system",
+                          "content": "",
+                          "sections": {
+                            "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                            "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>",
+                            "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                            "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                            "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                            "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                          },
+                          "timestamp": 1767323045678,
+                          "toolsAdded": [
+                            {
+                              "name": "read",
+                              "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                              "parameters": {
+                                "type": "object",
+                                "required": [
+                                  "path"
+                                ],
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "description": "Path to the file to read (relative or absolute)"
+                                  },
+                                  "offset": {
+                                    "type": "number",
+                                    "description": "Line number to start reading from (1-indexed)"
+                                  },
+                                  "limit": {
+                                    "type": "number",
+                                    "description": "Maximum number of lines to read"
+                                  }
+                                }
+                              },
+                              "constrainedSampling": {
+                                "type": "json_schema",
+                                "strict": "prefer"
+                              }
+                            },
+                            {
+                              "name": "bash",
+                              "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                              "parameters": {
+                                "type": "object",
+                                "required": [
+                                  "command"
+                                ],
+                                "properties": {
+                                  "command": {
+                                    "type": "string",
+                                    "description": "Shell command to execute"
+                                  },
+                                  "timeout": {
+                                    "type": "number",
+                                    "description": "Timeout in seconds (optional, no default timeout)"
+                                  }
+                                }
+                              },
+                              "constrainedSampling": {
+                                "type": "json_schema",
+                                "strict": "prefer"
+                              }
+                            },
+                            {
+                              "name": "edit",
+                              "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+                              "parameters": {
+                                "type": "object",
+                                "required": [
+                                  "path",
+                                  "edits"
+                                ],
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "description": "Path to the file to edit (relative or absolute)"
+                                  },
+                                  "edits": {
+                                    "type": "array",
+                                    "items": {
+                                      "type": "object",
+                                      "required": [
+                                        "oldText",
+                                        "newText"
+                                      ],
+                                      "properties": {
+                                        "oldText": {
+                                          "type": "string",
+                                          "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                                        },
+                                        "newText": {
+                                          "type": "string",
+                                          "description": "Replacement text for this targeted edit."
+                                        }
+                                      }
+                                    },
+                                    "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+                                  }
+                                }
+                              },
+                              "constrainedSampling": {
+                                "type": "json_schema",
+                                "strict": "prefer"
+                              }
+                            },
+                            {
+                              "name": "write",
+                              "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                              "parameters": {
+                                "type": "object",
+                                "required": [
+                                  "path",
+                                  "content"
+                                ],
+                                "properties": {
+                                  "path": {
+                                    "type": "string",
+                                    "description": "Path to the file to write (relative or absolute)"
+                                  },
+                                  "content": {
+                                    "type": "string",
+                                    "description": "Content to write to the file"
+                                  }
+                                }
+                              },
+                              "constrainedSampling": {
+                                "type": "json_schema",
+                                "strict": "prefer"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "role": "user",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Rejected."
+                            }
+                          ],
+                          "timestamp": 1767323045678
+                        },
+                        {
+                          "role": "assistant",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": ""
+                            }
+                          ],
+                          "api": "faux-harness",
+                          "provider": "faux",
+                          "model": "faux-1",
+                          "usage": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "totalTokens": 0,
+                            "cost": {
+                              "input": 0,
+                              "output": 0,
+                              "cacheRead": 0,
+                              "cacheWrite": 0,
+                              "total": 0
+                            }
+                          },
+                          "stopReason": "error",
+                          "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                          "timestamp": 1767323045678
+                        },
+                        {
+                          "role": "user",
+                          "content": [
+                            {
+                              "type": "text",
+                              "text": "Corrected."
+                            }
+                          ],
+                          "timestamp": 1767323045678
+                        }
+                      ]
+                    },
+                    "options": {
+                      "sessionId": "00000000-0000-7000-8000-000000000001"
+                    }
+                  }
+                ],
+                "callCount": 1,
+                "events": [
+                  {
+                    "type": "agent_start"
+                  },
+                  {
+                    "type": "turn_start"
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Corrected."
+                        }
+                      ],
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "user",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Corrected."
+                        }
+                      ],
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_start",
+                    "message": {
+                      "role": "assistant",
+                      "content": [],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 2,
+                        "cacheRead": 0,
+                        "cacheWrite": 1337,
+                        "totalTokens": 1339,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "pending",
+                      "timestamp": 1767323045678
+                    }
+                  },
+                  {
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                      "type": "text_start",
+                      "contentIndex": 0
+                    }
+                  },
+                  {
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                      "type": "text_delta",
+                      "contentIndex": 0,
+                      "delta": "Works."
+                    }
+                  },
+                  {
+                    "type": "message_update",
+                    "assistantMessageEvent": {
+                      "type": "text_end",
+                      "contentIndex": 0,
+                      "content": "Works."
+                    }
+                  },
+                  {
+                    "type": "message_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Works."
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 2,
+                        "cacheRead": 0,
+                        "cacheWrite": 1337,
+                        "totalTokens": 1339,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 1767323045678,
+                      "durationMs": 0,
+                      "thinkingLevel": "off"
+                    }
+                  },
+                  {
+                    "type": "turn_end",
+                    "message": {
+                      "role": "assistant",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "Works."
+                        }
+                      ],
+                      "api": "faux-harness",
+                      "provider": "faux",
+                      "model": "faux-1",
+                      "usage": {
+                        "input": 0,
+                        "output": 2,
+                        "cacheRead": 0,
+                        "cacheWrite": 1337,
+                        "totalTokens": 1339,
+                        "cost": {
+                          "input": 0,
+                          "output": 0,
+                          "cacheRead": 0,
+                          "cacheWrite": 0,
+                          "total": 0
+                        }
+                      },
+                      "stopReason": "stop",
+                      "timestamp": 1767323045678,
+                      "durationMs": 0,
+                      "thinkingLevel": "off"
+                    },
+                    "toolResults": []
+                  },
+                  {
+                    "type": "agent_end",
+                    "messages": [
+                      {
+                        "role": "user",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Corrected."
+                          }
+                        ],
+                        "timestamp": 1767323045678
+                      },
+                      {
+                        "role": "assistant",
+                        "content": [
+                          {
+                            "type": "text",
+                            "text": "Works."
+                          }
+                        ],
+                        "api": "faux-harness",
+                        "provider": "faux",
+                        "model": "faux-1",
+                        "usage": {
+                          "input": 0,
+                          "output": 2,
+                          "cacheRead": 0,
+                          "cacheWrite": 1337,
+                          "totalTokens": 1339,
+                          "cost": {
+                            "input": 0,
+                            "output": 0,
+                            "cacheRead": 0,
+                            "cacheWrite": 0,
+                            "total": 0
+                          }
+                        },
+                        "stopReason": "stop",
+                        "timestamp": 1767323045678,
+                        "durationMs": 0,
+                        "thinkingLevel": "off"
+                      }
+                    ],
+                    "willRetry": false
+                  },
+                  {
+                    "type": "agent_settled",
+                    "aborted": false
+                  }
+                ],
+                "error": null,
+                "print": {
+                  "stdout": "Works.\n",
+                  "stderr": "",
+                  "exitCode": 0
+                },
+                "systemPrompt": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.\n\n<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>\n\n<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>\n\n<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>\n\n<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>\n\n<cwd>\n$ROOT/work\n</cwd>",
+                "activeTools": [
+                  "read",
+                  "bash",
+                  "edit",
+                  "write"
+                ],
+                "pendingResponses": 0
+              }
+            ],
+            "sessionFiles": [
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000001.jsonl"
+            ],
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000001.jsonl",
+            "sessionLines": [
+              {
+                "type": "session",
+                "version": 3,
+                "id": "00000000-0000-7000-8000-000000000001",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "cwd": "$ROOT/work"
+              },
+              {
+                "type": "model_change",
+                "id": "00000001",
+                "parentId": null,
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "provider": "faux",
+                "modelId": "faux-1"
+              },
+              {
+                "type": "thinking_level_change",
+                "id": "00000002",
+                "parentId": "00000001",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "thinkingLevel": "off"
+              },
+              {
+                "type": "message",
+                "id": "00000003",
+                "parentId": "00000002",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "system",
+                  "content": "",
+                  "sections": {
+                    "preamble": "You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.",
+                    "tools": "<tools>\n- read: Read file contents\n- bash: Execute bash commands (ls, grep, find, etc.)\n- edit: Make precise file edits with exact text replacement, including multiple disjoint edits in one call\n- write: Create or overwrite files\n\nAdditional tools may be available.\n</tools>",
+                    "rules": "<rules>\n- Use bash for file operations like ls, rg, find\n- Use read to examine files instead of cat or sed.\n- You can inspect PI_* environment variables for current model and session details.\n- Use edit for targeted changes. Batch changes to one file in a single call.\n- Each edits[].oldText must exactly and uniquely match the original file. Keep matches short and non-overlapping; merge nearby changes without including large unchanged regions.\n- Use write only for new files or complete rewrites.\n- Be concise in your responses\n- Show file paths clearly when working with files\n</rules>",
+                    "docs": "<docs>\nPi documentation (read only when the user asks about the harness itself, its SDK, extensions, themes, skills, or TUI):\n- Main documentation: /pi-package/README.md\n- Additional docs: /pi-package/docs\n- Examples: /pi-package/examples (extensions, custom tools, SDK)\n- When reading pi docs or examples, resolve docs/... under Additional docs and examples/... under Examples, not the current working directory\n- When asked about: extensions (docs/extensions.md, examples/extensions/), themes (docs/themes.md), skills (docs/skills.md), prompt templates (docs/prompt-templates.md), TUI components (docs/tui.md), keybindings (docs/keybindings.md), SDK integrations (docs/sdk.md), custom providers (docs/custom-provider.md), adding models (docs/models.md), packages (docs/packages.md), environment variables (docs/environment-variables.md), MCP servers (docs/mcp.md), codemode scripts and non-LLM models such as classifiers and image models (docs/codemode.md)\n- Before implementing harness changes, read the relevant docs and examples in full, following related cross-references.\n</docs>",
+                    "model": "<model>\nYou are powered by the model faux-1 (provider: faux).\n</model>",
+                    "cwd": "<cwd>\n$ROOT/work\n</cwd>"
+                  },
+                  "timestamp": 1767323045678,
+                  "toolsAdded": [
+                    {
+                      "name": "read",
+                      "description": "Read the contents of a file. Supports text files and images (jpg, png, gif, webp, bmp). Images are sent as attachments. For text files, output is truncated to 2000 lines or 50KB (whichever is hit first). Use offset/limit for large files. When you need the full file, continue with offset until complete.",
+                      "parameters": {
+                        "type": "object",
+                        "required": [
+                          "path"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "description": "Path to the file to read (relative or absolute)"
+                          },
+                          "offset": {
+                            "type": "number",
+                            "description": "Line number to start reading from (1-indexed)"
+                          },
+                          "limit": {
+                            "type": "number",
+                            "description": "Maximum number of lines to read"
+                          }
+                        }
+                      },
+                      "constrainedSampling": {
+                        "type": "json_schema",
+                        "strict": "prefer"
+                      }
+                    },
+                    {
+                      "name": "bash",
+                      "description": "Execute a bash command in the current working directory. Returns stdout and stderr. Output is truncated to last 2000 lines or 50KB (whichever is hit first). If truncated, full output is saved to a temp file. Optionally provide a timeout in seconds.",
+                      "parameters": {
+                        "type": "object",
+                        "required": [
+                          "command"
+                        ],
+                        "properties": {
+                          "command": {
+                            "type": "string",
+                            "description": "Shell command to execute"
+                          },
+                          "timeout": {
+                            "type": "number",
+                            "description": "Timeout in seconds (optional, no default timeout)"
+                          }
+                        }
+                      },
+                      "constrainedSampling": {
+                        "type": "json_schema",
+                        "strict": "prefer"
+                      }
+                    },
+                    {
+                      "name": "edit",
+                      "description": "Edit a single file using exact text replacement. Every edits[].oldText must match a unique, non-overlapping region of the original file. If two changes affect the same block or nearby lines, merge them into one edit instead of emitting overlapping edits. Do not include large unchanged regions just to connect distant changes.",
+                      "parameters": {
+                        "type": "object",
+                        "required": [
+                          "path",
+                          "edits"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "description": "Path to the file to edit (relative or absolute)"
+                          },
+                          "edits": {
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "required": [
+                                "oldText",
+                                "newText"
+                              ],
+                              "properties": {
+                                "oldText": {
+                                  "type": "string",
+                                  "description": "Exact text for one targeted replacement. It must be unique in the original file and must not overlap with any other edits[].oldText in the same call."
+                                },
+                                "newText": {
+                                  "type": "string",
+                                  "description": "Replacement text for this targeted edit."
+                                }
+                              }
+                            },
+                            "description": "One or more targeted replacements. Each edit is matched against the original file, not incrementally. Do not include overlapping or nested edits. If two changes touch the same block or nearby lines, merge them into one edit instead."
+                          }
+                        }
+                      },
+                      "constrainedSampling": {
+                        "type": "json_schema",
+                        "strict": "prefer"
+                      }
+                    },
+                    {
+                      "name": "write",
+                      "description": "Write content to a file. Creates the file if it doesn't exist, overwrites if it does. Automatically creates parent directories.",
+                      "parameters": {
+                        "type": "object",
+                        "required": [
+                          "path",
+                          "content"
+                        ],
+                        "properties": {
+                          "path": {
+                            "type": "string",
+                            "description": "Path to the file to write (relative or absolute)"
+                          },
+                          "content": {
+                            "type": "string",
+                            "description": "Content to write to the file"
+                          }
+                        }
+                      },
+                      "constrainedSampling": {
+                        "type": "json_schema",
+                        "strict": "prefer"
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000004",
+                "parentId": "00000003",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Rejected."
+                    }
+                  ],
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "00000005",
+                "parentId": "00000004",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": ""
+                    }
+                  ],
+                  "api": "faux-harness",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "error",
+                  "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "context_edit",
+                "id": "00000006",
+                "parentId": "00000005",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "targetId": "00000005",
+                "replacement": null
+              },
+              {
+                "type": "message",
+                "id": "00000007",
+                "parentId": "00000006",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": ""
+                    }
+                  ],
+                  "api": "faux-harness",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "error",
+                  "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "context_edit",
+                "id": "00000008",
+                "parentId": "00000007",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "targetId": "00000007",
+                "replacement": null
+              },
+              {
+                "type": "message",
+                "id": "00000009",
+                "parentId": "00000008",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": ""
+                    }
+                  ],
+                  "api": "faux-harness",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "error",
+                  "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "context_edit",
+                "id": "0000000a",
+                "parentId": "00000009",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "targetId": "00000009",
+                "replacement": null
+              },
+              {
+                "type": "message",
+                "id": "0000000b",
+                "parentId": "0000000a",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": ""
+                    }
+                  ],
+                  "api": "faux-harness",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "error",
+                  "errorMessage": "Invalid httpIdleTimeoutMs setting: -1",
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "0000000c",
+                "parentId": "0000000b",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "user",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Corrected."
+                    }
+                  ],
+                  "timestamp": 1767323045678
+                }
+              },
+              {
+                "type": "message",
+                "id": "0000000d",
+                "parentId": "0000000c",
+                "timestamp": "2026-01-02T03:04:05.678Z",
+                "message": {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Works."
+                    }
+                  ],
+                  "api": "faux-harness",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 2,
+                    "cacheRead": 0,
+                    "cacheWrite": 1337,
+                    "totalTokens": 1339,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 1767323045678,
+                  "durationMs": 0,
+                  "thinkingLevel": "off"
+                }
+              }
+            ]
+          }
+        ],
+        "workFiles": {}
+      },
+      "classes": [
+        "wall-clock"
+      ]
+    },
+    {
       "name": "reload-settings",
       "input": {
         "upstreamTests": [
@@ -339,7 +2212,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000001"
+                      "sessionId": "00000000-0000-7000-8000-000000000002"
                     }
                   }
                 ],
@@ -1232,7 +3105,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000001"
+                      "sessionId": "00000000-0000-7000-8000-000000000002"
                     }
                   }
                 ],
@@ -1895,7 +3768,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000001"
+                      "sessionId": "00000000-0000-7000-8000-000000000002"
                     }
                   }
                 ],
@@ -2118,14 +3991,14 @@
               }
             ],
             "sessionFiles": [
-              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000001.jsonl"
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000002.jsonl"
             ],
-            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000001.jsonl",
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000002.jsonl",
             "sessionLines": [
               {
                 "type": "session",
                 "version": 3,
-                "id": "00000000-0000-7000-8000-000000000001",
+                "id": "00000000-0000-7000-8000-000000000002",
                 "timestamp": "2026-01-02T03:04:05.678Z",
                 "cwd": "$ROOT/work"
               },
@@ -2755,7 +4628,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000002"
+                      "sessionId": "00000000-0000-7000-8000-000000000003"
                     }
                   }
                 ],
@@ -3385,14 +5258,14 @@
               }
             ],
             "sessionFiles": [
-              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000002.jsonl"
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000003.jsonl"
             ],
-            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000002.jsonl",
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000003.jsonl",
             "sessionLines": [
               {
                 "type": "session",
                 "version": 3,
-                "id": "00000000-0000-7000-8000-000000000002",
+                "id": "00000000-0000-7000-8000-000000000003",
                 "timestamp": "2026-01-02T03:04:05.678Z",
                 "cwd": "$ROOT/work"
               },
@@ -3884,7 +5757,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000003"
+                      "sessionId": "00000000-0000-7000-8000-000000000004"
                     }
                   }
                 ],
@@ -4579,7 +6452,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000004"
+                      "sessionId": "00000000-0000-7000-8000-000000000005"
                     }
                   }
                 ],
@@ -4637,14 +6510,14 @@
               }
             ],
             "sessionFiles": [
-              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000003.jsonl"
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000004.jsonl"
             ],
-            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000003.jsonl",
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000004.jsonl",
             "sessionLines": [
               {
                 "type": "session",
                 "version": 3,
-                "id": "00000000-0000-7000-8000-000000000003",
+                "id": "00000000-0000-7000-8000-000000000004",
                 "timestamp": "2026-01-02T03:04:05.678Z",
                 "cwd": "$ROOT/work"
               },
@@ -5356,7 +7229,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000005"
+                      "sessionId": "00000000-0000-7000-8000-000000000006"
                     }
                   }
                 ],
@@ -6193,7 +8066,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000005"
+                      "sessionId": "00000000-0000-7000-8000-000000000006"
                     }
                   }
                 ],
@@ -6448,14 +8321,14 @@
               }
             ],
             "sessionFiles": [
-              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000005.jsonl"
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000006.jsonl"
             ],
-            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000005.jsonl",
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000006.jsonl",
             "sessionLines": [
               {
                 "type": "session",
                 "version": 3,
-                "id": "00000000-0000-7000-8000-000000000005",
+                "id": "00000000-0000-7000-8000-000000000006",
                 "timestamp": "2026-01-02T03:04:05.678Z",
                 "cwd": "$ROOT/work"
               },
@@ -6946,7 +8819,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000006"
+                      "sessionId": "00000000-0000-7000-8000-000000000007"
                     }
                   }
                 ],
@@ -7399,7 +9272,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000006"
+                      "sessionId": "00000000-0000-7000-8000-000000000007"
                     }
                   }
                 ],
@@ -7618,14 +9491,14 @@
               }
             ],
             "sessionFiles": [
-              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000006.jsonl"
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000007.jsonl"
             ],
-            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000006.jsonl",
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000007.jsonl",
             "sessionLines": [
               {
                 "type": "session",
                 "version": 3,
-                "id": "00000000-0000-7000-8000-000000000006",
+                "id": "00000000-0000-7000-8000-000000000007",
                 "timestamp": "2026-01-02T03:04:05.678Z",
                 "cwd": "$ROOT/work"
               },
@@ -8125,7 +9998,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000007"
+                      "sessionId": "00000000-0000-7000-8000-000000000008"
                     }
                   }
                 ],
@@ -8945,7 +10818,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000007"
+                      "sessionId": "00000000-0000-7000-8000-000000000008"
                     }
                   }
                 ],
@@ -9167,14 +11040,14 @@
               }
             ],
             "sessionFiles": [
-              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000007.jsonl"
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000008.jsonl"
             ],
-            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000007.jsonl",
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000008.jsonl",
             "sessionLines": [
               {
                 "type": "session",
                 "version": 3,
-                "id": "00000000-0000-7000-8000-000000000007",
+                "id": "00000000-0000-7000-8000-000000000008",
                 "timestamp": "2026-01-02T03:04:05.678Z",
                 "cwd": "$ROOT/work"
               },
@@ -9644,7 +11517,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000008"
+                      "sessionId": "00000000-0000-7000-8000-000000000009"
                     }
                   }
                 ],
@@ -10097,7 +11970,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000008"
+                      "sessionId": "00000000-0000-7000-8000-000000000009"
                     }
                   }
                 ],
@@ -10316,14 +12189,14 @@
               }
             ],
             "sessionFiles": [
-              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000008.jsonl"
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000009.jsonl"
             ],
-            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000008.jsonl",
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000009.jsonl",
             "sessionLines": [
               {
                 "type": "session",
                 "version": 3,
-                "id": "00000000-0000-7000-8000-000000000008",
+                "id": "00000000-0000-7000-8000-000000000009",
                 "timestamp": "2026-01-02T03:04:05.678Z",
                 "cwd": "$ROOT/work"
               },
@@ -10833,7 +12706,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000009"
+                      "sessionId": "00000000-0000-7000-8000-00000000000a"
                     }
                   }
                 ],
@@ -11653,7 +13526,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000009"
+                      "sessionId": "00000000-0000-7000-8000-00000000000a"
                     }
                   }
                 ],
@@ -12105,7 +13978,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-000000000009"
+                      "sessionId": "00000000-0000-7000-8000-00000000000a"
                     }
                   }
                 ],
@@ -12327,14 +14200,14 @@
               }
             ],
             "sessionFiles": [
-              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000009.jsonl"
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-00000000000a.jsonl"
             ],
-            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-000000000009.jsonl",
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-00000000000a.jsonl",
             "sessionLines": [
               {
                 "type": "session",
                 "version": 3,
-                "id": "00000000-0000-7000-8000-000000000009",
+                "id": "00000000-0000-7000-8000-00000000000a",
                 "timestamp": "2026-01-02T03:04:05.678Z",
                 "cwd": "$ROOT/work"
               },
@@ -13105,7 +14978,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-00000000000a",
+                      "sessionId": "00000000-0000-7000-8000-00000000000b",
                       "maxRetries": 2,
                       "maxRetryDelayMs": 11111
                     }
@@ -13927,7 +15800,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-00000000000a",
+                      "sessionId": "00000000-0000-7000-8000-00000000000b",
                       "maxRetries": 2,
                       "maxRetryDelayMs": 11111
                     }
@@ -14381,7 +16254,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-00000000000a",
+                      "sessionId": "00000000-0000-7000-8000-00000000000b",
                       "maxRetries": 2,
                       "maxRetryDelayMs": 11111
                     }
@@ -14895,7 +16768,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-00000000000a",
+                      "sessionId": "00000000-0000-7000-8000-00000000000b",
                       "maxRetries": 2,
                       "maxRetryDelayMs": 11111
                     }
@@ -15429,7 +17302,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-00000000000a",
+                      "sessionId": "00000000-0000-7000-8000-00000000000b",
                       "maxRetries": 4,
                       "maxRetryDelayMs": 11111
                     }
@@ -15702,7 +17575,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-00000000000b",
+                      "sessionId": "00000000-0000-7000-8000-00000000000c",
                       "maxRetries": 4,
                       "maxRetryDelayMs": 22222
                     }
@@ -15728,7 +17601,7 @@
                       ]
                     },
                     "options": {
-                      "sessionId": "00000000-0000-7000-8000-00000000000c",
+                      "sessionId": "00000000-0000-7000-8000-00000000000d",
                       "maxRetries": 4,
                       "maxRetryDelayMs": 22222
                     }
@@ -15789,14 +17662,14 @@
               }
             ],
             "sessionFiles": [
-              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-00000000000a.jsonl"
+              "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-00000000000b.jsonl"
             ],
-            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-00000000000a.jsonl",
+            "sessionFile": "2026-01-02T03-04-05-678Z_00000000-0000-7000-8000-00000000000b.jsonl",
             "sessionLines": [
               {
                 "type": "session",
                 "version": 3,
-                "id": "00000000-0000-7000-8000-00000000000a",
+                "id": "00000000-0000-7000-8000-00000000000b",
                 "timestamp": "2026-01-02T03:04:05.678Z",
                 "cwd": "$ROOT/work"
               },
