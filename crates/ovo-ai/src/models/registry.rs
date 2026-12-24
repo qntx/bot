@@ -12,9 +12,9 @@ use crate::auth::store::CredentialStore;
 use crate::http::headers::ProviderHeaders;
 use crate::identity::{ClientIdentity, merge_client_identity};
 use crate::models_error::{ModelsError, ModelsErrorCode};
-use crate::provider::{BoxFuture, ModelsStoreEntry, Provider, is_model_type, model_ids};
-use crate::types::model::AnyModel;
-use crate::types::model::Model;
+use crate::provider::{BoxFuture, Provider, is_model_type, model_ids};
+use crate::types::model::ModelsStoreEntry;
+use crate::types::model::{AnyModel, Model};
 
 /// `ModelsStoreEntry` persistence (`models-store.ts`): keyed by
 /// provider id; `write`/`delete` mutate, `read` returns the last

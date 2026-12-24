@@ -25,7 +25,7 @@ use crate::transcript::TranscriptContext;
 use crate::types::classifier::{ClassifierContext, ClassifierResult};
 use crate::types::deferred::DeferredHandle;
 use crate::types::images::{AssistantImages, ImagesContext};
-use crate::types::model::{AnyModel, Model};
+use crate::types::model::{AnyModel, Model, ModelsStoreEntry};
 
 /// `BoxFuture` for object-safe async APIs.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -558,40 +558,6 @@ impl std::fmt::Debug for ProviderSpec {
     }
 }
 
-/// `ModelsStoreEntry`: the persisted provider catalog entry.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ModelsStoreEntry {
-    /// Persisted model list — elements with an unknown `type` are
-    /// dropped, matching upstream `withKnownModelTypes`.
-    #[serde(deserialize_with = "models_store_models")]
-    pub models: Vec<AnyModel>,
-    /// `checkedAt` (epoch ms).
-    pub checked_at: u64,
-}
-
-/// Decode `models` element by element: elements whose `type` is a
-/// known model type decode (malformed known-type elements still
-/// error); unknown `type` values are dropped.
-fn models_store_models<'de, D>(d: D) -> Result<Vec<AnyModel>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let elements = Vec::<serde_json::Value>::deserialize(d)?;
-    let mut models = Vec::new();
-    for element in elements {
-        let known = matches!(
-            element.get("type").and_then(serde_json::Value::as_str),
-            Some("chat" | "image" | "classifier")
-        );
-        if !known {
-            continue;
-        }
-        models.push(serde_json::from_value(element).map_err(serde::de::Error::custom)?);
-    }
-    Ok(models)
-}
-
 /// `ModelsPublication.persist` tri-state.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -816,12 +782,16 @@ impl SpecProvider {
         (context.publish)(ModelsPublication {
             persist: PersistAction::Write(ModelsStoreEntry {
                 models: refreshed,
-                checked_at: u64::try_from(
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map_or(0, |d| d.as_millis()),
-                )
-                .unwrap_or(0),
+                checked_at: Some(
+                    i64::try_from(
+                        std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map_or(0, |d| d.as_millis()),
+                    )
+                    .unwrap_or(i64::MAX),
+                ),
+                last_modified: None,
+                etag: None,
             }),
             update: Some(Box::new(move || {
                 let mut state = state

@@ -19,15 +19,15 @@ use ovo_ai::models::{
 use ovo_ai::models_error::{ModelsError, ModelsErrorCode};
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::{
-    BoxFuture, ModelOverlay, ModelType, ModelsPublication, ModelsStoreEntry, PersistAction,
-    Provider, ProviderAuth, RefreshModelsContext, is_model_type, overlay_models,
+    BoxFuture, ModelOverlay, ModelType, ModelsPublication, PersistAction, Provider, ProviderAuth,
+    RefreshModelsContext, is_model_type, overlay_models,
 };
 use ovo_ai::stream::{AssistantStream, DoneReason};
 use ovo_ai::transcript::TranscriptContext;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
 use ovo_ai::types::model::ModelThinkingLevel;
-use ovo_ai::types::model::{AnyModel, Model};
+use ovo_ai::types::model::{AnyModel, Model, ModelsStoreEntry};
 use ovo_testkit::faux::{
     FauxOptions, FauxResponseStep, faux_assistant_message, faux_provider, faux_text,
 };
@@ -558,7 +558,9 @@ async fn persists_dynamic_catalogs_and_restores_them_without_network_access() {
             (context.publish)(ModelsPublication {
                 persist: PersistAction::Write(ModelsStoreEntry {
                     models: vec![AnyModel::Chat(Box::new(test_model("dynamic", "fetched")))],
-                    checked_at: 0,
+                    checked_at: Some(0),
+                    last_modified: None,
+                    etag: None,
                 }),
                 update: None,
             })
@@ -1024,7 +1026,9 @@ async fn restores_cached_models_before_waiting_for_network_auth() {
         "dynamic",
         &ModelsStoreEntry {
             models: vec![AnyModel::Chat(Box::new(test_model("dynamic", "cached")))],
-            checked_at: 0,
+            checked_at: Some(0),
+            last_modified: None,
+            etag: None,
         },
     )
     .await
@@ -1129,7 +1133,9 @@ async fn restores_cached_models_before_waiting_for_network_auth() {
 async fn lets_providers_choose_persistent_deletion_and_ephemeral_publication() {
     let entry = Arc::new(Mutex::new(Some(ModelsStoreEntry {
         models: vec![AnyModel::Chat(Box::new(test_model("dynamic", "stored")))],
-        checked_at: 0,
+        checked_at: Some(0),
+        last_modified: None,
+        etag: None,
     })));
     let store: Arc<dyn ModelsStore> = Arc::new(CellStore {
         entry: Arc::clone(&entry),
@@ -1267,7 +1273,9 @@ async fn rejects_late_publication_from_a_superseded_provider() {
                 (context.publish)(ModelsPublication {
                     persist: PersistAction::Write(ModelsStoreEntry {
                         models: vec![AnyModel::Chat(Box::new(test_model("dynamic", &value)))],
-                        checked_at: 0,
+                        checked_at: Some(0),
+                        last_modified: None,
+                        etag: None,
                     }),
                     update: Some(Box::new(move || {
                         *state
@@ -2213,12 +2221,20 @@ async fn get_auth_merges_model_headers_per_kind() {
     }
 }
 
-/// B5 — `ModelsStoreEntry.models` drops unknown `type` elements and
-/// still errors on malformed known-type elements.
+/// B5 — `ModelsStoreEntry.models` decodes an omitted type as chat,
+/// drops unknown `type` elements, errors on malformed known-type
+/// elements, and round-trips the optional remote validators verbatim.
 #[test]
 fn store_entry_drops_unknown_model_types() {
     let entry: ModelsStoreEntry = serde_json::from_value(json!({
         "models": [
+            {
+                "id": "omitted", "name": "omitted", "api": "test",
+                "provider": "p", "baseUrl": "https://x.test",
+                "reasoning": false, "input": ["text"],
+                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0},
+                "contextWindow": 100, "maxTokens": 10,
+            },
             {
                 "type": "chat", "id": "c", "name": "c", "api": "test",
                 "provider": "p", "baseUrl": "https://x.test",
@@ -2228,11 +2244,36 @@ fn store_entry_drops_unknown_model_types() {
             },
             {"type": "video", "id": "v", "name": "v"},
         ],
-        "checkedAt": 0,
+        "checkedAt": -12,
+        "lastModified": 1_234_567_890_123_i64,
+        "etag": "\"W/quoted\"",
     }))
     .unwrap_or_else(|e| panic!("entry: {e}"));
-    assert_eq!(entry.models.len(), 1);
-    assert!(matches!(entry.models.first(), Some(AnyModel::Chat(_))));
+    assert_eq!(entry.models.len(), 2);
+    assert!(
+        entry
+            .models
+            .iter()
+            .all(|model| matches!(model, AnyModel::Chat(_)))
+    );
+    assert_eq!(entry.checked_at, Some(-12));
+    assert_eq!(entry.last_modified, Some(1_234_567_890_123));
+    assert_eq!(entry.etag.as_deref(), Some("\"W/quoted\""));
+
+    let roundtrip: ModelsStoreEntry = serde_json::from_str(
+        &ovo_ai::json::to_string(&entry).unwrap_or_else(|e| panic!("serialize: {e}")),
+    )
+    .unwrap_or_else(|e| panic!("roundtrip: {e}"));
+    assert_eq!(roundtrip, entry);
+
+    let sparse: ModelsStoreEntry =
+        serde_json::from_value(json!({"models": []})).unwrap_or_else(|e| panic!("sparse: {e}"));
+    assert_eq!(sparse.checked_at, None);
+    assert_eq!(sparse.last_modified, None);
+    assert_eq!(sparse.etag, None);
+    let sparse_json =
+        ovo_ai::json::to_string(&sparse).unwrap_or_else(|e| panic!("sparse json: {e}"));
+    assert_eq!(sparse_json, r#"{"models":[]}"#);
 
     let malformed = serde_json::from_value::<ModelsStoreEntry>(json!({
         "models": [{"type": "chat"}],
@@ -2475,7 +2516,9 @@ async fn store_failures_surface_in_refresh_errors() {
                 let persist = match fail_action {
                     "write" => PersistAction::Write(ModelsStoreEntry {
                         models: vec![],
-                        checked_at: 0,
+                        checked_at: Some(0),
+                        last_modified: None,
+                        etag: None,
                     }),
                     "delete" => PersistAction::Delete,
                     _ => PersistAction::Unchanged,
@@ -2648,7 +2691,9 @@ async fn cancelled_refresh_leaves_no_controller_or_errors() {
                 (context.publish)(ModelsPublication {
                     persist: PersistAction::Write(ModelsStoreEntry {
                         models: vec![],
-                        checked_at: 0,
+                        checked_at: Some(0),
+                        last_modified: None,
+                        etag: None,
                     }),
                     update: Some(Box::new(move || {
                         *published

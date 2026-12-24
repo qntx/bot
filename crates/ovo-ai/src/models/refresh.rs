@@ -9,8 +9,9 @@ use super::registry::{Models, Registry};
 use crate::auth::types::{ApiKeyCredential, Credential};
 use crate::models_error::{ModelsError, ModelsErrorCode};
 use crate::provider::{
-    BoxFuture, ModelsPublication, ModelsStoreEntry, PersistAction, Provider, RefreshModelsContext,
+    BoxFuture, ModelsPublication, PersistAction, Provider, RefreshModelsContext,
 };
+use crate::types::model::ModelsStoreEntry;
 
 /// `ModelsRefreshOptions` — `allowNetwork`, `providers`, `force`,
 /// `signal`.
@@ -459,7 +460,9 @@ mod tests {
         let result = publish(ModelsPublication {
             persist: PersistAction::Write(ModelsStoreEntry {
                 models: Vec::new(),
-                checked_at: 0,
+                checked_at: Some(0),
+                last_modified: None,
+                etag: None,
             }),
             update: None,
         })
@@ -616,7 +619,9 @@ mod tests {
         let failing = models.publish_for("p", 1, CancellationToken::new())(ModelsPublication {
             persist: PersistAction::Write(ModelsStoreEntry {
                 models: Vec::new(),
-                checked_at: 0,
+                checked_at: Some(0),
+                last_modified: None,
+                etag: None,
             }),
             update: None,
         });

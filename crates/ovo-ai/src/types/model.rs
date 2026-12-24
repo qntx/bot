@@ -525,6 +525,52 @@ pub struct ClassifierModel {
     pub extra: Map<String, Value>,
 }
 
+/// `ModelsStoreEntry`: the persisted provider catalog entry.
+///
+/// `checkedAt` and `lastModified` are signed Unix milliseconds; `etag` is
+/// the validator exactly as the catalog server sent it, including any
+/// quotes. Absent optional fields are omitted when serialized.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsStoreEntry {
+    /// Persisted model list — elements with an unknown `type` are
+    /// dropped, matching upstream `withKnownModelTypes`.
+    #[serde(deserialize_with = "models_store_models")]
+    pub models: Vec<AnyModel>,
+    /// `checkedAt` (epoch ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<i64>,
+    /// `lastModified` (epoch ms).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_modified: Option<i64>,
+    /// `etag`, verbatim.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
+}
+
+/// Decode `models` element by element: elements whose type this version
+/// knows decode (malformed known-type elements still error); unknown
+/// `type` values are dropped. As upstream `getModelType`, an absent type
+/// is chat.
+fn models_store_models<'de, D>(d: D) -> Result<Vec<AnyModel>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let elements = Vec::<Value>::deserialize(d)?;
+    let mut models = Vec::new();
+    for element in elements {
+        let unknown = matches!(
+            element.get("type").and_then(Value::as_str),
+            Some(kind) if !matches!(kind, "chat" | "image" | "classifier")
+        );
+        if unknown {
+            continue;
+        }
+        models.push(serde_json::from_value(element).map_err(serde::de::Error::custom)?);
+    }
+    Ok(models)
+}
+
 /// Any catalog entry; `type` absent or `"chat"` means chat model.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
