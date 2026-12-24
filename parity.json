@@ -277,7 +277,6 @@
       "classes": ["key-order"]
     },
     {
-      "id": "AI-PROVIDERS-CORE",
       "id": "AI-PROVIDERS-ALL",
       "upstream": [
         "packages/ai/src/providers/all.ts",
