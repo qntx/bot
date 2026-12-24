@@ -1,0 +1,5154 @@
+{
+	"generator": {
+		"script": "scripts/parity/generate-azure-stream.ts",
+		"node": "v26.13.0",
+		"upstream": "@earendil-works/pi-ai@1.10.0"
+	},
+	"ambientEnv": {
+		"AZURE_OPENAI_BASE_URL": "https://stream-resource.openai.azure.com"
+	},
+	"cases": [
+		{
+			"name": "responses-text-usage",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_azure\",\"status\":\"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "Hello"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.created",
+					"response": {
+						"id": "resp_azure",
+						"status": "in_progress"
+					}
+				},
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Hello",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "Hello",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "responses-provider-events-in-order",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_azure\",\"status\":\"in_progress\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.created",
+					"response": {
+						"id": "resp_azure",
+						"status": "in_progress"
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "responses-reasoning-encrypted-preserved",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_done\",\"summary\":[]}}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_done\",\"summary\":[],\"encrypted_content\":\"from-output-item-done\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_done\",\"summary\":[],\"encrypted_content\":\"from-response-completed\"}],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "thinking_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "thinking_end",
+					"contentIndex": 0,
+					"content": ""
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "reasoning",
+						"id": "rs_done",
+						"summary": []
+					}
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "reasoning",
+						"id": "rs_done",
+						"summary": [],
+						"encrypted_content": "from-output-item-done"
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [
+							{
+								"type": "reasoning",
+								"id": "rs_done",
+								"summary": [],
+								"encrypted_content": "from-response-completed"
+							}
+						],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "thinking",
+						"thinking": "",
+						"thinkingSignature": "{\"type\":\"reasoning\",\"id\":\"rs_done\",\"summary\":[],\"encrypted_content\":\"from-output-item-done\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "responses-reasoning-encrypted-backfill",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_missing\",\"summary\":[]}}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"reasoning\",\"id\":\"rs_missing\",\"summary\":[]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[{\"type\":\"reasoning\",\"id\":\"rs_missing\",\"summary\":[],\"encrypted_content\":\"from-response-completed\"}],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "thinking_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "thinking_end",
+					"contentIndex": 0,
+					"content": ""
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "reasoning",
+						"id": "rs_missing",
+						"summary": []
+					}
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "reasoning",
+						"id": "rs_missing",
+						"summary": []
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [
+							{
+								"type": "reasoning",
+								"id": "rs_missing",
+								"summary": [],
+								"encrypted_content": "from-response-completed"
+							}
+						],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "thinking",
+						"thinking": "",
+						"thinkingSignature": "{\"type\":\"reasoning\",\"id\":\"rs_missing\",\"summary\":[],\"encrypted_content\":\"from-response-completed\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "responses-service-tier-is-not-priced",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120},\"service_tier\":\"priority\"}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						},
+						"service_tier": "priority"
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "responses-function-call",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"\",\"status\":\"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\",\"status\":\"completed\"}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read a file",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "toolcall_start",
+					"contentIndex": 0,
+					"partial": {
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "call_1|fc_1",
+								"name": "read",
+								"arguments": {}
+							}
+						],
+						"api": "azure-openai-responses",
+						"provider": "azure",
+						"model": "gpt-5-mini",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "pending"
+					}
+				},
+				{
+					"type": "toolcall_delta",
+					"contentIndex": 0,
+					"delta": "{\"path\":\"a.txt\"}"
+				},
+				{
+					"type": "toolcall_end",
+					"contentIndex": 0,
+					"toolCall": {
+						"type": "toolCall",
+						"id": "call_1|fc_1",
+						"name": "read",
+						"arguments": {
+							"path": "a.txt"
+						}
+					}
+				},
+				{
+					"type": "done",
+					"reason": "toolUse"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "function_call",
+						"id": "fc_1",
+						"call_id": "call_1",
+						"name": "read",
+						"arguments": "",
+						"status": "in_progress"
+					}
+				},
+				{
+					"type": "response.function_call_arguments.delta",
+					"output_index": 0,
+					"delta": "{\"path\":\"a.txt\"}"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "function_call",
+						"id": "fc_1",
+						"call_id": "call_1",
+						"name": "read",
+						"arguments": "{\"path\":\"a.txt\"}",
+						"status": "completed"
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "toolCall",
+						"id": "call_1|fc_1",
+						"name": "read",
+						"arguments": {
+							"path": "a.txt"
+						}
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "toolUse",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "responses-incomplete-max-output-tokens",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"cut\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"cut\",\"annotations\":[]}]}}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_azure\",\"status\":\"incomplete\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120},\"incomplete_details\":{\"reason\":\"max_output_tokens\"}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "cut"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "cut"
+				},
+				{
+					"type": "done",
+					"reason": "length"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "cut"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "cut",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.incomplete",
+					"response": {
+						"id": "resp_azure",
+						"status": "incomplete",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						},
+						"incomplete_details": {
+							"reason": "max_output_tokens"
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "cut",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "length",
+				"responseId": "resp_azure",
+				"rawStopReason": "incomplete.max_output_tokens"
+			}
+		},
+		{
+			"name": "responses-refusal",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.refusal.delta\ndata: {\"type\":\"response.refusal.delta\",\"output_index\":0,\"delta\":\"No.\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[{\"type\":\"refusal\",\"refusal\":\"No.\"}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "No."
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "No."
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.refusal.delta",
+					"output_index": 0,
+					"delta": "No."
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": [
+							{
+								"type": "refusal",
+								"refusal": "No."
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "No.",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "responses-incomplete-content-filter",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"cut\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"cut\",\"annotations\":[]}]}}\n\nevent: response.incomplete\ndata: {\"type\":\"response.incomplete\",\"response\":{\"id\":\"resp_azure\",\"status\":\"incomplete\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120},\"incomplete_details\":{\"reason\":\"content_filter\"}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "cut"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "cut"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "cut"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "cut",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.incomplete",
+					"response": {
+						"id": "resp_azure",
+						"status": "incomplete",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						},
+						"incomplete_details": {
+							"reason": "content_filter"
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "cut",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "error",
+				"responseId": "resp_azure",
+				"rawStopReason": "incomplete.content_filter",
+				"errorMessage": "Response incomplete: content_filter"
+			}
+		},
+		{
+			"name": "responses-failed-with-error",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"partial\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"partial\",\"annotations\":[]}]}}\n\nevent: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"failed\",\"error\":{\"code\":\"server_error\",\"message\":\"It broke\"}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "partial"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "partial"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "partial"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "partial",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.failed",
+					"response": {
+						"id": "resp_azure",
+						"status": "failed",
+						"error": {
+							"code": "server_error",
+							"message": "It broke"
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "partial",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"rawStopReason": "failed",
+				"errorMessage": "server_error: It broke"
+			}
+		},
+		{
+			"name": "responses-error-event",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"partial\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"partial\",\"annotations\":[]}]}}\n\ndata: {\"type\":\"error\",\"code\":\"rate_limit\",\"message\":\"Slow down\"}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "partial"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "partial"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "partial"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "partial",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "error",
+					"code": "rate_limit",
+					"message": "Slow down"
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "partial",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Error Code rate_limit: Slow down"
+			}
+		},
+		{
+			"name": "responses-no-terminal-event",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"hi\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\",\"annotations\":[]}]}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "hi"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "hi"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "hi"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "hi",
+								"annotations": []
+							}
+						]
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "hi",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "OpenAI Responses stream ended before a terminal response event"
+			}
+		},
+		{
+			"name": "responses-unfinished-tool-call",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"\",\"status\":\"in_progress\"}}\n\nevent: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"delta\":\"{\"}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read a file",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "toolcall_start",
+					"contentIndex": 0,
+					"partial": {
+						"role": "assistant",
+						"content": [
+							{
+								"type": "toolCall",
+								"id": "call_1|fc_1",
+								"name": "read",
+								"arguments": {}
+							}
+						],
+						"api": "azure-openai-responses",
+						"provider": "azure",
+						"model": "gpt-5-mini",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "pending"
+					}
+				},
+				{
+					"type": "toolcall_delta",
+					"contentIndex": 0,
+					"delta": "{"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "function_call",
+						"id": "fc_1",
+						"call_id": "call_1",
+						"name": "read",
+						"arguments": "",
+						"status": "in_progress"
+					}
+				},
+				{
+					"type": "response.function_call_arguments.delta",
+					"output_index": 0,
+					"delta": "{"
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "toolCall",
+						"id": "call_1|fc_1",
+						"name": "read",
+						"arguments": {}
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "error",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed",
+				"errorMessage": "OpenAI Responses stream completed with an unfinished tool call: read (call_1|fc_1)"
+			}
+		},
+		{
+			"name": "responses-malformed-json-record",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"hi\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"hi\",\"annotations\":[]}]}}\n\nevent: response.completed\ndata: {oops\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "hi"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "hi"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "hi"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "hi",
+								"annotations": []
+							}
+						]
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "hi",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Error reading response: malformed server-sent event JSON."
+			}
+		},
+		{
+			"name": "responses-http-400",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 400,
+					"body": "{\"error\":{\"message\":\"Invalid input\",\"type\":\"invalid_request_error\",\"param\":\"input\"}}"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [
+				400
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Azure OpenAI API error (400): {\"message\":\"Invalid input\",\"type\":\"invalid_request_error\",\"param\":\"input\"}"
+			}
+		},
+		{
+			"name": "responses-http-500-text",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 500,
+					"body": "Internal Server Error"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [
+				500
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Azure OpenAI API error (500): 500 Internal Server Error"
+			}
+		},
+		{
+			"name": "responses-retry-500-then-success",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 500,
+					"body": "{\"error\":{\"message\":\"temporary\"}}"
+				},
+				{
+					"sse": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_azure\",\"status\":\"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"recovered\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"recovered\",\"annotations\":[]}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "recovered"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "recovered"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.created",
+					"response": {
+						"id": "resp_azure",
+						"status": "in_progress"
+					}
+				},
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "recovered"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "recovered",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				500,
+				200
+			],
+			"requestCount": 2,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "recovered",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "responses-retry-delay-over-cap",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"status": 429,
+					"body": "{\"error\":{\"message\":\"busy\"}}",
+					"headers": {
+						"retry-after": "61"
+					}
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [
+				429
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Server requested 61s retry delay (max: 60s). 429 busy"
+			}
+		},
+		{
+			"name": "responses-deployment-map-keeps-catalog-id",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_azure\",\"status\":\"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"options": {
+				"env": {
+					"AZURE_OPENAI_DEPLOYMENT_NAME_MAP": "gpt-5-mini=my-gpt"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "Hello"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.created",
+					"response": {
+						"id": "resp_azure",
+						"status": "in_progress"
+					}
+				},
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Hello",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "Hello",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "responses-missing-key",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_azure\",\"status\":\"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"missingKey": true,
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [],
+			"requestCount": 0,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "No API key for provider: azure"
+			}
+		},
+		{
+			"name": "responses-simple-reasoning",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_azure\",\"status\":\"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"simple": true,
+			"options": {
+				"reasoning": "high"
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "Hello"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"type": "response.created",
+					"response": {
+						"id": "resp_azure",
+						"status": "in_progress"
+					}
+				},
+				{
+					"type": "response.output_item.added",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "in_progress",
+						"content": []
+					}
+				},
+				{
+					"type": "response.output_text.delta",
+					"output_index": 0,
+					"delta": "Hello"
+				},
+				{
+					"type": "response.output_item.done",
+					"output_index": 0,
+					"item": {
+						"type": "message",
+						"id": "msg_1",
+						"role": "assistant",
+						"status": "completed",
+						"content": [
+							{
+								"type": "output_text",
+								"text": "Hello",
+								"annotations": []
+							}
+						]
+					}
+				},
+				{
+					"type": "response.completed",
+					"response": {
+						"id": "resp_azure",
+						"status": "completed",
+						"output": [],
+						"usage": {
+							"input_tokens": 100,
+							"output_tokens": 20,
+							"total_tokens": 120
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				},
+				{
+					"id": "gpt-5-mini",
+					"provider": "azure",
+					"api": "azure-openai-responses"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "Hello",
+						"textSignature": "{\"v\":1,\"id\":\"msg_1\"}"
+					}
+				],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 100,
+					"output": 20,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 120,
+					"cost": {
+						"input": 0.00009999999999999999,
+						"output": 0.00004,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.00014,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "resp_azure",
+				"rawStopReason": "completed"
+			}
+		},
+		{
+			"name": "responses-abort-before-request",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_azure\",\"status\":\"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"abort": "before",
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "aborted"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [],
+			"requestCount": 0,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "aborted",
+				"errorMessage": "Request aborted"
+			}
+		},
+		{
+			"name": "responses-abort-on-response",
+			"model": {
+				"id": "gpt-5-mini",
+				"name": "GPT-5 Mini",
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"baseUrl": "",
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1,
+					"output": 2,
+					"cacheRead": 0.5,
+					"cacheWrite": 1.5
+				},
+				"reasoning": true,
+				"contextWindow": 400000,
+				"maxTokens": 128000
+			},
+			"responses": [
+				{
+					"sse": "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_azure\",\"status\":\"in_progress\"}}\n\nevent: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"in_progress\",\"content\":[]}}\n\nevent: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"delta\":\"Hello\"}\n\nevent: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"id\":\"msg_1\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\",\"annotations\":[]}]}}\n\nevent: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_azure\",\"status\":\"completed\",\"output\":[],\"usage\":{\"input_tokens\":100,\"output_tokens\":20,\"total_tokens\":120}}}\n\n"
+				}
+			],
+			"abort": "on-response",
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "error",
+					"reason": "aborted"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "azure-openai-responses",
+				"provider": "azure",
+				"model": "gpt-5-mini",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "aborted",
+				"errorMessage": "OpenAI Responses stream ended before a terminal response event"
+			}
+		},
+		{
+			"name": "completions-text-usage",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12,\"prompt_tokens_details\":{\"cached_tokens\":4}}}\n\ndata: [DONE]\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "Hel"
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "lo"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "Hello"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"content": "Hel"
+							},
+							"finish_reason": null
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"content": "lo"
+							},
+							"finish_reason": null
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {},
+							"finish_reason": "stop"
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [],
+					"usage": {
+						"prompt_tokens": 10,
+						"completion_tokens": 2,
+						"total_tokens": 12,
+						"prompt_tokens_details": {
+							"cached_tokens": 4
+						}
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "Hello"
+					}
+				],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 6,
+					"output": 2,
+					"cacheRead": 4,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 12,
+					"cost": {
+						"input": 0.000011550000000000001,
+						"output": 0.000007656,
+						"cacheRead": 6.6e-7,
+						"cacheWrite": 0,
+						"total": 0.000019866,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "chatcmpl-1",
+				"rawStopReason": "stop"
+			}
+		},
+		{
+			"name": "completions-reasoning-and-tool-call",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read a file",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"think\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\\\"a.txt\\\"}\"}}]},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3,\"total_tokens\":13}}\n\ndata: [DONE]\n\n"
+				}
+			],
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "thinking_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "thinking_delta",
+					"contentIndex": 0,
+					"delta": "think"
+				},
+				{
+					"type": "toolcall_start",
+					"contentIndex": 1,
+					"partial": {
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "think",
+								"thinkingSignature": "reasoning_content"
+							},
+							{
+								"type": "toolCall",
+								"id": "call_1",
+								"name": "read",
+								"arguments": {}
+							}
+						],
+						"api": "openai-completions",
+						"provider": "azure",
+						"model": "deepseek-v4-pro",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "pending",
+						"responseId": "chatcmpl-1"
+					}
+				},
+				{
+					"type": "toolcall_delta",
+					"contentIndex": 1,
+					"delta": ""
+				},
+				{
+					"type": "toolcall_delta",
+					"contentIndex": 1,
+					"delta": "{\"path\":\"a.txt\"}"
+				},
+				{
+					"type": "thinking_end",
+					"contentIndex": 0,
+					"content": "think"
+				},
+				{
+					"type": "toolcall_end",
+					"contentIndex": 1,
+					"toolCall": {
+						"type": "toolCall",
+						"id": "call_1",
+						"name": "read",
+						"arguments": {
+							"path": "a.txt"
+						}
+					}
+				},
+				{
+					"type": "done",
+					"reason": "toolUse"
+				}
+			],
+			"providerEvents": [
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"reasoning_content": "think"
+							},
+							"finish_reason": null
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"tool_calls": [
+									{
+										"index": 0,
+										"id": "call_1",
+										"type": "function",
+										"function": {
+											"name": "read",
+											"arguments": ""
+										}
+									}
+								]
+							},
+							"finish_reason": null
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"tool_calls": [
+									{
+										"index": 0,
+										"function": {
+											"arguments": "{\"path\":\"a.txt\"}"
+										}
+									}
+								]
+							},
+							"finish_reason": null
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {},
+							"finish_reason": "tool_calls"
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [],
+					"usage": {
+						"prompt_tokens": 10,
+						"completion_tokens": 3,
+						"total_tokens": 13
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "thinking",
+						"thinking": "think",
+						"thinkingSignature": "reasoning_content"
+					},
+					{
+						"type": "toolCall",
+						"id": "call_1",
+						"name": "read",
+						"arguments": {
+							"path": "a.txt"
+						}
+					}
+				],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 10,
+					"output": 3,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 13,
+					"cost": {
+						"input": 0.00001925,
+						"output": 0.000011484,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.000030734,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "toolUse",
+				"responseId": "chatcmpl-1",
+				"rawStopReason": "tool_calls"
+			}
+		},
+		{
+			"name": "completions-retry-500-then-success",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"status": 500,
+					"body": "{\"error\":{\"message\":\"temporary\"}}"
+				},
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"recovered\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":3,\"total_tokens\":14}}\n\ndata: [DONE]\n\n"
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "recovered"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "recovered"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"content": "recovered"
+							},
+							"finish_reason": null
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {},
+							"finish_reason": "stop"
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [],
+					"usage": {
+						"prompt_tokens": 11,
+						"completion_tokens": 3,
+						"total_tokens": 14
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				}
+			],
+			"responseStatuses": [
+				500,
+				200
+			],
+			"requestCount": 2,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "recovered"
+					}
+				],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 11,
+					"output": 3,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 14,
+					"cost": {
+						"input": 0.000021175000000000003,
+						"output": 0.000011484,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.000032659,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "chatcmpl-1",
+				"rawStopReason": "stop"
+			}
+		},
+		{
+			"name": "completions-retry-delay-over-cap",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"status": 429,
+					"body": "{\"error\":{\"message\":\"busy\"}}",
+					"headers": {
+						"retry-after": "61"
+					}
+				}
+			],
+			"options": {
+				"maxRetries": 1
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [
+				429
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "Server requested 61s retry delay (max: 60s). 429 busy"
+			}
+		},
+		{
+			"name": "completions-http-400",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"status": 400,
+					"body": "{\"error\":{\"message\":\"Bad deployment input\"}}"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [
+				400
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "400: {\"message\":\"Bad deployment input\"}"
+			}
+		},
+		{
+			"name": "completions-missing-key",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"missingKey": true,
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"unused\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [],
+			"requestCount": 0,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"errorMessage": "No API key for provider: azure"
+			}
+		},
+		{
+			"name": "completions-deployment-map-keeps-catalog-id",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"mapped\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[],\"usage\":{\"prompt_tokens\":11,\"completion_tokens\":3,\"total_tokens\":14}}\n\ndata: [DONE]\n\n"
+				}
+			],
+			"options": {
+				"env": {
+					"AZURE_OPENAI_DEPLOYMENT_NAME_MAP": "deepseek-v4-pro=my-deepseek"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "mapped"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "mapped"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"content": "mapped"
+							},
+							"finish_reason": null
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {},
+							"finish_reason": "stop"
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [],
+					"usage": {
+						"prompt_tokens": 11,
+						"completion_tokens": 3,
+						"total_tokens": 14
+					}
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "mapped"
+					}
+				],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 11,
+					"output": 3,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"reasoning": 0,
+					"totalTokens": 14,
+					"cost": {
+						"input": 0.000021175000000000003,
+						"output": 0.000011484,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0.000032659,
+						"totalFromProvider": false
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "chatcmpl-1",
+				"rawStopReason": "stop"
+			}
+		},
+		{
+			"name": "completions-malformed-json-chunk",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: {not json\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "hi"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"content": "hi"
+							},
+							"finish_reason": null
+						}
+					]
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "hi"
+					}
+				],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"responseId": "chatcmpl-1",
+				"errorMessage": "Error reading response: malformed server-sent event JSON."
+			}
+		},
+		{
+			"name": "completions-stream-error-object",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"partial\"},\"finish_reason\":null}]}\n\ndata: {\"error\":{\"message\":\"Upstream failed\",\"code\":502,\"metadata\":{\"raw\":\"provider said no\"}}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "partial"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"content": "partial"
+							},
+							"finish_reason": null
+						}
+					]
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "partial"
+					}
+				],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"responseId": "chatcmpl-1",
+				"errorMessage": "Upstream failed\nprovider said no"
+			}
+		},
+		{
+			"name": "completions-stream-error-event",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"hm\"},\"finish_reason\":null}]}\n\ndata: {\"type\":\"error\",\"error\":{\"type\":\"server_error\",\"message\":\"Overloaded\"}}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "thinking_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "thinking_delta",
+					"contentIndex": 0,
+					"delta": "hm"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"reasoning_content": "hm"
+							},
+							"finish_reason": null
+						}
+					]
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "thinking",
+						"thinking": "hm",
+						"thinkingSignature": "reasoning_content"
+					}
+				],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"responseId": "chatcmpl-1",
+				"errorMessage": "Overloaded"
+			}
+		},
+		{
+			"name": "completions-no-done-sentinel",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "hi"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "hi"
+				},
+				{
+					"type": "done",
+					"reason": "stop"
+				}
+			],
+			"providerEvents": [
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"content": "hi"
+							},
+							"finish_reason": null
+						}
+					]
+				},
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {},
+							"finish_reason": "stop"
+						}
+					]
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				},
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "hi"
+					}
+				],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "stop",
+				"responseId": "chatcmpl-1",
+				"rawStopReason": "stop"
+			}
+		},
+		{
+			"name": "completions-no-finish-reason",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"half\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n"
+				}
+			],
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "text_start",
+					"contentIndex": 0
+				},
+				{
+					"type": "text_delta",
+					"contentIndex": 0,
+					"delta": "half"
+				},
+				{
+					"type": "text_end",
+					"contentIndex": 0,
+					"content": "half"
+				},
+				{
+					"type": "error",
+					"reason": "error"
+				}
+			],
+			"providerEvents": [
+				{
+					"id": "chatcmpl-1",
+					"object": "chat.completion.chunk",
+					"created": 0,
+					"model": "deepseek-v4-pro",
+					"choices": [
+						{
+							"index": 0,
+							"delta": {
+								"content": "half"
+							},
+							"finish_reason": null
+						}
+					]
+				}
+			],
+			"providerEventModels": [
+				{
+					"id": "deepseek-v4-pro",
+					"provider": "azure",
+					"api": "openai-completions"
+				}
+			],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [
+					{
+						"type": "text",
+						"text": "half"
+					}
+				],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "error",
+				"responseId": "chatcmpl-1",
+				"errorMessage": "Stream ended without finish_reason"
+			}
+		},
+		{
+			"name": "completions-abort-before-request",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"unused\"},\"finish_reason\":null}]}\n\ndata: [DONE]\n\n"
+				}
+			],
+			"abort": "before",
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "error",
+					"reason": "aborted"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [],
+			"requestCount": 0,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "aborted",
+				"errorMessage": "Request aborted"
+			}
+		},
+		{
+			"name": "completions-abort-on-response",
+			"model": {
+				"id": "deepseek-v4-pro",
+				"name": "DeepSeek V4 Pro",
+				"api": "openai-completions",
+				"baseUrl": "",
+				"provider": "azure",
+				"reasoning": true,
+				"input": [
+					"text"
+				],
+				"cost": {
+					"input": 1.925,
+					"output": 3.828,
+					"cacheRead": 0.165,
+					"cacheWrite": 0
+				},
+				"contextWindow": 1000000,
+				"maxTokens": 384000,
+				"compat": {
+					"supportsStrictMode": true,
+					"requiresReasoningContentOnAssistantMessages": true,
+					"thinkingFormat": "openai",
+					"supportsMidConvoSystemMessages": true,
+					"supportsLongCacheRetention": false
+				},
+				"thinkingLevelMap": {
+					"minimal": null,
+					"low": "low",
+					"medium": "medium",
+					"high": "high",
+					"xhigh": null,
+					"max": null
+				},
+				"type": "chat"
+			},
+			"responses": [
+				{
+					"sse": "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":null}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"deepseek-v4-pro\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\ndata: [DONE]\n\n"
+				}
+			],
+			"abort": "on-response",
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hi",
+						"timestamp": 0
+					}
+				]
+			},
+			"events": [
+				{
+					"type": "start"
+				},
+				{
+					"type": "error",
+					"reason": "aborted"
+				}
+			],
+			"providerEvents": [],
+			"providerEventModels": [],
+			"responseStatuses": [
+				200
+			],
+			"requestCount": 1,
+			"message": {
+				"role": "assistant",
+				"content": [],
+				"api": "openai-completions",
+				"provider": "azure",
+				"model": "deepseek-v4-pro",
+				"usage": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0,
+					"totalTokens": 0,
+					"cost": {
+						"input": 0,
+						"output": 0,
+						"cacheRead": 0,
+						"cacheWrite": 0,
+						"total": 0
+					}
+				},
+				"stopReason": "aborted",
+				"errorMessage": "Request was aborted"
+			}
+		}
+	]
+}

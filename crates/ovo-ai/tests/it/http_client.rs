@@ -55,6 +55,88 @@ async fn posts_headers_and_exact_body() {
     assert!(response.is_ok(), "{response:?}");
 }
 
+async fn post_keyed(client: &HttpClient, url: &str) -> Result<reqwest::Response, SendError> {
+    let body = json_body();
+    let policy = policy(0, None);
+    let token = CancellationToken::new();
+    client
+        .post_json(
+            url,
+            &body,
+            &[("api-key", "secret-key")],
+            &policy,
+            &token,
+            &|| 0.5,
+        )
+        .await
+}
+
+fn assert_manual_redirect(result: Result<reqwest::Response, SendError>, phase: &str) {
+    let Err(SendError::Provider(error)) = result else {
+        panic!("api-key redirect must stay in-band {phase}: {result:?}");
+    };
+    assert_eq!(error.status, Some(307), "{phase}");
+}
+
+#[tokio::test]
+async fn api_key_requests_do_not_follow_redirects() {
+    let redirector = MockServer::start().await;
+    let target = MockServer::start().await;
+    for (source, destination, expect) in [
+        ("/start-open", "/target-open", 1),
+        ("/start-key", "/target-key", 2),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(source))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}{destination}", target.uri())),
+            )
+            .expect(expect)
+            .mount(&redirector)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/target-open"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .expect(1)
+        .mount(&target)
+        .await;
+
+    let client = client();
+    let keyed_url = format!("{}/start-key", redirector.uri());
+    assert_manual_redirect(
+        post_keyed(&client, &keyed_url).await,
+        "before an ordinary request",
+    );
+
+    let open = client
+        .post_json(
+            &format!("{}/start-open", redirector.uri()),
+            &json_body(),
+            &[("x-auth", "not-a-key-header")],
+            &policy(0, None),
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await;
+    assert!(open.is_ok(), "ordinary request follows redirects: {open:?}");
+
+    assert_manual_redirect(
+        post_keyed(&client, &keyed_url).await,
+        "after an ordinary request",
+    );
+
+    let target_paths: Vec<_> = target
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect();
+    assert_eq!(target_paths, ["/target-open"]);
+}
+
 #[tokio::test]
 async fn retries_429_then_succeeds() {
     let server = MockServer::start().await;
@@ -162,6 +244,60 @@ async fn cancellation_during_backoff_aborts() {
         .err()
         .unwrap_or_else(|| panic!("expected error"));
     assert!(matches!(err, SendError::Aborted), "{err:?}");
+}
+
+/// Cancelling after the error headers arrived must also stop the final
+/// error-body read; otherwise a stalled body can hold the request open for
+/// the whole idle timeout (or forever when that timeout is disabled).
+#[tokio::test]
+async fn cancellation_aborts_a_stalled_error_body_read() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("listen: {e}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("addr: {e}"))
+        .port();
+    let serve = tokio::spawn(async move {
+        let Ok((mut socket, _)) = listener.accept().await else {
+            return;
+        };
+        let mut buf = [0_u8; 1024];
+        let _read = socket.read(&mut buf).await;
+        let _ignored = socket
+            .write_all(
+                b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n",
+            )
+            .await;
+        std::future::pending::<()>().await;
+    });
+    let token = CancellationToken::new();
+    let observer_token = token.clone();
+    let observer: ovo_ai::http::client::ErrorResponseObserver = std::sync::Arc::new(move |_, _| {
+        observer_token.cancel();
+        Box::pin(async move {})
+    });
+    let mut config = HttpClientConfig::default();
+    config.idle_timeout = None;
+    let outcome = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        HttpClient::new(config).post_json_with_error_observer(
+            &format!("http://127.0.0.1:{port}/v1"),
+            &json_body(),
+            &[],
+            &policy(0, None),
+            &token,
+            &|| 0.5,
+            &observer,
+        ),
+    )
+    .await;
+    serve.abort();
+    let error = outcome
+        .unwrap_or_else(|_| panic!("stalled error body outlived cancellation"))
+        .err()
+        .unwrap_or_else(|| panic!("expected error"));
+    assert!(matches!(error, SendError::Aborted), "{error:?}");
 }
 
 #[tokio::test]
@@ -450,6 +586,7 @@ fn http_error_status_is_u16() {
         status: Some(429u16),
         body: None,
         content_type: None,
+        retry_delay_cap: None,
     };
     assert_eq!(error.status, Some(429));
 }

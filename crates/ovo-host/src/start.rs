@@ -1,7 +1,7 @@
 //! Session assembly and runtime start.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
@@ -14,6 +14,7 @@ use ovo_harness::{
     SessionFactory, SessionRequest,
 };
 use ovo_session::{SessionManager, SessionStore};
+use ovo_tools::{ExecError, ExecEvent, ExecRequest, ExecRun, Executor, SandboxPolicy};
 
 use crate::settings::project_trust;
 use crate::{
@@ -213,14 +214,57 @@ async fn resolve_model(
     })
 }
 
+enum SessionExecutor {
+    Sandboxed {
+        inner: Arc<dyn Executor>,
+        policy: SandboxPolicy,
+    },
+    Invalid(ovo_config::settings::SettingsValueError),
+    Unavailable,
+}
+
+impl Executor for SessionExecutor {
+    fn exec(&self, mut request: ExecRequest) -> ExecRun {
+        let error = match self {
+            _ if request.signal.is_cancelled() => ExecError::Aborted,
+            Self::Invalid(error) => ExecError::Backend(error.to_string()),
+            Self::Unavailable => ExecError::SandboxUnavailable,
+            Self::Sandboxed { inner, policy } => {
+                request.policy.sandbox = Some(policy.clone());
+                return inner.exec(request);
+            }
+        };
+        Box::pin(futures::stream::iter([ExecEvent::Exit(Err(error))]))
+    }
+}
+
+fn sandbox_policy(cwd: &Path) -> std::io::Result<SandboxPolicy> {
+    let temp = std::env::temp_dir();
+    let mut policy = SandboxPolicy::default();
+    for path in [
+        cwd,
+        &temp,
+        #[cfg(unix)]
+        Path::new("/tmp"),
+    ] {
+        let root = path.canonicalize()?;
+        if root.parent().is_none() || !root.metadata()?.is_dir() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        if !policy.writable_roots.contains(&root) {
+            policy.writable_roots.push(root);
+        }
+    }
+    Ok(policy)
+}
+
 /// The host's `CreateAgentSessionRuntimeFactory`: everything downstream of
 /// session selection is scoped to the session's own cwd, so a replacement
 /// session rebuilds trust, settings, resources, and models for that cwd.
 struct HostSessionFactory {
     options: HostOptions,
-    executor: Arc<dyn ovo_tools::Executor>,
+    executor: Arc<dyn Executor>,
     report: Report,
-    process_cwd: String,
     process_trusted: bool,
     policy: ovo_config::settings::DefaultProjectTrust,
 }
@@ -243,10 +287,9 @@ impl HostSessionFactory {
     async fn build(&self, request: SessionRequest) -> Result<CreatedSession, HostError> {
         let selection = &self.options.model;
         let agent = &self.options.agent_dir;
-        let session_cwd = request.cwd.to_string_lossy().into_owned();
         let trust_store = ovo_config::TrustStore::new(agent);
 
-        let session_trusted = if session_cwd == self.process_cwd {
+        let session_trusted = if request.cwd == self.options.working_dir {
             self.process_trusted
         } else {
             project_trust(
@@ -308,11 +351,31 @@ impl HostSessionFactory {
             Vec::new()
         };
 
+        let sandbox = settings.process_sandbox();
+        #[cfg(windows)]
+        diagnostics.push(Diagnostic::warning(if matches!(sandbox, Ok(false)) {
+            "Process sandbox unavailable on Windows. Commands run unrestricted."
+        } else {
+            "Process sandbox unavailable on Windows. Commands are blocked."
+        }));
+        let executor: Arc<dyn Executor> = match sandbox {
+            Ok(false) => Arc::clone(&self.executor),
+            Err(error) => Arc::new(SessionExecutor::Invalid(error)),
+            Ok(true) => Arc::new(match sandbox_policy(&request.cwd) {
+                Ok(policy) if self.executor.accepts_sandbox_policy() => {
+                    SessionExecutor::Sandboxed {
+                        inner: Arc::clone(&self.executor),
+                        policy,
+                    }
+                }
+                _ => SessionExecutor::Unavailable,
+            }),
+        };
         let session = build_session(
             &self.options,
-            &session_cwd,
+            request.cwd,
             RuntimeParts {
-                executor: &self.executor,
+                executor,
                 sources: &self.options.sources,
                 models,
                 resolved,
@@ -338,7 +401,7 @@ struct ResolvedModel {
 
 /// The assembled pieces `build_session` consumes.
 struct RuntimeParts<'a> {
-    executor: &'a Arc<dyn ovo_tools::Executor>,
+    executor: Arc<dyn Executor>,
     sources: &'a Arc<dyn ovo_session::Sources>,
     models: Arc<ovo_ai::models::Models>,
     resolved: ResolvedModel,
@@ -366,7 +429,7 @@ fn create_session_error(error: ovo_harness::CreateError) -> HostError {
 
 async fn build_session(
     host_options: &HostOptions,
-    session_cwd: &str,
+    session_cwd: PathBuf,
     parts: RuntimeParts<'_>,
     report: &Report,
 ) -> Result<AgentSession, HostError> {
@@ -384,10 +447,10 @@ async fn build_session(
     } = parts;
     let tools = parse_tools_option(host_options.tools.entries.clone(), host_options.tools.none)?;
     let mut options = AgentSessionOptions::new(
-        PathBuf::from(session_cwd),
+        session_cwd,
         Arc::clone(&models),
         settings,
-        Arc::clone(executor),
+        executor,
         Arc::new(TokioSpawn),
         Arc::clone(sources),
         package_dir(),
@@ -443,7 +506,7 @@ fn runtime_start_error(error: ovo_harness::RuntimeError) -> HostError {
 /// credential, or session-construction failures.
 pub async fn start(
     options: HostOptions,
-    executor: Arc<dyn ovo_tools::Executor>,
+    executor: Arc<dyn Executor>,
     report: impl Fn(Diagnostic) + Send + Sync + 'static,
 ) -> Result<AgentSessionRuntime, HostError> {
     let report: Report = Arc::new(report);
@@ -458,7 +521,7 @@ pub async fn start(
 
 async fn start_inner(
     options: HostOptions,
-    executor: Arc<dyn ovo_tools::Executor>,
+    executor: Arc<dyn Executor>,
     report: Report,
 ) -> Result<AgentSessionRuntime, HostError> {
     let store = SessionStore::new(options.agent_dir.path(), Arc::clone(&options.sources));
@@ -487,21 +550,25 @@ async fn start_inner(
         session_dir.as_deref(),
         &options.sources,
     )?;
-    let session_cwd = selected.manager.session().cwd().to_owned();
+    let session_cwd = selected.manager.session().cwd();
+    let cwd = if session_cwd == cwd_string {
+        options.working_dir.clone()
+    } else {
+        PathBuf::from(session_cwd)
+    };
 
     if let Err(missing) = ovo_session::assert_session_cwd_exists(&selected.manager, &cwd_string) {
         return Err(missing.into());
     }
 
     let factory = Arc::new(HostSessionFactory {
-        process_cwd: cwd_string,
         process_trusted: trusted,
         policy,
         options,
         executor,
         report: Arc::clone(&report),
     });
-    let request = SessionRequest::new(PathBuf::from(&session_cwd), selected.manager);
+    let request = SessionRequest::new(cwd, selected.manager);
     let mut runtime = AgentSessionRuntime::start(store, factory, request)
         .await
         .map_err(runtime_start_error)?;

@@ -12,6 +12,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES};
 
 mod local;
+#[cfg(target_os = "macos")]
+mod macos;
 mod shell;
 
 pub use local::LocalExecutor;
@@ -22,6 +24,11 @@ pub type ExecRun = BoxStream<'static, ExecEvent>;
 
 /// Process executor backend.
 pub trait Executor: Send + Sync + 'static {
+    /// Opt in only if the backend enforces requested sandbox policies or refuses execution.
+    fn accepts_sandbox_policy(&self) -> bool {
+        false
+    }
+
     /// Start one command execution.
     fn exec(&self, request: ExecRequest) -> ExecRun;
 }
@@ -96,6 +103,16 @@ pub enum Shell {
     PowerShell,
 }
 
+/// Process and descendant restrictions. Reads and execution remain unrestricted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SandboxPolicy {
+    /// Existing canonical absolute directories, excluding the filesystem root.
+    /// Empty grants no directory writes.
+    pub writable_roots: Vec<PathBuf>,
+    /// Leave networking unrestricted. Defaults to denying even loopback.
+    pub allow_network: bool,
+}
+
 /// Execution policy.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -116,6 +133,8 @@ pub struct ExecPolicy {
     pub output: OutputPolicy,
     /// Process kill policy.
     pub kill: KillPolicy,
+    /// Required process sandbox, or unrestricted execution when absent.
+    pub sandbox: Option<SandboxPolicy>,
 }
 
 /// Upstream `EXIT_STDIO_GRACE_MS` (`utils/child-process.ts`).
@@ -132,6 +151,7 @@ impl ExecPolicy {
             exit_stdio_grace: EXIT_STDIO_GRACE,
             output: OutputPolicy::default(),
             kill: KillPolicy::default(),
+            sandbox: None,
         }
     }
 }
@@ -275,6 +295,9 @@ pub enum ExecError {
     /// Cancelled before or during execution.
     #[error("aborted")]
     Aborted,
+    /// The requested sandbox could not be established.
+    #[error("Process sandbox unavailable. Command blocked.")]
+    SandboxUnavailable,
     /// Execution exceeded its timeout.
     #[error("timeout:{}", crate::exec::format_timeout_secs(*timeout))]
     TimedOut {

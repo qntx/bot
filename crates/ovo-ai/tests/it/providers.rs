@@ -245,6 +245,13 @@ async fn builtin_providers_dispatch_every_api() {
                 String::from(
                     "Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT/GCLOUD_PROJECT or pass project in options.",
                 )
+            } else if id == "azure" && api == "openai-completions" {
+                // The provider wrapper resolves the endpoint before the
+                // ordinary adapter's key check, exactly like upstream's
+                // lazy setup.
+                String::from(
+                    "Azure OpenAI base URL is required. Set AZURE_OPENAI_BASE_URL or AZURE_OPENAI_RESOURCE_NAME, or pass azureBaseUrl, azureResourceName, or model.baseUrl.",
+                )
             } else {
                 format!("No API key for provider: {id}")
             };
@@ -257,6 +264,7 @@ async fn builtin_providers_dispatch_every_api() {
             "google-vertex" => &["google-vertex"],
             "openai" | "xai" => &["openai-responses"],
             "openrouter" => &["openai-completions", "anthropic-messages"],
+            "azure" => &["azure-openai-responses", "openai-completions"],
             _ => &["openai-completions"],
         };
         let mut sorted = apis.clone();
@@ -265,6 +273,140 @@ async fn builtin_providers_dispatch_every_api() {
         wanted.sort();
         assert_eq!(sorted, wanted, "{id}: protocols");
     }
+}
+
+/// parity: AI-API-AZURE
+/// Azure dispatches each catalog API to its own route: Responses carries
+/// `api-key` and the api-version query, while Chat Completions remains the
+/// ordinary bearer-token adapter after the provider wrapper resolves the
+/// endpoint.
+#[tokio::test]
+async fn azure_dispatches_both_apis() {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let responses_sse = [
+        "event: response.completed",
+        r#"data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[]}}"#,
+        "",
+        "",
+    ]
+    .join("\n");
+    Mock::given(method("POST"))
+        .and(path("/openai/v1/responses"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(responses_sse),
+        )
+        .mount(&server)
+        .await;
+    let completions_sse = [
+        r#"data: {"id":"chatcmpl_1","object":"chat.completion.chunk","created":0,"model":"deepseek-v4-pro","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"#,
+        "",
+        "data: [DONE]",
+        "",
+        "",
+    ]
+    .join("\n");
+    Mock::given(method("POST"))
+        .and(path("/openai/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(completions_sse),
+        )
+        .mount(&server)
+        .await;
+
+    let env: Arc<dyn Env> = Arc::new(MapEnv::new([(
+        String::from("AZURE_OPENAI_BASE_URL"),
+        format!("{}/openai/v1", server.uri()),
+    )]));
+    let provider =
+        ovo_ai::providers::azure(&http(), &env).unwrap_or_else(|e| panic!("azure provider: {e}"));
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    for (model_id, api) in [
+        ("gpt-4o-mini", "azure-openai-responses"),
+        ("deepseek-v4-pro", "openai-completions"),
+    ] {
+        let models = provider.get_models();
+        let model = models
+            .iter()
+            .find(|model| model.id == model_id)
+            .unwrap_or_else(|| panic!("missing {model_id}"));
+        assert_eq!(model.api.as_str(), api);
+        let mut options = StreamOptions::default();
+        options.api_key = Some(secrecy::SecretString::from(String::from("azure-key")));
+        options.max_retries = Some(0);
+        let mut stream = provider.stream(model, normalize_context(&context), options);
+        while stream.next().await.is_some() {}
+        let message = stream.result().await;
+        assert_ne!(
+            message.stop_reason,
+            ovo_ai::types::content::StopReason::Error,
+            "{model_id}: {}",
+            message.error_message.unwrap_or_default()
+        );
+    }
+
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 2);
+    let responses = requests
+        .iter()
+        .find(|request| request.url.path() == "/openai/v1/responses")
+        .unwrap_or_else(|| panic!("missing Responses request: {requests:?}"));
+    assert_eq!(responses.url.query(), Some("api-version=v1"));
+    assert_eq!(
+        responses
+            .headers
+            .get("api-key")
+            .map(wiremock::http::HeaderValue::as_bytes),
+        Some(b"azure-key".as_slice())
+    );
+    assert!(!responses.headers.contains_key("authorization"));
+    let completions = requests
+        .iter()
+        .find(|request| request.url.path() == "/openai/v1/chat/completions")
+        .unwrap_or_else(|| panic!("missing Chat Completions request: {requests:?}"));
+    assert_eq!(
+        completions
+            .headers
+            .get("authorization")
+            .map(wiremock::http::HeaderValue::as_bytes),
+        Some(b"Bearer azure-key".as_slice())
+    );
+    assert!(!completions.headers.contains_key("api-key"));
+}
+
+/// The generated Azure catalog preserves the source `OpenAI` model's price
+/// tiers (upstream `azure-models.test.ts`); runtime tier pricing remains out
+/// of scope.
+#[test]
+fn azure_catalog_preserves_openai_price_tiers() {
+    let azure = ovo_ai::catalog::models("azure", ModelType::Chat)
+        .unwrap_or_else(|e| panic!("azure catalog: {e}"));
+    let openai = ovo_ai::catalog::models("openai", ModelType::Chat)
+        .unwrap_or_else(|e| panic!("openai catalog: {e}"));
+    let azure_model = azure
+        .iter()
+        .find(|model| model_ids(model).1 == "gpt-6-sol")
+        .unwrap_or_else(|| panic!("missing azure gpt-6-sol"));
+    let openai_model = openai
+        .iter()
+        .find(|model| model_ids(model).1 == "gpt-6-sol")
+        .unwrap_or_else(|| panic!("missing openai gpt-6-sol"));
+    let azure_cost = serde_json::to_value(azure_model)
+        .unwrap_or_else(|e| panic!("azure model: {e}"))["cost"]
+        .clone();
+    let openai_cost = serde_json::to_value(openai_model)
+        .unwrap_or_else(|e| panic!("openai model: {e}"))["cost"]
+        .clone();
+    assert_eq!(azure_cost, openai_cost);
 }
 
 /// `builtinModels` registers every built-in provider.
@@ -282,6 +424,7 @@ fn builtin_models_registers_every_provider() {
         ids,
         [
             "anthropic",
+            "azure",
             "deepseek",
             "google",
             "google-vertex",

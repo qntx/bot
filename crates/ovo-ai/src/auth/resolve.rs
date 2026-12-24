@@ -109,6 +109,7 @@ pub fn api_key_env_vars(provider: &str) -> &'static [&'static str] {
         // ANTHROPIC_AUTH_TOKEN participates in env discovery but
         // `getEnvApiKey` skips it (it goes as Authorization: Bearer,
         // not x-api-key).
+        "azure" => &["AZURE_OPENAI_API_KEY"],
         "anthropic" => &[
             "ANTHROPIC_AUTH_TOKEN",
             "ANTHROPIC_OAUTH_TOKEN",

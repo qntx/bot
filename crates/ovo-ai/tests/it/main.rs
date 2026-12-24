@@ -26,6 +26,10 @@ mod anthropic;
 #[cfg(feature = "http")]
 mod anthropic_stream;
 mod auth;
+#[cfg(feature = "http")]
+mod azure;
+#[cfg(feature = "http")]
+mod azure_stream;
 mod catalog;
 mod constrained_sampling;
 mod construct;

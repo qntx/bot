@@ -4,6 +4,9 @@
 
 /// `anthropic-messages` — the Anthropic Messages API adapter.
 pub mod anthropic_messages;
+/// `azure-openai-responses` — the Azure OpenAI Responses API adapter.
+#[cfg(feature = "http")]
+pub mod azure_openai_responses;
 pub mod constrained_sampling;
 pub mod github_copilot;
 /// `google-generative-ai` — the Gemini Developer API adapter.

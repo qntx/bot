@@ -11,7 +11,10 @@ The public surface covers:
   legacy-layout detection. ovo reports legacy layout items but never migrates
   or otherwise changes the tree.
 - `SettingsManager`: layered global and project settings with typed accessors
-  and unknown-key-preserving writes.
+  and unknown-key-preserving writes. `process_sandbox()` reads the boolean
+  `processSandbox` only from `<agentDir>/settings.json`, even in trusted
+  projects. Missing or empty files and absent keys default to false. A load
+  failure or a nonboolean value (including null) blocks session commands.
 - `AuthStore` and the `auth` resolution types: `auth.json` credentials, OAuth
   state, API-key resolution, and models.json/environment fallback.
 - `ModelsConfig` and the `models` module: JSONC-tolerant `models.json`

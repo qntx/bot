@@ -11,7 +11,7 @@ use super::google_shared::{
     GoogleThinking, get_google_budget, resolve_google_thinking_level, to_google_thinking_level,
     uses_google_thinking_level,
 };
-use crate::auth::env::{Env, env_get};
+use crate::auth::env::{Env, env_value};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::transcript::TranscriptContext;
 use crate::types::model::Model;
@@ -143,24 +143,6 @@ fn is_placeholder(key: &str) -> bool {
         && key.starts_with('<')
         && key.ends_with('>')
         && !key[1..key.len() - 1].contains('>')
-}
-
-/// `getProviderEnvValue` — the option env first, then the injected
-/// ambient env. Library code never reads the process environment itself.
-#[must_use]
-pub fn env_value(
-    name: &str,
-    env: Option<&Map<String, Value>>,
-    ambient_env: &dyn Env,
-) -> Option<String> {
-    if let Some(value) = env
-        .and_then(|env| env.get(name))
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-    {
-        return Some(value.to_owned());
-    }
-    env_get(ambient_env, name)
 }
 
 /// `resolveProject` — option, then `GOOGLE_CLOUD_PROJECT`, then
@@ -370,14 +352,6 @@ fn request_metadata(
     (url_base, headers)
 }
 
-/// The fetch `Headers` value normalization: strip leading and trailing
-/// HTTP whitespace (tab, line feed, carriage return and space), leaving
-/// the interior untouched.
-#[cfg(feature = "http")]
-fn trim_http_whitespace(value: &str) -> &str {
-    value.trim_matches(|ch| matches!(ch, '\t' | '\n' | '\r' | ' '))
-}
-
 /// pi's merged headers plus the SDK's: `content-type` and the auth —
 /// `x-goog-api-key` for key auth, `Authorization: Bearer` plus the
 /// optional quota project for ADC.
@@ -431,7 +405,7 @@ fn request_headers(
         if !quota_present && let Some(quota_project) = &auth.quota_project {
             merged.insert(
                 "x-goog-user-project".into(),
-                Value::from(trim_http_whitespace(quota_project)),
+                Value::from(crate::http::headers::trim_http_whitespace(quota_project)),
             );
         }
     }

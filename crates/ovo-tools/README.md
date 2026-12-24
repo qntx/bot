@@ -16,6 +16,21 @@ binary directory and then on the environment `PATH` (`fd` also accepts
 process killing are implemented for parity but are not verified on this
 host.
 
+`ExecPolicy.sandbox` defaults to `None`. On macOS, `LocalExecutor` runs
+sandboxed shell and program requests through Seatbelt (`sandbox-exec`).
+Restrictions apply to descendants, including those of user shell commands,
+`bash`, `grep` (rg) and `find` (fd). Reads and execution remain unrestricted.
+`SandboxPolicy` permits writes under the supplied canonical directories,
+to `/dev/null` and to output descriptors. It adds no temporary directory.
+Networking, including loopback, is denied unless `allow_network` is true.
+Other systems refuse sandboxed requests, including PowerShell on Windows.
+Custom executors must opt in with `accepts_sandbox_policy` and enforce the
+policy or return `ExecError::SandboxUnavailable`.
+
+This policy does not isolate in-process tools, output spills, host probes
+or provider commands. The child still receives its configured environment
+and can read files containing secrets.
+
 The tools are asynchronous but library code does not spawn detached tasks:
 returned streams drive process I/O and cancellation when polled. Short
 inherently blocking operations such as `access(2)` and shell lookup run on

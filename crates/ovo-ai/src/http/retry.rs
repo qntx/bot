@@ -23,6 +23,8 @@ pub enum RetryDecision {
     FailOverCap {
         /// The delay the server requested.
         requested_ms: f64,
+        /// The configured limit it exceeded.
+        max_ms: f64,
     },
 }
 
@@ -146,6 +148,7 @@ pub fn provider_retry_decision(
         if cap > 0.0 && delay > cap {
             return RetryDecision::FailOverCap {
                 requested_ms: delay,
+                max_ms: cap,
             };
         }
         return RetryDecision::Retry { delay_ms: delay };
@@ -203,6 +206,20 @@ pub fn openai_retry_decision(
     RetryDecision::Retry {
         delay_ms: default_backoff_ms(max_retries - retries_remaining, rand),
     }
+}
+
+/// The plain error `validateServerRetryDelayMs` throws when a server delay
+/// exceeds the cap. `provider_error_message` is the underlying SDK error's
+/// own `message`; it is not provider-formatted again.
+#[must_use]
+pub fn retry_delay_cap_message(
+    requested_ms: f64,
+    max_ms: f64,
+    provider_error_message: &str,
+) -> String {
+    let requested = crate::text::js_number_to_string((requested_ms / 1000.0).ceil());
+    let maximum = crate::text::js_number_to_string((max_ms / 1000.0).ceil());
+    format!("Server requested {requested}s retry delay (max: {maximum}s). {provider_error_message}")
 }
 
 /// Uniform `[0, 1)` jitter source for retry backoff (`Math.random` in
