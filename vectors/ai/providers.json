@@ -82,7 +82,31 @@
             "source": "ANT_LING_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "Ling-3.0-flash",
+            "baseUrl": "https://api.ant-ling.com/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "anthropic",
@@ -290,7 +314,31 @@
             "source": "ANTHROPIC_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "baseUrl": "https://api.anthropic.com",
+            "method": "POST",
+            "path": "/v1/messages?beta=true"
+          }
+        ]
+      }
     },
     {
       "id": "baseten",
@@ -369,7 +417,31 @@
             "source": "BASETEN_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "deepseek-ai/DeepSeek-V4-Pro-0813",
+            "baseUrl": "https://inference.baseten.co/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "cerebras",
@@ -448,7 +520,31 @@
             "source": "CEREBRAS_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "gpt-oss-120b",
+            "baseUrl": "https://api.cerebras.ai/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "deepseek",
@@ -527,7 +623,31 @@
             "source": "DEEPSEEK_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "deepseek-flash",
+            "baseUrl": "https://api.deepseek.com",
+            "method": "POST",
+            "path": "/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "fireworks",
@@ -606,7 +726,38 @@
             "source": "FIREWORKS_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "accounts/fireworks/models/deepseek-v4p1-flash",
+            "baseUrl": "https://api.fireworks.ai/inference",
+            "method": "POST",
+            "path": "/inference/v1/messages?beta=true"
+          },
+          {
+            "api": "openai-completions",
+            "modelId": "accounts/fireworks/models/glm-5p3",
+            "baseUrl": "https://api.fireworks.ai/inference/v1",
+            "method": "POST",
+            "path": "/inference/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "google",
@@ -685,7 +836,31 @@
             "source": "GEMINI_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "google-generative-ai",
+            "modelId": "deep-research-max-preview-04-2026",
+            "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+            "method": "POST",
+            "path": "/v1beta/models/deep-research-max-preview-04-2026:streamGenerateContent?alt=sse"
+          }
+        ]
+      }
     },
     {
       "id": "google-vertex",
@@ -887,7 +1062,31 @@
             "source": "GOOGLE_CLOUD_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "google-vertex",
+            "modelId": "gemini-3-flash-preview",
+            "baseUrl": "https://{location}-aiplatform.googleapis.com",
+            "method": "POST",
+            "path": "/v1/publishers/google/models/gemini-3-flash-preview:streamGenerateContent?alt=sse"
+          }
+        ]
+      }
     },
     {
       "id": "groq",
@@ -966,7 +1165,31 @@
             "source": "GROQ_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "openai/gpt-oss-120b",
+            "baseUrl": "https://api.groq.com/openai/v1",
+            "method": "POST",
+            "path": "/openai/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "huggingface",
@@ -1045,7 +1268,31 @@
             "source": "HF_TOKEN"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "Amazon-FMR/Ergo",
+            "baseUrl": "https://router.huggingface.co/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "kimi-coding",
@@ -1124,7 +1371,31 @@
             "source": "KIMI_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "k3",
+            "baseUrl": "https://api.kimi.com/coding/v1",
+            "method": "POST",
+            "path": "/coding/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "meta",
@@ -1203,7 +1474,31 @@
             "source": "META_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-responses",
+            "modelId": "muse-ember-1.0",
+            "baseUrl": "https://api.meta.ai/v1",
+            "method": "POST",
+            "path": "/v1/responses"
+          }
+        ]
+      }
     },
     {
       "id": "minimax",
@@ -1282,7 +1577,31 @@
             "source": "MINIMAX_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "MiniMax-M2.7",
+            "baseUrl": "https://api.minimax.io/anthropic",
+            "method": "POST",
+            "path": "/anthropic/v1/messages?beta=true"
+          }
+        ]
+      }
     },
     {
       "id": "minimax-cn",
@@ -1361,7 +1680,31 @@
             "source": "MINIMAX_CN_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "MiniMax-M2.7",
+            "baseUrl": "https://api.minimaxi.com/anthropic",
+            "method": "POST",
+            "path": "/anthropic/v1/messages?beta=true"
+          }
+        ]
+      }
     },
     {
       "id": "moonshotai",
@@ -1440,7 +1783,31 @@
             "source": "MOONSHOT_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "kimi-k2.6",
+            "baseUrl": "https://api.moonshot.ai/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "moonshotai-cn",
@@ -1519,7 +1886,31 @@
             "source": "MOONSHOT_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "kimi-k2.6",
+            "baseUrl": "https://api.moonshot.cn/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "nvidia",
@@ -1598,7 +1989,31 @@
             "source": "NVIDIA_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "minimaxai/minimax-m3.1-flash",
+            "baseUrl": "https://integrate.api.nvidia.com/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "openai",
@@ -1677,7 +2092,31 @@
             "source": "OPENAI_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-responses",
+            "modelId": "chat-latest",
+            "baseUrl": "https://api.openai.com/v1",
+            "method": "POST",
+            "path": "/v1/responses"
+          }
+        ]
+      }
     },
     {
       "id": "opencode",
@@ -1757,6 +2196,51 @@
           }
         }
       ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "baseUrl": "https://opencode.ai/inference/anthropic",
+            "method": "POST",
+            "path": "/inference/anthropic/v1/messages?beta=true"
+          },
+          {
+            "api": "google-generative-ai",
+            "modelId": "gemini-3.5-flash",
+            "baseUrl": "https://opencode.ai/inference/google/v1beta",
+            "method": "POST",
+            "path": "/inference/google/v1beta/models/gemini-3.5-flash:streamGenerateContent?alt=sse"
+          },
+          {
+            "api": "openai-completions",
+            "modelId": "amazon-ergo-1.0",
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "method": "POST",
+            "path": "/inference/openai/v1/chat/completions"
+          },
+          {
+            "api": "openai-responses",
+            "modelId": "gpt-5",
+            "baseUrl": "https://opencode.ai/inference/openai/v1",
+            "method": "POST",
+            "path": "/inference/openai/v1/responses"
+          }
+        ]
+      },
       "openCodeHeaders": {
         "modelId": "amazon-ergo-1.0",
         "modelApi": "openai-completions",
@@ -1935,6 +2419,51 @@
           }
         }
       ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-5-5",
+            "baseUrl": "https://opencode.ai/inference/go/anthropic",
+            "method": "POST",
+            "path": "/inference/go/anthropic/v1/messages?beta=true"
+          },
+          {
+            "api": "google-generative-ai",
+            "modelId": "gemini-4-argon",
+            "baseUrl": "https://opencode.ai/inference/go/google/v1beta",
+            "method": "POST",
+            "path": "/inference/go/google/v1beta/models/gemini-4-argon:streamGenerateContent?alt=sse"
+          },
+          {
+            "api": "openai-completions",
+            "modelId": "beam-contributor",
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "method": "POST",
+            "path": "/inference/go/openai/v1/chat/completions"
+          },
+          {
+            "api": "openai-responses",
+            "modelId": "gpt-5.6-luna",
+            "baseUrl": "https://opencode.ai/inference/go/openai/v1",
+            "method": "POST",
+            "path": "/inference/go/openai/v1/responses"
+          }
+        ]
+      },
       "openCodeHeaders": {
         "modelId": "beam-contributor",
         "modelApi": "openai-completions",
@@ -2112,7 +2641,38 @@
             "source": "OPENROUTER_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "~anthropic/claude-fable-latest",
+            "baseUrl": "https://openrouter.ai/api",
+            "method": "POST",
+            "path": "/api/v1/messages?beta=true"
+          },
+          {
+            "api": "openai-completions",
+            "modelId": "~deepseek/deepseek-flash-latest",
+            "baseUrl": "https://openrouter.ai/api/v1",
+            "method": "POST",
+            "path": "/api/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "qwen-token-plan",
@@ -2235,7 +2795,31 @@
             "source": "QWEN_TOKEN_PLAN_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "deepseek-v4-flash-0731",
+            "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+            "method": "POST",
+            "path": "/compatible-mode/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "qwen-token-plan-cn",
@@ -2358,7 +2942,31 @@
             "source": "QWEN_TOKEN_PLAN_CN_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "deepseek-v4-flash-0731",
+            "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+            "method": "POST",
+            "path": "/compatible-mode/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "qwen-token-plan-individual",
@@ -2481,7 +3089,31 @@
             "source": "QWEN_TOKEN_PLAN_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "deepseek-v4-flash-0731",
+            "baseUrl": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1",
+            "method": "POST",
+            "path": "/compatible-mode/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "qwen-token-plan-individual-cn",
@@ -2604,7 +3236,31 @@
             "source": "QWEN_TOKEN_PLAN_CN_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "deepseek-v4-flash-0731",
+            "baseUrl": "https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1",
+            "method": "POST",
+            "path": "/compatible-mode/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "together",
@@ -2683,7 +3339,31 @@
             "source": "TOGETHER_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "deepseek-ai/DeepSeek-V4.1-Flash",
+            "baseUrl": "https://api.together.ai/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "vercel-ai-gateway",
@@ -2762,7 +3442,31 @@
             "source": "AI_GATEWAY_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "alibaba/qwen-3-14b",
+            "baseUrl": "https://ai-gateway.vercel.sh",
+            "method": "POST",
+            "path": "/v1/messages?beta=true"
+          }
+        ]
+      }
     },
     {
       "id": "xai",
@@ -2841,7 +3545,31 @@
             "source": "XAI_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-responses",
+            "modelId": "grok-4.3",
+            "baseUrl": "https://api.x.ai/v1",
+            "method": "POST",
+            "path": "/v1/responses"
+          }
+        ]
+      }
     },
     {
       "id": "xiaomi",
@@ -2920,7 +3648,31 @@
             "source": "XIAOMI_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "mimo-v2.6-flash",
+            "baseUrl": "https://api.xiaomimimo.com/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "xiaomi-token-plan-ams",
@@ -2999,7 +3751,31 @@
             "source": "XIAOMI_TOKEN_PLAN_AMS_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "mimo-v2.6-flash",
+            "baseUrl": "https://token-plan-ams.xiaomimimo.com/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "xiaomi-token-plan-cn",
@@ -3078,7 +3854,31 @@
             "source": "XIAOMI_TOKEN_PLAN_CN_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "mimo-v2.6-flash",
+            "baseUrl": "https://token-plan-cn.xiaomimimo.com/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "xiaomi-token-plan-sgp",
@@ -3157,7 +3957,31 @@
             "source": "XIAOMI_TOKEN_PLAN_SGP_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "mimo-v2.6-flash",
+            "baseUrl": "https://token-plan-sgp.xiaomimimo.com/v1",
+            "method": "POST",
+            "path": "/v1/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "zai",
@@ -3236,7 +4060,31 @@
             "source": "ZAI_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "glm-4.7",
+            "baseUrl": "https://api.z.ai/api/coding/paas/v4",
+            "method": "POST",
+            "path": "/api/coding/paas/v4/chat/completions"
+          }
+        ]
+      }
     },
     {
       "id": "zai-coding-cn",
@@ -3315,7 +4163,31 @@
             "source": "ZAI_CODING_CN_API_KEY"
           }
         }
-      ]
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "glm-5.3",
+            "baseUrl": "https://open.bigmodel.cn/api/coding/paas/v4",
+            "method": "POST",
+            "path": "/api/coding/paas/v4/chat/completions"
+          }
+        ]
+      }
     }
   ]
 }

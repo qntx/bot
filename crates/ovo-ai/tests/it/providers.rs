@@ -12,14 +12,14 @@ use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, Credential};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::models::CreateModelsOptions;
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
-use ovo_ai::provider::{ModelType, Provider, model_ids};
+use ovo_ai::provider::{ModelType, Provider, SpecProvider, model_ids};
 use ovo_ai::providers::{builtin_models, builtin_providers};
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::context::Context;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value, json};
-use wiremock::matchers::{method, path};
+use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ADC_VECTOR_HOME: &str = "/home/vertex-adc";
@@ -185,6 +185,7 @@ async fn static_chat_inventory() {
         let model_ids: Vec<&str> = models.iter().map(|model| model.id.as_str()).collect();
         assert_eq!(model_ids, catalog_ids, "{id}: chat models");
     }
+    replay_api_requests(&providers).await;
     replay_opencode_session_headers(&providers).await;
 }
 
@@ -330,9 +331,10 @@ async fn static_chat_credentials() {
     );
 }
 
-/// The fixed successful openai-completions response the OpenCode header
-/// replay consumes; only the request headers are under test.
-async fn serve_opencode_completions() -> MockServer {
+/// A fixed successful openai-completions response. API-dispatch replays only
+/// inspect the request; non-completions adapters may report this body as a
+/// stream error after it arrives.
+async fn serve_sse() -> MockServer {
     let server = MockServer::start().await;
     let sse = concat!(
         "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":0,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n",
@@ -341,7 +343,6 @@ async fn serve_opencode_completions() -> MockServer {
         "\n"
     );
     Mock::given(method("POST"))
-        .and(path("/chat/completions"))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
@@ -397,10 +398,130 @@ fn recorded_request_headers(request: &wiremock::Request) -> Map<String, Value> {
     headers
 }
 
+/// Rebase a catalog model URL onto the local server while keeping its
+/// upstream path prefix, so the request path can be compared byte-for-byte.
+/// Vertex's template base is not a custom base upstream: an API key uses the
+/// global express endpoint, whose shape the local root reproduces.
+fn local_model_base_url(server: &MockServer, base_url: &str, provider: &str) -> String {
+    if provider == "google-vertex" {
+        return server.uri();
+    }
+    let parsed =
+        url::Url::parse(base_url).unwrap_or_else(|e| panic!("{provider}: baseUrl {base_url}: {e}"));
+    match parsed.path() {
+        "/" => server.uri(),
+        path => format!("{}{path}", server.uri()),
+    }
+}
+
+fn captured_api_options(value: &Value) -> StreamOptions {
+    let mut options = StreamOptions::default();
+    let api_key = value["apiKey"]
+        .as_str()
+        .unwrap_or_else(|| panic!("captured options apiKey"));
+    options.api_key = Some(secrecy::SecretString::from(String::from(api_key)));
+    let max_retries = value["maxRetries"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("captured options maxRetries"));
+    options.max_retries =
+        Some(u32::try_from(max_retries).unwrap_or_else(|e| panic!("captured maxRetries: {e}")));
+    options
+}
+
+/// One captured request per API proves each factory wires the protocol pi
+/// declares: the path of an Anthropic, Responses, Completions, Gemini, or
+/// Vertex endpoint differs before any response semantics enter.
+async fn replay_api_requests(providers: &[SpecProvider]) {
+    for case in vectors() {
+        let provider_id = case["id"].as_str().unwrap_or("?");
+        let provider = providers
+            .iter()
+            .find(|provider| provider.id() == provider_id)
+            .unwrap_or_else(|| panic!("{provider_id}: provider"));
+        let request_cases = &case["apiRequests"];
+        let captures: Vec<&Value> = request_cases["cases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .collect();
+        assert!(!captures.is_empty(), "{provider_id}: no API requests");
+        let mut capture_apis: Vec<&str> = captures
+            .iter()
+            .filter_map(|capture| capture["api"].as_str())
+            .collect();
+        capture_apis.sort_unstable();
+        let provider_models = provider.get_models();
+        let mut model_apis: Vec<&str> = provider_models
+            .iter()
+            .map(|model| model.api.as_str())
+            .collect();
+        model_apis.sort_unstable();
+        model_apis.dedup();
+        assert_eq!(capture_apis, model_apis, "{provider_id}: captured APIs");
+        for capture in captures {
+            let api = capture["api"].as_str().unwrap_or("?");
+            let model_id = capture["modelId"].as_str().unwrap_or("?");
+            let server = serve_sse().await;
+            let mut model = provider
+                .get_models()
+                .iter()
+                .find(|model| model.id == model_id)
+                .unwrap_or_else(|| panic!("{provider_id}/{api}: model {model_id}"))
+                .clone();
+            assert_eq!(
+                capture["baseUrl"].as_str(),
+                Some(model.base_url.as_str()),
+                "{provider_id}/{api}: model baseUrl"
+            );
+            assert_eq!(
+                capture["api"].as_str(),
+                Some(model.api.as_str()),
+                "{provider_id}/{api}: model api"
+            );
+            let base_url = capture["baseUrl"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{provider_id}/{api}: captured baseUrl"));
+            model.base_url = local_model_base_url(&server, base_url, provider_id);
+            let context: Context = serde_json::from_value(request_cases["context"].clone())
+                .unwrap_or_else(|e| panic!("{provider_id}/{api}: context: {e}"));
+            let stream = provider.stream(
+                &model,
+                normalize_context(&context),
+                captured_api_options(&request_cases["options"]),
+            );
+            // The response is only a local double. A non-matching protocol may
+            // report it as a stream error; the already-captured request is the
+            // behavior under test.
+            let _ = stream.result().await;
+            let requests = server.received_requests().await.unwrap_or_default();
+            assert_eq!(
+                requests.len(),
+                1,
+                "{provider_id}/{api}: request count for {model_id}"
+            );
+            let request = &requests[0];
+            assert_eq!(
+                request.method.as_str(),
+                capture["method"].as_str().unwrap_or("?"),
+                "{provider_id}/{api}: method"
+            );
+            let path = request.url.query().map_or_else(
+                || request.url.path().to_owned(),
+                |query| format!("{}?{query}", request.url.path()),
+            );
+            assert_eq!(
+                path,
+                capture["path"].as_str().unwrap_or("?"),
+                "{provider_id}/{api}: path"
+            );
+        }
+    }
+}
+
 /// OpenCode's private provider wrapper maps `sessionId` to exactly one
 /// `x-opencode-session` header on both request methods, while a caller-set
 /// key of any case wins — including `null`, which suppresses it.
-async fn replay_opencode_session_headers(providers: &[ovo_ai::provider::SpecProvider]) {
+async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
     let cases = vectors();
     let header_cases: Vec<&Value> = cases
         .iter()
@@ -424,9 +545,29 @@ async fn replay_opencode_session_headers(providers: &[ovo_ai::provider::SpecProv
             Some("openai-completions"),
             "{provider_id}: header replay uses the completions adapter"
         );
-        for capture in headers_case["cases"].as_array().into_iter().flatten() {
+        let captures: Vec<&Value> = headers_case["cases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .collect();
+        let capture_names: Vec<&str> = captures
+            .iter()
+            .filter_map(|capture| capture["name"].as_str())
+            .collect();
+        assert_eq!(
+            capture_names,
+            [
+                "stream-session",
+                "stream-simple-session",
+                "stream-caller-header",
+                "stream-caller-null",
+                "stream-simple-no-session"
+            ],
+            "{provider_id}: OpenCode header cases"
+        );
+        for capture in captures {
             let name = capture["name"].as_str().unwrap_or("?");
-            let server = serve_opencode_completions().await;
+            let server = serve_sse().await;
             let mut model = provider
                 .get_models()
                 .iter()

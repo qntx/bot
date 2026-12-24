@@ -23,7 +23,7 @@ type Provider = {
   baseUrl?: string;
   headers?: unknown;
   auth: { apiKey?: { name: string; resolve: Resolve }; oauth?: { name: string } };
-  getModels: () => Array<{ id: string; api: string }>;
+  getModels: () => Array<{ id: string; api: string; baseUrl?: string }>;
   stream: (model: unknown, context: unknown, options: Json) => { result: () => Promise<unknown> };
   streamSimple: (
     model: unknown,
@@ -116,7 +116,12 @@ const SSE = [
   "",
 ].join("\n");
 
-type CapturedRequest = { url: string; headers: Record<string, string>; body: string };
+type CapturedRequest = {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string;
+};
 
 /** A `fetch` double that records the request the real provider dispatch assembles. */
 function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
@@ -131,6 +136,7 @@ function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
     }
     recorded.push({
       url: url instanceof URL ? url.href : typeof url === "string" ? url : url.url,
+      method: init?.method ?? (url instanceof Request ? url.method : "GET"),
       headers,
       body: typeof init?.body === "string" ? init.body : await new Response(init?.body).text(),
     });
@@ -142,6 +148,43 @@ function errorOf(message: unknown): string | undefined {
   return typeof message === "object" && message !== null && "errorMessage" in message
     ? String(message.errorMessage)
     : undefined;
+}
+
+/** Capture one direct-provider request for every chat API a provider serves. */
+async function captureApiRequests(provider: Provider): Promise<Json> {
+  const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+  const options = { apiKey: "sk-test", maxRetries: 0 };
+  const byApi = new Map<string, { id: string; api: string; baseUrl?: string }>();
+  for (const model of provider.getModels()) {
+    if (!byApi.has(model.api)) {
+      byApi.set(model.api, model);
+    }
+  }
+  const captured: Json[] = [];
+  for (const [api, model] of byApi) {
+    const recorded: CapturedRequest[] = [];
+    let failure: unknown;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- one recorded request per API, in catalog order
+      await provider.stream(model, context, { ...options, fetch: captureFetch(recorded) }).result();
+    } catch (error) {
+      failure = error;
+    }
+    const [request] = recorded;
+    if (request === undefined) {
+      const detail = failure instanceof Error ? `: ${failure.message}` : "";
+      throw new Error(`${provider.id}/${api}: no request${detail}`);
+    }
+    const url = new URL(request.url);
+    captured.push({
+      api,
+      modelId: model.id,
+      baseUrl: model.baseUrl ?? null,
+      method: request.method,
+      path: `${url.pathname}${url.search}`,
+    });
+  }
+  return { context, options, cases: captured };
 }
 
 /** Capture direct-provider `stream`/`streamSimple` request headers for one OpenCode provider. */
@@ -489,6 +532,13 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
       result: result ?? null,
     });
   }
+  // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
+  const apiRequests = await captureApiRequests(provider);
+  const openCodeHeaders =
+    provider.id === "opencode" || provider.id === "opencode-go"
+      ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
+        await captureOpenCodeHeaders(provider)
+      : undefined;
   cases.push({
     id: provider.id,
     name: provider.name,
@@ -497,10 +547,8 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
     apiKeyAuth: apiKey?.name ?? null,
     oauth: provider.auth.oauth?.name ?? null,
     resolutions,
-    ...(provider.id === "opencode" || provider.id === "opencode-go"
-      ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
-        { openCodeHeaders: await captureOpenCodeHeaders(provider) }
-      : {}),
+    apiRequests,
+    ...(openCodeHeaders === undefined ? {} : { openCodeHeaders }),
   });
 }
 if (cases.length !== registered.size) {
