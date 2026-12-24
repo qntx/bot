@@ -186,11 +186,51 @@ async fn registrar_transactions() {
         .await
         .expect("displaced handler");
     assert_eq!(loaded.diagnostics().len(), 2);
-    assert!(loaded.diagnostics().iter().any(|e| matches!(e, ExtensionError::At { owner, source, .. } if owner == "replaced" && **source == ExtensionError::Replaced)), "missing replacement warning");
-    assert!(loaded.diagnostics().iter().any(|e| matches!(e, ExtensionError::At { owner, source, .. } if owner == "second" && matches!(**source, ExtensionError::ToolConflict { .. }))), "missing tool conflict");
+    assert!(
+        loaded.diagnostics().iter().any(|error| matches!(error,
+            ExtensionError::At { owner, source, .. }
+                if owner == "replaced" && **source == ExtensionError::Replaced
+        )),
+        "missing replacement warning"
+    );
+    assert!(
+        loaded.diagnostics().iter().any(|error| matches!(error,
+            ExtensionError::At { owner, source, .. } if owner == "second" &&
+                matches!(&**source, ExtensionError::ToolConflict { winner, name }
+                    if winner == "first" && name == "search")
+        )),
+        "missing tool conflict"
+    );
 }
 
 proptest! {
+    #[test]
+    fn registrar_replacement(
+        order in Just(vec!["builtin", "optional"]).prop_shuffle(),
+        collision in prop::sample::select(vec!["tool", "command", "flag", "none"]),
+        failed in any::<bool>(),
+    ) {
+        let items = order.into_iter().map(|id| {
+            if id == "optional" {
+                return factory(id, ExtensionKind::Replaceable, all);
+            }
+            factory(id, ExtensionKind::Builtin, move |r| {
+                match collision {
+                    "tool" => r.register_tool(tool("object"))?,
+                    "command" => r.register_command(command("name"))?,
+                    "flag" => r.register_flag(flag("verbose"))?,
+                    _ => r.register_command(command("verbose"))?,
+                }
+                if failed { Err(ExtensionError::Failed) } else { Ok(()) }
+            })
+        }).collect();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("runtime");
+        let loaded = runtime.block_on(Runner::load(items));
+        let displaced = !failed && collision != "none";
+        prop_assert_eq!(loaded.entry_renderers().is_empty(), displaced);
+        prop_assert_eq!(loaded.diagnostics().len(), usize::from(failed || displaced));
+    }
+
     #[test]
     fn registrar_suffixes(order in Just(vec!["a", "b", "literal", "failed"]).prop_shuffle(), duplicate in any::<bool>()) {
         let items = order.iter().map(|&id| factory(id, ExtensionKind::Linked, move |r| {
@@ -225,13 +265,13 @@ fn input(
 }
 
 fn edit(suffix: &'static str) -> Handler {
-    Handler::Input(Box::new(move |mut text| {
+    input(move |mut text| {
         Box::pin(async move {
             tokio::task::yield_now().await;
             text.push_str(suffix);
             Ok(text)
         })
-    }))
+    })
 }
 
 fn decide(text: String) -> BoxFuture<'static, Result<String, ExtensionError>> {
@@ -327,6 +367,8 @@ async fn deadline() {
 async fn notifications() {
     let later = Arc::new(OnceLock::<Subscription>::new());
     let remove = Arc::clone(&later);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let initial = Arc::clone(&calls);
     let sender = factory("sender", ExtensionKind::Linked, move |r| {
         r.on(Handler::SessionStart(Box::new(|header, bus| {
             Box::pin(async move {
@@ -334,10 +376,12 @@ async fn notifications() {
                 Ok(())
             })
         })));
+        let before = Arc::clone(&initial);
         let handle = Arc::clone(&remove);
         r.on(Handler::Bus(
             "ready".into(),
             Box::new(move |_| {
+                before.fetch_add(1, Ordering::Relaxed);
                 let sub = handle.get().expect("listener");
                 sub.unsubscribe();
                 sub.unsubscribe();
@@ -346,7 +390,6 @@ async fn notifications() {
         ));
         Ok(())
     });
-    let calls = Arc::new(AtomicUsize::new(0));
     let delivered = Arc::clone(&calls);
     let receiver = factory("receiver", ExtensionKind::Linked, move |r| {
         r.on(Handler::Bus(
@@ -359,7 +402,7 @@ async fn notifications() {
                 "ready".into(),
                 Box::new(move |value| {
                     assert_eq!(value, "session", "bus payload");
-                    count.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(count.fetch_add(1, Ordering::Relaxed), 1, "delivery order");
                     Box::pin(async { Ok(()) })
                 }),
             )))
@@ -378,7 +421,7 @@ async fn notifications() {
         .expect("notify");
     assert_eq!(
         calls.load(Ordering::Relaxed),
-        1,
+        2,
         "unsubscribe preserves snapshot"
     );
     assert!(
@@ -391,7 +434,11 @@ async fn notifications() {
             .await
             .expect("bus");
     }
-    assert_eq!(calls.load(Ordering::Relaxed), 1, "no subsequent delivery");
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        3,
+        "only the first listener remains on the original runner"
+    );
 }
 
 proptest! {
