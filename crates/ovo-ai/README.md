@@ -24,7 +24,7 @@ The crate ships 35 built-in providers — `ant-ling`, `anthropic`,
 `qwen-token-plan-cn`, `qwen-token-plan-individual`,
 `qwen-token-plan-individual-cn`, `together`, `vercel-ai-gateway`, `xai`,
 `xiaomi`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`,
-`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over six API
+`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over six streaming API
 families: `anthropic-messages`, `azure-openai-responses`,
 `openai-completions`, `openai-responses`, `google-generative-ai` and
 `google-vertex`. Model catalogs for every provider are embedded at

@@ -200,7 +200,11 @@ async function captureApiRequests(provider: Provider): Promise<Json> {
   return { context, options, cases: captured };
 }
 
-/** The OpenCode session cases, direct and through `Models`, across every declared API. */
+/**
+ * The OpenCode session cases, direct and through `Models`. The direct captures cover every declared
+ * API on both methods; the captures through `Models` use Completions only and prove the shared
+ * header merge, which is API-independent.
+ */
 async function captureOpenCodeHeaders(provider: Provider): Promise<Json> {
   const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
   const byApi = new Map<string, { id: string; api: string; baseUrl?: string }>();
