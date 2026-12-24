@@ -350,7 +350,11 @@ impl CatalogStore {
     ) -> Result<(), CatalogStoreError> {
         let value = serde_json::to_value(entry)
             .map_err(|source| self.json(CatalogJsonError::Serialize { source }))?;
-        decode_entry(id, &value).map_err(|source| self.json(source))?;
+        let validation_document = std::collections::BTreeMap::from([(id, &value)]);
+        let text = to_string_pretty_exact(&validation_document).map_err(|error| {
+            self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        })?;
+        parse_document(&self.path, text.as_bytes())?;
         self.mutate(cancelled, |document| {
             document.insert(id.to_owned(), value);
         })
@@ -642,6 +646,44 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), before, "cost {cost}");
             assert_eq!(store.read("neighbor").unwrap(), Some(empty_entry()));
         }
+    }
+
+    fn entry_with_nested_arrays(depth: usize) -> ModelsStoreEntry {
+        let model = to_string_pretty_exact(&chat_model_json("deep-model")).unwrap();
+        let model = model.strip_suffix('}').unwrap();
+        let nested = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
+        let model = format!("{model},\"extension\":{nested}}}");
+        let text = format!("{{\"models\":[{model}],\"checkedAt\":1}}");
+        from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn entry_too_deep_for_the_document_is_rejected_on_write() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        let store = CatalogStore::new(&path);
+        store.write("neighbor", &empty_entry()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let too_deep = entry_with_nested_arrays(124);
+        let error = store.write("alpha", &too_deep).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                CatalogStoreError::Json {
+                    source: CatalogJsonError::Parse { .. },
+                    ..
+                }
+            ),
+            "not a parse error: {error}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(store.read("neighbor").unwrap(), Some(empty_entry()));
+
+        let deepest_loadable = entry_with_nested_arrays(123);
+        store.write("alpha", &deepest_loadable).unwrap();
+        assert_eq!(store.read("neighbor").unwrap(), Some(empty_entry()));
+        assert_eq!(store.read("alpha").unwrap(), Some(deepest_loadable));
     }
 
     #[test]
