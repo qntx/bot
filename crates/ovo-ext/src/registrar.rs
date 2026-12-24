@@ -6,7 +6,8 @@ use ovo_agent::AgentTool;
 use ovo_ai::provider::BoxFuture;
 use serde_json::Value;
 
-use crate::{ExtensionError, ExtensionKind};
+use crate::runner::Listener;
+use crate::{ExtensionError, ExtensionKind, Handler, Subscription};
 
 /// A resolved registration and its provenance.
 #[derive(Debug)]
@@ -77,6 +78,7 @@ pub type Renderer = fn(&Value) -> View;
 
 #[derive(Default)]
 pub(super) struct Registrations {
+    pub listeners: Vec<Listener>,
     pub tools: Vec<Contribution<Arc<dyn AgentTool>>>,
     pub flags: Vec<Contribution<Flag>>,
     pub commands: Vec<Contribution<Command>>,
@@ -119,6 +121,13 @@ impl Registrar {
             name,
             value,
         }
+    }
+
+    /// Subscribe in registration order. Dropping the handle keeps the listener active.
+    pub fn on(&mut self, handler: Handler) -> Subscription {
+        let (listener, subscription) = Listener::new(self.owner.clone(), handler);
+        self.batch.listeners.push(listener);
+        subscription
     }
 
     /// Register a callable tool.
@@ -231,6 +240,7 @@ impl Registrations {
                 diagnostics.push(ExtensionError::Replaced.at(&r.owner, "register"));
                 continue;
             }
+            result.listeners.extend(r.batch.listeners);
             result.tools.extend(r.batch.tools);
             result.flags.extend(r.batch.flags);
             result.commands.extend(r.batch.commands);

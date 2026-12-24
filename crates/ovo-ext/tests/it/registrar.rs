@@ -1,13 +1,18 @@
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use ovo_agent::{AgentTool, ToolCallRequest, ToolRun};
 use ovo_ai::provider::BoxFuture;
 use ovo_ai::types::tool::Tool;
 use ovo_ext::{
-    Command, Extension, ExtensionError, ExtensionKind, Flag, FlagKind, Registrar, Runner, View,
+    Command, Extension, ExtensionError, ExtensionEvent, ExtensionKind, Flag, FlagKind, Handler,
+    Registrar, Runner, Subscription, View,
 };
+use ovo_session::{NewSessionOptions, Session, SystemSources};
 use proptest::prelude::*;
 use serde_json::Value;
+use tokio::time::{self, Instant};
 
 struct Factory<F> {
     id: &'static str,
@@ -94,6 +99,7 @@ fn all(r: &mut Registrar) -> Result<(), ExtensionError> {
 async fn registrar_transactions() {
     let failed = factory("broken", ExtensionKind::Linked, |r| {
         all(r)?;
+        r.on(input(|_| panic!("failed subscription ran")));
         Err(ExtensionError::Failed)
     });
     let runner = Runner::load(vec![failed]).await;
@@ -104,6 +110,10 @@ async fn registrar_transactions() {
             && runner.entry_renderers().is_empty(),
         "failed factory leaked declarations"
     );
+    runner
+        .dispatch(ExtensionEvent::Input(String::new()))
+        .await
+        .expect("discarded handler");
     assert!(runner.flags().is_empty(), "failed factory leaked a flag");
     assert!(
         matches!(runner.diagnostics(), [ExtensionError::At { owner, event: "register", source }] if owner == "broken" && **source == ExtensionError::Failed),
@@ -130,6 +140,7 @@ async fn registrar_transactions() {
     let second = factory("second", ExtensionKind::Builtin, all);
     let replaced = factory("replaced", ExtensionKind::Replaceable, |r| {
         all(r)?;
+        r.on(input(|_| panic!("displaced subscription ran")));
         r.register_flag(flag("exclusive"))
     });
     let disabled = factory("disabled", ExtensionKind::Builtin, |_| {
@@ -170,6 +181,10 @@ async fn registrar_transactions() {
         (loaded.entry_renderers()[0].value)(&Value::Null),
         View::Lines(vec![])
     );
+    loaded
+        .dispatch(ExtensionEvent::Input(String::new()))
+        .await
+        .expect("displaced handler");
     assert_eq!(loaded.diagnostics().len(), 2);
     assert!(loaded.diagnostics().iter().any(|e| matches!(e, ExtensionError::At { owner, source, .. } if owner == "replaced" && **source == ExtensionError::Replaced)), "missing replacement warning");
     assert!(loaded.diagnostics().iter().any(|e| matches!(e, ExtensionError::At { owner, source, .. } if owner == "second" && matches!(**source, ExtensionError::ToolConflict { .. }))), "missing tool conflict");
@@ -200,5 +215,198 @@ proptest! {
         };
         prop_assert_eq!(loaded.commands().iter().map(|c| c.owner.as_str()).collect::<Vec<_>>(), owners);
         prop_assert_eq!(loaded.commands().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), expected);
+    }
+}
+
+fn input(
+    f: impl Fn(String) -> BoxFuture<'static, Result<String, ExtensionError>> + Send + Sync + 'static,
+) -> Handler {
+    Handler::Input(Box::new(f))
+}
+
+fn edit(suffix: &'static str) -> Handler {
+    Handler::Input(Box::new(move |mut text| {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            text.push_str(suffix);
+            Ok(text)
+        })
+    }))
+}
+
+fn decide(text: String) -> BoxFuture<'static, Result<String, ExtensionError>> {
+    Box::pin(async move {
+        match text.as_str() {
+            "vetoab" => Err(ExtensionError::Veto),
+            "failab" => Err(ExtensionError::Failed),
+            "okab" => Ok(format!("{text}c")),
+            _ => panic!("unexpected input order"),
+        }
+    })
+}
+
+#[tokio::test(start_paused = true)]
+async fn registrar_composition() {
+    let first = factory("first", ExtensionKind::Linked, |r| {
+        r.on(edit("a"));
+        r.on(edit("b"));
+        Ok(())
+    });
+    let second = factory("second", ExtensionKind::Builtin, |r| {
+        r.on(input(decide));
+        r.on(input(|text| {
+            assert_eq!(text, "okabc");
+            Box::pin(std::future::ready(Ok(text)))
+        }));
+        Ok(())
+    });
+    let runner = Runner::load(vec![second, first]).await;
+    assert!(
+        matches!(runner.dispatch(ExtensionEvent::Input("ok".into())).await, Ok(ExtensionEvent::Input(text)) if text == "okabc"),
+        "chain edits"
+    );
+    for (input, expected) in [
+        ("veto", ExtensionError::Veto),
+        ("fail", ExtensionError::Failed),
+    ] {
+        let error = runner
+            .dispatch(ExtensionEvent::Input(input.into()))
+            .await
+            .expect_err("reject input");
+        assert!(
+            !error.to_string().contains(&format!("{input}ab")),
+            "input leaked"
+        );
+        assert!(
+            matches!(error, ExtensionError::At { owner, event: "input", source } if owner == "second" && *source == expected),
+            "wrong failure"
+        );
+    }
+    deadline().await;
+    notifications().await;
+}
+
+async fn deadline() {
+    let pending = Arc::new(());
+    let captured = Arc::clone(&pending);
+    let slow = factory("slow", ExtensionKind::Linked, move |r| {
+        let guard = Arc::clone(&captured);
+        r.on(input(move |text| {
+            let in_flight = Arc::clone(&guard);
+            Box::pin(async move {
+                let seconds = 30 + u64::from(text == "late");
+                time::sleep(Duration::from_secs(seconds)).await;
+                drop(in_flight);
+                Ok(text)
+            })
+        }));
+        r.on(input(|_| panic!("handler after timeout")));
+        Ok(())
+    });
+    let runner = Runner::load(vec![slow]).await;
+    let baseline = Arc::strong_count(&pending);
+    for input in ["late", "exact"] {
+        let start = Instant::now();
+        let mut dispatch = std::pin::pin!(runner.dispatch(ExtensionEvent::Input(input.into())));
+        assert!(
+            time::timeout(Duration::from_secs(29), &mut dispatch)
+                .await
+                .is_err(),
+            "early result"
+        );
+        assert_eq!(Arc::strong_count(&pending), baseline + 1, "future pending");
+        assert!(
+            matches!(dispatch.await, Err(ExtensionError::At { source, .. }) if *source == ExtensionError::Timeout),
+            "deadline"
+        );
+        assert_eq!(start.elapsed(), Duration::from_secs(30), "timeout instant");
+        assert_eq!(Arc::strong_count(&pending), baseline, "future dropped");
+    }
+}
+
+async fn notifications() {
+    let later = Arc::new(OnceLock::<Subscription>::new());
+    let remove = Arc::clone(&later);
+    let sender = factory("sender", ExtensionKind::Linked, move |r| {
+        r.on(Handler::SessionStart(Box::new(|header, bus| {
+            Box::pin(async move {
+                bus.emit("ready", Value::from(header.id())).await;
+                Ok(())
+            })
+        })));
+        let handle = Arc::clone(&remove);
+        r.on(Handler::Bus(
+            "ready".into(),
+            Box::new(move |_| {
+                let sub = handle.get().expect("listener");
+                sub.unsubscribe();
+                sub.unsubscribe();
+                Box::pin(async { Err(ExtensionError::Failed) })
+            }),
+        ));
+        Ok(())
+    });
+    let calls = Arc::new(AtomicUsize::new(0));
+    let delivered = Arc::clone(&calls);
+    let receiver = factory("receiver", ExtensionKind::Linked, move |r| {
+        r.on(Handler::Bus(
+            "other".into(),
+            Box::new(|_| panic!("wrong channel")),
+        ));
+        let count = Arc::clone(&delivered);
+        later
+            .set(r.on(Handler::Bus(
+                "ready".into(),
+                Box::new(move |value| {
+                    assert_eq!(value, "session", "bus payload");
+                    count.fetch_add(1, Ordering::Relaxed);
+                    Box::pin(async { Ok(()) })
+                }),
+            )))
+            .expect("one subscription");
+        Ok(())
+    });
+    let runner = Runner::load(vec![sender, receiver]).await;
+    let errors = runner.notification_errors();
+    let mut options = NewSessionOptions::default();
+    options.id = Some("session".into());
+    let session = Session::new("/", options, Arc::new(SystemSources)).expect("session");
+    assert_eq!(calls.load(Ordering::Relaxed), 0, "no dispatch during load");
+    runner
+        .dispatch(ExtensionEvent::SessionStart(session.header().clone()))
+        .await
+        .expect("notify");
+    assert_eq!(
+        calls.load(Ordering::Relaxed),
+        1,
+        "unsubscribe preserves snapshot"
+    );
+    assert!(
+        matches!(errors.borrow().as_ref(), Some(ExtensionError::At { owner, event: "bus", .. }) if owner == "sender"),
+        "isolated notification error"
+    );
+    for current in [&runner, &Runner::load(vec![]).await] {
+        current
+            .dispatch(ExtensionEvent::Bus("ready".into(), Value::Null))
+            .await
+            .expect("bus");
+    }
+    assert_eq!(calls.load(Ordering::Relaxed), 1, "no subsequent delivery");
+}
+
+proptest! {
+    #[test]
+    fn registrar_order(order in Just(vec!["a", "b", "c", "discard"]).prop_shuffle()) {
+        let items = order.iter().map(|&id| factory(id, ExtensionKind::Linked, move |r| {
+            r.on(edit(id));
+            if id == "discard" { return Err(ExtensionError::Failed); }
+            Ok(())
+        })).collect();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().expect("runtime");
+        let result = runtime.block_on(async {
+            Runner::load(items).await.dispatch(ExtensionEvent::Input(String::new())).await
+        });
+        let expected = order.concat().replace("discard", "");
+        prop_assert!(matches!(result, Ok(ExtensionEvent::Input(text)) if text == expected));
     }
 }

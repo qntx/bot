@@ -2900,6 +2900,7 @@ version = "0.10.0"
 dependencies = [
  "ovo-agent",
  "ovo-ai",
+ "ovo-session",
  "proptest",
  "serde_json",
  "thiserror 2.0.21",

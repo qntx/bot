@@ -8,7 +8,7 @@ mod runner;
 pub use registrar::{
     Command, CommandHandler, Contribution, Flag, FlagKind, Registrar, Renderer, View,
 };
-pub use runner::Runner;
+pub use runner::{Bus, ExtensionEvent, Handler, Runner, Subscription};
 
 /// A statically linked factory. Start background work only on session start.
 pub trait Extension: Send + Sync {
@@ -58,6 +58,12 @@ pub enum ExtensionError {
         /// First owner in load order.
         winner: String,
     },
+    /// The handler declined the operation.
+    #[error("operation vetoed")]
+    Veto,
+    /// The handler did not finish before the host deadline.
+    #[error("handler timed out")]
+    Timeout,
     /// The runner adds the owner and operation to the failure.
     #[error("{owner} ({event}): {source}")]
     At {
