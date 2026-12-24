@@ -101,6 +101,40 @@ jobs:
       - run: OVO_REQUIRE_SEARCH_TOOLS=1 cargo test -p ovo-tools --test it grep_vectors
       - run: OVO_REQUIRE_SEARCH_TOOLS=1 cargo test -p ovo-tools --test it find_vectors
 
+  sandbox-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: sandbox-macos
+      - run: cargo test -p ovo-tools -p ovo-host --test it sandbox
+
+  sandbox-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: sandbox-windows
+      - run: cargo test -p ovo-host --test it sandbox
+
   config-interop:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -173,7 +207,19 @@ jobs:
   gate:
     if: always()
     needs:
-      [ci, rust, features, vectors, search-tools, config-interop, toolchain, nightly-lint, fuzz]
+      [
+        ci,
+        rust,
+        features,
+        vectors,
+        search-tools,
+        sandbox-macos,
+        sandbox-windows,
+        config-interop,
+        toolchain,
+        nightly-lint,
+        fuzz,
+      ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
