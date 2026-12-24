@@ -851,6 +851,12 @@ mod tests {
         assert!(after.get("beta").is_some());
     }
 
+    fn replacement_entry() -> ModelsStoreEntry {
+        let mut entry = empty_entry();
+        entry.checked_at = Some(2);
+        entry
+    }
+
     #[test]
     fn cancellation_at_the_final_gate_keeps_the_bytes() {
         #[derive(Clone, Copy)]
@@ -865,8 +871,9 @@ mod tests {
                 store: &CatalogStore,
                 cancelled: impl Fn() -> bool,
             ) -> Result<(), CatalogStoreError> {
+                let write_entry = replacement_entry();
                 match self {
-                    Self::Write => store.write_cancellable("alpha", &empty_entry(), cancelled),
+                    Self::Write => store.write_cancellable("alpha", &write_entry, cancelled),
                     Self::Delete => store.delete_cancellable("alpha", cancelled),
                 }
             }
@@ -886,10 +893,19 @@ mod tests {
             });
             assert!(result.is_ok(), "counting run failed: {result:?}");
             let final_call = calls.get();
+            assert!(
+                final_call >= 3,
+                "cancellation gates missing: {final_call} calls"
+            );
             std::fs::write(&path, &before).unwrap();
 
             let gate_calls = std::cell::Cell::new(0_usize);
             let gated = operation.run(&store, || {
+                assert_eq!(
+                    std::fs::read(&path).unwrap(),
+                    before,
+                    "atomic write started before the final cancellation gate"
+                );
                 let call = gate_calls.get() + 1;
                 gate_calls.set(call);
                 call == final_call
