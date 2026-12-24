@@ -499,7 +499,7 @@ fn insert_reasoning(
 }
 
 /// `thinkingLevelMap[level] ?? level`.
-fn mapped_effort<'a>(model: &'a Model, level: &'a str) -> &'a str {
+pub(crate) fn mapped_effort<'a>(model: &'a Model, level: &'a str) -> &'a str {
     match model
         .thinking_level_map
         .as_ref()

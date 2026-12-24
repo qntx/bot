@@ -179,6 +179,7 @@ const VERTEX_CASES: EnvCase[] = [
 
 const PRIMARY_KEY: Record<string, string> = {
   anthropic: "ANTHROPIC_API_KEY",
+  azure: "AZURE_OPENAI_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
   google: "GEMINI_API_KEY",
   "google-vertex": "GOOGLE_CLOUD_API_KEY",

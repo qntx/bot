@@ -77,6 +77,8 @@ pub(crate) fn catch_message(error: &SdkError, model: &Model) -> String {
     let provider = model.provider.as_str();
     let name = if provider == "openai" {
         "OpenAI"
+    } else if provider == "azure" {
+        "Azure OpenAI"
     } else {
         provider
     };

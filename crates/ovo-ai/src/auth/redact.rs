@@ -73,6 +73,35 @@ where
     text
 }
 
+
+/// Redact the credential-bearing Azure auth headers from provider-controlled
+/// error text. The full `Authorization` value, its bearer token, and the
+/// `api-key` value are secrets; custom endpoints can echo any of them.
+#[cfg(feature = "http")]
+pub(crate) fn redact_api_key_and_bearer_header_values(
+    error: &str,
+    headers: &serde_json::Map<String, Value>,
+) -> String {
+    let mut secrets = Vec::new();
+    for (name, value) in headers {
+        let Some(value) = value.as_str().filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("api-key") {
+            secrets.push(value.to_owned());
+        } else if name.eq_ignore_ascii_case("authorization") {
+            secrets.push(value.to_owned());
+            if let Some(token) = value.get(.."Bearer ".len())
+                && token.eq_ignore_ascii_case("Bearer ")
+                && value.len() > "Bearer ".len()
+            {
+                secrets.push(value["Bearer ".len()..].to_owned());
+            }
+        }
+    }
+    redact_secret_values(error.to_owned(), secrets.iter().map(String::as_str))
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "http")]

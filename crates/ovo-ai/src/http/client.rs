@@ -86,7 +86,7 @@ impl Default for RequestPolicy {
 #[derive(Default)]
 pub struct HttpClient {
     config: HttpClientConfig,
-    clients: Mutex<HashMap<Option<String>, reqwest::Client>>,
+    clients: Mutex<HashMap<(Option<String>, bool), reqwest::Client>>,
 }
 
 /// A normalized provider HTTP error.
@@ -241,7 +241,12 @@ impl HttpClient {
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
     ) -> Result<reqwest::Response, SendError> {
-        let client = self.client_for(url)?;
+        // The Azure OpenAI SDK switches credentialed api-key requests to
+        // `redirect: manual`: a redirect must never forward the key.
+        let disable_redirects = headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("api-key"));
+        let client = self.client_for(url, disable_redirects)?;
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
@@ -270,19 +275,28 @@ impl HttpClient {
         }
     }
 
-    /// The pooled client for `url`'s proxy decision, built on first use.
-    fn client_for(&self, url: &str) -> Result<reqwest::Client, SendError> {
+    /// The pooled client for `url`'s proxy decision and redirect mode,
+    /// built on first use.
+    fn client_for(
+        &self,
+        url: &str,
+        disable_redirects: bool,
+    ) -> Result<reqwest::Client, SendError> {
         let proxy = match &self.config.env {
             Some(env) => resolve_http_proxy_url_for_target(url, env)
                 .map_err(SendError::ProxyResolution)?
                 .map(|proxy| proxy.to_string()),
             None => None,
         };
+        let key = (proxy.clone(), disable_redirects);
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(client) = clients.get(&proxy) {
+        if let Some(client) = clients.get(&key) {
             return Ok(client.clone());
         }
         let mut builder = reqwest::Client::builder().http1_only();
+        if disable_redirects {
+            builder = builder.redirect(reqwest::redirect::Policy::none());
+        }
         if let Some(timeout) = self.config.idle_timeout {
             builder = builder.read_timeout(timeout);
         }
@@ -299,7 +313,7 @@ impl HttpClient {
             builder = builder.no_proxy();
         }
         let client = builder.build().map_err(SendError::ClientBuild)?;
-        clients.insert(proxy, client.clone());
+        clients.insert(key, client.clone());
         drop(clients);
         Ok(client)
     }

@@ -117,10 +117,40 @@ async fn run(
         None,
     )
     .await?;
+    let body = Bytes::from(body);
+    let outcome = send_and_fold(
+        http, model, options, &request, &body, signal, sender,
+    )
+    .await;
+    // Azure forwards the `api-key` credential this adapter never sends
+    // elsewhere; custom endpoints can echo it in their error bodies.
+    if model.provider.as_str() == "azure" {
+        outcome.map_err(|error| {
+            crate::auth::redact::redact_api_key_and_bearer_header_values(
+                &error,
+                &request.headers,
+            )
+        })
+    } else {
+        outcome
+    }
+}
+
+/// Send the prepared request and fold the chunks.
+async fn send_and_fold(
+    http: &HttpClient,
+    model: &Model,
+    options: &OpenAiCompletionsOptions,
+    request: &super::OpenAiCompletionsRequest,
+    body: &Bytes,
+    signal: &CancellationToken,
+    sender: &mut AssistantStreamSender,
+) -> Result<DoneReason, String> {
+    let base = &options.base;
     let sent = http
         .post_json(
             &request.url,
-            &Bytes::from(body),
+            body,
             &header_pairs(&request.headers),
             &request_policy(base),
             signal,
