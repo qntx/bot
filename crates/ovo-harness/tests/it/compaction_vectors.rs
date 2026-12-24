@@ -190,7 +190,7 @@ impl StreamFn for RecordingStream {
         model: &Model,
         context: TranscriptContext,
         options: SimpleStreamOptions,
-    ) -> AssistantStream {
+    ) -> Result<AssistantStream, ovo_agent::RunFailure> {
         self.requests.lock().expect("requests").push(json!({
             "model": model.id,
             "context": {"messages": context.messages()},
@@ -206,29 +206,31 @@ impl StreamFn for RecordingStream {
         }
         .expect("scripted response");
         let base = response.clone();
-        AssistantStream::spawn(base, 4, move |mut sender| async move {
-            let stop = response.stop_reason;
-            let error_message = response.error_message.clone().unwrap_or_default();
-            sender.replace(response).await.ok();
-            match stop {
-                StopReason::Error => {
-                    sender.error(ErrorReason::Error, error_message).await.ok();
+        Ok(
+            AssistantStream::spawn(base, 4, move |mut sender| async move {
+                let stop = response.stop_reason;
+                let error_message = response.error_message.clone().unwrap_or_default();
+                sender.replace(response).await.ok();
+                match stop {
+                    StopReason::Error => {
+                        sender.error(ErrorReason::Error, error_message).await.ok();
+                    }
+                    StopReason::Aborted => {
+                        sender.error(ErrorReason::Aborted, error_message).await.ok();
+                    }
+                    StopReason::Length => {
+                        sender.done(DoneReason::Length).await.ok();
+                    }
+                    StopReason::ToolUse => {
+                        sender.done(DoneReason::ToolUse).await.ok();
+                    }
+                    _ => {
+                        sender.done(DoneReason::Stop).await.ok();
+                    }
                 }
-                StopReason::Aborted => {
-                    sender.error(ErrorReason::Aborted, error_message).await.ok();
-                }
-                StopReason::Length => {
-                    sender.done(DoneReason::Length).await.ok();
-                }
-                StopReason::ToolUse => {
-                    sender.done(DoneReason::ToolUse).await.ok();
-                }
-                _ => {
-                    sender.done(DoneReason::Stop).await.ok();
-                }
-            }
-        })
-        .expect("spawn recording stream")
+            })
+            .expect("spawn recording stream"),
+        )
     }
 }
 
@@ -605,7 +607,9 @@ async fn run_async_case(case: &Value) -> Option<Value> {
                 tools: None,
             });
             let mut retry_callbacks = RetryCallbacks::default();
-            let mut result = complete_summarization(&request, &context, &mut retry_callbacks).await;
+            let mut result = complete_summarization(&request, &context, &mut retry_callbacks)
+                .await
+                .expect("summarization");
             // Upstream freezes `Date` at t0, so the stream's terminal timing
             // is exactly zero; Rust's monotonic timer cannot be globally
             // frozen and intentionally does not time historical messages.

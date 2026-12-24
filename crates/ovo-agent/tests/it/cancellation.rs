@@ -62,7 +62,7 @@ async fn dropping_stream_during_model_streaming_cancels_provider_signal() {
                 let _ = sender.start().await;
                 signal.cancelled().await;
             });
-            stream
+            Ok(stream)
         },
     );
     let (context, loop_config) = config(Vec::new());
@@ -135,7 +135,11 @@ fn tool_call() -> ToolCall {
         .expect("tool call")
 }
 
-fn tool_stream(model: &Model) -> AssistantStream {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the StreamFn closure shape requires the Result"
+)]
+fn tool_stream(model: &Model) -> Result<AssistantStream, ovo_agent::RunFailure> {
     let (mut sender, stream) = AssistantStream::channel(base_message(model), 16);
     tokio::spawn(async move {
         let _ = sender.start().await;
@@ -144,10 +148,14 @@ fn tool_stream(model: &Model) -> AssistantStream {
         }
         let _ = sender.done(DoneReason::ToolUse).await;
     });
-    stream
+    Ok(stream)
 }
 
-fn text_stream(model: &Model) -> AssistantStream {
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the StreamFn closure shape requires the Result"
+)]
+fn text_stream(model: &Model) -> Result<AssistantStream, ovo_agent::RunFailure> {
     let (mut sender, stream) = AssistantStream::channel(base_message(model), 16);
     tokio::spawn(async move {
         let _ = sender.start().await;
@@ -165,7 +173,7 @@ fn text_stream(model: &Model) -> AssistantStream {
         }
         let _ = sender.done(DoneReason::Stop).await;
     });
-    stream
+    Ok(stream)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -379,14 +387,17 @@ impl ovo_agent::AgentHooks for BlockingHook {
         &'a self,
         _turn: ovo_agent::AgentTurnContext<'a>,
         signal: &'a CancellationToken,
-    ) -> futures::future::BoxFuture<'a, Option<ovo_agent::AgentLoopTurnUpdate>> {
+    ) -> futures::future::BoxFuture<
+        'a,
+        Result<Option<ovo_agent::AgentLoopTurnUpdate>, ovo_agent::RunFailure>,
+    > {
         Box::pin(async move {
             if matches!(self.stage, BlockingStage::PrepareNextTurn) {
                 self.entered.notify_one();
                 *self.seen_signal.lock().expect("hook signal") = Some(signal.clone());
                 signal.cancelled().await;
             }
-            None
+            Ok(None)
         })
     }
 }

@@ -218,6 +218,9 @@ pub enum PromptError {
     /// A prior session write failed and the run cannot safely continue.
     #[error("{0}")]
     Persist(crate::writer::WriteError),
+    /// A compaction setting is invalid at a compaction decision.
+    #[error("{0}")]
+    Settings(#[from] ovo_config::settings::SettingsValueError),
     /// The agent rejected prompt startup.
     #[error("agent prompt failed")]
     Agent,
@@ -380,12 +383,18 @@ impl Shared {
     }
 
     /// `settingsManager.getCompactionSettings(model)` at one compaction decision.
-    pub(crate) fn compaction_options(
+    pub(crate) fn compaction_settings(
         &self,
         model: Option<&Model>,
-    ) -> crate::compaction::CompactionOptions {
-        let settings = self.settings();
-        compaction_options_from_settings(&settings, model)
+    ) -> Result<crate::compaction::CompactionSettings, ovo_config::settings::SettingsValueError>
+    {
+        let key = model.map(|model| (model.provider.as_str(), model.id.as_str()));
+        let resolved = self.settings().compaction_settings(key)?;
+        Ok(crate::compaction::CompactionSettings {
+            enabled: resolved.enabled,
+            reserve_tokens: resolved.reserve_tokens,
+            keep_recent_tokens: resolved.keep_recent_tokens,
+        })
     }
 
     /// `settingsManager.getBranchSummarySettings().reserveTokens`.
@@ -740,6 +749,7 @@ impl std::fmt::Debug for PromptOutcome {
 /// Event stream of one prompt. It closes after [`SessionEvent::AgentSettled`].
 pub struct PromptRun {
     receiver: mpsc::Receiver<SessionEvent>,
+    outcome: SharedFuture<oneshot::Receiver<Result<(), PromptError>>>,
     /// Skill expansion failure of this prompt; print mode writes it as
     /// `Extension error (<path>): <message>`.
     pub expansion_error: Option<crate::resources::expand::ExpansionError>,
@@ -759,6 +769,26 @@ impl Stream for PromptRun {
         context: &mut TaskContext<'_>,
     ) -> Poll<Option<Self::Item>> {
         self.receiver.poll_recv(context)
+    }
+}
+
+impl PromptRun {
+    /// Wait for the post-run loop and return its outcome.
+    ///
+    /// The event receiver closes first: a caller that skips the stream must
+    /// not apply backpressure, or a run with more events than the channel
+    /// capacity would block `Shared::emit` before it could settle.
+    ///
+    /// # Errors
+    /// Returns a settings failure reached after the run. A failure message in
+    /// the transcript is a settled run and therefore `Ok(())`, as upstream's
+    /// `prompt` promise resolves there.
+    pub async fn outcome(self) -> Result<(), PromptError> {
+        let Self {
+            receiver, outcome, ..
+        } = self;
+        drop(receiver);
+        outcome.await.unwrap_or(Err(PromptError::Agent))
     }
 }
 
@@ -1269,13 +1299,14 @@ async fn persist_initial_state(
 /// `buildRequestOptions` (sdk.ts L193-L204): the request-time provider-retry
 /// and idle-timeout triple — the effective timeout, the retry count when the
 /// setting carries one, and the retry-delay ceiling.
-fn stream_retry_values(settings: &ovo_config::SettingsManager) -> (u64, Option<u32>, f64) {
+fn stream_retry_values(
+    settings: &ovo_config::SettingsManager,
+) -> Result<(u64, Option<u32>, f64), ovo_config::settings::SettingsValueError> {
     let provider_retry = settings.provider_retry_settings();
-    let idle_ms = ovo_config::settings::json_number_as_u64(
-        settings.http_idle_timeout_ms().unwrap_or(300_000.0),
-    );
+    let idle_ms = ovo_config::settings::json_number_as_u64(settings.http_idle_timeout_ms()?);
+    settings.websocket_connect_timeout_ms()?;
     let idle_fallback = if idle_ms == 0 { 2_147_483_647 } else { idle_ms };
-    (
+    Ok((
         provider_retry
             .timeout_ms
             .map_or(idle_fallback, ovo_config::settings::json_number_as_u64),
@@ -1283,7 +1314,7 @@ fn stream_retry_values(settings: &ovo_config::SettingsManager) -> (u64, Option<u
             .max_retries
             .map(ovo_config::settings::json_number_as_u32),
         provider_retry.max_retry_delay_ms,
-    )
+    ))
 }
 
 /// The stream closure of the session. It captures the settings handle and
@@ -1307,7 +1338,8 @@ fn build_stream_fn(
                     &settings
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
-                );
+                )
+                .map_err(|error| ovo_agent::RunFailure(error.to_string()))?;
                 per_call_options.base.timeout_ms.get_or_insert(timeout_ms);
                 if per_call_options.base.max_retries.is_none() {
                     per_call_options.base.max_retries = max_retries;
@@ -1317,7 +1349,7 @@ fn build_stream_fn(
                     .max_retry_delay_ms
                     .get_or_insert(max_retry_delay_ms);
             }
-            models.stream_simple(
+            Ok(models.stream_simple(
                 model,
                 &ovo_ai::types::context::Context {
                     system_prompt: None,
@@ -1325,7 +1357,7 @@ fn build_stream_fn(
                     tools: None,
                 },
                 Some(per_call_options),
-            )
+            ))
         },
     )
 }
@@ -1388,29 +1420,6 @@ fn build_agent(
         shared: Arc::clone(shared),
     }));
     Arc::new(Agent::new(agent_options, Arc::clone(&options.spawner)))
-}
-
-/// Compaction configuration resolved from the settings manager where
-/// upstream's agent-session reads it (`compaction.enabled`,
-/// `compaction.reserveTokens`, `compaction.keepRecentTokens`, and the
-/// `compaction.modelOverrides` entry of the session model — fixed for the
-/// runtime's lifetime, since nothing mutates the selected model).
-/// Ill-typed values validate as settings errors upstream; treated as
-/// absent here, matching the documented settings-ill-typed behaviour.
-fn compaction_options_from_settings(
-    settings: &ovo_config::SettingsManager,
-    model: Option<&Model>,
-) -> crate::compaction::CompactionOptions {
-    let key = model.map(|model| (model.provider.as_str(), model.id.as_str()));
-    let reserve = settings.compaction_reserve_tokens(key).unwrap_or(16_384);
-    let keep = settings
-        .compaction_keep_recent_tokens(key)
-        .unwrap_or(20_000);
-    let mut compaction = crate::compaction::CompactionOptions::default();
-    compaction.settings.enabled = settings.compaction_enabled();
-    compaction.settings.reserve_tokens = reserve;
-    compaction.settings.keep_recent_tokens = keep;
-    compaction
 }
 
 /// Build the base `SystemPromptOptions` from the working directory, package
@@ -1754,6 +1763,7 @@ impl AgentSession {
         // threshold compaction events emitted during pre-prompt preparation
         // are part of this prompt stream.
         let (sender, receiver) = mpsc::channel(256);
+        let (outcome_sender, outcome_receiver) = oneshot::channel();
         let (settled_sender, settled) = Settled::new();
         {
             let mut state = self.shared.lock();
@@ -1766,8 +1776,14 @@ impl AgentSession {
             state.active_sender = Some(sender.clone());
         }
         drop(activity);
-        if let Some(assistant) = compaction::run_last_assistant(&self.shared) {
-            let _ = recovery::check_compaction(&self.shared, &assistant, false).await;
+        if let Some(assistant) = compaction::run_last_assistant(&self.shared)
+            && let Err(error) = recovery::check_compaction(&self.shared, &assistant, false).await
+        {
+            // `_prepareRun` throwing propagates through `_startRun`'s catch
+            // (agent-session.ts L2010-L2017): same release as the Agent path.
+            release_unstarted_run(&self.shared).await;
+            drop(sender);
+            return Err(PromptError::Settings(error));
         }
 
         let now = self.sources.now_ms();
@@ -1797,12 +1813,7 @@ impl AgentSession {
         // an earlier run streamed lands ahead of this run's messages.
         bash::flush_pending_bash_messages(&self.shared).await;
         let Ok(handle) = self.agent.prompt(starting) else {
-            bash::flush_pending_bash_messages(&self.shared).await;
-            let mut state = self.shared.lock();
-            state.active = false;
-            state.active_sender = None;
-            state.settled = None;
-            drop(state);
+            release_unstarted_run(&self.shared).await;
             drop(sender);
             return Err(PromptError::Agent);
         };
@@ -1817,11 +1828,13 @@ impl AgentSession {
                 handle,
                 model_context_window,
                 settled_sender,
+                outcome_sender,
             )
             .await;
         }));
         Ok(PromptOutcome::Started(PromptRun {
             receiver,
+            outcome: outcome_receiver.shared(),
             expansion_error,
         }))
     }
@@ -2280,6 +2293,26 @@ fn last_assistant(messages: &[AgentMessage]) -> Option<AssistantMessage> {
     })
 }
 
+/// Release the active-run state of a run that never started, as upstream's
+/// `_startRun` catch does: pending bash output flushes into the transcript and
+/// no `agent_settled` is emitted. The drain loop shares `finish_post_run`'s
+/// protocol: `active` clears only inside the guard that observes the pending
+/// list empty, so a bash result landing mid-flush either joins the next pass
+/// or takes the direct path in `record_bash_result`, never strands in between.
+async fn release_unstarted_run(shared: &Arc<Shared>) {
+    loop {
+        bash::flush_pending_bash_messages(shared).await;
+        let mut state = shared.lock();
+        if state.pending_bash_messages.is_empty() {
+            state.active = false;
+            state.active_sender = None;
+            state.settled = None;
+            return;
+        }
+        drop(state);
+    }
+}
+
 /// Emit `AgentSettled`, reset the active-run state, and resolve the
 /// `Settled` sender so every waiter (including `abort()`) wakes. Dropping
 /// the sender would also resolve the waiters, which is why `abort()`
@@ -2331,6 +2364,146 @@ async fn finish_post_run(
     )]
     let _ = settled.send(());
     drop(sender);
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::excessive_nesting,
+    reason = "integration-style protocol tests nest a runtime, spawns and guards"
+)]
+mod release_unstarted_run_tests {
+    use std::sync::{Arc, Mutex};
+
+    use ovo_session::{BashExecutionMessage, SessionMessage};
+
+    use super::{MutableState, Shared, bash, release_unstarted_run};
+    use crate::writer::SessionWriter;
+
+    fn test_shared() -> (tempfile::TempDir, Arc<Shared>) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().to_path_buf();
+        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
+        let store = ovo_session::SessionStore::new(root.join("agent"), Arc::clone(&sources));
+        let session = store
+            .create(
+                &root.join("work").to_string_lossy(),
+                ovo_session::CreateOptions::default(),
+            )
+            .expect("session");
+        let writer = Arc::new(SessionWriter::spawn(session).expect("writer"));
+        let shared = Arc::new(Shared {
+            writer,
+            state: Mutex::new(MutableState::default()),
+            agent: Mutex::new(None),
+            context_window: 0,
+            settings: Arc::new(Mutex::new(ovo_config::SettingsManager::in_memory(
+                serde_json::Map::new(),
+            ))),
+            current_model: Mutex::new(None),
+            stream_fn: Mutex::new(None),
+            base_stream_options: Mutex::new(None),
+            sources,
+        });
+        (temp, shared)
+    }
+
+    fn bash_message(command: &str) -> ovo_agent::AgentMessage {
+        let message = BashExecutionMessage {
+            command: command.to_owned(),
+            output: "out\n".to_owned(),
+            exit_code: Some(0),
+            cancelled: false,
+            truncated: false,
+            full_output_path: None,
+            full_output_error: None,
+            timestamp: 0,
+            exclude_from_context: Some(false),
+        };
+        SessionMessage::BashExecution(message)
+            .to_agent_message()
+            .expect("bash message")
+    }
+
+    fn push_if_active(shared: &Arc<Shared>, command: &str) -> bool {
+        let mut state = shared.lock();
+        if !state.active {
+            return false;
+        }
+        state.pending_bash_messages.push(bash_message(command));
+        true
+    }
+
+    async fn push_during_flush(shared: &Arc<Shared>, index: usize) {
+        let command = format!("cmd-{index}");
+        if !push_if_active(shared, &command) {
+            bash::flush_bash_messages(shared, vec![bash_message(&command)]).await;
+        }
+    }
+
+    fn bash_command(entry: &ovo_session::Entry) -> Option<String> {
+        let message = entry.as_map().get("message")?;
+        if message.get("role").and_then(serde_json::Value::as_str) != Some("bashExecution") {
+            return None;
+        }
+        Some(
+            message
+                .get("command")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        )
+    }
+
+    /// The drain loop of `release_unstarted_run` must keep flushing while a
+    /// concurrent record lands during a flush pass: `active` clears only
+    /// inside the guard that observes the pending list empty, so nothing
+    /// strands unpersisted (the `finish_post_run` protocol, review C6).
+    #[tokio::test(flavor = "current_thread")]
+    async fn drains_results_pushed_during_the_flush() {
+        let (_temp, shared) = test_shared();
+        {
+            let mut state = shared.lock();
+            state.active = true;
+            state.pending_bash_messages.push(bash_message("cmd-seed"));
+        }
+        let pusher = {
+            let shared = Arc::clone(&shared);
+            tokio::spawn(async move {
+                for index in 0..20 {
+                    push_during_flush(&shared, index).await;
+                    tokio::task::yield_now().await;
+                }
+            })
+        };
+        release_unstarted_run(&shared).await;
+        pusher.await.expect("pusher");
+
+        let (active, pending) = {
+            let state = shared.lock();
+            (state.active, state.pending_bash_messages.len())
+        };
+        assert!(!active, "the run state is released");
+        assert!(pending == 0, "nothing strands in the pending list");
+        let persisted = shared
+            .writer
+            .read(|session| {
+                session
+                    .session()
+                    .entries()
+                    .filter_map(bash_command)
+                    .collect::<Vec<_>>()
+            })
+            .await
+            .expect("session entries");
+        for command in std::iter::once("cmd-seed".to_owned())
+            .chain((0..20).map(|index| format!("cmd-{index}")))
+        {
+            assert!(
+                persisted.contains(&command),
+                "{command} must be persisted, not stranded: {persisted:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

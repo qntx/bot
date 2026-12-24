@@ -1,0 +1,87 @@
+//! In-process extensions for Rust hosts. See [Runner] for loading.
+
+use ovo_ai::provider::BoxFuture;
+
+mod registrar;
+mod runner;
+
+pub use registrar::{
+    Command, CommandHandler, Contribution, Flag, FlagKind, Registrar, Renderer, View,
+};
+pub use runner::{Bus, ExtensionEvent, Handler, Runner, Subscription};
+
+/// A statically linked factory. Start background work only on session start.
+pub trait Extension: Send + Sync {
+    /// Stable, public owner identifier for contributions and diagnostics.
+    fn id(&self) -> &str;
+
+    /// Load phase and collision policy.
+    fn kind(&self) -> ExtensionKind {
+        ExtensionKind::Linked
+    }
+
+    /// Stage contributions. Returning an error discards the whole batch.
+    fn register<'a>(&'a self, r: &'a mut Registrar) -> BoxFuture<'a, Result<(), ExtensionError>>;
+}
+
+/// Source of an extension.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExtensionKind {
+    /// Explicitly linked by the host.
+    Linked,
+    /// Built-in loaded after linked factories.
+    Builtin,
+    /// Built-in that yields its entire registration on a name conflict.
+    Replaceable,
+}
+
+/// Failures contain public metadata only, never operation arguments.
+#[derive(Debug, Eq, PartialEq, thiserror::Error)]
+pub enum ExtensionError {
+    /// The factory or handler could not complete.
+    #[error("extension failed")]
+    Failed,
+    /// Commands need a nonempty invocation name.
+    #[error("command name cannot be empty")]
+    EmptyCommand,
+    /// Tool arguments must be objects.
+    #[error("tool parameters require an object schema")]
+    InvalidSchema,
+    /// A replaceable built-in lost a tool, command or flag name.
+    #[error("built-in displaced by another extension")]
+    Replaced,
+    /// Another extension already registered this tool.
+    #[error("tool {name} already belongs to {winner}")]
+    ToolConflict {
+        /// Tool name.
+        name: String,
+        /// First owner in load order.
+        winner: String,
+    },
+    /// The handler declined the operation.
+    #[error("operation vetoed")]
+    Veto,
+    /// The handler did not finish before the host deadline.
+    #[error("handler timed out")]
+    Timeout,
+    /// The runner adds the owner and operation to the failure.
+    #[error("{owner} ({event}): {source}")]
+    At {
+        /// Extension identifier.
+        owner: String,
+        /// Registration phase or event type.
+        event: &'static str,
+        /// Cause.
+        source: Box<Self>,
+    },
+}
+
+impl ExtensionError {
+    fn at(self, owner: &str, event: &'static str) -> Self {
+        Self::At {
+            owner: owner.into(),
+            event,
+            source: Box::new(self),
+        }
+    }
+}

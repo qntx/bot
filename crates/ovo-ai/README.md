@@ -18,10 +18,15 @@ vectors.
 
 The crate ships nine built-in providers — `anthropic`, `azure`, `openai`,
 `xai`, `deepseek`, `groq`, `openrouter`, `google` and `google-vertex` —
-over six API families: `anthropic-messages`, `azure-openai-responses`,
+over six streaming API families: `anthropic-messages`, `azure-openai-responses`,
 `openai-completions`, `openai-responses`, `google-generative-ai` and
 `google-vertex`. Model catalogs for every provider are embedded at
 `catalog/<provider>.json`.
+
+`api::mistral_conversations::MistralConversationsApi` prepares native Mistral
+chat-completions requests offline: it returns the resolved URL, merged headers
+and exact request-body bytes for a typed transcript, including multimodal
+history, tools, reasoning controls, payload hooks and prompt-cache affinity.
 
 ## Quick start
 

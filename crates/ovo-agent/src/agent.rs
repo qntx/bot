@@ -29,7 +29,9 @@ use serde_json::Map;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent_loop::{AgentEventStream, ContinueError, agent_loop, agent_loop_continue};
-use crate::config::{AgentContext, AgentHooks, AgentLoopConfig, NoHooks, QueueMode, StreamFn};
+use crate::config::{
+    AgentContext, AgentHooks, AgentLoopConfig, NoHooks, QueueMode, RunFailure, StreamFn,
+};
 use crate::event::AgentEvent;
 use crate::message::AgentMessage;
 use crate::queue::PendingMessageQueue;
@@ -441,7 +443,7 @@ impl AgentHooks for HooksWrapper {
         &'a self,
         turn: crate::config::AgentTurnContext<'a>,
         signal: &'a CancellationToken,
-    ) -> BoxFuture<'a, Option<crate::config::AgentLoopTurnUpdate>> {
+    ) -> BoxFuture<'a, Result<Option<crate::config::AgentLoopTurnUpdate>, RunFailure>> {
         self.user.prepare_next_turn(turn, signal)
     }
 }

@@ -308,6 +308,41 @@ async fn list_models(models: &Arc<ovo_ai::models::Models>, search: Option<&str>)
     stdout_write(&out);
 }
 
+/// Drive one print-mode prompt: drain its run, then report a startup or
+/// post-run failure the way upstream's `print-mode.ts` catch does — its plain
+/// text on stderr with exit code 1, and no later message is sent.
+async fn run_one_prompt(
+    session: &AgentSession,
+    text: String,
+    prompt_images: Option<Vec<ovo_ai::types::content::ImageContent>>,
+) -> Option<String> {
+    let mut options = ovo_harness::PromptOptions::default();
+    options.images = prompt_images.unwrap_or_default();
+    let error = match session.prompt(text, options).await {
+        Ok(ovo_harness::PromptOutcome::Started(mut run)) => {
+            // print-mode.ts onError: a skill expansion failure writes
+            // like an extension error before the run's output.
+            if let Some(error) = &run.expansion_error {
+                stderr_line(&format!(
+                    "Extension error ({}): {}",
+                    error.skill_file.display(),
+                    error.message
+                ));
+            }
+            while run.next().await.is_some() {}
+            run.outcome().await.err()
+        }
+        // Print mode drains every run to its settle event before
+        // the next prompt, so queueing and handling never happen.
+        Ok(_) => None,
+        Err(error) => Some(error),
+    };
+    error.map(|error| match &error {
+        ovo_harness::PromptError::Persist(write) => write.operator_detail(),
+        other => other.to_string(),
+    })
+}
+
 async fn run_print(
     args: &Args,
     stdin_is_terminal: bool,
@@ -401,32 +436,9 @@ async fn run_print(
         if signal_code.load(Ordering::SeqCst) != 0 {
             break;
         }
-        let mut options = ovo_harness::PromptOptions::default();
-        options.images = prompt_images.unwrap_or_default();
-        match session.prompt(text, options).await {
-            Ok(ovo_harness::PromptOutcome::Started(mut run)) => {
-                // print-mode.ts onError: a skill expansion failure writes
-                // like an extension error before the run's output.
-                if let Some(error) = &run.expansion_error {
-                    stderr_line(&format!(
-                        "Extension error ({}): {}",
-                        error.skill_file.display(),
-                        error.message
-                    ));
-                }
-                while run.next().await.is_some() {}
-            }
-            Ok(_) => {
-                // Print mode drains every run to its settle event before
-                // the next prompt, so queueing and handling never happen.
-            }
-            Err(error) => {
-                prompt_error = Some(match &error {
-                    ovo_harness::PromptError::Persist(write) => write.operator_detail(),
-                    other => other.to_string(),
-                });
-                break;
-            }
+        if let Some(error) = run_one_prompt(&session, text, prompt_images).await {
+            prompt_error = Some(error);
+            break;
         }
     }
 

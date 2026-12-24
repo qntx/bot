@@ -785,6 +785,24 @@ pub(super) async fn run_case(case: &Value) -> usize {
             previous_summary_id = id;
         }
     }
+    // Upstream mints a routing id for a summarization whose stream then fails
+    // before dispatch (`sessionId ?? uuidv7()` in completeSummarization); no
+    // request records that consumption. The vector input declares the count
+    // and the replay feeds deterministic placeholders in their place — ahead
+    // of the summarization ids of the observed requests, where the mint
+    // happened. The values never reach an expectation.
+    let unobserved = input
+        .get("unobservedRoutingIds")
+        .and_then(Value::as_u64)
+        .unwrap_or_default() as usize;
+    for index in (0..unobserved).rev() {
+        let placeholder = format!("ffffffff-0000-7000-8000-{index:012x}");
+        if ids.len() > usize::from(!opens_seeded_session) {
+            ids.insert(1, placeholder);
+        } else {
+            ids.push_back(placeholder);
+        }
+    }
     let sources = Arc::new(VectorSources::new(now, ids));
 
     let spill_paths = Arc::new(Mutex::new(BTreeSet::new()));
@@ -906,6 +924,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
         let mut actual_prompts = Vec::new();
         for prompt_input in create_prompts(phase_input) {
             sources.set_now(now + prompt_input.get("at").and_then(Value::as_i64).unwrap_or(0));
+            let calls_before = faux.state.lock().expect("faux state").call_count;
             let requests = Arc::new(Mutex::new(Vec::new()));
             faux.set_responses(request_recorder(
                 prompt_input
@@ -1068,9 +1087,40 @@ pub(super) async fn run_case(case: &Value) -> usize {
                             events.extend(compact_events);
                             compact = Some(outcome);
                         }
+                        // Upstream's `prompt` promise rejects when the post-run
+                        // compaction check throws; the runner's outcome channel
+                        // is that rejection.
+                        if let Err(outcome_error) = run.outcome().await {
+                            error = Some(outcome_error.to_string());
+                        }
                     }
                     Ok(_) => {}
-                    Err(prompt_error) => error = Some(prompt_error.to_string()),
+                    Err(prompt_error) => {
+                        error = Some(prompt_error.to_string());
+                        // The run never starts, so the vector expects no events;
+                        // draining the subscription proves none leaked — a
+                        // wrongful `agent_settled` would land here. A rejected
+                        // prompt has no run events that could spawn aborts or
+                        // compactions, so those drivers stay empty.
+                        let mut abort_spawned = false;
+                        let mut compaction_task = None;
+                        drain_prompt_events(
+                            &mut subscription,
+                            &runtime,
+                            &prompt_input,
+                            &mut abort_spawned,
+                            &mut compaction_task,
+                            &mut action_driver,
+                            &mut events,
+                        )
+                        .await;
+                        // After-idle actions (write, reload) run regardless of
+                        // the prompt outcome upstream, so a rejected prompt can
+                        // still correct the settings for the next one.
+                        if let Some(driver) = &mut action_driver {
+                            driver.run_after_idle(&after_idle).await;
+                        }
+                    }
                 }
             }
             let print = error.as_ref().map_or_else(
@@ -1084,6 +1134,10 @@ pub(super) async fn run_case(case: &Value) -> usize {
             actual.insert(
                 "requests".to_owned(),
                 json!(requests.lock().expect("requests").clone()),
+            );
+            actual.insert(
+                "callCount".to_owned(),
+                json!(faux.state.lock().expect("faux state").call_count - calls_before),
             );
             actual.insert("events".to_owned(), json!(events));
             if let Some(driver) = action_driver {
