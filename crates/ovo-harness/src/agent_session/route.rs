@@ -18,6 +18,14 @@ type Delivery = (SessionEvent, Option<OwnedSemaphorePermit>);
 #[derive(Debug)]
 pub struct SessionEvents(mpsc::UnboundedReceiver<Delivery>);
 
+impl SessionEvents {
+    /// Stop accepting new events while preserving the queued prefix for
+    /// draining, for example when print mode receives a termination signal.
+    pub fn close(&mut self) {
+        self.0.close();
+    }
+}
+
 impl Stream for SessionEvents {
     type Item = SessionEvent;
 

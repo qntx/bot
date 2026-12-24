@@ -358,7 +358,9 @@ async fn drive_prompt(
             })),
         }
     };
-    drop(subscription.take());
+    if let Some(stream) = subscription {
+        stream.close();
+    }
     // An inactive prompt may still be waiting for auth. Dropping it here
     // prevents dispatch after cancellation.
     if session.is_streaming() {
