@@ -9,7 +9,6 @@ use ovo_tools::{ExecCommand, ExecEnv, ExecPolicy, ExecRequest, Shell, UserBashRe
 use tokio_util::sync::CancellationToken;
 
 use super::Shared;
-use super::events::SessionEvent;
 use crate::writer::message_entry;
 
 /// Options of one `execute_bash` call (agent-session.ts L4095-L4099).
@@ -130,11 +129,4 @@ pub(super) async fn refresh_finalized_context(shared: &Arc<Shared>) {
     if let Some(agent) = agent {
         agent.replace_messages(messages);
     }
-}
-
-/// Emit one `bash_execution_update` chunk (agent-session.ts L4103-L4108).
-pub(super) async fn emit_chunk(shared: &Arc<Shared>, id: Option<String>, delta: String) {
-    shared
-        .emit(SessionEvent::BashExecutionUpdate { id, delta })
-        .await;
 }

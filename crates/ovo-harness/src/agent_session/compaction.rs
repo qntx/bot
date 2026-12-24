@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::events::CompactionReason;
-use super::{SessionEvent, Shared, last_assistant};
+use super::{Route, SessionEvent, SessionEvents, Shared, last_assistant};
 use crate::compaction::{
     CompactionResult, CompactionSettings, SummarizationError, SummarizationRequest,
     estimate_context_tokens, estimate_projected_context_tokens, estimate_tokens,
@@ -216,7 +216,7 @@ async fn summarize_with_retry_events(
             result = &mut compaction => break result,
             event = receiver.recv() => {
                 if let Some(event) = event {
-                    shared.emit(event).await;
+                    shared.emit(&event);
                 }
             }
         }
@@ -224,7 +224,7 @@ async fn summarize_with_retry_events(
     drop(compaction);
     drop(callbacks);
     while let Ok(event) = receiver.try_recv() {
-        shared.emit(event).await;
+        shared.emit(&event);
     }
     result
 }
@@ -330,7 +330,7 @@ async fn execute_auto_compaction(
     persist_compaction_result(shared, agent, result).await
 }
 
-async fn finish_auto_compaction(
+fn finish_auto_compaction(
     shared: &Arc<Shared>,
     result: Result<CompactionResult, AutoCompactionError>,
     token: &CancellationToken,
@@ -341,15 +341,13 @@ async fn finish_auto_compaction(
     shared.lock().compaction_token = None;
     match result {
         Ok(result) => {
-            shared
-                .emit(SessionEvent::CompactionEnd {
-                    reason,
-                    result: Some(result),
-                    aborted: false,
-                    will_retry,
-                    error_message: None,
-                })
-                .await;
+            shared.emit(&SessionEvent::CompactionEnd {
+                reason,
+                result: Some(result),
+                aborted: false,
+                will_retry,
+                error_message: None,
+            });
             will_retry || agent.has_queued_messages()
         }
         Err(error) => {
@@ -361,15 +359,13 @@ async fn finish_auto_compaction(
             } else {
                 Some(format!("Auto-compaction failed: {error}"))
             };
-            shared
-                .emit(SessionEvent::CompactionEnd {
-                    reason,
-                    result: None,
-                    aborted,
-                    will_retry: false,
-                    error_message: message,
-                })
-                .await;
+            shared.emit(&SessionEvent::CompactionEnd {
+                reason,
+                result: None,
+                aborted,
+                will_retry: false,
+                error_message: message,
+            });
             false
         }
     }
@@ -395,7 +391,7 @@ pub(crate) async fn run_auto_compaction(
 
     let token = CancellationToken::new();
     shared.lock().compaction_token = Some(token.clone());
-    shared.emit(SessionEvent::CompactionStart { reason }).await;
+    shared.emit(&SessionEvent::CompactionStart { reason });
     let Some(request) =
         summarization_request(shared, model, agent.state().thinking_level, token.clone())
     else {
@@ -404,7 +400,9 @@ pub(crate) async fn run_auto_compaction(
     };
     let result =
         execute_auto_compaction(shared, &preparation, &request, &token, &agent, reason).await;
-    Ok(finish_auto_compaction(shared, result, &token, &agent, reason, will_retry).await)
+    Ok(finish_auto_compaction(
+        shared, result, &token, &agent, reason, will_retry,
+    ))
 }
 
 /// Hooks that keep the agent context canonical and compact before the next
@@ -573,8 +571,8 @@ pub enum CompactError {
 
 /// Event stream of one manual compaction. It closes after `compaction_end`.
 pub struct CompactionRun {
-    pub(crate) receiver: mpsc::Receiver<SessionEvent>,
-    pub(crate) outcome: SharedFuture<oneshot::Receiver<Result<CompactionResult, CompactError>>>,
+    receiver: SessionEvents,
+    outcome: SharedFuture<oneshot::Receiver<Result<CompactionResult, CompactError>>>,
 }
 
 impl std::fmt::Debug for CompactionRun {
@@ -592,7 +590,7 @@ impl Stream for CompactionRun {
         mut self: Pin<&mut Self>,
         context: &mut TaskContext<'_>,
     ) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(context)
+        Pin::new(&mut self.receiver).poll_next(context)
     }
 }
 
@@ -602,15 +600,16 @@ impl CompactionRun {
     /// # Errors
     /// Returns cancellation, preparation, summarization, or persistence failures.
     pub async fn outcome(self) -> Result<CompactionResult, CompactError> {
+        drop(self.receiver);
         self.outcome.await.unwrap_or(Err(CompactError::Cancelled))
     }
 
-    pub(crate) fn channel() -> (
+    pub(super) fn channel() -> (
         Self,
-        mpsc::Sender<SessionEvent>,
+        Route,
         oneshot::Sender<Result<CompactionResult, CompactError>>,
     ) {
-        let (sender, receiver) = mpsc::channel(256);
+        let (sender, receiver) = Route::channel();
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         (
             Self {
@@ -653,16 +652,13 @@ pub(crate) async fn run_manual_compaction(
     package_dir: PathBuf,
     custom_instructions: Option<String>,
     outcome: oneshot::Sender<Result<CompactionResult, CompactError>>,
-    events: mpsc::Sender<SessionEvent>,
     settled: oneshot::Sender<()>,
 ) {
     let token = CancellationToken::new();
     shared.lock().compaction_token = Some(token.clone());
-    shared
-        .emit(SessionEvent::CompactionStart {
-            reason: CompactionReason::Manual,
-        })
-        .await;
+    shared.emit(&SessionEvent::CompactionStart {
+        reason: CompactionReason::Manual,
+    });
 
     let result: Result<CompactionResult, CompactError> = async {
         let Some(model) = current_model(&shared) else {
@@ -738,22 +734,20 @@ pub(crate) async fn run_manual_compaction(
     {
         let mut state = shared.lock();
         state.manual_compaction_active = false;
-    }
-    shared
-        .emit(SessionEvent::CompactionEnd {
-            reason: CompactionReason::Manual,
-            result: end_result,
-            aborted,
-            will_retry: false,
-            error_message,
-        })
-        .await;
-    {
-        let mut state = shared.lock();
+        state.push(
+            &SessionEvent::CompactionEnd {
+                reason: CompactionReason::Manual,
+                result: end_result,
+                aborted,
+                will_retry: false,
+                error_message,
+            },
+            std::iter::empty(),
+        );
         state.manual_compaction_sender = None;
         state.manual_compaction_settled = None;
     }
-    drop(events);
+
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the compaction stream may be dropped before outcome() is awaited"
