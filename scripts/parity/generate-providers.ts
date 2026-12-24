@@ -58,12 +58,27 @@ type ModelsRegistry = {
   ) => { result: () => Promise<unknown> };
 };
 
+type MutableModelsRegistry = ModelsRegistry & {
+  setProvider: (provider: Provider) => void;
+};
+
 function isModelsModule(value: unknown): value is { builtinModels: () => ModelsRegistry } {
   return (
     typeof value === "object" &&
     value !== null &&
     "builtinModels" in value &&
     typeof value.builtinModels === "function"
+  );
+}
+
+function isCreateModelsModule(
+  value: unknown,
+): value is { createModels: (options?: Json) => MutableModelsRegistry } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "createModels" in value &&
+    typeof value.createModels === "function"
   );
 }
 
@@ -82,6 +97,8 @@ const EXPECTED_PROVIDERS = [
   "azure",
   "baseten",
   "cerebras",
+  "cloudflare-ai-gateway",
+  "cloudflare-workers-ai",
   "deepseek",
   "fireworks",
   "github-copilot",
@@ -425,6 +442,149 @@ async function captureCopilotHeaders(
 }
 
 /**
+ * Cloudflare routes through pi's real `Models` auth resolution. The inputs deliberately mix stored
+ * credentials and ambient env per field; the frozen wire shows the materialized endpoint and the
+ * auth header shape that leaves the process.
+ */
+async function captureCloudflareRoutes(gateway: Provider, workers: Provider): Promise<Json> {
+  const module: unknown = await import(import.meta.resolve("@earendil-works/pi-ai/models"));
+  if (!isCreateModelsModule(module)) {
+    throw new Error("pi-ai models module has no createModels");
+  }
+  const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+  const storedIds = {
+    CLOUDFLARE_ACCOUNT_ID: "stored-account",
+    CLOUDFLARE_GATEWAY_ID: "stored-gateway",
+  };
+  const ambientIds = {
+    CLOUDFLARE_ACCOUNT_ID: "ambient-account",
+    CLOUDFLARE_GATEWAY_ID: "ambient-gateway",
+  };
+  const storedCredential = {
+    type: "api_key",
+    key: "stored-token",
+    env: storedIds,
+  };
+  type RouteDefinition = {
+    name: string;
+    provider: Provider;
+    api: string;
+    credential: Json;
+    env: Json;
+    options: Json;
+    repeat?: number;
+  };
+  const definitions: RouteDefinition[] = [
+    {
+      name: "gateway-anthropic-stored",
+      provider: gateway,
+      api: "anthropic-messages",
+      credential: storedCredential,
+      env: {},
+      options: {},
+      repeat: 2,
+    },
+    {
+      name: "gateway-completions-stored-key-ambient-ids",
+      provider: gateway,
+      api: "openai-completions",
+      credential: { type: "api_key", key: "stored-token" },
+      env: ambientIds,
+      options: {},
+    },
+    {
+      name: "gateway-responses-ambient-key-stored-ids",
+      provider: gateway,
+      api: "openai-responses",
+      credential: { type: "api_key", env: storedIds },
+      env: { CLOUDFLARE_API_KEY: "ambient-token" },
+      options: {},
+    },
+    {
+      name: "gateway-anthropic-caller-headers",
+      provider: gateway,
+      api: "anthropic-messages",
+      credential: storedCredential,
+      env: {},
+      options: {
+        headers: {
+          "cf-aig-authorization": "Bearer caller-token",
+          Authorization: "Bearer caller-authorization",
+          "x-api-key": "caller-key",
+        },
+      },
+    },
+    {
+      name: "workers-completions-stored-key-ambient-account",
+      provider: workers,
+      api: "openai-completions",
+      credential: { type: "api_key", key: "stored-token" },
+      env: ambientIds,
+      options: {},
+    },
+  ];
+  const cases: Json[] = [];
+  for (const definition of definitions) {
+    const model = definition.provider.getModels().find((entry) => entry.api === definition.api);
+    if (model === undefined) {
+      throw new Error(`${definition.provider.id}: no ${definition.api} model`);
+    }
+    const { credential } = definition;
+    const memoryStore = {
+      read: async (providerId: string) =>
+        Promise.resolve(providerId === definition.provider.id ? credential : undefined),
+      list: async () =>
+        Promise.resolve([{ providerId: definition.provider.id, type: credential["type"] }]),
+      modify: async (_providerId: string, modify: (current: unknown) => unknown) =>
+        Promise.resolve(modify(credential)),
+      delete: async () => Promise.resolve(),
+    };
+    const caseEnv = definition.env;
+    const registry = module.createModels({
+      credentials: memoryStore,
+      authContext: {
+        env: async (name: string) => {
+          const value = caseEnv[name];
+          return Promise.resolve(typeof value === "string" && value.length > 0 ? value : undefined);
+        },
+        fileExists: async () => Promise.resolve(false),
+      },
+    });
+    registry.setProvider(definition.provider);
+    // oxlint-disable-next-line no-await-in-loop -- one loopback capture per route case, in order
+    const request = await captureWireRequest(async (origin) => {
+      const target = {
+        ...model,
+        baseUrl: loopbackBaseUrl(model.baseUrl, origin),
+      };
+      let failure: unknown;
+      try {
+        await registry.stream(target, context, { maxRetries: 0, ...definition.options }).result();
+      } catch (error) {
+        failure = error;
+      }
+      return failure;
+    }, `${definition.provider.id}/${definition.name}`);
+    cases.push({
+      name: definition.name,
+      provider: definition.provider.id,
+      api: definition.api,
+      modelId: model.id,
+      modelBaseUrl: model.baseUrl ?? null,
+      context,
+      env: definition.env,
+      credential: definition.credential,
+      options: definition.options,
+      repeat: definition.repeat ?? 1,
+      method: request.method,
+      path: request.path,
+      requestHeaders: request.headers,
+    });
+  }
+  return { cases };
+}
+
+/**
  * The OpenCode session cases, direct and through `Models`. The direct captures cover every declared
  * API on both methods; the captures through `Models` use Completions only and prove the shared
  * header merge, which is API-independent.
@@ -693,6 +853,71 @@ const ANTHROPIC_CASES: EnvCase[] = [
   ],
 ];
 
+/** Cloudflare's independent key/account/gateway resolution branches. */
+const CLOUDFLARE_CASES: EnvCase[] = [
+  [
+    "ambient-all",
+    {
+      KEY: "ambient-key",
+      CLOUDFLARE_ACCOUNT_ID: "ambient-account",
+      CLOUDFLARE_GATEWAY_ID: "ambient-gateway",
+    },
+    undefined,
+  ],
+  [
+    "stored-key-ambient-ids",
+    { CLOUDFLARE_ACCOUNT_ID: "ambient-account", CLOUDFLARE_GATEWAY_ID: "ambient-gateway" },
+    { type: "api_key", key: "stored-key" },
+  ],
+  [
+    "ambient-key-stored-ids",
+    { KEY: "ambient-key" },
+    {
+      type: "api_key",
+      env: { CLOUDFLARE_ACCOUNT_ID: "stored-account", CLOUDFLARE_GATEWAY_ID: "stored-gateway" },
+    },
+  ],
+  [
+    "empty-stored-key-no-fallback",
+    {
+      KEY: "ambient-key",
+      CLOUDFLARE_ACCOUNT_ID: "ambient-account",
+      CLOUDFLARE_GATEWAY_ID: "ambient-gateway",
+    },
+    {
+      type: "api_key",
+      key: "",
+      env: { CLOUDFLARE_ACCOUNT_ID: "stored-account", CLOUDFLARE_GATEWAY_ID: "stored-gateway" },
+    },
+  ],
+  [
+    "empty-stored-account-no-fallback",
+    {
+      KEY: "ambient-key",
+      CLOUDFLARE_ACCOUNT_ID: "ambient-account",
+      CLOUDFLARE_GATEWAY_ID: "ambient-gateway",
+    },
+    {
+      type: "api_key",
+      key: "stored-key",
+      env: { CLOUDFLARE_ACCOUNT_ID: "", CLOUDFLARE_GATEWAY_ID: "stored-gateway" },
+    },
+  ],
+  [
+    "empty-stored-gateway-no-fallback",
+    {
+      KEY: "ambient-key",
+      CLOUDFLARE_ACCOUNT_ID: "ambient-account",
+      CLOUDFLARE_GATEWAY_ID: "ambient-gateway",
+    },
+    {
+      type: "api_key",
+      key: "stored-key",
+      env: { CLOUDFLARE_ACCOUNT_ID: "stored-account", CLOUDFLARE_GATEWAY_ID: "" },
+    },
+  ],
+];
+
 const ADC_HOME = "/home/vertex-adc";
 const ADC_ENV = { HOME: ADC_HOME };
 const ADC_DEFAULT = `${ADC_HOME}/.config/gcloud/application_default_credentials.json`;
@@ -765,6 +990,8 @@ const PRIMARY_KEY: Record<string, string> = {
   azure: "AZURE_OPENAI_API_KEY",
   baseten: "BASETEN_API_KEY",
   cerebras: "CEREBRAS_API_KEY",
+  "cloudflare-ai-gateway": "CLOUDFLARE_API_KEY",
+  "cloudflare-workers-ai": "CLOUDFLARE_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
   fireworks: "FIREWORKS_API_KEY",
   "github-copilot": "COPILOT_GITHUB_TOKEN",
@@ -884,6 +1111,9 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
   for (const [name, rawEnv, credential, files] of [
     ...COMMON_CASES,
     ...(provider.id === "anthropic" ? ANTHROPIC_CASES : []),
+    ...(provider.id === "cloudflare-ai-gateway" || provider.id === "cloudflare-workers-ai"
+      ? CLOUDFLARE_CASES
+      : []),
     ...(provider.id === "google-vertex" ? VERTEX_CASES : []),
     ...(QWEN_ALIAS_CASES[provider.id] ?? []),
   ]) {
@@ -922,6 +1152,11 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
       ? null
       : // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
         await captureApiRequests(provider);
+  const cloudflareRoutes =
+    provider.id === "cloudflare-ai-gateway"
+      ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
+        await captureCloudflareRoutes(provider, controlProvider("cloudflare-workers-ai"))
+      : undefined;
   const copilotHeaders =
     provider.id === "github-copilot"
       ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
@@ -945,6 +1180,7 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
     oauth: provider.auth.oauth?.name ?? null,
     resolutions,
     apiRequests,
+    ...(cloudflareRoutes === undefined ? {} : { cloudflareRoutes }),
     ...(copilotHeaders === undefined ? {} : { copilotHeaders }),
     ...(openCodeHeaders === undefined ? {} : { openCodeHeaders }),
   });

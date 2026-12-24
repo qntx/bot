@@ -31,6 +31,9 @@ use crate::stream::AssistantStream;
 use crate::transcript::TranscriptContext;
 use crate::types::model::Model;
 
+mod cloudflare;
+pub use cloudflare::{cloudflare_ai_gateway, cloudflare_workers_ai};
+
 /// Every built-in provider, in upstream's order.
 ///
 /// # Errors
@@ -46,6 +49,8 @@ pub fn builtin_providers(
         azure(http, env)?,
         baseten(http)?,
         cerebras(http)?,
+        cloudflare_ai_gateway(http)?,
+        cloudflare_workers_ai(http)?,
         deepseek(http)?,
         fireworks(http)?,
         github_copilot(http)?,

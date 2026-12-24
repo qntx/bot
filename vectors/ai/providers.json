@@ -627,6 +627,632 @@
       }
     },
     {
+      "id": "cloudflare-ai-gateway",
+      "name": "Cloudflare AI Gateway",
+      "baseUrl": null,
+      "headers": null,
+      "apiKeyAuth": "Cloudflare API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "CLOUDFLARE_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "ambient-all",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "headers": {
+                "cf-aig-authorization": "Bearer ambient-key",
+                "Authorization": null,
+                "x-api-key": null
+              }
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+              "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+            },
+            "source": "CLOUDFLARE_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key-ambient-ids",
+          "env": {
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "headers": {
+                "cf-aig-authorization": "Bearer stored-key",
+                "Authorization": null,
+                "x-api-key": null
+              }
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+              "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "ambient-key-stored-ids",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key"
+          },
+          "credential": {
+            "type": "api_key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "headers": {
+                "cf-aig-authorization": "Bearer ambient-key",
+                "Authorization": null,
+                "x-api-key": null
+              }
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "empty-stored-key-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-stored-account-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-stored-gateway-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": ""
+            }
+          },
+          "files": [],
+          "result": null
+        }
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "baseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+            "method": "POST",
+            "path": "/v1/%7BCLOUDFLARE_ACCOUNT_ID%7D/%7BCLOUDFLARE_GATEWAY_ID%7D/anthropic/v1/messages?beta=true"
+          },
+          {
+            "api": "openai-completions",
+            "modelId": "workers-ai/@cf/daily-co/phonellm-mini-alpha-2",
+            "baseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat",
+            "method": "POST",
+            "path": "/v1/%7BCLOUDFLARE_ACCOUNT_ID%7D/%7BCLOUDFLARE_GATEWAY_ID%7D/compat/chat/completions"
+          },
+          {
+            "api": "openai-responses",
+            "modelId": "gpt-4.1",
+            "baseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/openai",
+            "method": "POST",
+            "path": "/v1/%7BCLOUDFLARE_ACCOUNT_ID%7D/%7BCLOUDFLARE_GATEWAY_ID%7D/openai/responses"
+          }
+        ]
+      },
+      "cloudflareRoutes": {
+        "cases": [
+          {
+            "name": "gateway-anthropic-stored",
+            "provider": "cloudflare-ai-gateway",
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {},
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {},
+            "repeat": 2,
+            "method": "POST",
+            "path": "/v1/stored-account/stored-gateway/anthropic/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "cf-aig-authorization": "Bearer stored-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-completions-stored-key-ambient-ids",
+            "provider": "cloudflare-ai-gateway",
+            "api": "openai-completions",
+            "modelId": "workers-ai/@cf/daily-co/phonellm-mini-alpha-2",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+              "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+            },
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token"
+            },
+            "options": {},
+            "repeat": 1,
+            "method": "POST",
+            "path": "/v1/ambient-account/ambient-gateway/compat/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "cf-aig-authorization": "Bearer stored-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-responses-ambient-key-stored-ids",
+            "provider": "cloudflare-ai-gateway",
+            "api": "openai-responses",
+            "modelId": "gpt-4.1",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/openai",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {
+              "CLOUDFLARE_API_KEY": "ambient-token"
+            },
+            "credential": {
+              "type": "api_key",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {},
+            "repeat": 1,
+            "method": "POST",
+            "path": "/v1/stored-account/stored-gateway/openai/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "cf-aig-authorization": "Bearer ambient-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-anthropic-caller-headers",
+            "provider": "cloudflare-ai-gateway",
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {},
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {
+              "headers": {
+                "cf-aig-authorization": "Bearer caller-token",
+                "Authorization": "Bearer caller-authorization",
+                "x-api-key": "caller-key"
+              }
+            },
+            "repeat": 1,
+            "method": "POST",
+            "path": "/v1/stored-account/stored-gateway/anthropic/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "cf-aig-authorization": "Bearer caller-token",
+              "authorization": "Bearer caller-authorization",
+              "x-api-key": "caller-key",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "workers-completions-stored-key-ambient-account",
+            "provider": "cloudflare-workers-ai",
+            "api": "openai-completions",
+            "modelId": "@cf/daily-co/phonellm-mini-alpha-2",
+            "modelBaseUrl": "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+              "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+            },
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token"
+            },
+            "options": {},
+            "repeat": 1,
+            "method": "POST",
+            "path": "/client/v4/accounts/ambient-account/ai/v1/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer stored-token",
+              "content-type": "application/json"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "id": "cloudflare-workers-ai",
+      "name": "Cloudflare Workers AI",
+      "baseUrl": null,
+      "headers": null,
+      "apiKeyAuth": "Cloudflare API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "CLOUDFLARE_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "ambient-all",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "ambient-key"
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account"
+            },
+            "source": "CLOUDFLARE_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key-ambient-ids",
+          "env": {
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored-key"
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "ambient-key-stored-ids",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key"
+          },
+          "credential": {
+            "type": "api_key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "ambient-key"
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "empty-stored-key-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-stored-account-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-stored-gateway-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": ""
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored-key"
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account"
+            },
+            "source": "stored credential"
+          }
+        }
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "@cf/daily-co/phonellm-mini-alpha-2",
+            "baseUrl": "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+            "method": "POST",
+            "path": "/client/v4/accounts/%7BCLOUDFLARE_ACCOUNT_ID%7D/ai/v1/chat/completions"
+          }
+        ]
+      }
+    },
+    {
       "id": "deepseek",
       "name": "DeepSeek",
       "baseUrl": "https://api.deepseek.com",

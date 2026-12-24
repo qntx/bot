@@ -722,11 +722,15 @@ fn local_model_base_url(server: &MockServer, base_url: &str, provider: &str) -> 
     if provider == "google-vertex" {
         return server.uri();
     }
-    let parsed =
-        url::Url::parse(base_url).unwrap_or_else(|e| panic!("{provider}: baseUrl {base_url}: {e}"));
-    match parsed.path() {
-        "/" => server.uri(),
-        path => format!("{}{path}", server.uri()),
+    let authority = base_url
+        .split_once("://")
+        .unwrap_or_else(|| panic!("{provider}: baseUrl {base_url} has no scheme"))
+        .1;
+    let path = authority.find('/').map_or("", |index| &authority[index..]);
+    if path.is_empty() {
+        server.uri()
+    } else {
+        format!("{}{path}", server.uri())
     }
 }
 
@@ -1516,6 +1520,96 @@ async fn vertex_request_env_selects_the_adc_file() {
             !error.contains("registry_adc_type"),
             "{label}: the registry credential file was read: {error}"
         );
+    }
+}
+
+/// parity: AI-API-CLOUDFLARE
+#[tokio::test]
+async fn cloudflare_routes() {
+    let case = vectors()
+        .into_iter()
+        .find(|entry| entry["id"].as_str() == Some("cloudflare-ai-gateway"))
+        .unwrap_or_else(|| panic!("cloudflare-ai-gateway vector"));
+    let cases = case["cloudflareRoutes"]["cases"]
+        .as_array()
+        .unwrap_or_else(|| panic!("cloudflareRoutes cases"));
+    for entry in cases {
+        let name = entry["name"].as_str().unwrap_or_default();
+        let provider_id = entry["provider"].as_str().unwrap_or_default();
+        let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+        if let Some(stored) = credential(&entry["credential"]) {
+            credentials
+                .modify(
+                    provider_id,
+                    Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+                )
+                .await
+                .unwrap_or_else(|error| panic!("{name}: store credential: {error}"));
+        }
+        let env_pairs = entry["env"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()));
+        let ambient: Arc<dyn Env> = Arc::new(MapEnv::new(env_pairs));
+        let mut create = CreateModelsOptions::default();
+        create.credentials = Some(credentials);
+        create.env = Some(ambient);
+        create.file_read = Some(no_files());
+        let models =
+            builtin_models(create, &http()).unwrap_or_else(|e| panic!("{name}: models: {e}"));
+        let model_id = entry["modelId"].as_str().unwrap_or_default();
+        let mut model = models
+            .get_models(Some(provider_id))
+            .into_iter()
+            .find(|model| model.id == model_id)
+            .unwrap_or_else(|| panic!("{name}: model {model_id}"));
+        let server = serve_sse().await;
+        model.base_url = local_model_base_url(&server, &model.base_url, provider_id);
+        let context: Context = serde_json::from_value(entry["context"].clone())
+            .unwrap_or_else(|e| panic!("{name}: context: {e}"));
+        let mut options = StreamOptions::default();
+        options.max_retries = Some(0);
+        if let Some(headers) = entry["options"]["headers"].as_object() {
+            options.headers = Some(headers.clone());
+        }
+        let repetitions = entry["repeat"].as_u64().unwrap_or(1);
+        for _ in 0..repetitions {
+            let _ = models
+                .stream(&model, &context, Some(options.clone()))
+                .result()
+                .await;
+        }
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests.len(),
+            usize::try_from(repetitions).unwrap_or_default(),
+            "{name}: request count"
+        );
+        let expected_headers = entry["requestHeaders"]
+            .as_object()
+            .unwrap_or_else(|| panic!("{name}: requestHeaders"));
+        for request in &requests {
+            assert_eq!(
+                request.method.as_str(),
+                entry["method"].as_str().unwrap_or_default(),
+                "{name}: method"
+            );
+            let path = request.url.query().map_or_else(
+                || request.url.path().to_owned(),
+                |query| format!("{}?{query}", request.url.path()),
+            );
+            assert_eq!(
+                path,
+                entry["path"].as_str().unwrap_or_default(),
+                "{name}: path"
+            );
+            assert_eq!(
+                recorded_request_headers(request),
+                expected_headers.clone(),
+                "{name}: headers"
+            );
+        }
     }
 }
 

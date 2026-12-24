@@ -1,0 +1,234 @@
+//! Cloudflare auth resolution and endpoint materialization.
+
+use std::sync::Arc;
+
+use secrecy::ExposeSecret;
+use serde_json::{Map, Value};
+
+use super::{anthropic_messages_api, by_api, completions_api, provider, responses_api};
+use crate::auth::env::{Env, env_get};
+use crate::auth::resolve::ApiKeyAuth;
+use crate::auth::types::{ApiKeyCredential, AuthResult, ModelAuth};
+use crate::http::client::HttpClient;
+use crate::models_error::ModelsError;
+use crate::options::{ProviderEnv, SimpleStreamOptions, StreamOptions};
+use crate::provider::{ApiDispatch, ChatApi, SpecProvider};
+use crate::stream::AssistantStream;
+use crate::transcript::TranscriptContext;
+use crate::types::model::Model;
+
+const CLOUDFLARE_API_KEY: &str = "CLOUDFLARE_API_KEY";
+const CLOUDFLARE_ACCOUNT_ID: &str = "CLOUDFLARE_ACCOUNT_ID";
+const CLOUDFLARE_GATEWAY_ID: &str = "CLOUDFLARE_GATEWAY_ID";
+
+#[derive(Clone, Copy)]
+enum CloudflareKind {
+    WorkersAi,
+    AiGateway,
+}
+
+/// `cloudflareWorkersAIProvider` (chat Completions; the classifier API is
+/// outside this slice and the embedded classifier entries are filtered out).
+///
+/// # Errors
+/// As [`super::builtin_providers`].
+pub fn cloudflare_workers_ai(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "cloudflare-workers-ai",
+        "Cloudflare Workers AI",
+        None,
+        cloudflare_auth(CloudflareKind::WorkersAi),
+        ApiDispatch::Single(cloudflare_streams(completions_api(http))),
+    )
+}
+
+/// `cloudflareAIGatewayProvider` — the API map stays pinned to all three
+/// chat protocols even when the generated catalog lacks an example of one.
+///
+/// # Errors
+/// As [`super::builtin_providers`].
+pub fn cloudflare_ai_gateway(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "cloudflare-ai-gateway",
+        "Cloudflare AI Gateway",
+        None,
+        cloudflare_auth(CloudflareKind::AiGateway),
+        by_api([
+            (
+                "anthropic-messages",
+                cloudflare_streams(anthropic_messages_api(http)),
+            ),
+            (
+                "openai-completions",
+                cloudflare_streams(completions_api(http)),
+            ),
+            ("openai-responses", cloudflare_streams(responses_api(http))),
+        ]),
+    )
+}
+
+fn cloudflare_auth(kind: CloudflareKind) -> ApiKeyAuth {
+    ApiKeyAuth::custom(
+        "Cloudflare API key",
+        Arc::new(move |input| {
+            Box::pin(async move { Ok(resolve_cloudflare_auth(kind, input.credential, input.env)) })
+        }),
+    )
+}
+
+/// `resolveValue`: each field prefers a present credential value, even an
+/// empty one, and only an absent field falls back to the ambient env.
+fn cloudflare_value(
+    name: &str,
+    credential: Option<&ApiKeyCredential>,
+    env: &dyn Env,
+) -> Option<String> {
+    let stored = credential.and_then(|credential| {
+        if name == CLOUDFLARE_API_KEY {
+            credential
+                .key
+                .as_ref()
+                .map(|key| key.expose_secret().to_owned())
+        } else {
+            credential
+                .env
+                .as_ref()
+                .and_then(|values| values.get(name))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        }
+    });
+    stored.or_else(|| env_get(env, name))
+}
+
+struct ResolvedCloudflare {
+    api_key: String,
+    account_id: String,
+    gateway_id: Option<String>,
+    source: &'static str,
+}
+
+fn resolve_cloudflare_env(
+    kind: CloudflareKind,
+    credential: Option<&ApiKeyCredential>,
+    env: &dyn Env,
+) -> Option<ResolvedCloudflare> {
+    let api_key = cloudflare_value(CLOUDFLARE_API_KEY, credential, env)?;
+    let account_id = cloudflare_value(CLOUDFLARE_ACCOUNT_ID, credential, env)?;
+    let gateway_id = match kind {
+        CloudflareKind::WorkersAi => None,
+        CloudflareKind::AiGateway => cloudflare_value(CLOUDFLARE_GATEWAY_ID, credential, env),
+    };
+    if api_key.is_empty()
+        || account_id.is_empty()
+        || matches!(kind, CloudflareKind::AiGateway)
+            && gateway_id.as_deref().is_none_or(str::is_empty)
+    {
+        return None;
+    }
+    Some(ResolvedCloudflare {
+        api_key,
+        account_id,
+        gateway_id,
+        source: if credential.is_some() {
+            "stored credential"
+        } else {
+            CLOUDFLARE_API_KEY
+        },
+    })
+}
+
+fn resolve_cloudflare_auth(
+    kind: CloudflareKind,
+    credential: Option<&ApiKeyCredential>,
+    env: &dyn Env,
+) -> Option<AuthResult> {
+    let resolved = resolve_cloudflare_env(kind, credential, env)?;
+    let mut resolved_env = Map::new();
+    resolved_env.insert(
+        String::from(CLOUDFLARE_ACCOUNT_ID),
+        Value::from(resolved.account_id),
+    );
+    if let Some(gateway_id) = resolved.gateway_id {
+        resolved_env.insert(String::from(CLOUDFLARE_GATEWAY_ID), Value::from(gateway_id));
+    }
+    let auth = match kind {
+        CloudflareKind::WorkersAi => ModelAuth {
+            api_key: Some(secrecy::SecretString::from(resolved.api_key)),
+            ..ModelAuth::default()
+        },
+        CloudflareKind::AiGateway => {
+            let mut headers = Map::new();
+            headers.insert(
+                String::from("cf-aig-authorization"),
+                Value::from(format!("Bearer {}", resolved.api_key)),
+            );
+            headers.insert(String::from("Authorization"), Value::Null);
+            headers.insert(String::from("x-api-key"), Value::Null);
+            ModelAuth {
+                headers: Some(headers),
+                ..ModelAuth::default()
+            }
+        }
+    };
+    Some(AuthResult {
+        auth,
+        env: Some(resolved_env),
+        source: Some(String::from(resolved.source)),
+    })
+}
+
+/// `resolveCloudflareModel`: copy the request model only when endpoint
+/// substitution changes its URL; unresolved placeholders stay in place.
+fn resolve_cloudflare_model(model: &Model, env: Option<&ProviderEnv>) -> Model {
+    let Some(env) = env else {
+        return model.clone();
+    };
+    let value = |name: &str, placeholder: &str| {
+        env.get(name)
+            .and_then(Value::as_str)
+            .unwrap_or(placeholder)
+            .to_owned()
+    };
+    let account = value(CLOUDFLARE_ACCOUNT_ID, "{CLOUDFLARE_ACCOUNT_ID}");
+    let gateway = value(CLOUDFLARE_GATEWAY_ID, "{CLOUDFLARE_GATEWAY_ID}");
+    let base_url = model
+        .base_url
+        .replace("{CLOUDFLARE_ACCOUNT_ID}", &account)
+        .replace("{CLOUDFLARE_GATEWAY_ID}", &gateway);
+    let mut resolved = model.clone();
+    resolved.base_url = base_url;
+    resolved
+}
+
+/// `cloudflareStreams` — materialize endpoint placeholders from the effective
+/// request env immediately before the wrapped protocol adapter dispatches.
+struct CloudflareStreamsApi {
+    inner: Arc<dyn ChatApi>,
+}
+
+impl ChatApi for CloudflareStreamsApi {
+    fn stream(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: StreamOptions,
+    ) -> AssistantStream {
+        let resolved = resolve_cloudflare_model(model, options.env.as_ref());
+        self.inner.stream(&resolved, context, options)
+    }
+
+    fn stream_simple(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: SimpleStreamOptions,
+    ) -> AssistantStream {
+        let resolved = resolve_cloudflare_model(model, options.base.env.as_ref());
+        self.inner.stream_simple(&resolved, context, options)
+    }
+}
+
+fn cloudflare_streams(inner: Arc<dyn ChatApi>) -> Arc<dyn ChatApi> {
+    Arc::new(CloudflareStreamsApi { inner })
+}
