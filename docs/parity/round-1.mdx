@@ -181,7 +181,7 @@ parsed fields and diagnostics by value. A parsed mode alone gives no server cred
 | OVO-030 exclusions                                                                                                                  | `--resume -r` opens selectSession, `--verbose --tui-mode` configure InteractiveMode. Rejection is outside noninteractive scope                                                                                                                                                                                                                                                               |
 
 The ovo-only commands `sessions list/delete` and `import-pi` are in CLI-SESSIONS
-and CLI-IMPORT-PI. Their comparisons concern shared data. There is no pi spelling
+and CLI-IMPORT-PI (`cli/import_pi.rs#run`). Their comparisons concern shared data. There is no pi spelling
 to replay. The full syntax count includes short forms and hidden options.
 
 ### RPC inventory (M4-02)
@@ -282,8 +282,8 @@ indexes add unregistered behavior without inflating the board denominator.
 
 ## evidence_replay
 
-**68 of 91 registered parents are proven.** Five are missing at least one
-required behavior, three are divergent and fifteen are partial. This is not a
+**66 of 91 registered parents are proven.** Five are missing at least one
+required behavior, four are divergent and sixteen are partial. This is not a
 gap-free round. Unregistered RPC, SDK and M5 surfaces remain outside both numbers.
 
 ```sh
@@ -471,7 +471,7 @@ loaders reject absent headers and empty case arrays.
 | `CONFIG-PATHS` M3-01 **proven**                                     | `C/utils/paths.ts#normalizePath` → `config/paths.rs#normalize`                                                                     | V expanded paths                                                 | `config/it/paths_vectors.rs` `config_paths_vectors` · `config/paths#helpers/posix`                                                                                                                                            | no-migrations                                                                                                                          |
 | `CONFIG-INTEROP` M3-01 **proven**                                   | `C/core/settings-manager.ts#SettingsManager` → `config/settings/mod.rs#SettingsManager`                                            | V alternating pi and ovo persisted views                         | `config/it/interop_vectors.rs` `config_interop_vectors` · `config/interop#pi-written/view`                                                                                                                                    | —                                                                                                                                      |
 | `SESSION-MANAGER` M2-08 **proven**                                  | `C/core/session-manager.ts#SessionManager` → `session/session.rs#Session`                                                          | V projected context and tree                                     | `session/it/manager_vectors.rs` `manager_vectors` · `session/manager#build-context/trivial`                                                                                                                                   | no-migrations, missing-cwd                                                                                                             |
-| `SESSION-JS-DATE` M2-08 **proven**                                  | `C/core/session-manager.ts#Date` → `session/js.rs#parse_date`                                                                      | V timestamps and ISO strings                                     | `session/src/js.rs` `js_date_vectors` · `session/js-date#parse`                                                                                                                                                               | js-date-legacy                                                                                                                         |
+| `SESSION-JS-DATE` M2-08 **divergent** #349                          | `C/core/session-manager.ts#buildSessionInfo` → `session/js.rs#parse_date`                                                          | V timestamps in UTC and ISO strings                              | `session/src/js.rs` `js_date_vectors` · `session/js-date#parse`                                                                                                                                                               | js-date-legacy                                                                                                                         |
 | `SESSION-INTEROP` M2-11 **partial** #217                            | `C/core/session-manager.ts#SessionManager` → `session/session.rs#Session`                                                          | V branch projection after file exchange                          | `session/it/interop.rs` `rust_written_fixtures_are_current` · `session/interop#rust-to-pi/branched`                                                                                                                           | —                                                                                                                                      |
 | `TOOLS-SCHEMA` M2-10 **proven**                                     | `C/core/tools/read.ts#createReadToolDefinition` → `tools/tools/read.rs#ReadTool`                                                   | V tool names, schemas and prompt contributions                   | `tools/it/schema_vectors.rs` `schema_vectors`, `search_schema_vectors` · `tools/schema#read`                                                                                                                                  | —                                                                                                                                      |
 | `TOOLS-TRUNCATE` M2-09 **proven**                                   | `C/core/tools/truncate.ts#truncateHead` → `tools/truncate.rs#truncate_head`                                                        | B retained text and limits                                       | `tools/it/truncate_vectors.rs` `truncate_vectors` · `tools/truncate#truncateHead/0`                                                                                                                                           | —                                                                                                                                      |
@@ -488,7 +488,7 @@ loaders reject absent headers and empty case arrays.
 | `TOOLS-GREP` M2-10 **proven**                                       | `C/core/tools/grep.ts#createGrepTool` → `tools/tools/grep.rs#GrepTool`                                                             | B matches, paths and truncation                                  | `tools/it/grep_vectors.rs` `grep_vectors` · `tools/grep#single-file`                                                                                                                                                          | —                                                                                                                                      |
 | `TOOLS-FIND` M2-10 **proven**                                       | `C/core/tools/find.ts#createFindTool` → `tools/tools/find.rs#FindTool`                                                             | B paths, limits and hidden files                                 | `tools/it/find_vectors.rs` `find_vectors` · `tools/find#hidden`                                                                                                                                                               | —                                                                                                                                      |
 | `TOOLS-LS` M2-10 **proven**                                         | `C/core/tools/ls.ts#createLsTool` → `tools/tools/ls.rs#LsTool`                                                                     | B dotfiles and directory markers                                 | `tools/it/ls_vectors.rs` `ls_vectors` · `tools/ls#dotfiles-and-dirs`                                                                                                                                                          | —                                                                                                                                      |
-| `TOOLS-POWERSHELL` M2-10 **proven**                                 | `C/core/tools/powershell.ts#createPowerShellTool` → `tools/tools/powershell.rs#PowerShellTool`                                     | B non-Windows behavior only                                      | `tools/it/powershell_vectors.rs` `powershell_vectors` · `tools/powershell#non-windows`                                                                                                                                        | —                                                                                                                                      |
+| `TOOLS-POWERSHELL` M2-10 **partial** #350                           | `C/core/tools/powershell.ts#createPowerShellTool` → `tools/tools/powershell.rs#PowerShellTool`                                     | B non-Windows behavior only                                      | `tools/it/powershell_vectors.rs` `powershell_vectors` · `tools/powershell#non-windows`                                                                                                                                        | —                                                                                                                                      |
 | `HARNESS-PRINT` M2-12 **partial** #338                              | `C/modes/print-mode.ts#runPrintMode` → `rpc/print.rs#run_print_mode`                                                               | B stdout, stderr and status                                      | `cli/tests/print_vectors.rs` `print_vectors` · `harness/print#print-plain`                                                                                                                                                    | wall-clock, key-order, sigint-handled, product-identity                                                                                |
 | `JSON-EVENTS` M4-01 **proven**                                      | `C/modes/json-event.ts#toJsonEvent` → `rpc/event_json.rs#to_json_event`                                                            | V message deltas, usage and tool identity                        | `cli/tests/json_vectors.rs` `json_events_match_pi` · `harness/json#json-events-thinking-tools`                                                                                                                                | wall-clock, key-order                                                                                                                  |
 | `JSON-MODE` M4-01 **partial** #338                                  | `C/modes/print-mode.ts#runPrintMode` → `rpc/print.rs#run_print_mode`                                                               | V LF records, diagnostic stream and exit                         | `cli/tests/json_vectors.rs` `json_mode_matches_pi` · `harness/json#json-mode-selection-empty-input`                                                                                                                           | wall-clock, key-order, sigint-handled                                                                                                  |
@@ -510,12 +510,12 @@ loaders reject absent headers and empty case arrays.
 | `SESSION-FORK-CLONE` M3-08 **proven**                               | `C/core/agent-session-runtime.ts#AgentSessionRuntime.fork` → `harness/runtime.rs#fork`                                             | V new lineage and clone                                          | `harness/it/lifecycle_vectors.rs` `runtime_lifecycle_vectors` · `harness/lifecycle#fork/at-entry-clones`                                                                                                                      | wall-clock                                                                                                                             |
 | `RUNTIME-STATS` M3-08 **proven**                                    | `C/core/agent-session.ts#AgentSession.getSessionStats` → `harness/agent_session/stats.rs#session_stats`                            | V usage totals and context                                       | `harness/it/lifecycle_vectors.rs` `runtime_lifecycle_vectors` · `harness/lifecycle#stats/usage-sources`                                                                                                                       | wall-clock                                                                                                                             |
 | `CLI-SESSIONS` M3-09 **partial** #263                               | `C/core/session-manager.ts#SessionManager.list` → `cli/sessions.rs#run`                                                            | V list order, directory and deletion                             | `cli/tests/sessions.rs` `list_shows_only_current_cwd_sessions_sorted_by_modified_desc`, `sessions_list_and_delete_use_the_resolved_session_dir`                                                                               | —                                                                                                                                      |
-| `CLI-IMPORT-PI` M3-09 **proven**                                    | `C/core/settings-manager.ts#SettingsManager.migrateSettings` → `config/settings/mod.rs#migrate_legacy_settings`                    | B migrated document and copied data                              | `config/it/settings_migrate.rs` `legacy_settings_migrate_like_upstream` · `config/settings#legacy/all-five-forms`                                                                                                             | engine-error-text, no-migrations, settings-ill-typed                                                                                   |
+| `CLI-IMPORT-PI` M3-09 **proven**                                    | `C/core/settings-manager.ts#SettingsManager.migrateSettings` → `config/settings/mod.rs#migrate_legacy_settings`                    | B migrated document, V selective copy and continuation           | `config/it/settings_migrate.rs` `legacy_settings_migrate_like_upstream` · `config/settings#legacy/all-five-forms` / `cli/tests/import_pi.rs` `import_pi_full_tree`, `imported_session_is_listed_and_continues`                | engine-error-text, no-migrations, settings-ill-typed                                                                                   |
 | `SDK-JSONL` M4-03 **divergent** #347                                | `C/modes/rpc/jsonl.ts#attachJsonlLineReader` → `packages/ovo/src/jsonl.ts#JsonlDecoder`                                            | V LF, CR, split UTF-8 and tail                                   | `packages/ovo/tests/jsonl.test.ts` `assembles a 4-byte emoji split across byte chunks`, `ends the decoder on a split malformed record`                                                                                        | —                                                                                                                                      |
 
 ## gap_reconciliation
 
-The 23 parents with gaps reference 26 distinct issues. The source indexes add
+The 25 parents with gaps reference 28 distinct issues. The source indexes add
 52 more. Each row below counts one planning issue once, even when its fix or
 proof spans several behaviors. For AI-PROVIDERS-ALL the missing Bedrock, Codex
 and pi Messages routes link to their first request issues. Later stream and
@@ -524,9 +524,9 @@ the comparison points for each ID. A missing operation has no ovo parity test
 or vector. The input in that row identifies the missing proof.
 
 Search open titles and bodies by operation, then compare the actual scope.
-I reused 71 matching issues and filed seven for the remaining independent
+I reused 71 matching issues and filed nine for the remaining independent
 cases. The [crosswalk on #267](https://github.com/qntx/bot/issues/267#issuecomment-8040737255)
-puts a reverse reference on each reused issue. The seven new bodies refer
+puts a reverse reference on each reused issue. The nine new bodies refer
 directly to the audit.
 
 ```sh
@@ -568,8 +568,8 @@ query {
 ```
 
 Run with `gh api graphql -f query="$(cat query.graphql)"`. Expected and
-observed 78 owners, 26 registered, no duplicates, closed or unresolved links,
-267 in all 71 reused timelines and 341 through 347 in the audit timeline.
+observed 80 owners, 28 registered, no duplicates, closed or unresolved links,
+267 in all 71 reused timelines and 341 through 347, 349 and 350 in the audit timeline.
 These are observations at the audit date. Later closure does not change the
 verdict on the pinned code.
 
@@ -593,6 +593,30 @@ C main.ts handles the built-in MCP extension independently. The ovo probes
 `auth help`, `mcp list --json` and `update --models` also exited 1.
 For the SDK use the two readers in the direct comparison above. Keep the
 byte limit while resolving the protocol difference.
+
+#### Local dates and Windows shell coverage
+
+```sh
+TZ=America/New_York node -e 'console.log(new Date("2025-01-01T00:00:00").getTime())'
+jq '.cases[] | select(.name=="parse") | .expected.values[.input.strings | index("2025-01-01T00:00:00")]' vectors/session/js-date.json
+TZ=America/New_York cargo test -p ovo-session --all-features --lib js::vectors::js_date_vectors -- --exact
+jq -r '.cases[].name' vectors/tools/powershell.json
+```
+
+C core/session-manager.ts `buildSessionInfo` uses the first expression on
+the header timestamp. Expected 1735707600000 for both implementations.
+The vector gives 1735689600000. The Rust test passed in New York time
+because `parse_date` subtracts zero for a missing offset, matching the fixture
+generated with TZ=UTC in scripts/parity/generate-session.ts. This standard
+date-time falls outside js-date-legacy. The discrepancy reaches
+session/list.rs via `date_value` and can change the order of mixed timestamps.
+
+Expected a Windows witness for C utils/shell.ts `getPowerShellConfig` and
+core/tools/powershell.ts `createLocalPowerShellOperations`. Observed only
+`non-windows` for Get-ChildItem. In `tools/src/exec/shell.rs` the passing
+`powershell_lookup_order_literals` and
+`powershell_exit_suffix_only_for_51_without_trailing_backtick` check local
+selection and command construction. Neither compares execution with pi.
 
 ### Issue index
 
@@ -676,6 +700,8 @@ byte limit while resolving the protocol difference.
 | [#345](https://github.com/qntx/bot/issues/345) | AI-CATALOG-REMOTE/CLI-UPDATE-MODELS                                                     | Missing                                  | update --models should dispatch catalog refresh. ovo rejects update and asks for a models value.                                                                                                                                                         |
 | [#346](https://github.com/qntx/bot/issues/346) | AI-API-ANTHROPIC/THREAD-CONTINUE                                                        | Missing                                  | Repeat the prefix with one new message. A api/anthropic-messages.ts prepareThreadRequest can continue by previous id. ai/api/anthropic_messages/mod.rs build_request always adds create when enabled.                                                    |
 | [#347](https://github.com/qntx/bot/issues/347) | SDK-JSONL/SDK-JSONL-INVALID                                                             | Divergent                                | Blank line, opening brace line, empty object line. pi reader emits lengths 0, 1, 2 and RpcClient.handleLine ignores bad JSON. ovo skips blanks and rethrows the first JsonlError. A one-byte cap rejects the object, unlike pi. No registered allowance. |
+| [#349](https://github.com/qntx/bot/issues/349) | SESSION-JS-DATE/local                                                                   | Divergent                                | Read an offset-less midnight in New York as above. Missing seasonal comparisons and date-only and explicit-offset controls.                                                                                                                              |
+| [#350](https://github.com/qntx/bot/issues/350) | TOOLS-POWERSHELL/windows                                                                | Partial                                  | Run a UTF-8 command with both shells available, then with 5.1 alone. Compare lookup, POWERSHELL_ARGS, prelude and terminal status for redirected stderr, a failing command and a trailing backtick.                                                      |
 
 ### Retry and continuation source comparisons
 

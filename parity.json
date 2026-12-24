@@ -815,8 +815,8 @@
       "classes": ["js-date-legacy"],
       "audit": {
         "round": 1,
-        "status": "proven",
-        "issues": []
+        "status": "divergent",
+        "issues": [349]
       }
     },
     {
@@ -1069,8 +1069,8 @@
       "classes": [],
       "audit": {
         "round": 1,
-        "status": "proven",
-        "issues": []
+        "status": "partial",
+        "issues": [350]
       }
     },
     {
