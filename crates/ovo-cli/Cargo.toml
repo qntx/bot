@@ -45,6 +45,11 @@ path              = "tests/print_vectors.rs"
 required-features = ["test-faux"]
 
 [[test]]
+name              = "json_vectors"
+path              = "tests/json_vectors.rs"
+required-features = ["test-faux"]
+
+[[test]]
 name              = "cli"
 path              = "tests/cli.rs"
 required-features = ["test-faux"]

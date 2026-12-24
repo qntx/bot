@@ -1,19 +1,25 @@
-//! Non-interactive print mode (`modes/print-mode.ts`).
+//! `/// parity: JSON-MODE` — text and JSON print modes.
 
 use std::io::Write;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
-use ovo_harness::{AgentSession, AgentSessionRuntime};
+use futures::channel::oneshot;
+use futures::future::BoxFuture;
+use ovo_harness::{AgentSession, AgentSessionRuntime, RebindSession, SessionEvent};
+use tokio::sync::{mpsc, watch};
 
-use crate::output::StdoutWriter;
+use crate::event_json::to_json_event;
+use crate::output::{StdoutWriteError, StdoutWriter};
 
 /// The print output mode.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PrintMode {
     /// Final assistant text only.
     Text,
+    /// Session events as JSON lines.
+    Json,
 }
 
 /// One prepared prompt. Images are valid only on the initial prompt; the
@@ -131,12 +137,49 @@ pub struct PrintOutcome {
     pub exit_code: u8,
 }
 
-fn stderr_line(stderr: &Arc<Mutex<Box<dyn Write + Send>>>, message: &str) {
+type SharedSession = Arc<Mutex<Arc<AgentSession>>>;
+type SharedStderr = Arc<Mutex<Box<dyn Write + Send>>>;
+
+fn shared_session(session: &Arc<AgentSession>) -> SharedSession {
+    Arc::new(Mutex::new(Arc::clone(session)))
+}
+
+fn current_session(session: &SharedSession) -> Arc<AgentSession> {
+    Arc::clone(
+        &session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    )
+}
+
+fn replace_current_session(slot: &SharedSession, session: Arc<AgentSession>) {
+    *slot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = session;
+}
+
+fn stderr_line(stderr: &SharedStderr, message: &str) {
     let mut stderr = stderr
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     drop(writeln!(stderr, "{message}"));
     drop(stderr.flush());
+}
+
+fn write_stderr(stderr: &SharedStderr, text: &str) {
+    let mut stderr = stderr
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    drop(write!(stderr, "{text}"));
+    drop(stderr.flush());
+}
+
+fn write_diagnostic(stderr: &SharedStderr, diagnostic: &ovo_harness::diagnostics::Diagnostic) {
+    let prefix = match diagnostic.kind {
+        ovo_harness::diagnostics::DiagnosticKind::Error => "Error",
+        ovo_harness::diagnostics::DiagnosticKind::Warning => "Warning",
+    };
+    stderr_line(stderr, &format!("{prefix}: {}", diagnostic.message));
 }
 
 struct Outcome {
@@ -207,12 +250,285 @@ const fn stop_reason_text(reason: ovo_ai::types::content::StopReason) -> &'stati
     }
 }
 
-fn write_stderr(stderr: &Arc<Mutex<Box<dyn Write + Send>>>, text: &str) {
-    let mut stderr = stderr
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    drop(write!(stderr, "{text}"));
-    drop(stderr.flush());
+/// A terminal forwarding, projection, serialization, write, or task failure.
+#[derive(Debug, thiserror::Error)]
+enum ForwardError {
+    /// The event violated a projection invariant.
+    #[error(transparent)]
+    Projection(#[from] crate::JsonEventError),
+    /// The projected record could not serialize.
+    #[error(transparent)]
+    Serialize(#[from] ovo_ai::json::JsonError),
+    /// Stdout failed permanently.
+    #[error(transparent)]
+    Stdout(#[from] StdoutWriteError),
+    /// The forwarding task could not be joined.
+    #[error("event forwarding task failed to join: {0}")]
+    Join(String),
+}
+
+enum ForwarderCommand {
+    Replace {
+        receiver: mpsc::Receiver<SessionEvent>,
+        done: oneshot::Sender<()>,
+    },
+    /// Unsubscribe and drain every already accepted event. The forwarder
+    /// stays alive so its writer can be joined through `Finish` later.
+    Close {
+        done: oneshot::Sender<()>,
+    },
+    Finish,
+}
+
+struct ForwarderShutdown {
+    result: Result<(), ForwardError>,
+    writer: Option<StdoutWriter>,
+}
+
+struct EventForwarder {
+    commands: mpsc::Sender<ForwarderCommand>,
+    task: tokio::task::JoinHandle<ForwarderShutdown>,
+    failures: watch::Receiver<Option<String>>,
+}
+
+impl EventForwarder {
+    fn spawn(
+        receiver: mpsc::Receiver<SessionEvent>,
+        writer: StdoutWriter,
+        handle: &tokio::runtime::Handle,
+    ) -> Self {
+        let (commands, command_receiver) = mpsc::channel(8);
+        let (failure_sender, failures) = watch::channel(None::<String>);
+        let task = handle.spawn(run_event_forwarder(
+            receiver,
+            command_receiver,
+            writer,
+            failure_sender,
+        ));
+        Self {
+            commands,
+            task,
+            failures,
+        }
+    }
+
+    fn failures(&self) -> watch::Receiver<Option<String>> {
+        self.failures.clone()
+    }
+
+    async fn finish(self) -> ForwarderShutdown {
+        drop(self.commands.send(ForwarderCommand::Finish).await);
+        match self.task.await {
+            Ok(shutdown) => shutdown,
+            Err(error) => ForwarderShutdown {
+                result: Err(ForwardError::Join(error.to_string())),
+                writer: None,
+            },
+        }
+    }
+}
+
+async fn write_session_event(
+    writer: &mut StdoutWriter,
+    event: &SessionEvent,
+) -> Result<(), ForwardError> {
+    let projected = to_json_event(event)?;
+    let mut line = ovo_ai::json::to_string(&projected)?;
+    line.push('\n');
+    writer.write(line).await?;
+    Ok(())
+}
+
+async fn drain_subscription(
+    receiver: &mut mpsc::Receiver<SessionEvent>,
+    writer: &mut StdoutWriter,
+) -> Result<(), ForwardError> {
+    receiver.close();
+    while let Some(event) = receiver.recv().await {
+        write_session_event(writer, &event).await?;
+        writer.drain().await?;
+    }
+    writer.drain().await?;
+    Ok(())
+}
+
+enum ForwarderControl {
+    Continue,
+    Finish,
+}
+
+async fn handle_forwarder_command(
+    command: Option<ForwarderCommand>,
+    receiver: &mut mpsc::Receiver<SessionEvent>,
+    writer: &mut StdoutWriter,
+) -> Result<ForwarderControl, ForwardError> {
+    match command {
+        Some(ForwarderCommand::Replace {
+            receiver: replacement,
+            done,
+        }) => {
+            drain_subscription(receiver, writer).await?;
+            *receiver = replacement;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a cancelled rebind waiter must not stop subscription replacement"
+            )]
+            let _ = done.send(());
+            Ok(ForwarderControl::Continue)
+        }
+        Some(ForwarderCommand::Close { done }) => {
+            drain_subscription(receiver, writer).await?;
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a cancelled signal waiter must not stop the unsubscribe"
+            )]
+            let _ = done.send(());
+            Ok(ForwarderControl::Continue)
+        }
+        Some(ForwarderCommand::Finish) | None => {
+            drain_subscription(receiver, writer).await?;
+            Ok(ForwarderControl::Finish)
+        }
+    }
+}
+
+async fn forward_events(
+    mut receiver: mpsc::Receiver<SessionEvent>,
+    mut commands: mpsc::Receiver<ForwarderCommand>,
+    writer: &mut StdoutWriter,
+) -> Result<(), ForwardError> {
+    loop {
+        writer.drain().await?;
+        tokio::select! {
+            biased;
+            command = commands.recv() => {
+                if matches!(
+                    handle_forwarder_command(command, &mut receiver, writer).await?,
+                    ForwarderControl::Finish
+                ) {
+                    return Ok(());
+                }
+            }
+            event = receiver.recv() => {
+                if let Some(event) = event {
+                    write_session_event(writer, &event).await?;
+                } else {
+                    let command = commands.recv().await;
+                    if matches!(
+                        handle_forwarder_command(command, &mut receiver, writer).await?,
+                        ForwarderControl::Finish
+                    ) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn run_event_forwarder(
+    receiver: mpsc::Receiver<SessionEvent>,
+    commands: mpsc::Receiver<ForwarderCommand>,
+    mut writer: StdoutWriter,
+    failures: watch::Sender<Option<String>>,
+) -> ForwarderShutdown {
+    let result = forward_events(receiver, commands, &mut writer).await;
+    if let Err(error) = &result {
+        drop(failures.send(Some(error.to_string())));
+    }
+    ForwarderShutdown {
+        result,
+        writer: Some(writer),
+    }
+}
+
+type SharedCloseForwarding = Arc<Mutex<Option<mpsc::Sender<ForwarderCommand>>>>;
+
+struct PrintRebind {
+    session: SharedSession,
+    subscriptions: Option<mpsc::Sender<ForwarderCommand>>,
+    stderr: SharedStderr,
+}
+
+async fn replace_forwarded_session(
+    subscriptions: &mpsc::Sender<ForwarderCommand>,
+    session: &AgentSession,
+) {
+    let receiver = session.subscribe();
+    let (done, wait) = oneshot::channel();
+    if subscriptions
+        .send(ForwarderCommand::Replace { receiver, done })
+        .await
+        .is_ok()
+    {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a forwarder that stopped before replacement is already terminal"
+        )]
+        let _ = wait.await;
+    }
+}
+
+impl RebindSession for PrintRebind {
+    fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let session = Arc::clone(runtime.session());
+            replace_current_session(&self.session, Arc::clone(&session));
+            if let Some(subscriptions) = &self.subscriptions {
+                replace_forwarded_session(subscriptions, &session).await;
+            }
+            for diagnostic in runtime.take_unreported_diagnostics() {
+                write_diagnostic(&self.stderr, &diagnostic);
+            }
+        })
+    }
+}
+
+struct PromptRunResult {
+    error: Option<String>,
+    forwarding_failed: bool,
+}
+
+async fn drain_prompt_run(
+    session: &AgentSession,
+    run: &mut ovo_harness::PromptRun,
+    failures: Option<&mut watch::Receiver<Option<String>>>,
+) -> bool {
+    let mut forwarding_failed = false;
+    let mut monitor_enabled = failures.is_some();
+    let mut failures = failures;
+    loop {
+        if forwarding_failed || !monitor_enabled {
+            if run.next().await.is_none() {
+                return forwarding_failed;
+            }
+            continue;
+        }
+        let Some(monitor) = failures.as_deref_mut() else {
+            monitor_enabled = false;
+            continue;
+        };
+        if monitor.borrow().is_some() {
+            forwarding_failed = true;
+            session.abort().await;
+            continue;
+        }
+        tokio::select! {
+            item = run.next() => {
+                if item.is_none() {
+                    return forwarding_failed;
+                }
+            }
+            changed = monitor.changed() => {
+                if changed.is_err() {
+                    monitor_enabled = false;
+                } else if monitor.borrow().is_some() {
+                    forwarding_failed = true;
+                    session.abort().await;
+                }
+            }
+        }
+    }
 }
 
 /// Drive one print-mode prompt: drain its run, then report a startup or
@@ -221,10 +537,12 @@ fn write_stderr(stderr: &Arc<Mutex<Box<dyn Write + Send>>>, text: &str) {
 async fn run_one_prompt(
     session: &AgentSession,
     prompt: PrintPrompt,
-    stderr: &Arc<Mutex<Box<dyn Write + Send>>>,
-) -> Option<String> {
+    stderr: &SharedStderr,
+    failures: Option<&mut watch::Receiver<Option<String>>>,
+) -> PromptRunResult {
     let mut options = ovo_harness::PromptOptions::default();
     options.images = prompt.images;
+    let mut forwarding_failed = false;
     let error = match session.prompt(prompt.text, options).await {
         Ok(ovo_harness::PromptOutcome::Started(mut run)) => {
             // print-mode.ts onError: a skill expansion failure writes
@@ -239,7 +557,7 @@ async fn run_one_prompt(
                     ),
                 );
             }
-            while run.next().await.is_some() {}
+            forwarding_failed = drain_prompt_run(session, &mut run, failures).await;
             run.outcome().await.err()
         }
         // Print mode drains every run to its settle event before
@@ -247,18 +565,22 @@ async fn run_one_prompt(
         Ok(_) => None,
         Err(error) => Some(error),
     };
-    error.map(|error| match &error {
-        ovo_harness::PromptError::Persist(write) => write.operator_detail(),
-        other => other.to_string(),
-    })
+    PromptRunResult {
+        error: error.map(|error| match &error {
+            ovo_harness::PromptError::Persist(write) => write.operator_detail(),
+            other => other.to_string(),
+        }),
+        forwarding_failed,
+    }
 }
 
 #[cfg(unix)]
 fn spawn_signal_handlers(
-    session: &Arc<AgentSession>,
+    session: &SharedSession,
     code: &Arc<AtomicU8>,
     executor: &Arc<ovo_tools::LocalExecutor>,
     force_exit: &ForceExit,
+    close_forwarding: Option<&SharedCloseForwarding>,
     handle: &tokio::runtime::Handle,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     use tokio::signal::unix::{SignalKind, signal};
@@ -275,14 +597,17 @@ fn spawn_signal_handlers(
         let session = Arc::clone(session);
         let executor = Arc::clone(executor);
         let force_exit = Arc::clone(force_exit);
+        let close_forwarding = close_forwarding.cloned();
         tasks.push(handle.spawn(async move {
             stream.recv().await;
             let already = code.swap(exit, Ordering::SeqCst);
             if already != 0 {
                 force_exit(exit);
             }
+            let closing = begin_json_forwarding_close(close_forwarding.as_ref()).await;
             executor.kill_all();
-            session.abort().await;
+            wait_json_forwarding_close(closing).await;
+            current_session(&session).abort().await;
         }));
     }
     tasks
@@ -291,16 +616,18 @@ fn spawn_signal_handlers(
 /// Non-unix fallback: only Ctrl-C, exiting 130 like SIGINT.
 #[cfg(not(unix))]
 fn spawn_signal_handlers(
-    session: &Arc<AgentSession>,
+    session: &SharedSession,
     code: &Arc<AtomicU8>,
     executor: &Arc<ovo_tools::LocalExecutor>,
     force_exit: &ForceExit,
+    close_forwarding: Option<&SharedCloseForwarding>,
     handle: &tokio::runtime::Handle,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     let code = Arc::clone(code);
     let session = Arc::clone(session);
     let executor = Arc::clone(executor);
     let force_exit = Arc::clone(force_exit);
+    let close_forwarding = close_forwarding.cloned();
     vec![handle.spawn(async move {
         if tokio::signal::ctrl_c().await.is_err() {
             return;
@@ -309,9 +636,39 @@ fn spawn_signal_handlers(
         if already != 0 {
             force_exit(130);
         }
+        let closing = begin_json_forwarding_close(close_forwarding.as_ref()).await;
         executor.kill_all();
-        session.abort().await;
+        wait_json_forwarding_close(closing).await;
+        current_session(&session).abort().await;
     })]
+}
+
+/// JSON mode mirrors the observable ordering of print-mode.ts disposal on a
+/// signal: the live subscription closes before tool teardown can produce the
+/// abort's events, while every already accepted event drains first. Sending
+/// the close command and killing children are split so the command is queued
+/// before teardown starts; waiting for the drain then happens before abort.
+async fn begin_json_forwarding_close(
+    close_forwarding: Option<&SharedCloseForwarding>,
+) -> Option<oneshot::Receiver<()>> {
+    let commands = close_forwarding.as_ref().and_then(|slot| {
+        slot.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    })?;
+    let (done, wait) = oneshot::channel();
+    commands.send(ForwarderCommand::Close { done }).await.ok()?;
+    Some(wait)
+}
+
+async fn wait_json_forwarding_close(closing: Option<oneshot::Receiver<()>>) {
+    if let Some(wait) = closing {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a terminal forwarder already finished the live stream"
+        )]
+        let _ = wait.await;
+    }
 }
 
 fn abort_tasks(tasks: impl IntoIterator<Item = tokio::task::JoinHandle<()>>) {
@@ -337,35 +694,54 @@ pub async fn run_print_mode(input: PrintModeInput) -> PrintOutcome {
         PrintMode::Text => {
             run_text_mode(runtime, executor, task_handle, prompts, streams, force_exit).await
         }
+        PrintMode::Json => {
+            run_json_mode(runtime, executor, task_handle, prompts, streams, force_exit).await
+        }
     }
 }
 
 async fn run_text_mode(
-    runtime: AgentSessionRuntime,
+    mut runtime: AgentSessionRuntime,
     executor: Arc<ovo_tools::LocalExecutor>,
     task_handle: tokio::runtime::Handle,
     prompts: Vec<PrintPrompt>,
     streams: PrintStreams,
     force_exit: ForceExit,
 ) -> PrintOutcome {
-    let session = Arc::clone(runtime.session());
+    let session_slot = shared_session(runtime.session());
     let signal_code = Arc::new(AtomicU8::new(0));
-    let signal_tasks =
-        spawn_signal_handlers(&session, &signal_code, &executor, &force_exit, &task_handle);
+    let signal_tasks = spawn_signal_handlers(
+        &session_slot,
+        &signal_code,
+        &executor,
+        &force_exit,
+        None,
+        &task_handle,
+    );
     let stderr = Arc::new(Mutex::new(streams.stderr));
+    runtime.set_rebind_session(PrintRebind {
+        session: Arc::clone(&session_slot),
+        subscriptions: None,
+        stderr: Arc::clone(&stderr),
+    });
     let mut writer = StdoutWriter::spawn(streams.stdout, &task_handle);
     let mut prompt_error: Option<String> = None;
     for prompt in prompts {
         if signal_code.load(Ordering::SeqCst) != 0 {
             break;
         }
-        if let Some(error) = run_one_prompt(&session, prompt, &stderr).await {
+        let session = current_session(&session_slot);
+        let result = run_one_prompt(&session, prompt, &stderr, None).await;
+        if result.forwarding_failed {
+            break;
+        }
+        if let Some(error) = result.error {
             prompt_error = Some(error);
             break;
         }
     }
 
-    let final_messages = session.messages();
+    let final_messages = current_session(&session_slot).messages();
     runtime.dispose().await;
     abort_tasks(signal_tasks);
 
@@ -397,6 +773,173 @@ async fn run_text_mode(
     PrintOutcome {
         exit_code: outcome.exit_code,
     }
+}
+
+enum JsonStartFailure {
+    Report(String),
+    Stdout,
+}
+
+async fn write_session_header(
+    session: &AgentSession,
+    writer: &mut StdoutWriter,
+) -> Result<(), JsonStartFailure> {
+    let header = session
+        .read_session(|manager| manager.session().header().as_map().clone())
+        .await
+        .map_err(|error| JsonStartFailure::Report(error.to_string()))?;
+    let mut line = ovo_ai::json::to_string(&header)
+        .map_err(|error| JsonStartFailure::Report(error.to_string()))?;
+    line.push('\n');
+    writer
+        .write(line)
+        .await
+        .map_err(|_error| JsonStartFailure::Stdout)?;
+    writer
+        .drain()
+        .await
+        .map_err(|_error| JsonStartFailure::Stdout)
+}
+
+async fn run_json_prompts(
+    active: &EventForwarder,
+    session_slot: &SharedSession,
+    prompts: Vec<PrintPrompt>,
+    stderr: &SharedStderr,
+    signal_code: &AtomicU8,
+) -> Option<String> {
+    let mut forwarding_failed = false;
+    for prompt in prompts {
+        if signal_code.load(Ordering::SeqCst) != 0 || forwarding_failed {
+            break;
+        }
+        let session = current_session(session_slot);
+        let mut failures = active.failures();
+        let result = run_one_prompt(&session, prompt, stderr, Some(&mut failures)).await;
+        forwarding_failed = result.forwarding_failed;
+        if forwarding_failed {
+            break;
+        }
+        if let Some(error) = result.error {
+            return Some(error);
+        }
+    }
+    None
+}
+
+struct JsonShutdown {
+    forward_result: Option<Result<(), ForwardError>>,
+    final_flush_failed: bool,
+}
+
+/// Finish the live stream before disposal, then dispose once and flush the
+/// one stdout writer exactly as the mode's lifecycle contract orders it.
+async fn shutdown_json_mode(
+    runtime: AgentSessionRuntime,
+    forwarder: Option<EventForwarder>,
+    writer: Option<StdoutWriter>,
+    signal_tasks: Vec<tokio::task::JoinHandle<()>>,
+) -> JsonShutdown {
+    let shutdown = match forwarder {
+        Some(forwarder) => Some(forwarder.finish().await),
+        None => None,
+    };
+    runtime.dispose().await;
+    abort_tasks(signal_tasks);
+    let (forward_result, forward_writer) = match shutdown {
+        Some(shutdown) => (Some(shutdown.result), shutdown.writer),
+        None => (None, None),
+    };
+    let final_writer = forward_writer.or(writer);
+    let final_flush_failed = match final_writer {
+        Some(final_writer) => final_writer.finish().await.is_err(),
+        None => true,
+    };
+    JsonShutdown {
+        forward_result,
+        final_flush_failed,
+    }
+}
+
+async fn run_json_mode(
+    mut runtime: AgentSessionRuntime,
+    executor: Arc<ovo_tools::LocalExecutor>,
+    task_handle: tokio::runtime::Handle,
+    prompts: Vec<PrintPrompt>,
+    streams: PrintStreams,
+    force_exit: ForceExit,
+) -> PrintOutcome {
+    let initial_session = Arc::clone(runtime.session());
+    let session_slot = shared_session(&initial_session);
+    let signal_code = Arc::new(AtomicU8::new(0));
+    let close_forwarding = Arc::new(Mutex::new(None));
+    let signal_tasks = spawn_signal_handlers(
+        &session_slot,
+        &signal_code,
+        &executor,
+        &force_exit,
+        Some(&close_forwarding),
+        &task_handle,
+    );
+    let stderr = Arc::new(Mutex::new(streams.stderr));
+    let mut writer = Some(StdoutWriter::spawn(streams.stdout, &task_handle));
+
+    let start_failure = if let Some(active_writer) = writer.as_mut()
+        && let Err(failure) = write_session_header(&initial_session, active_writer).await
+    {
+        Some(failure)
+    } else {
+        None
+    };
+    let mut forwarder = None;
+    let mut prompt_error: Option<String> = None;
+    if start_failure.is_none()
+        && let Some(active_writer) = writer.take()
+    {
+        let receiver = initial_session.subscribe();
+        forwarder = Some(EventForwarder::spawn(receiver, active_writer, &task_handle));
+    }
+    if let Some(active) = forwarder.as_ref() {
+        *close_forwarding
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(active.commands.clone());
+        runtime.set_rebind_session(PrintRebind {
+            session: Arc::clone(&session_slot),
+            subscriptions: Some(active.commands.clone()),
+            stderr: Arc::clone(&stderr),
+        });
+        prompt_error =
+            run_json_prompts(active, &session_slot, prompts, &stderr, &signal_code).await;
+    }
+
+    let shutdown = shutdown_json_mode(runtime, forwarder, writer, signal_tasks).await;
+    let forward_result = shutdown.forward_result;
+    let final_flush_failed = shutdown.final_flush_failed;
+
+    let signal = signal_code.load(Ordering::SeqCst);
+    if signal != 0 {
+        return PrintOutcome { exit_code: signal };
+    }
+    if let Some(Err(error)) = forward_result {
+        if !matches!(error, ForwardError::Stdout(_)) {
+            stderr_line(&stderr, &error.to_string());
+        }
+        return PrintOutcome { exit_code: 1 };
+    }
+    if let Some(failure) = start_failure {
+        if let JsonStartFailure::Report(message) = failure {
+            stderr_line(&stderr, &message);
+        }
+        return PrintOutcome { exit_code: 1 };
+    }
+    if let Some(error) = prompt_error {
+        stderr_line(&stderr, &error);
+        return PrintOutcome { exit_code: 1 };
+    }
+    if final_flush_failed {
+        return PrintOutcome { exit_code: 1 };
+    }
+    PrintOutcome { exit_code: 0 }
 }
 
 #[cfg(test)]
@@ -462,5 +1005,229 @@ mod tests {
         let empty = vec![assistant("error", Some(""))];
         let empty_outcome = compute_outcome(&empty, None);
         assert_eq!(empty_outcome.stderr, "Request error\n");
+    }
+    struct BrokenStdout;
+
+    impl Write for BrokenStdout {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            let _ = buffer;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "broken pipe",
+            ))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn user_message() -> ovo_agent::AgentMessage {
+        serde_json::from_value(json!({
+            "role": "user",
+            "content": "next",
+            "timestamp": 0
+        }))
+        .expect("user")
+    }
+
+    #[test]
+    fn forwarder_reports_a_projection_invariant_as_terminal() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let (sender, receiver) = mpsc::channel(4);
+            let writer = StdoutWriter::spawn(
+                Box::new(std::io::sink()),
+                &tokio::runtime::Handle::current(),
+            );
+            let forwarder =
+                EventForwarder::spawn(receiver, writer, &tokio::runtime::Handle::current());
+            sender
+                .send(SessionEvent::MessageUpdate {
+                    message: user_message(),
+                    assistant_message_event: ovo_ai::stream::AssistantMessageEvent::Start,
+                })
+                .await
+                .expect("send");
+            drop(sender);
+            let shutdown = forwarder.finish().await;
+            assert!(matches!(
+                shutdown.result,
+                Err(ForwardError::Projection(
+                    crate::JsonEventError::MessageUpdateNotAssistant
+                ))
+            ));
+        });
+    }
+
+    #[test]
+    fn forwarder_reports_a_permanent_stdout_failure_as_terminal() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let (sender, receiver) = mpsc::channel(4);
+            let writer =
+                StdoutWriter::spawn(Box::new(BrokenStdout), &tokio::runtime::Handle::current());
+            let forwarder =
+                EventForwarder::spawn(receiver, writer, &tokio::runtime::Handle::current());
+            sender.send(SessionEvent::AgentStart).await.expect("send");
+            drop(sender);
+            let shutdown = forwarder.finish().await;
+            assert!(matches!(
+                shutdown.result,
+                Err(ForwardError::Stdout(StdoutWriteError::Write(_)))
+            ));
+        });
+    }
+    struct FailOnWrite {
+        writes: usize,
+        fail_on: usize,
+    }
+
+    impl Write for FailOnWrite {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            if self.writes == self.fail_on {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "broken pipe",
+                ));
+            }
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    struct TokioSpawn;
+
+    impl ovo_agent::Spawn for TokioSpawn {
+        fn spawn(&self, task: BoxFuture<'static, ()>) {
+            drop(tokio::spawn(task));
+        }
+    }
+
+    struct TestSessionFactory {
+        models: Arc<ovo_ai::models::Models>,
+        executor: Arc<dyn ovo_tools::Executor>,
+        sources: Arc<dyn ovo_session::Sources>,
+        package_dir: std::path::PathBuf,
+    }
+
+    fn factory_error(error: ovo_harness::CreateError) -> ovo_harness::FactoryError {
+        Box::new(error)
+    }
+
+    impl ovo_harness::SessionFactory for TestSessionFactory {
+        fn create(
+            &self,
+            request: ovo_harness::SessionRequest,
+        ) -> BoxFuture<'_, Result<ovo_harness::CreatedSession, ovo_harness::FactoryError>> {
+            Box::pin(async move {
+                let options = ovo_harness::AgentSessionOptions::new(
+                    request.cwd.clone(),
+                    Arc::clone(&self.models),
+                    ovo_config::SettingsManager::in_memory(serde_json::Map::new()),
+                    Arc::clone(&self.executor),
+                    Arc::new(TokioSpawn),
+                    Arc::clone(&self.sources),
+                    self.package_dir.clone(),
+                );
+                let session = AgentSession::new(options, request.manager)
+                    .await
+                    .map_err(factory_error)?;
+                Ok(ovo_harness::CreatedSession::new(session, Vec::new()))
+            })
+        }
+    }
+
+    async fn test_runtime(
+        cwd: &std::path::Path,
+        faux: &ovo_testkit::faux::FauxProvider,
+        executor: &Arc<ovo_tools::LocalExecutor>,
+    ) -> AgentSessionRuntime {
+        let models = ovo_ai::models::create_models(ovo_ai::models::CreateModelsOptions::default());
+        models.set_provider(Arc::clone(&faux.provider));
+        let sources: Arc<dyn ovo_session::Sources> = Arc::new(ovo_session::SystemSources);
+        let session = ovo_session::Session::new(
+            &cwd.to_string_lossy(),
+            ovo_session::NewSessionOptions::default(),
+            Arc::clone(&sources),
+        )
+        .expect("in-memory session");
+        let manager = ovo_session::SessionManager::in_memory(session);
+        let store = ovo_session::SessionStore::new(cwd.join("agent"), Arc::clone(&sources));
+        let factory = Arc::new(TestSessionFactory {
+            models,
+            executor: Arc::<ovo_tools::LocalExecutor>::clone(executor),
+            sources,
+            package_dir: cwd.to_path_buf(),
+        });
+        AgentSessionRuntime::start(
+            store,
+            factory,
+            ovo_harness::SessionRequest::new(cwd.to_path_buf(), manager),
+        )
+        .await
+        .expect("runtime")
+    }
+
+    #[test]
+    fn json_stdout_failure_aborts_the_prompt_promptly() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let cwd = temp.path().join("work");
+            std::fs::create_dir_all(&cwd).expect("cwd");
+            let faux_options = ovo_testkit::faux::FauxOptions {
+                tokens_per_second: Some(1.0),
+                ..Default::default()
+            };
+            let faux = ovo_testkit::faux::faux_provider(faux_options).expect("faux");
+            faux.set_responses(vec![ovo_testkit::faux::FauxResponseStep::Message(
+                Box::new(ovo_testkit::faux::faux_assistant_message_with(
+                    vec![ovo_testkit::faux::faux_text("too late")],
+                    &ovo_testkit::faux::FauxMessageOptions::default(),
+                )),
+            )]);
+            let executor = Arc::new(ovo_tools::LocalExecutor::new());
+            let agent_runtime = test_runtime(&cwd, &faux, &executor).await;
+            let session = Arc::clone(agent_runtime.session());
+            let outcome = run_print_mode(PrintModeInput::new(
+                agent_runtime,
+                executor,
+                tokio::runtime::Handle::current(),
+                PrintMode::Json,
+                vec![PrintPrompt::new("hi".to_owned(), Vec::new())],
+                PrintStreams::new(
+                    Box::new(FailOnWrite {
+                        writes: 0,
+                        fail_on: 2,
+                    }),
+                    Box::new(std::io::sink()),
+                ),
+                Arc::new(|code| unreachable!("forced exit {code}")),
+            ))
+            .await;
+            assert_eq!(outcome.exit_code, 1);
+            let messages = session.messages();
+            let last = messages.last().expect("aborted assistant");
+            assert!(
+                matches!(
+                    last,
+                    ovo_agent::AgentMessage::Assistant(assistant)
+                        if assistant.stop_reason == ovo_ai::types::content::StopReason::Aborted
+                ),
+                "{last:?}"
+            );
+        });
     }
 }

@@ -1,4 +1,4 @@
-//! Bounded stdout writer task shared by the print modes.
+//! `/// parity: JSON-MODE` — bounded stdout writer used by the print modes.
 
 use std::io::Write;
 
@@ -6,7 +6,7 @@ use tokio::sync::{mpsc, watch};
 
 /// A terminal stdout failure or a writer lifecycle failure.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
-pub enum StdoutWriteError {
+pub(crate) enum StdoutWriteError {
     /// The output stream failed permanently.
     #[error("stdout write failed: {0}")]
     Write(String),
@@ -78,7 +78,7 @@ async fn writer_loop(
 /// Records stay in submission order. `drain` acknowledges every record
 /// submitted so far, which gives the event loop upstream's backpressure
 /// semantics without blocking the harness inside its own emit path.
-pub struct StdoutWriter {
+pub(crate) struct StdoutWriter {
     sender: Option<mpsc::Sender<(u64, String)>>,
     progress: watch::Receiver<Progress>,
     task: Option<tokio::task::JoinHandle<()>>,
@@ -96,7 +96,7 @@ impl std::fmt::Debug for StdoutWriter {
 impl StdoutWriter {
     /// Start the writer on `handle` with a bounded queue of 256 records.
     #[must_use]
-    pub fn spawn(output: Box<dyn Write + Send>, handle: &tokio::runtime::Handle) -> Self {
+    pub(crate) fn spawn(output: Box<dyn Write + Send>, handle: &tokio::runtime::Handle) -> Self {
         let (sender, receiver) = mpsc::channel::<(u64, String)>(256);
         let (progress_sender, progress) = watch::channel(Progress {
             sequence: 0,
@@ -124,7 +124,7 @@ impl StdoutWriter {
     /// # Errors
     /// Returns the terminal writer failure, or `Closed` when the writer is
     /// already shutting down.
-    pub async fn write(&mut self, record: String) -> Result<(), StdoutWriteError> {
+    pub(crate) async fn write(&mut self, record: String) -> Result<(), StdoutWriteError> {
         if let Some(error) = self.terminal_error() {
             return Err(error);
         }
@@ -144,7 +144,7 @@ impl StdoutWriter {
     /// # Errors
     /// Returns the terminal writer failure, or `Closed` when the writer
     /// ended without acknowledging the records.
-    pub async fn drain(&self) -> Result<(), StdoutWriteError> {
+    pub(crate) async fn drain(&self) -> Result<(), StdoutWriteError> {
         let mut progress = self.progress.clone();
         loop {
             if progress_status(&progress.borrow(), self.next)? {
@@ -164,7 +164,7 @@ impl StdoutWriter {
     ///
     /// # Errors
     /// Returns a terminal write, flush, or task failure.
-    pub async fn finish(mut self) -> Result<(), StdoutWriteError> {
+    pub(crate) async fn finish(mut self) -> Result<(), StdoutWriteError> {
         drop(self.sender.take());
         let Some(task) = self.task.take() else {
             return Err(StdoutWriteError::Closed);
@@ -185,5 +185,100 @@ impl Drop for StdoutWriter {
         if let Some(task) = self.task.take() {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    struct SharedBuffer {
+        bytes: Arc<Mutex<Vec<u8>>>,
+        writes: usize,
+        fail_on_write: Option<usize>,
+    }
+
+    impl SharedBuffer {
+        fn new(fail_on_write: Option<usize>) -> (Self, Arc<Mutex<Vec<u8>>>) {
+            let bytes = Arc::new(Mutex::new(Vec::new()));
+            (
+                Self {
+                    bytes: Arc::clone(&bytes),
+                    writes: 0,
+                    fail_on_write,
+                },
+                bytes,
+            )
+        }
+    }
+
+    impl Write for SharedBuffer {
+        fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+            self.writes += 1;
+            if self.fail_on_write == Some(self.writes) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "broken pipe",
+                ));
+            }
+            self.bytes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(buffer);
+            Ok(buffer.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn buffer_text(bytes: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8(
+            bytes
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        )
+        .expect("utf8")
+    }
+
+    #[test]
+    fn drain_acknowledges_records_in_order_and_finish_joins() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let (output, bytes) = SharedBuffer::new(None);
+            let mut writer =
+                StdoutWriter::spawn(Box::new(output), &tokio::runtime::Handle::current());
+            writer.write("one\n".to_owned()).await.expect("write one");
+            writer.write("two\n".to_owned()).await.expect("write two");
+            writer.drain().await.expect("drain");
+            writer.finish().await.expect("finish");
+            assert_eq!(buffer_text(&bytes), "one\ntwo\n");
+        });
+    }
+
+    #[test]
+    fn permanent_write_failure_is_terminal() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        runtime.block_on(async {
+            let (output, _bytes) = SharedBuffer::new(Some(1));
+            let mut writer =
+                StdoutWriter::spawn(Box::new(output), &tokio::runtime::Handle::current());
+            writer.write("lost\n".to_owned()).await.expect("queue");
+            let error = writer.drain().await.expect_err("write must fail");
+            assert!(
+                matches!(error, StdoutWriteError::Write(ref text) if text.contains("broken pipe")),
+                "{error}"
+            );
+            assert!(writer.write("later\n".to_owned()).await.is_err());
+            assert!(writer.finish().await.is_err());
+        });
     }
 }

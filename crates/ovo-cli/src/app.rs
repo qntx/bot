@@ -1,15 +1,16 @@
 //! `ca/main.ts` — mode decision, argument-to-host mapping, `--list-models`
-//! output, the print-mode loop, signal handling, and exit codes.
+//! output, print-mode startup, and process exit codes.
 
-use ovo_ai::types::model::Model;
-use ovo_session::SystemSources;
 use std::io::IsTerminal;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use crate::args::{AgentDirArg, Args, DiagnosticKind};
+use ovo_ai::types::model::Model;
+use ovo_session::SystemSources;
+
+use crate::args::{AgentDirArg, Args, DiagnosticKind, Mode};
 use crate::input::{build_initial_message, process_file_arguments, read_piped_stdin};
 
 /// Top-level failure; printed as `Error: <message>` (or the bare message,
@@ -101,7 +102,12 @@ pub(crate) async fn run() -> ExitCode {
 
     let stdin_is_terminal = std::io::stdin().is_terminal();
     let stdout_is_terminal = std::io::stdout().is_terminal();
-    if !print_mode(args.print, stdin_is_terminal, stdout_is_terminal) {
+    if args.mode == Some(Mode::Rpc) {
+        stderr_line("Error: RPC mode is not supported by ovo yet");
+        return ExitCode::from(1);
+    }
+    let json = args.mode == Some(Mode::Json);
+    if !json && !print_mode(args.print, stdin_is_terminal, stdout_is_terminal) {
         stderr_line(INTERACTIVE_MESSAGE);
         return ExitCode::from(1);
     }
@@ -382,12 +388,16 @@ async fn run_print(
     for message in &messages {
         prompts.push(ovo_rpc::PrintPrompt::new(message.clone(), Vec::new()));
     }
-    let force_exit: ovo_rpc::print::ForceExit = Arc::new(|code| force_exit(code));
+    let force_exit: ovo_rpc::ForceExit = Arc::new(|code| force_exit(code));
     let outcome = ovo_rpc::run_print_mode(ovo_rpc::PrintModeInput::new(
         runtime,
         executor,
         tokio::runtime::Handle::current(),
-        ovo_rpc::PrintMode::Text,
+        if args.mode == Some(Mode::Json) {
+            ovo_rpc::PrintMode::Json
+        } else {
+            ovo_rpc::PrintMode::Text
+        },
         prompts,
         ovo_rpc::PrintStreams::process(),
         force_exit,
@@ -432,7 +442,10 @@ fn report_diagnostic(diagnostic: &ovo_harness::diagnostics::Diagnostic) {
 /// Print the typed startup failure once. Missing session cwds keep
 /// upstream's bare text; every other host error carries the fatal prefix.
 fn print_host_error(error: &ovo_host::HostError) {
-    if matches!(error, ovo_host::HostError::MissingSessionCwd(_)) {
+    if matches!(
+        error,
+        ovo_host::HostError::MissingSessionCwd(_) | ovo_host::HostError::SessionSelection(_)
+    ) {
         stderr_line(&error.to_string());
     } else {
         stderr_line(&format!("Error: {error}"));

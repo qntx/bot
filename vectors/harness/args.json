@@ -1116,7 +1116,7 @@
       "classes": []
     },
     {
-      "name": "unsupported-mode",
+      "name": "mode-json",
       "input": {
         "upstreamTests": [
           "packages/coding-agent/test/args.test.ts"
@@ -1148,6 +1148,177 @@
         "version": false,
         "help": false,
         "mode": "json",
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "mode-rpc",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--mode",
+          "rpc",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": "rpc",
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": []
+      },
+      "classes": []
+    },
+    {
+      "name": "mode-missing-value",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--mode",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": [
+          {
+            "type": "error",
+            "message": "--mode requires text, json, or rpc"
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "mode-invalid",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--mode",
+          "yaml",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": null,
+        "name": null,
+        "noExtensions": false,
+        "unknownFlags": [],
+        "diagnostics": [
+          {
+            "type": "error",
+            "message": "Invalid mode \"yaml\". Valid values: text, json, rpc"
+          }
+        ]
+      },
+      "classes": []
+    },
+    {
+      "name": "mode-last-valid-wins",
+      "input": {
+        "upstreamTests": [
+          "packages/coding-agent/test/args.test.ts"
+        ],
+        "argv": [
+          "--mode",
+          "json",
+          "--mode",
+          "text",
+          "-p",
+          "q"
+        ]
+      },
+      "expected": {
+        "print": true,
+        "messages": [
+          "q"
+        ],
+        "fileArgs": [],
+        "provider": null,
+        "model": null,
+        "apiKey": null,
+        "thinking": null,
+        "tools": null,
+        "noTools": false,
+        "continue": false,
+        "resume": false,
+        "session": null,
+        "noSession": false,
+        "sessionDir": null,
+        "version": false,
+        "help": false,
+        "mode": "text",
         "name": null,
         "noExtensions": false,
         "unknownFlags": [],

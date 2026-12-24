@@ -22,5 +22,11 @@ serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip
 thiserror   = { workspace = true }
 tokio       = { workspace = true, features = ["rt", "signal", "sync"] }
 
+[dev-dependencies]
+ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
+ovo-config  = { path = "../ovo-config", version = "=0.10.0", default-features = false }
+ovo-session = { path = "../ovo-session", version = "=0.10.0", default-features = false }
+tempfile    = { workspace = true }
+
 [lints]
 workspace = true

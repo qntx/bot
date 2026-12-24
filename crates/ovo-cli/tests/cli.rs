@@ -200,7 +200,7 @@ fn collect(dir: &Path, out: &mut Vec<PathBuf>) {
 #[test]
 fn rejected_upstream_flags_name_the_flag() {
     for (argv, token) in [
-        (vec!["--mode", "json", "-p", "q"], "--mode"),
+        (vec!["--session-id", "abc", "-p", "q"], "--session-id"),
         (vec!["-ne", "-p", "q"], "-ne"),
         (vec!["-r"], "-r"),
         (vec!["--bogus"], "--bogus"),
@@ -256,6 +256,33 @@ fn list_models_missing_env_key_is_unavailable() {
         !stdout.contains("faux-1"),
         "an unset $VAR reads as unconfigured: {stdout}"
     );
+}
+
+#[test]
+fn rpc_mode_is_rejected_before_starting_a_session() {
+    let root = Root::new();
+    let (stdout, stderr, code) = root.run(
+        &[
+            "--provider",
+            "faux",
+            "--model",
+            "faux-1",
+            "--mode",
+            "rpc",
+            "-p",
+            "hi",
+        ],
+        Some(&script("ok")),
+        "",
+    );
+    assert_eq!(code, 1);
+    assert_eq!(
+        stderr,
+        "Error: RPC mode is not supported by ovo yet
+"
+    );
+    assert_eq!(stdout, "");
+    assert!(root.session_files().is_empty(), "rpc wrote a session");
 }
 
 #[test]

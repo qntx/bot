@@ -6,9 +6,11 @@
 
 #![forbid(unsafe_code)]
 
-pub mod output;
-pub mod print;
+mod event_json;
+mod output;
+mod print;
 
+pub use event_json::{JsonEventError, JsonSessionEvent, to_json_event};
 pub use print::{
-    PrintMode, PrintModeInput, PrintOutcome, PrintPrompt, PrintStreams, run_print_mode,
+    ForceExit, PrintMode, PrintModeInput, PrintOutcome, PrintPrompt, PrintStreams, run_print_mode,
 };
