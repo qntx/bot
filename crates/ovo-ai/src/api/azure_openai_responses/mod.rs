@@ -14,7 +14,9 @@ use serde_json::{Map, Value, json};
 
 use crate::api::constrained_sampling::create_grammar_tool_input_properties;
 use crate::api::openai_prompt_cache::clamp_openai_prompt_cache_key;
-use crate::api::openai_responses::convert::{ConvertOptions, ToolOptions, prepare_responses_prompt};
+use crate::api::openai_responses::convert::{
+    ConvertOptions, ToolOptions, prepare_responses_prompt,
+};
 use crate::api::openai_responses::{PromptCacheKeyMode, ReasoningSummary, mapped_effort};
 use crate::api::openai_sdk::tool_choice_value;
 use crate::auth::env::{Env, env_value};
@@ -332,9 +334,8 @@ pub(crate) fn resolve_azure_config(
     })
 }
 
-/// RFC 3986 percent-encoding used by the OpenAI SDK's `qs` query writer.
+/// RFC 3986 percent-encoding used by the `OpenAI` SDK's `qs` query writer.
 fn qs_encode(value: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
         match byte {
@@ -343,12 +344,20 @@ fn qs_encode(value: &str) -> String {
             }
             _ => {
                 out.push('%');
-                out.push(char::from(HEX[usize::from(byte >> 4)]));
-                out.push(char::from(HEX[usize::from(byte & 0xF)]));
+                out.push(hex_digit(byte >> 4));
+                out.push(hex_digit(byte & 0xF));
             }
         }
     }
     out
+}
+
+fn hex_digit(nibble: u8) -> char {
+    char::from(if nibble < 10 {
+        b'0' + nibble
+    } else {
+        b'A' + (nibble - 10)
+    })
 }
 
 fn upsert_query_value(pairs: &mut Vec<(String, String)>, key: &str, value: String) {
@@ -366,11 +375,10 @@ fn responses_endpoint_url(base_url: &str, api_version: &str) -> Result<String, S
     const PATH: &str = "/responses";
     let (mut url, base_pairs) = if base_url.contains('?') {
         let mut base = url::Url::parse(base_url).map_err(|_| String::from("Invalid URL"))?;
-        let base_pairs: Vec<(String, String)> = url::form_urlencoded::parse(
-            base.query().unwrap_or_default().as_bytes(),
-        )
-        .map(|(name, value)| (name.into_owned(), value.into_owned()))
-        .collect();
+        let base_pairs: Vec<(String, String)> =
+            url::form_urlencoded::parse(base.query().unwrap_or_default().as_bytes())
+                .map(|(name, value)| (name.into_owned(), value.into_owned()))
+                .collect();
         let ends_with_slash = base.path().ends_with('/');
         base.set_query(None);
         base.set_fragment(None);
@@ -409,7 +417,8 @@ fn responses_endpoint_url(base_url: &str, api_version: &str) -> Result<String, S
     for (name, _) in &base_pairs {
         *counts.entry(name.as_str()).or_default() += 1;
     }
-    let repeated = |name: &str| counts.get(name).is_some_and(|count| *count > 1) && name != "api-version";
+    let repeated =
+        |name: &str| counts.get(name).is_some_and(|count| *count > 1) && name != "api-version";
     let mut pairs: Vec<(&str, &str)> = merged
         .iter()
         .filter(|(name, _)| !repeated(name))
@@ -429,8 +438,12 @@ fn responses_endpoint_url(base_url: &str, api_version: &str) -> Result<String, S
     Ok(url.to_string())
 }
 
-/// The resolved compat settings Azure reads; unlike the OpenAI Responses
+/// The resolved compat settings Azure reads; unlike the `OpenAI` Responses
 /// default, strict mode defaults to true.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors upstream's flat boolean compat surface"
+)]
 #[derive(Clone, Copy, Debug)]
 struct AzureResponsesCompat {
     supports_mid_convo_system_messages: bool,
@@ -469,7 +482,7 @@ impl AzureResponsesCompat {
         }
     }
 
-    const fn tool_options(&self) -> ToolOptions {
+    const fn tool_options(self) -> ToolOptions {
         ToolOptions {
             supports_strict_mode: self.supports_strict_mode,
             supports_openai_grammar_tools: self.supports_openai_grammar_tools,
@@ -483,7 +496,7 @@ fn build_params(
     transcript: &TranscriptContext,
     options: &AzureOpenAiResponsesOptions,
     deployment_name: &str,
-    compat: &AzureResponsesCompat,
+    compat: AzureResponsesCompat,
     grammar_tool_input_properties: &BTreeMap<String, String>,
 ) -> Result<Map<String, Value>, String> {
     let base = &options.base;
@@ -639,13 +652,9 @@ async fn build_request(
         .ok_or_else(|| format!("No API key for provider: {}", model.provider))?;
     let overrides = AzureEndpointOverrides::of(options);
     let config = resolve_azure_config(model, overrides, base.env.as_ref(), ambient_env)?;
-    let deployment_name =
-        resolve_deployment_name(model, overrides, base.env.as_ref(), ambient_env);
+    let deployment_name = resolve_deployment_name(model, overrides, base.env.as_ref(), ambient_env);
     let compat = AzureResponsesCompat::of(model);
-    let transcript = resolve_transcript(
-        context,
-        Some(compat.supports_mid_convo_system_messages),
-    );
+    let transcript = resolve_transcript(context, Some(compat.supports_mid_convo_system_messages));
     let grammar_tool_input_properties = create_grammar_tool_input_properties(
         &get_declared_tools(transcript.messages()),
         compat.supports_openai_grammar_tools,
@@ -656,12 +665,11 @@ async fn build_request(
         &transcript,
         options,
         &deployment_name,
-        &compat,
+        compat,
         &grammar_tool_input_properties,
     )?;
     let params_value = Value::Object(params);
-    let initial_body =
-        crate::json::to_vec(&params_value).map_err(|error| error.to_string())?;
+    let initial_body = crate::json::to_vec(&params_value).map_err(|error| error.to_string())?;
     let body = crate::api::stream_support::on_payload_body(
         base,
         &params_value,
@@ -680,7 +688,6 @@ async fn build_request(
 }
 
 #[cfg(test)]
-#[expect(clippy::panic, reason = "test code asserts freely")]
 mod tests {
     use super::*;
 
@@ -694,6 +701,6 @@ mod tests {
 
     #[test]
     fn query_encoding_uses_qs_rfc3986() {
-        assert_eq!(qs_encode("a b+*/~"), "a%20b%2B*%2F~");
+        assert_eq!(qs_encode("a b+*/~"), "a%20b%2B%2A%2F~");
     }
 }

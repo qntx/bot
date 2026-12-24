@@ -17,13 +17,11 @@ use super::{OpenAiCompletionsCompat, OpenAiCompletionsOptions, build_request};
 use crate::api::constrained_sampling::GrammarToolInputJsonBuffer;
 use crate::api::openai_sdk::{SdkError, SdkRecord, read_record, status_error};
 use crate::api::stream_support::{
-    STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    request_policy, send,
+    STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, SendError};
 use crate::http::error_body::format_provider_error;
-use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::json::is_truthy;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -118,18 +116,12 @@ async fn run(
     )
     .await?;
     let body = Bytes::from(body);
-    let outcome = send_and_fold(
-        http, model, options, &request, &body, signal, sender,
-    )
-    .await;
-    // Azure forwards the `api-key` credential this adapter never sends
-    // elsewhere; custom endpoints can echo it in their error bodies.
+    let outcome = send_and_fold(http, model, options, &request, &body, signal, sender).await;
+    // Azure turns the caller's credential into this adapter's bearer
+    // header; custom endpoints can echo it in their error bodies.
     if model.provider.as_str() == "azure" {
         outcome.map_err(|error| {
-            crate::auth::redact::redact_api_key_and_bearer_header_values(
-                &error,
-                &request.headers,
-            )
+            crate::auth::redact::redact_api_key_and_bearer_header_values(&error, &request.headers)
         })
     } else {
         outcome
@@ -147,16 +139,16 @@ async fn send_and_fold(
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, String> {
     let base = &options.base;
-    let sent = http
-        .post_json(
-            &request.url,
-            body,
-            &header_pairs(&request.headers),
-            &request_policy(base),
-            signal,
-            &jitter,
-        )
-        .await;
+    let sent = post_json(
+        http,
+        &request.url,
+        body,
+        &request.headers,
+        base,
+        signal,
+        model,
+    )
+    .await;
     let response = match sent {
         Ok(response) => response,
         // `retryProviderRequest` replaces any failure of an aborted request.

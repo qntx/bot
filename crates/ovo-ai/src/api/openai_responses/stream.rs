@@ -10,11 +10,9 @@ use super::shared::{ResponsesState, catch_message, process};
 use super::{OpenAiResponsesOptions, build_request, configuration_update_effort};
 use crate::api::openai_sdk::status_error;
 use crate::api::stream_support::{
-    STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    request_policy, send,
+    STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, send,
 };
 use crate::http::client::{HttpClient, SendError};
-use crate::http::retry::jitter;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
@@ -115,16 +113,17 @@ async fn run(
         None,
     )
     .await?;
-    let sent = http
-        .post_json(
-            &request.url,
-            &Bytes::from(body),
-            &header_pairs(&request.headers),
-            &request_policy(base),
-            signal,
-            &jitter,
-        )
-        .await;
+    let body = Bytes::from(body);
+    let sent = post_json(
+        http,
+        &request.url,
+        &body,
+        &request.headers,
+        base,
+        signal,
+        model,
+    )
+    .await;
     let response = match sent {
         Ok(response) => response,
         // `retryProviderRequest` replaces any failure of an aborted request.

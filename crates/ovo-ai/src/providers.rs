@@ -94,7 +94,6 @@ pub fn anthropic_with_settings(
     )
 }
 
-
 /// `azureProvider` — no base url: each request resolves the resource
 /// endpoint, and the completions wrapper resolves it before dispatch.
 ///
@@ -147,7 +146,8 @@ struct AzureCompletionsApi {
 
 impl std::fmt::Debug for AzureCompletionsApi {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AzureCompletionsApi").finish_non_exhaustive()
+        f.debug_struct("AzureCompletionsApi")
+            .finish_non_exhaustive()
     }
 }
 

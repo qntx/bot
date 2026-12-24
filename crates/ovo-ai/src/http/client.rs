@@ -7,7 +7,7 @@
 //! `CancellationToken`.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -80,6 +80,13 @@ impl Default for RequestPolicy {
         }
     }
 }
+
+/// Observes every response that arrived with an error status, before the
+/// retry decision consumes or drops it. The owned status and headers match
+/// the metadata shape of `onResponse`.
+pub type ErrorResponseObserver = Arc<
+    dyn Fn(u16, HeaderRecord) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
+>;
 
 /// Pooled HTTP clients, one per proxy decision, so connections are reused
 /// across requests.
@@ -241,6 +248,47 @@ impl HttpClient {
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
     ) -> Result<reqwest::Response, SendError> {
+        self.post_json_inner(url, body, headers, policy, token, rand, None)
+            .await
+    }
+
+    /// [`post_json`](Self::post_json), additionally observing every error
+    /// response as upstream's `onErrorResponse` does inside the retry loop.
+    ///
+    /// # Errors
+    /// As [`post_json`](Self::post_json).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the request carries upstream's full retry option set plus its observer"
+    )]
+    pub async fn post_json_with_error_observer(
+        &self,
+        url: &str,
+        body: &Bytes,
+        headers: &[(&str, &str)],
+        policy: &RequestPolicy,
+        token: &CancellationToken,
+        rand: &(dyn Fn() -> f64 + Send + Sync),
+        observer: &ErrorResponseObserver,
+    ) -> Result<reqwest::Response, SendError> {
+        self.post_json_inner(url, body, headers, policy, token, rand, Some(observer))
+            .await
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the request carries upstream's full retry option set plus its observer"
+    )]
+    async fn post_json_inner(
+        &self,
+        url: &str,
+        body: &Bytes,
+        headers: &[(&str, &str)],
+        policy: &RequestPolicy,
+        token: &CancellationToken,
+        rand: &(dyn Fn() -> f64 + Send + Sync),
+        error_observer: Option<&ErrorResponseObserver>,
+    ) -> Result<reqwest::Response, SendError> {
         // The Azure OpenAI SDK switches credentialed api-key requests to
         // `redirect: manual`: a redirect must never forward the key.
         let disable_redirects = headers
@@ -255,6 +303,15 @@ impl HttpClient {
                 Some(response) if response.status().is_success() => return Ok(response),
                 response => response,
             };
+            // Successful responses returned above; every remaining response is
+            // an error response upstream's retry loop observes.
+            if let (Some(status), Some(observer)) = (sent.status, error_observer) {
+                observer(
+                    u16::try_from(status).unwrap_or(u16::MAX),
+                    sent.headers.clone(),
+                )
+                .await;
+            }
             let outcome = decide(
                 sent.status,
                 &sent.headers,
@@ -277,11 +334,7 @@ impl HttpClient {
 
     /// The pooled client for `url`'s proxy decision and redirect mode,
     /// built on first use.
-    fn client_for(
-        &self,
-        url: &str,
-        disable_redirects: bool,
-    ) -> Result<reqwest::Client, SendError> {
+    fn client_for(&self, url: &str, disable_redirects: bool) -> Result<reqwest::Client, SendError> {
         let proxy = match &self.config.env {
             Some(env) => resolve_http_proxy_url_for_target(url, env)
                 .map_err(SendError::ProxyResolution)?

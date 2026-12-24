@@ -73,7 +73,6 @@ where
     text
 }
 
-
 /// Redact the credential-bearing Azure auth headers from provider-controlled
 /// error text. The full `Authorization` value, its bearer token, and the
 /// `api-key` value are secrets; custom endpoints can echo any of them.

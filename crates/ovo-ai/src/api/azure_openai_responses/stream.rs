@@ -10,12 +10,10 @@ use super::{AzureOpenAiResponsesOptions, AzureRequest, build_request};
 use crate::api::openai_responses::shared::{ResponsesState, catch_message, process};
 use crate::api::openai_sdk::status_error;
 use crate::api::stream_support::{
-    STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    request_policy,
+    STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json,
 };
 use crate::auth::env::Env;
 use crate::http::client::{HttpClient, SendError};
-use crate::http::retry::jitter;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason};
@@ -129,17 +127,17 @@ async fn send_and_fold(
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, String> {
     let base = &options.base;
-    let sent = api
-        .http
-        .post_json(
-            &request.url,
-            &Bytes::from(request.body.clone()),
-            &header_pairs(&request.headers),
-            &request_policy(base),
-            signal,
-            &jitter,
-        )
-        .await;
+    let body = Bytes::from(request.body.clone());
+    let sent = post_json(
+        &api.http,
+        &request.url,
+        &body,
+        &request.headers,
+        base,
+        signal,
+        model,
+    )
+    .await;
     let response = match sent {
         Ok(response) => response,
         // `retryProviderRequest` replaces any failure of an aborted request.
@@ -153,7 +151,8 @@ async fn send_and_fold(
     notify_response(base, &response, model).await;
     sender.start().await.map_err(|_| closed())?;
 
-    let mut state = ResponsesState::new(model, &request.grammar_tool_input_properties, None);
+    let mut state =
+        ResponsesState::without_service_tier_pricing(model, &request.grammar_tool_input_properties);
     process(&mut state, response, signal, sender, base).await?;
     if signal.is_cancelled() {
         return Err(String::from("Request was aborted"));

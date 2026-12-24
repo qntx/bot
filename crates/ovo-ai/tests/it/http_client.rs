@@ -55,6 +55,88 @@ async fn posts_headers_and_exact_body() {
     assert!(response.is_ok(), "{response:?}");
 }
 
+async fn post_keyed(client: &HttpClient, url: &str) -> Result<reqwest::Response, SendError> {
+    let body = json_body();
+    let policy = policy(0, None);
+    let token = CancellationToken::new();
+    client
+        .post_json(
+            url,
+            &body,
+            &[("api-key", "secret-key")],
+            &policy,
+            &token,
+            &|| 0.5,
+        )
+        .await
+}
+
+fn assert_manual_redirect(result: Result<reqwest::Response, SendError>, phase: &str) {
+    let Err(SendError::Provider(error)) = result else {
+        panic!("api-key redirect must stay in-band {phase}: {result:?}");
+    };
+    assert_eq!(error.status, Some(307), "{phase}");
+}
+
+#[tokio::test]
+async fn api_key_requests_do_not_follow_redirects() {
+    let redirector = MockServer::start().await;
+    let target = MockServer::start().await;
+    for (source, destination, expect) in [
+        ("/start-open", "/target-open", 1),
+        ("/start-key", "/target-key", 2),
+    ] {
+        Mock::given(method("POST"))
+            .and(path(source))
+            .respond_with(
+                ResponseTemplate::new(307)
+                    .insert_header("location", format!("{}{destination}", target.uri())),
+            )
+            .expect(expect)
+            .mount(&redirector)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/target-open"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("ok"))
+        .expect(1)
+        .mount(&target)
+        .await;
+
+    let client = client();
+    let keyed_url = format!("{}/start-key", redirector.uri());
+    assert_manual_redirect(
+        post_keyed(&client, &keyed_url).await,
+        "before an ordinary request",
+    );
+
+    let open = client
+        .post_json(
+            &format!("{}/start-open", redirector.uri()),
+            &json_body(),
+            &[("x-auth", "not-a-key-header")],
+            &policy(0, None),
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await;
+    assert!(open.is_ok(), "ordinary request follows redirects: {open:?}");
+
+    assert_manual_redirect(
+        post_keyed(&client, &keyed_url).await,
+        "after an ordinary request",
+    );
+
+    let target_paths: Vec<_> = target
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|request| request.url.path().to_owned())
+        .collect();
+    assert_eq!(target_paths, ["/target-open"]);
+}
+
 #[tokio::test]
 async fn retries_429_then_succeeds() {
     let server = MockServer::start().await;

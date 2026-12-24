@@ -28,6 +28,7 @@ const envFixture: Record<string, string> = {
   ANTHROPIC_AUTH_TOKEN: "oauth-token",
   ANTHROPIC_OAUTH_TOKEN: "oauth-t",
   OPENAI_API_KEY: "sk-oai",
+  AZURE_OPENAI_API_KEY: "sk-azure",
   XAI_API_KEY: "sk-xai",
   DEEPSEEK_API_KEY: "sk-ds",
   GROQ_API_KEY: "sk-groq",
@@ -36,6 +37,7 @@ const envFixture: Record<string, string> = {
 for (const provider of [
   "anthropic",
   "openai",
+  "azure",
   "xai",
   "deepseek",
   "groq",

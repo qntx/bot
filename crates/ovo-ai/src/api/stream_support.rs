@@ -2,9 +2,12 @@
 //! message, the request policy, the `onResponse` call and the terminal
 //! event.
 
+use std::sync::Arc;
+
 use serde_json::{Map, Value};
 
-use crate::http::client::RequestPolicy;
+use crate::http::client::{ErrorResponseObserver, HttpClient, RequestPolicy, SendError};
+use crate::http::retry::jitter;
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
 use crate::stream::{AssistantStreamSender, DoneReason, ErrorReason, Metadata};
@@ -52,6 +55,54 @@ pub(super) async fn notify_response(
             headers: headers_to_record(response.headers()),
         };
         on_response(&metadata, model).await;
+    }
+}
+
+/// The retry-loop error-response observer that forwards upstream's
+/// `onErrorResponse` notifications to `options.onResponse`.
+pub(super) fn error_response_observer(
+    options: &StreamOptions,
+    model: &Model,
+) -> Option<ErrorResponseObserver> {
+    let hook = options.on_response.clone()?;
+    let model = model.clone();
+    Some(Arc::new(move |status, headers| {
+        let metadata = ResponseMetadata {
+            status,
+            headers: headers
+                .iter()
+                .map(|(name, value)| (name.to_owned(), Value::from(value)))
+                .collect(),
+        };
+        let hook = Arc::clone(&hook);
+        let model = model.clone();
+        Box::pin(async move {
+            hook(&metadata, &model).await;
+        })
+    }))
+}
+
+/// POST one JSON body through the shared retrying client, notifying
+/// `onResponse` for error responses inside the retry loop as well as for
+/// the successful response the caller reports after this returns.
+pub(super) async fn post_json(
+    http: &HttpClient,
+    url: &str,
+    body: &bytes::Bytes,
+    headers: &Map<String, Value>,
+    options: &StreamOptions,
+    signal: &tokio_util::sync::CancellationToken,
+    model: &Model,
+) -> Result<reqwest::Response, SendError> {
+    let observer = error_response_observer(options, model);
+    let headers = header_pairs(headers);
+    let policy = request_policy(options);
+    if let Some(observer) = &observer {
+        http.post_json_with_error_observer(url, body, &headers, &policy, signal, &jitter, observer)
+            .await
+    } else {
+        http.post_json(url, body, &headers, &policy, signal, &jitter)
+            .await
     }
 }
 
@@ -136,6 +187,13 @@ pub(super) async fn on_payload_body(
             Value::Object(map)
         }
         (PayloadMerge::Stream, _) => serde_json::json!({"stream": true}),
+        // The OpenAI SDK reads `body.stream` before transport, so a null
+        // replacement never reaches the wire.
+        (PayloadMerge::Replace, Value::Null) => {
+            return Err(String::from(
+                "Cannot read properties of null (reading 'stream')",
+            ));
+        }
         (PayloadMerge::Replace, value) => value,
     };
     if let (Some((name, field)), Value::Object(map)) = (appended, &mut value) {

@@ -2,7 +2,7 @@
 //! `openai-responses-shared.ts`): SDK record iteration, raw event hooks,
 //! output blocks, usage, signatures and terminal errors.
 //!
-//! Both the OpenAI Responses adapter and the Azure OpenAI Responses adapter
+//! Both the `OpenAI` Responses adapter and the Azure `OpenAI` Responses adapter
 //! fold the same wire events through this state.
 
 use std::collections::{BTreeMap, HashMap};
@@ -133,6 +133,7 @@ pub(crate) struct ResponsesState<'a> {
     model: &'a Model,
     grammar_properties: &'a BTreeMap<String, String>,
     service_tier: Option<ServiceTier>,
+    service_tier_pricing: bool,
     /// Keyed like upstream's `Map`: a missing `output_index` is a key too.
     slots: HashMap<Option<u64>, Slot>,
     /// Tool calls whose `output_item.done` has not arrived, in start order.
@@ -150,10 +151,28 @@ impl<'a> ResponsesState<'a> {
         grammar_properties: &'a BTreeMap<String, String>,
         service_tier: Option<ServiceTier>,
     ) -> Self {
+        Self::with_pricing(model, grammar_properties, service_tier, true)
+    }
+
+    /// Azure shares the fold without upstream's service-tier pricing callback.
+    pub(crate) fn without_service_tier_pricing(
+        model: &'a Model,
+        grammar_properties: &'a BTreeMap<String, String>,
+    ) -> Self {
+        Self::with_pricing(model, grammar_properties, None, false)
+    }
+
+    fn with_pricing(
+        model: &'a Model,
+        grammar_properties: &'a BTreeMap<String, String>,
+        service_tier: Option<ServiceTier>,
+        service_tier_pricing: bool,
+    ) -> Self {
         Self {
             model,
             grammar_properties,
             service_tier,
+            service_tier_pricing,
             slots: HashMap::new(),
             unfinished: Vec::new(),
             reasoning_by_id: HashMap::new(),
@@ -509,11 +528,13 @@ impl<'a> ResponsesState<'a> {
             .filter(|usage| is_truthy(usage))
             .map_or_default(parse_usage);
         calculate_cost(self.model, &mut usage);
-        let tier = response
-            .get("service_tier")
-            .and_then(Value::as_str)
-            .or_else(|| self.service_tier.map(ServiceTier::as_str));
-        apply_service_tier_pricing(&mut usage, tier, self.model);
+        if self.service_tier_pricing {
+            let tier = response
+                .get("service_tier")
+                .and_then(Value::as_str)
+                .or_else(|| self.service_tier.map(ServiceTier::as_str));
+            apply_service_tier_pricing(&mut usage, tier, self.model);
+        }
         send(sender, Metadata::Usage(usage)).await?;
 
         // An incomplete response keeps the provider's reason, so output
