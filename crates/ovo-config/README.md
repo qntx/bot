@@ -17,6 +17,10 @@ The public surface covers:
   failure or a nonboolean value (including null) blocks session commands.
 - `AuthStore` and the `auth` resolution types: `auth.json` credentials, OAuth
   state, API-key resolution, and models.json/environment fallback.
+- `CatalogStore`: the provider-keyed `models-store.json` document. Reads and
+  writes initialize a missing file without overwriting existing data, reload
+  under the file lock, preserve unrelated providers, replace the file
+  atomically, and reject malformed data without rewriting it.
 - `ModelsConfig` and the `models` module: JSONC-tolerant `models.json`
   loading, schema diagnostics, and catalog composition over a provider's base
   models.
