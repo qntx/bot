@@ -244,7 +244,15 @@ async fn static_chat_credentials() {
             );
         }
     }
+}
 
+/// parity: AI-AUTH-APIKEY
+/// The qwen team/individual aliases shadow the shared regional key, and a
+/// per-request key enters `Models` resolution ahead of the stored credential.
+#[tokio::test]
+async fn qwen_alias_and_request_key_precedence() {
+    let providers = builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"));
     let qwen = providers
         .iter()
         .find(|provider| provider.id() == "qwen-token-plan")
@@ -525,7 +533,7 @@ async fn replay_api_requests(providers: &[SpecProvider]) {
     }
 }
 
-/// OpenCode's private provider wrapper maps `sessionId` to exactly one
+/// `OpenCode`'s private provider wrapper maps `sessionId` to exactly one
 /// `x-opencode-session` header on both request methods, while a caller-set
 /// key of any case wins — including `null`, which suppresses it.
 async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
@@ -538,7 +546,11 @@ async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
         .iter()
         .filter_map(|case| case["id"].as_str())
         .collect();
-    assert_eq!(header_ids, ["opencode", "opencode-go"]);
+    assert_eq!(
+        header_ids,
+        ["opencode", "opencode-go"],
+        "OpenCode header providers"
+    );
     for case in header_cases {
         let provider_id = case["id"].as_str().unwrap_or("?");
         let provider = providers
@@ -700,7 +712,7 @@ async fn replay_opencode_models_header_precedence(providers: &[SpecProvider]) {
 }
 
 /// Cancellation reaches the wrapped adapter unchanged: a token cancelled
-/// before either OpenCode request method starts produces no HTTP request.
+/// before either `OpenCode` request method starts produces no HTTP request.
 async fn replay_opencode_cancellation(providers: &[SpecProvider]) {
     let context: Context = serde_json::from_value(json!({
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]

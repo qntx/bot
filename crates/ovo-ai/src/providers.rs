@@ -195,7 +195,7 @@ pub fn ant_ling(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     )
 }
 
-/// `basetenProvider` (chat models; the TypeSafe classifier arrives with its
+/// `basetenProvider` (chat models; the `TypeSafe` classifier arrives with its
 /// protocol).
 ///
 /// # Errors
@@ -353,7 +353,7 @@ pub fn nvidia(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     )
 }
 
-/// `opencodeProvider` (chat models; the TypeSafe classifier arrives with its
+/// `opencodeProvider` (chat models; the `TypeSafe` classifier arrives with its
 /// protocol). The provider has no base URL: every catalog model carries its
 /// protocol-specific endpoint.
 ///
@@ -369,7 +369,7 @@ pub fn opencode(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     )
 }
 
-/// `opencodeGoProvider` (chat models; the TypeSafe classifier arrives with its
+/// `opencodeGoProvider` (chat models; the `TypeSafe` classifier arrives with its
 /// protocol). The provider has no base URL: every catalog model carries its
 /// protocol-specific endpoint.
 ///
@@ -476,7 +476,7 @@ pub fn together(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
     )
 }
 
-/// `vercelAIGatewayProvider` (chat models; the TypeSafe classifier arrives
+/// `vercelAIGatewayProvider` (chat models; the `TypeSafe` classifier arrives
 /// with its protocol).
 ///
 /// # Errors
@@ -810,7 +810,7 @@ fn with_opencode_session_header(mut options: StreamOptions) -> StreamOptions {
 }
 
 /// The private `ProviderStreams` decorator upstream applies to every
-/// OpenCode API implementation.
+/// `OpenCode` API implementation.
 struct OpenCodeSessionHeaderApi {
     inner: Arc<dyn ChatApi>,
 }
