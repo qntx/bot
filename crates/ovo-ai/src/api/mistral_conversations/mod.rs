@@ -218,8 +218,10 @@ impl MistralConversationsApi {
     ///
     /// # Errors
     /// Returns upstream's exact request-preparation error text for a missing
-    /// API key, malformed base URL, unsupported strict-tool requirement, or
-    /// invalid hook-produced messages payload.
+    /// API key, malformed base URL, unsupported strict-tool requirement,
+    /// invalid hook-produced messages payload, invalid header name, or a header
+    /// value outside `ByteString`. Forbidden control bytes in a header value use
+    /// redacted text because values can carry credentials.
     pub async fn prepare(
         &self,
         model: &Model,
@@ -380,9 +382,9 @@ fn has_header(headers: Option<&ProviderHeaders>, name: &str) -> bool {
     headers.is_some_and(|headers| headers.keys().any(|key| key.eq_ignore_ascii_case(name)))
 }
 
-/// `buildMistralHeaders`. Fetch's `Headers` normalizes names to lowercase,
-/// trims edge HTTP whitespace in values, applies case-insensitive overrides,
-/// and iterates lexicographically.
+/// `buildMistralHeaders`. Fetch's `Headers` validates names and values,
+/// normalizes names to lowercase, trims edge HTTP whitespace in values,
+/// applies case-insensitive overrides, and iterates lexicographically.
 fn build_mistral_headers(
     model: &Model,
     options: &MistralOptions,
