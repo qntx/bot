@@ -16,11 +16,12 @@ vectors.
 
 ## Providers and protocols
 
-The crate ships eight built-in providers — `anthropic`, `openai`, `xai`,
-`deepseek`, `groq`, `openrouter`, `google` and `google-vertex` — over five
-API families: `anthropic-messages`, `openai-completions`,
-`openai-responses`, `google-generative-ai` and `google-vertex`. Model
-catalogs for every provider are embedded at `catalog/<provider>.json`.
+The crate ships nine built-in providers — `anthropic`, `azure`, `openai`,
+`xai`, `deepseek`, `groq`, `openrouter`, `google` and `google-vertex` —
+over six API families: `anthropic-messages`, `azure-openai-responses`,
+`openai-completions`, `openai-responses`, `google-generative-ai` and
+`google-vertex`. Model catalogs for every provider are embedded at
+`catalog/<provider>.json`.
 
 ## Quick start
 

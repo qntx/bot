@@ -73,6 +73,49 @@ where
     text
 }
 
+/// Push the raw and transport-normalized forms of a credential header
+/// value. Fetch's `Headers` normalization strips edge HTTP whitespace, so a
+/// server can echo either the source credential or the parsed token.
+#[cfg(feature = "http")]
+fn push_header_value_variants(value: &str, secrets: &mut Vec<String>) {
+    for candidate in [value, crate::http::headers::trim_http_whitespace(value)] {
+        secrets.push(candidate.to_owned());
+        if let Some(prefix) = candidate.get(.."Bearer ".len())
+            && prefix.eq_ignore_ascii_case("Bearer ")
+            && candidate.len() > "Bearer ".len()
+        {
+            let token = &candidate["Bearer ".len()..];
+            secrets.push(token.to_owned());
+            secrets.push(crate::http::headers::trim_http_whitespace(token).to_owned());
+        }
+    }
+}
+
+/// Redact credential-bearing key and bearer headers from provider-controlled
+/// error text. The full `Authorization` value, its bearer token, and every
+/// named API-key header are secrets; custom endpoints can echo any of them.
+#[cfg(feature = "http")]
+pub(crate) fn redact_key_and_bearer_header_values(
+    error: &str,
+    headers: &serde_json::Map<String, Value>,
+    key_header_names: &[&str],
+) -> String {
+    let mut secrets = Vec::new();
+    for (name, value) in headers {
+        let Some(value) = value.as_str().filter(|value| !value.is_empty()) else {
+            continue;
+        };
+        if key_header_names
+            .iter()
+            .any(|key_name| name.eq_ignore_ascii_case(key_name))
+            || name.eq_ignore_ascii_case("authorization")
+        {
+            push_header_value_variants(value, &mut secrets);
+        }
+    }
+    redact_secret_values(error.to_owned(), secrets.iter().map(String::as_str))
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "http")]

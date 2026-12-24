@@ -17,13 +17,11 @@ use super::{OpenAiCompletionsCompat, OpenAiCompletionsOptions, build_request};
 use crate::api::constrained_sampling::GrammarToolInputJsonBuffer;
 use crate::api::openai_sdk::{SdkError, SdkRecord, read_record, status_error};
 use crate::api::stream_support::{
-    STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
-    request_policy, send,
+    STREAM_CAPACITY, closed, finish, initial_message, notify_response, post_json, send,
 };
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, SendError};
 use crate::http::error_body::format_provider_error;
-use crate::http::retry::jitter;
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::json::is_truthy;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -117,21 +115,57 @@ async fn run(
         None,
     )
     .await?;
-    let sent = http
-        .post_json(
-            &request.url,
-            &Bytes::from(body),
-            &header_pairs(&request.headers),
-            &request_policy(base),
-            signal,
-            &jitter,
-        )
-        .await;
+    let body = Bytes::from(body);
+    let outcome = send_and_fold(http, model, options, &request, &body, signal, sender).await;
+    // Azure turns the caller's credential into this adapter's bearer
+    // header; custom endpoints can echo it in their error bodies.
+    if model.provider.as_str() == "azure" {
+        outcome.map_err(|error| {
+            crate::auth::redact::redact_key_and_bearer_header_values(
+                &error,
+                &request.headers,
+                &["api-key"],
+            )
+        })
+    } else {
+        outcome
+    }
+}
+
+/// Send the prepared request and fold the chunks.
+async fn send_and_fold(
+    http: &HttpClient,
+    model: &Model,
+    options: &OpenAiCompletionsOptions,
+    request: &super::OpenAiCompletionsRequest,
+    body: &Bytes,
+    signal: &CancellationToken,
+    sender: &mut AssistantStreamSender,
+) -> Result<DoneReason, String> {
+    let base = &options.base;
+    let sent = post_json(
+        http,
+        &request.url,
+        body,
+        &request.headers,
+        base,
+        signal,
+        model,
+    )
+    .await;
     let response = match sent {
         Ok(response) => response,
         // `retryProviderRequest` replaces any failure of an aborted request.
         Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
-        Err(SendError::Provider(error)) => return Err(catch_message(&status_error(&error))),
+        Err(SendError::Provider(error)) => {
+            let sdk_error = status_error(&error);
+            if let Some(message) =
+                crate::http::client::retry_delay_cap_error_message(&error, &sdk_error.message)
+            {
+                return Err(message);
+            }
+            return Err(catch_message(&sdk_error));
+        }
         Err(SendError::Aborted) => return Err(String::from("Request aborted")),
         Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
     };

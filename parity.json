@@ -306,6 +306,23 @@
       "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
     },
     {
+      "id": "AI-API-AZURE",
+      "upstream": [
+        "packages/ai/src/api/azure-openai-config.ts",
+        "packages/ai/src/api/azure-openai-responses.ts",
+        "packages/ai/src/api/lazy.ts",
+        "packages/ai/src/providers/azure.ts",
+        "packages/ai/src/providers/azure.models.ts"
+      ],
+      "vectors": ["vectors/ai/azure-request.json", "vectors/ai/azure-stream.json"],
+      "rust": [
+        "crates/ovo-ai/tests/it/azure.rs",
+        "crates/ovo-ai/tests/it/azure_stream.rs",
+        "crates/ovo-ai/tests/it/providers.rs"
+      ],
+      "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
+    },
+    {
       "id": "AI-API-GOOGLE",
       "upstream": [
         "packages/ai/src/api/google-generative-ai.ts",
@@ -988,26 +1005,11 @@
     },
     "packages/ai/test/anthropic-thinking-disable.test.ts": ["AI-API-ANTHROPIC"],
     "packages/ai/test/anthropic-tool-name-normalization.test.ts": ["AI-API-ANTHROPIC"],
-    "packages/ai/test/azure-models.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-AZURE"
-    },
-    "packages/ai/test/azure-openai-base-url.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-AZURE"
-    },
-    "packages/ai/test/azure-openai-completions.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-AZURE"
-    },
-    "packages/ai/test/azure-openai-responses-reasoning-replay.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-AZURE"
-    },
-    "packages/ai/test/azure-openai-tool-choice.test.ts": {
-      "milestone": "M5",
-      "capability": "AI-API-AZURE"
-    },
+    "packages/ai/test/azure-models.test.ts": ["AI-API-AZURE", "AI-CATALOG-EMBED"],
+    "packages/ai/test/azure-openai-base-url.test.ts": ["AI-API-AZURE"],
+    "packages/ai/test/azure-openai-completions.test.ts": ["AI-API-AZURE", "AI-PROVIDERS-CORE"],
+    "packages/ai/test/azure-openai-responses-reasoning-replay.test.ts": ["AI-API-AZURE"],
+    "packages/ai/test/azure-openai-tool-choice.test.ts": ["AI-API-AZURE"],
     "packages/ai/test/baseten-models.test.ts": {
       "milestone": "M5",
       "capability": "AI-PROVIDERS-ALL"

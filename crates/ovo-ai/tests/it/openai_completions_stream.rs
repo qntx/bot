@@ -52,7 +52,7 @@ fn recorded(
 
 async fn serve(case: &Value) -> MockServer {
     let server = MockServer::start().await;
-    let response = case["status"].as_u64().map_or_else(
+    let mut response = case["status"].as_u64().map_or_else(
         || {
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
@@ -64,6 +64,11 @@ async fn serve(case: &Value) -> MockServer {
                 .set_body_string(case["body"].as_str().unwrap_or_default())
         },
     );
+    if let Some(headers) = case["headers"].as_object() {
+        for (name, value) in headers {
+            response = response.insert_header(name.as_str(), value.as_str().unwrap_or_default());
+        }
+    }
     Mock::given(method("POST"))
         .and(path("/chat/completions"))
         .respond_with(response)
@@ -94,7 +99,10 @@ fn stream_options(case: &Value) -> StreamOptions {
     let mut options = {
         let mut value = StreamOptions::default();
         value.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
-        value.max_retries = Some(0);
+        value.max_retries = case["options"]["maxRetries"]
+            .as_u64()
+            .and_then(|count| u32::try_from(count).ok())
+            .or(Some(0));
         value
     };
     let signal = CancellationToken::new();

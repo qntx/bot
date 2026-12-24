@@ -7699,6 +7699,75 @@
       }
     },
     {
+      "name": "http-429-retry-delay-over-cap",
+      "status": 429,
+      "headers": {
+        "retry-after": "61"
+      },
+      "body": "{\"error\":{\"message\":\"busy\"}}",
+      "options": {
+        "maxRetries": 1
+      },
+      "model": {
+        "id": "m",
+        "name": "M",
+        "api": "openai-completions",
+        "provider": "openai",
+        "baseUrl": "https://api.openai.com/v1",
+        "input": [
+          "text"
+        ],
+        "cost": {
+          "input": 1,
+          "output": 2,
+          "cacheRead": 0.5,
+          "cacheWrite": 1.5
+        },
+        "reasoning": true,
+        "contextWindow": 128000,
+        "maxTokens": 4096
+      },
+      "context": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "hi",
+            "timestamp": 0
+          }
+        ]
+      },
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "openai-completions",
+        "provider": "openai",
+        "model": "m",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested 61s retry delay (max: 60s). 429 busy"
+      }
+    },
+    {
       "name": "http-429-openrouter-raw",
       "status": 429,
       "body": "{\"error\":{\"message\":\"Rate limited\",\"code\":429,\"metadata\":{\"raw\":\"upstream \\\"quota\\\" hit\"}}}",
