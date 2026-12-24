@@ -1,0 +1,927 @@
+{
+	"generator": {
+		"script": "scripts/parity/generate-pi-messages.ts",
+		"node": "v26.13.0",
+		"upstream": "@earendil-works/pi-ai@1.10.0"
+	},
+	"cases": [
+		{
+			"name": "basic-empty-options",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key"
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{}}"
+			}
+		},
+		{
+			"name": "direct-full-order-debug-headers",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test/gateway////",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"temperature": 0,
+				"maxTokens": 0,
+				"reasoning": "high",
+				"cacheRetention": "none",
+				"sessionId": "",
+				"toolChoice": {
+					"type": "function",
+					"function": {
+						"name": "read"
+					}
+				},
+				"debug": true,
+				"identity": {
+					"userAgent": {
+						"custom": "radius-probe/1"
+					}
+				},
+				"headers": {
+					"x-client": "direct"
+				}
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/gateway/messages?debug=1",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json",
+					"user-agent": "radius-probe/1",
+					"x-client": "direct"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{\"temperature\":0,\"maxTokens\":0,\"reasoning\":\"high\",\"cacheRetention\":\"none\",\"sessionId\":\"\",\"toolChoice\":{\"type\":\"function\",\"function\":{\"name\":\"read\"}}}}"
+			}
+		},
+		{
+			"name": "headers-request-overrides-and-null-removal",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"headers": {
+					"accept": "application/x-ndjson",
+					"authorization": null,
+					"content-type": null,
+					"x-space": "  padded\t"
+				}
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "application/x-ndjson",
+					"x-space": "padded"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{}}"
+			}
+		},
+		{
+			"name": "model-headers-ignored",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096,
+				"headers": {
+					"authorization": "model-key",
+					"x-model": "must-not-send"
+				}
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"headers": {
+					"x-request": "kept"
+				}
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json",
+					"x-request": "kept"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{}}"
+			}
+		},
+		{
+			"name": "normalized-context-preserved-verbatim",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"systemPrompt": "base prompt",
+				"messages": [
+					{
+						"role": "system",
+						"content": "first",
+						"timestamp": 0,
+						"sections": {
+							"one": "1",
+							"two": "2"
+						}
+					},
+					{
+						"role": "user",
+						"content": "héllo 😀  ",
+						"timestamp": 0
+					},
+					{
+						"role": "assistant",
+						"content": [
+							{
+								"type": "thinking",
+								"thinking": "思考"
+							},
+							{
+								"type": "text",
+								"text": "答"
+							},
+							{
+								"type": "toolCall",
+								"id": "c1",
+								"name": "read",
+								"arguments": {
+									"path": "a"
+								}
+							}
+						],
+						"api": "pi-messages",
+						"provider": "radius",
+						"model": "radius-large",
+						"usage": {
+							"input": 0,
+							"output": 0,
+							"cacheRead": 0,
+							"cacheWrite": 0,
+							"totalTokens": 0,
+							"cost": {
+								"input": 0,
+								"output": 0,
+								"cacheRead": 0,
+								"cacheWrite": 0,
+								"total": 0
+							}
+						},
+						"stopReason": "toolUse",
+						"timestamp": 0
+					},
+					{
+						"role": "toolResult",
+						"toolCallId": "c1",
+						"toolName": "read",
+						"content": [
+							{
+								"type": "text",
+								"text": "done"
+							}
+						],
+						"isError": false,
+						"timestamp": 0,
+						"details": {
+							"nested": true
+						}
+					},
+					{
+						"role": "system",
+						"content": "later",
+						"timestamp": 0,
+						"sections": {
+							"two": null,
+							"three": "3"
+						}
+					},
+					{
+						"role": "user",
+						"content": "again",
+						"timestamp": 1
+					}
+				],
+				"tools": [
+					{
+						"name": "read",
+						"description": "read tool",
+						"parameters": {
+							"type": "object",
+							"properties": {
+								"path": {
+									"type": "string"
+								}
+							},
+							"required": [
+								"path"
+							]
+						}
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key"
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"system\",\"content\":\"base prompt\",\"toolsAdded\":[{\"name\":\"read\",\"description\":\"read tool\",\"parameters\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}}],\"timestamp\":0},{\"role\":\"system\",\"content\":\"first\",\"timestamp\":0,\"sections\":{\"one\":\"1\",\"two\":\"2\"}},{\"role\":\"user\",\"content\":\"héllo 😀  \",\"timestamp\":0},{\"role\":\"assistant\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"思考\"},{\"type\":\"text\",\"text\":\"答\"},{\"type\":\"toolCall\",\"id\":\"c1\",\"name\":\"read\",\"arguments\":{\"path\":\"a\"}}],\"api\":\"pi-messages\",\"provider\":\"radius\",\"model\":\"radius-large\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"toolUse\",\"timestamp\":0},{\"role\":\"toolResult\",\"toolCallId\":\"c1\",\"toolName\":\"read\",\"content\":[{\"type\":\"text\",\"text\":\"done\"}],\"isError\":false,\"timestamp\":0,\"details\":{\"nested\":true}},{\"role\":\"system\",\"content\":\"later\",\"timestamp\":0,\"sections\":{\"two\":null,\"three\":\"3\"}},{\"role\":\"user\",\"content\":\"again\",\"timestamp\":1}]},\"options\":{}}"
+			}
+		},
+		{
+			"name": "cache-retention-scoped-env-long",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"env": {
+					"PI_CACHE_RETENTION": "long"
+				}
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{\"cacheRetention\":\"long\"}}"
+			}
+		},
+		{
+			"name": "cache-retention-ambient-env-long",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key"
+			},
+			"ambientEnv": {
+				"PI_CACHE_RETENTION": "long"
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{\"cacheRetention\":\"long\"}}"
+			}
+		},
+		{
+			"name": "cache-retention-option-wins-env",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"cacheRetention": "short",
+				"env": {
+					"PI_CACHE_RETENTION": "long"
+				}
+			},
+			"ambientEnv": {
+				"PI_CACHE_RETENTION": "long"
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{\"cacheRetention\":\"short\"}}"
+			}
+		},
+		{
+			"name": "cache-retention-non-long-env-omitted",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"env": {
+					"PI_CACHE_RETENTION": "short"
+				}
+			},
+			"ambientEnv": {
+				"PI_CACHE_RETENTION": "short"
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{}}"
+			}
+		},
+		{
+			"name": "simple-forwards-values-without-clamping",
+			"simple": true,
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 10
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"temperature": 2,
+				"maxTokens": 999999,
+				"reasoning": "xhigh",
+				"toolChoice": "auto",
+				"debug": true
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages?debug=1",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{\"temperature\":2,\"maxTokens\":999999,\"reasoning\":\"xhigh\",\"toolChoice\":\"auto\"}}"
+			}
+		},
+		{
+			"name": "payload-undefined-keeps-body",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"temperature": 0.25
+			},
+			"captureHook": true,
+			"payloadUndefined": true,
+			"hookSeen": [
+				{
+					"model": "radius-large",
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "hello",
+								"timestamp": 0
+							}
+						]
+					},
+					"options": {
+						"temperature": 0.25
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{\"temperature\":0.25}}"
+			}
+		},
+		{
+			"name": "payload-replacement-direct",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"temperature": 0.25
+			},
+			"captureHook": true,
+			"payloadReplacement": {
+				"model": "hook-model",
+				"context": {
+					"messages": []
+				},
+				"options": {
+					"toolChoice": "none"
+				}
+			},
+			"hookSeen": [
+				{
+					"model": "radius-large",
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "hello",
+								"timestamp": 0
+							}
+						]
+					},
+					"options": {
+						"temperature": 0.25
+					}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"hook-model\",\"context\":{\"messages\":[]},\"options\":{\"toolChoice\":\"none\"}}"
+			}
+		},
+		{
+			"name": "payload-null-replacement",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key"
+			},
+			"captureHook": true,
+			"payloadReplacement": null,
+			"hookSeen": [
+				{
+					"model": "radius-large",
+					"context": {
+						"messages": [
+							{
+								"role": "user",
+								"content": "hello",
+								"timestamp": 0
+							}
+						]
+					},
+					"options": {}
+				}
+			],
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/messages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "null"
+			}
+		},
+		{
+			"name": "missing-key-stream",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {},
+			"request": {
+				"error": "No API key provided for provider \"radius\""
+			}
+		},
+		{
+			"name": "missing-key-simple",
+			"simple": true,
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {},
+			"request": {
+				"error": "No API key provided for provider \"radius\""
+			}
+		},
+		{
+			"name": "malformed-base-url",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "://bad",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key"
+			},
+			"request": {
+				"error": "Invalid URL"
+			}
+		}
+	]
+}
