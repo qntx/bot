@@ -235,9 +235,9 @@ export function App(): JSX.Element {
         return;
       }
       const channel = new Channel<SessionUpdate>(applyUpdate);
+      setEntries([]);
       const result = await commands.sessionOpen(selected, channel);
       if (result.status === "ok") {
-        setEntries([]);
         setPrompt("");
         setSession(result.data);
       } else {
