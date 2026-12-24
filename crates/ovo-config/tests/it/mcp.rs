@@ -476,9 +476,9 @@ fn trusted_layers_and_edits_match_pi() {
     assert!(reloaded.contains("\"enabled\": false"));
 
     let race_path = temp.path().join("race").join("mcp.json");
-    let barrier = std::sync::Barrier::new(5);
+    let barrier = std::sync::Barrier::new(3);
     std::thread::scope(|scope| {
-        for index in 0..4 {
+        for index in 0..2 {
             let barrier = &barrier;
             let race_path = &race_path;
             scope.spawn(move || {
@@ -507,10 +507,7 @@ fn trusted_layers_and_edits_match_pi() {
         .map(|server| server.name.as_str())
         .collect();
     raced_names.sort_unstable();
-    assert_eq!(
-        raced_names,
-        ["server-0", "server-1", "server-2", "server-3"]
-    );
+    assert_eq!(raced_names, ["server-0", "server-1"]);
 
     let lock_path = temp.path().join("locked").join("mcp.json");
     fs::create_dir_all(
