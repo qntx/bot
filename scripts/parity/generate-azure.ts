@@ -315,6 +315,22 @@ const CASES: TestCase[] = [
     }),
   },
   {
+    name: "responses-custom-proxy-repeated-query-encoding",
+    model: responsesModel(),
+    context: ctx([user("hello")]),
+    options: baseOptions({
+      azureBaseUrl: "https://my-proxy.example.com/v1?custom=a%20b%2Bc&custom=x%2Ay",
+    }),
+  },
+  {
+    name: "responses-custom-proxy-numeric-query-key-order",
+    model: responsesModel(),
+    context: ctx([user("hello")]),
+    options: baseOptions({
+      azureBaseUrl: "https://my-proxy.example.com/v1?10=z&2=two&x=a",
+    }),
+  },
+  {
     name: "responses-invalid-base-url",
     model: responsesModel(),
     context: ctx([user("hello")]),
@@ -644,6 +660,28 @@ const CASES: TestCase[] = [
     model: deepseekModel(),
     context: ctx([user("hi")], "sys"),
     options: baseOptions(),
+  },
+  {
+    name: "completions-custom-proxy-preserves-query",
+    model: deepseekModel(),
+    context: ctx([user("hi")], "sys"),
+    options: {
+      apiKey: "azure-test-key",
+      maxRetries: 0,
+      env: { AZURE_OPENAI_BASE_URL: "https://my-proxy.example.com/v1?custom=true" },
+    },
+  },
+  {
+    name: "completions-custom-proxy-repeated-query-encoding",
+    model: deepseekModel(),
+    context: ctx([user("hi")], "sys"),
+    options: {
+      apiKey: "azure-test-key",
+      maxRetries: 0,
+      env: {
+        AZURE_OPENAI_BASE_URL: "https://my-proxy.example.com/v1?custom=a%20b%2Bc&custom=x%2Ay",
+      },
+    },
   },
   {
     name: "completions-simple-reasoning-high",

@@ -238,8 +238,39 @@ async fn replay_responses(case: &Value) {
 }
 
 /// Rewrite only the endpoint host of a successful Completions case to the
-/// mock server. The frozen vector still supplies the expected path, headers
-/// and body; the wrapper's own resolution path runs unchanged underneath.
+/// mock server, preserving the path and query the case's endpoint resolves
+/// to. The frozen vector still supplies the expected path, headers and body;
+/// the wrapper's own resolution path runs unchanged underneath.
+fn completions_replay_base(case: &Value, server_uri: &str) -> String {
+    let source = case["options"]["env"]["AZURE_OPENAI_BASE_URL"].as_str();
+    let Some(source) = source else {
+        return format!("{server_uri}/openai/v1");
+    };
+    let Ok(url) = url::Url::parse(source.trim().trim_end_matches('/')) else {
+        return format!("{server_uri}/openai/v1");
+    };
+    let host = url.host_str().unwrap_or_default();
+    let azure_host = host.ends_with(".openai.azure.com")
+        || host.ends_with(".cognitiveservices.azure.com")
+        || host.ends_with(".ai.azure.com");
+    let normalized_path = url.path().trim_end_matches('/');
+    let normalize = azure_host
+        && (normalized_path.is_empty()
+            || normalized_path == "/"
+            || normalized_path == "/openai"
+            || normalized_path == "/openai/v1/responses");
+    let mut rewritten =
+        url::Url::parse(server_uri).unwrap_or_else(|error| panic!("mock server url: {error}"));
+    if normalize {
+        rewritten.set_path("/openai/v1");
+        rewritten.set_query(None);
+    } else {
+        rewritten.set_path(normalized_path);
+        rewritten.set_query(url.query());
+    }
+    rewritten.to_string().trim_end_matches('/').to_owned()
+}
+
 fn completions_replay_options(case: &Value, base_url: &str) -> Value {
     let mut options = case["options"].clone();
     if let Some(object) = options.as_object_mut() {
@@ -295,7 +326,7 @@ async fn replay_completions(case: &Value) {
         .mount(&server)
         .await;
 
-    let replay_base = format!("{}/openai/v1", server.uri());
+    let replay_base = completions_replay_base(case, &server.uri());
     let raw_options = completions_replay_options(case, &replay_base);
     let mut base = stream_options(&raw_options);
     let hook_seen = install_payload_hook(case, &mut base);

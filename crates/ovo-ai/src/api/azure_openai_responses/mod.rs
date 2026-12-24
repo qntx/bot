@@ -334,108 +334,15 @@ pub(crate) fn resolve_azure_config(
     })
 }
 
-/// RFC 3986 percent-encoding used by the `OpenAI` SDK's `qs` query writer.
-fn qs_encode(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for byte in value.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(char::from(byte));
-            }
-            _ => {
-                out.push('%');
-                out.push(hex_digit(byte >> 4));
-                out.push(hex_digit(byte & 0xF));
-            }
-        }
-    }
-    out
-}
-
-fn hex_digit(nibble: u8) -> char {
-    char::from(if nibble < 10 {
-        b'0' + nibble
-    } else {
-        b'A' + (nibble - 10)
-    })
-}
-
-fn upsert_query_value(pairs: &mut Vec<(String, String)>, key: &str, value: String) {
-    if let Some((_, existing)) = pairs.iter_mut().find(|(name, _)| name == key) {
-        *existing = value;
-    } else {
-        pairs.push((key.to_owned(), value));
-    }
-}
-
 /// The SDK's `buildURL` for `POST /responses` with the Azure client's
 /// `api-version` default query. A query on a custom proxy base is merged
 /// into the request query; repeated custom keys keep their repeated form.
 fn responses_endpoint_url(base_url: &str, api_version: &str) -> Result<String, String> {
-    const PATH: &str = "/responses";
-    let (mut url, base_pairs) = if base_url.contains('?') {
-        let mut base = url::Url::parse(base_url).map_err(|_| String::from("Invalid URL"))?;
-        let base_pairs: Vec<(String, String)> =
-            url::form_urlencoded::parse(base.query().unwrap_or_default().as_bytes())
-                .map(|(name, value)| (name.into_owned(), value.into_owned()))
-                .collect();
-        let ends_with_slash = base.path().ends_with('/');
-        base.set_query(None);
-        base.set_fragment(None);
-        let suffix = if ends_with_slash {
-            PATH.strip_prefix('/').unwrap_or(PATH)
-        } else {
-            PATH
-        };
-        let joined = format!("{}{suffix}", base.as_str());
-        (
-            url::Url::parse(&joined).map_err(|_| String::from("Invalid URL"))?,
-            base_pairs,
-        )
-    } else {
-        let suffix = if base_url.ends_with('/') {
-            PATH.strip_prefix('/').unwrap_or(PATH)
-        } else {
-            PATH
-        };
-        (
-            url::Url::parse(&format!("{base_url}{suffix}"))
-                .map_err(|_| String::from("Invalid URL"))?,
-            Vec::new(),
-        )
-    };
-
-    // `Object.fromEntries`: first insertion order, last value. The
-    // `api-version` default then overrides any base value in place.
-    let mut merged: Vec<(String, String)> = Vec::new();
-    for (name, value) in &base_pairs {
-        upsert_query_value(&mut merged, name, value.clone());
-    }
-    upsert_query_value(&mut merged, "api-version", api_version.to_owned());
-
-    let mut counts: HashMap<&str, usize> = HashMap::new();
-    for (name, _) in &base_pairs {
-        *counts.entry(name.as_str()).or_default() += 1;
-    }
-    let repeated =
-        |name: &str| counts.get(name).is_some_and(|count| *count > 1) && name != "api-version";
-    let mut pairs: Vec<(&str, &str)> = merged
-        .iter()
-        .filter(|(name, _)| !repeated(name))
-        .map(|(name, value)| (name.as_str(), value.as_str()))
-        .collect();
-    for (name, value) in &base_pairs {
-        if repeated(name) {
-            pairs.push((name.as_str(), value.as_str()));
-        }
-    }
-    let query = pairs
-        .iter()
-        .map(|(name, value)| format!("{}={}", qs_encode(name), qs_encode(value)))
-        .collect::<Vec<_>>()
-        .join("&");
-    url.set_query(Some(&query));
-    Ok(url.to_string())
+    crate::api::openai_sdk::endpoint_url_with_default_query(
+        base_url,
+        "responses",
+        Some(("api-version", api_version)),
+    )
 }
 
 /// The resolved compat settings Azure reads; unlike the `OpenAI` Responses
@@ -700,7 +607,16 @@ mod tests {
     }
 
     #[test]
+    #[expect(clippy::panic, reason = "test code asserts freely")]
     fn query_encoding_uses_qs_rfc3986() {
-        assert_eq!(qs_encode("a b+*/~"), "a%20b%2B%2A%2F~");
+        assert_eq!(
+            crate::api::openai_sdk::endpoint_url_with_default_query(
+                "https://proxy.example.com/v1?x=a%20b%2Bc",
+                "responses",
+                Some(("api-version", "2025-04-01 preview+*/~")),
+            )
+            .unwrap_or_else(|error| panic!("url: {error}")),
+            "https://proxy.example.com/v1/responses?x=a%20b%2Bc&api-version=2025-04-01%20preview%2B%2A%2F~"
+        );
     }
 }
