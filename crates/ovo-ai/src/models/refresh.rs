@@ -96,7 +96,7 @@ async fn publish_one(
                 registry
                     .store
                     .write(&provider_id, &entry, Some(&signal))
-                    .await?
+                    .await?;
             }
             PersistAction::Unchanged => {}
         }

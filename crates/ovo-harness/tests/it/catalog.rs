@@ -814,7 +814,7 @@ async fn poisoned_catalog_cannot_override_the_current_account() {
     });
     fs::write(
         &path,
-        serde_json::to_string_pretty(&document).expect("catalog json"),
+        ovo_ai::json::to_string_pretty_exact(&document).expect("catalog json"),
     )
     .expect("poisoned catalog");
 

@@ -577,10 +577,13 @@ mod tests {
         std::fs::write(&path, "{}").unwrap();
         let store = CatalogStore::new(&path);
         let mut model = chat_model_json("secret-bearing");
-        model["headers"] = serde_json::json!({
-            "Authorization": "Bearer cached-secret",
-            "x-ordinary": "kept"
-        });
+        model.as_object_mut().unwrap().insert(
+            String::from("headers"),
+            serde_json::json!({
+                "Authorization": "Bearer cached-secret",
+                "x-ordinary": "kept"
+            }),
+        );
         let entry: ModelsStoreEntry = serde_json::from_value(serde_json::json!({
             "models": [model],
             "checkedAt": 1
@@ -594,7 +597,7 @@ mod tests {
         document.insert(String::from("alpha"), serde_json::to_value(&entry).unwrap());
         std::fs::write(
             &path,
-            serde_json::to_string_pretty(&Value::Object(document)).unwrap(),
+            to_string_pretty_exact(&Value::Object(document)).unwrap(),
         )
         .unwrap();
         let before = std::fs::read(&path).unwrap();

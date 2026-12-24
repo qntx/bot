@@ -348,15 +348,15 @@ pub(crate) struct FileLock {
 }
 
 impl FileLock {
+    pub(crate) fn acquire(file: &Path, options: &LockOptions) -> Result<Self, LockError> {
+        Self::acquire_cancellable(file, options, None)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         clippy::excessive_nesting,
         reason = "a synchronous proper-lockfile acquisition retries by sleeping briefly off the critical section"
     )]
-    pub(crate) fn acquire(file: &Path, options: &LockOptions) -> Result<Self, LockError> {
-        Self::acquire_cancellable(file, options, None)
-    }
-
     pub(crate) fn acquire_cancellable(
         file: &Path,
         options: &LockOptions,

@@ -73,6 +73,36 @@ impl FileModelsStore {
     }
 }
 
+fn cancellation_signal_is_cancelled(signal: Option<&CancellationToken>) -> bool {
+    signal.is_some_and(CancellationToken::is_cancelled)
+}
+
+fn read_catalog(
+    store: &ovo_config::CatalogStore,
+    provider: &str,
+    signal: Option<&CancellationToken>,
+) -> Result<Option<ovo_ai::types::model::ModelsStoreEntry>, ovo_config::catalog::CatalogStoreError>
+{
+    store.read_cancellable(provider, || cancellation_signal_is_cancelled(signal))
+}
+
+fn write_catalog(
+    store: &ovo_config::CatalogStore,
+    provider: &str,
+    entry: &ovo_ai::types::model::ModelsStoreEntry,
+    signal: Option<&CancellationToken>,
+) -> Result<(), ovo_config::catalog::CatalogStoreError> {
+    store.write_cancellable(provider, entry, || cancellation_signal_is_cancelled(signal))
+}
+
+fn delete_catalog(
+    store: &ovo_config::CatalogStore,
+    provider: &str,
+    signal: Option<&CancellationToken>,
+) -> Result<(), ovo_config::catalog::CatalogStoreError> {
+    store.delete_cancellable(provider, || cancellation_signal_is_cancelled(signal))
+}
+
 impl ovo_ai::models::ModelsStore for FileModelsStore {
     fn read<'a>(
         &'a self,
@@ -86,14 +116,10 @@ impl ovo_ai::models::ModelsStore for FileModelsStore {
             let store = Arc::clone(&self.store);
             let provider = provider_id.to_owned();
             let signal = signal.cloned();
-            tokio::task::spawn_blocking(move || {
-                store.read_cancellable(&provider, || {
-                    signal.as_ref().is_some_and(CancellationToken::is_cancelled)
-                })
-            })
-            .await
-            .map_err(|error| Self::join_error(&error))?
-            .map_err(|error| Self::store_error(provider_id, "read", &error))
+            tokio::task::spawn_blocking(move || read_catalog(&store, &provider, signal.as_ref()))
+                .await
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::store_error(provider_id, "read", &error))
         })
     }
 
@@ -109,9 +135,7 @@ impl ovo_ai::models::ModelsStore for FileModelsStore {
             let entry = entry.clone();
             let signal = signal.cloned();
             tokio::task::spawn_blocking(move || {
-                store.write_cancellable(&provider, &entry, || {
-                    signal.as_ref().is_some_and(CancellationToken::is_cancelled)
-                })
+                write_catalog(&store, &provider, &entry, signal.as_ref())
             })
             .await
             .map_err(|error| Self::join_error(&error))?
@@ -128,14 +152,10 @@ impl ovo_ai::models::ModelsStore for FileModelsStore {
             let store = Arc::clone(&self.store);
             let provider = provider_id.to_owned();
             let signal = signal.cloned();
-            tokio::task::spawn_blocking(move || {
-                store.delete_cancellable(&provider, || {
-                    signal.as_ref().is_some_and(CancellationToken::is_cancelled)
-                })
-            })
-            .await
-            .map_err(|error| Self::join_error(&error))?
-            .map_err(|error| Self::store_error(provider_id, "delete", &error))
+            tokio::task::spawn_blocking(move || delete_catalog(&store, &provider, signal.as_ref()))
+                .await
+                .map_err(|error| Self::join_error(&error))?
+                .map_err(|error| Self::store_error(provider_id, "delete", &error))
         })
     }
 }
@@ -587,8 +607,6 @@ impl ModelsConfigProvider {
             .iter()
             .filter_map(|model| match model {
                 ovo_ai::types::model::AnyModel::Chat(model) => Some((**model).clone()),
-                ovo_ai::types::model::AnyModel::Image(_)
-                | ovo_ai::types::model::AnyModel::Classifier(_) => None,
                 _ => None,
             })
             .collect::<Vec<_>>();
