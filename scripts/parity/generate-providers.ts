@@ -311,6 +311,50 @@ async function captureOpenCodeHeaders(provider: Provider): Promise<Json> {
       modelHeaders: { "x-opencode-session": "model-value" },
       options: { sessionId: "conversation-1" },
     },
+    {
+      name: "models-conflict-stream",
+      via: "models",
+      method: "stream",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: {
+        sessionId: "conversation-1",
+        headers: { "x-opencode-session": "request-value" },
+      },
+    },
+    {
+      name: "models-conflict-simple",
+      via: "models",
+      method: "streamSimple",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: {
+        sessionId: "conversation-1",
+        headers: { "x-opencode-session": "request-value" },
+      },
+    },
+    {
+      name: "models-null-conflict-stream",
+      via: "models",
+      method: "stream",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: {
+        sessionId: "conversation-1",
+        headers: { "X-OpenCode-Session": null },
+      },
+    },
+    {
+      name: "models-null-conflict-simple",
+      via: "models",
+      method: "streamSimple",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: {
+        sessionId: "conversation-1",
+        headers: { "X-OpenCode-Session": null },
+      },
+    },
   );
   const modelsAll: unknown = await import(
     import.meta.resolve("@earendil-works/pi-ai/providers/all")

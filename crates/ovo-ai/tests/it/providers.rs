@@ -351,19 +351,28 @@ async fn unconfigured_and_denied_store_error_through_models(providers: &[SpecPro
         create.file_read = Some(no_files());
         create.credentials = Some(Arc::new(DenyStore));
         let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
-        let model = models
+        let server = serve_sse().await;
+        let mut model = models
             .get_model("groq", &groq_model_id)
             .unwrap_or_else(|| panic!("groq model registered"));
+        // Rebase onto the local mock so a regression that falls through to
+        // the ambient key fails here without contacting the live endpoint.
+        model.base_url = server.uri();
         let message = models.stream(&model, &context, None).result().await;
         assert_eq!(message.stop_reason, StopReason::Error, "denied store stop");
+        let error = message.error_message.unwrap_or_default();
         assert!(
-            message
-                .error_message
-                .as_deref()
-                .unwrap_or_default()
-                .contains("Credential store read failed for groq"),
-            "denied store must surface rather than fall back to the ambient key: {}",
-            message.error_message.unwrap_or_default()
+            error.contains("Credential store read failed for groq"),
+            "denied store surfaces the store wrap: {error}"
+        );
+        assert!(
+            error.contains("permission denied"),
+            "denied store keeps the store cause: {error}"
+        );
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert!(
+            requests.is_empty(),
+            "denied store produced HTTP — resolution fell through to the ambient key"
         );
     }
 }
@@ -480,7 +489,10 @@ async fn unknown_api_dispatch_errors_without_http(providers: &[SpecProvider]) {
     assert_eq!(single_count, 1, "deepseek: single dispatch sent");
 }
 
-/// A transport failure surfaces as a stream error, not a panic or a hang.
+/// A transport failure surfaces as a stream error, not a panic or a hang:
+/// an owned loopback listener accepts the connection and closes it without
+/// a response, so the stream reports the error the client produces for a
+/// channel closed mid-request.
 async fn transport_failure_errors_the_stream(providers: &[SpecProvider]) {
     let context: Context = serde_json::from_value(json!({
         "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
@@ -491,15 +503,62 @@ async fn transport_failure_errors_the_stream(providers: &[SpecProvider]) {
         .iter()
         .find(|provider| provider.id() == "deepseek")
         .unwrap_or_else(|| panic!("deepseek: provider"));
-    // The discard port accepts no connections, so the connector fails
-    // before any bytes move.
-    let closed = String::from("http://127.0.0.1:1");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind loopback: {e}"));
+    let addr = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("listener addr: {e}"));
+    // The accept count is causal evidence: the stream error is the result of
+    // this close, so once the error surfaces the accept has happened.
+    let accept_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counting = Arc::clone(&accept_count);
+    tokio::spawn(async move {
+        use tokio::io::AsyncReadExt as _;
+        while let Ok((mut socket, _)) = listener.accept().await {
+            counting.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // Consume the whole request — head plus the content-length body —
+            // so nothing unread remains at close and the client sees a clean
+            // EOF rather than a reset; then close without a response.
+            let mut received = Vec::new();
+            let mut buf = [0u8; 4096];
+            let needed = loop {
+                match socket.read(&mut buf).await {
+                    Ok(0) | Err(_) => break 0,
+                    Ok(n) => {
+                        received.extend_from_slice(&buf[..n]);
+                        if let Some(pos) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&received[..pos]).to_lowercase();
+                            let len = head
+                                .lines()
+                                .find_map(|line| {
+                                    line.strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            break pos + 4 + len;
+                        }
+                        if received.len() >= 65536 {
+                            break 0;
+                        }
+                    }
+                }
+            };
+            while received.len() < needed {
+                match socket.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => received.extend_from_slice(&buf[..n]),
+                }
+            }
+            drop(socket);
+        }
+    });
     let mut model = provider
         .get_models()
         .first()
         .unwrap_or_else(|| panic!("deepseek: model"))
         .clone();
-    model.base_url = closed;
+    model.base_url = format!("http://{addr}");
     let mut options = StreamOptions::default();
     options.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
     options.max_retries = Some(0);
@@ -514,13 +573,74 @@ async fn transport_failure_errors_the_stream(providers: &[SpecProvider]) {
         StopReason::Error,
         "transport failure stop"
     );
+    let error = message.error_message.unwrap_or_default();
+    assert_eq!(
+        error, "HTTP request failed: connection closed before message completed",
+        "transport failure reports the closed connection"
+    );
     assert!(
-        !message
-            .error_message
-            .as_deref()
-            .unwrap_or_default()
-            .is_empty(),
-        "transport failure carries a message"
+        accept_count.load(std::sync::atomic::Ordering::SeqCst) >= 1,
+        "listener accepted the connection"
+    );
+}
+
+/// pi runs `transformHeaders` last over the merged request headers, so the
+/// transform input already carries headers set only on the model.
+#[tokio::test]
+async fn models_transform_headers_receive_model_headers() {
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(empty_env());
+    create.file_read = Some(no_files());
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let server = serve_sse().await;
+    let mut model = models
+        .get_models(Some("opencode"))
+        .into_iter()
+        .find(|model| model.api.as_str() == "openai-completions")
+        .unwrap_or_else(|| panic!("opencode completions model"));
+    model.base_url = server.uri();
+    let mut headers = model.headers.clone().unwrap_or_default();
+    headers.insert(String::from("x-model-only"), Value::from("yes"));
+    model.headers = Some(headers);
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recording = Arc::clone(&seen);
+    let transform: ovo_ai::options::TransformHeaders = Arc::new(move |input| {
+        let recording = Arc::clone(&recording);
+        Box::pin(async move {
+            recording
+                .lock()
+                .unwrap_or_else(|e| panic!("transform recording: {e}"))
+                .push(input.clone());
+            input
+        })
+    });
+    let mut options = StreamOptions::default();
+    options.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+    options.max_retries = Some(0);
+    options.transform_headers = Some(transform);
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let message = models
+        .stream(&model, &context, Some(options))
+        .result()
+        .await;
+    assert!(
+        message.error_message.is_none(),
+        "transform stream: {}",
+        message.error_message.unwrap_or_default()
+    );
+    let inputs = seen
+        .lock()
+        .unwrap_or_else(|e| panic!("recording: {e}"))
+        .clone();
+    assert_eq!(inputs.len(), 1, "transform ran once");
+    assert_eq!(
+        inputs[0].get("x-model-only"),
+        Some(&Value::from("yes")),
+        "transform receives headers set only on the model: {:?}",
+        inputs[0]
     );
 }
 
@@ -796,7 +916,7 @@ async fn replay_opencode_session_headers(providers: &[SpecProvider]) {
             .collect();
         assert_eq!(
             capture_names.len(),
-            20,
+            24,
             "{provider_id}: OpenCode header cases: {capture_names:?}"
         );
         for capture in captures {
