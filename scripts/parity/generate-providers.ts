@@ -194,10 +194,11 @@ type WireRequest = {
  * Record one loopback HTTP request. SDK and undici transport headers are left out for the same
  * machine-independence reason as in `captureFetch`; application headers stay byte-frozen.
  */
-async function captureWireRequest(
+async function captureWireRequests(
   invoke: (origin: string) => Promise<unknown>,
   label: string,
-): Promise<WireRequest> {
+  times = 1,
+): Promise<WireRequest[]> {
   const recorded: WireRequest[] = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -246,13 +247,27 @@ async function captureWireRequest(
     throw new Error(`${label}: loopback server has no port`);
   }
   try {
-    await invoke(`http://127.0.0.1:${address.port}`);
+    for (let index = 0; index < times; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- repeated requests are sequential by design
+      await invoke(`http://127.0.0.1:${address.port}`);
+    }
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error === undefined ? resolve() : reject(error)));
     });
   }
-  const [request] = recorded;
+  if (recorded.length !== times) {
+    throw new Error(`${label}: ${recorded.length} loopback requests, expected ${times}`);
+  }
+  return recorded;
+}
+
+async function captureWireRequest(
+  invoke: (origin: string) => Promise<unknown>,
+  label: string,
+): Promise<WireRequest> {
+  const requests = await captureWireRequests(invoke, label);
+  const [request] = requests;
   if (request === undefined) {
     throw new Error(`${label}: no loopback request`);
   }
@@ -378,15 +393,9 @@ async function captureCopilotHeaders(
           ...model,
           baseUrl: loopbackBaseUrl(model.baseUrl, origin),
         };
-        let failure: unknown;
-        try {
-          await copilot
-            .stream(target, scenario.context, { apiKey: "sk-test", maxRetries: 0 })
-            .result();
-        } catch (error) {
-          failure = error;
-        }
-        return failure;
+        await copilot
+          .stream(target, scenario.context, { apiKey: "sk-test", maxRetries: 0 })
+          .result();
       }, `github-copilot/${api}/${scenario.name}`);
       cases.push({
         name: `${api}-${scenario.name}`,
@@ -414,15 +423,9 @@ async function captureCopilotHeaders(
         ...controlModel,
         baseUrl: loopbackBaseUrl(controlModel.baseUrl, origin),
       };
-      let failure: unknown;
-      try {
-        await controlProvider
-          .stream(target, controlContext, { apiKey: "sk-test", maxRetries: 0 })
-          .result();
-      } catch (error) {
-        failure = error;
-      }
-      return failure;
+      await controlProvider
+        .stream(target, controlContext, { apiKey: "sk-test", maxRetries: 0 })
+        .result();
     }, `${controlProvider.id}/${api}/control`);
     cases.push({
       name: `${api}-control`,
@@ -473,6 +476,7 @@ async function captureCloudflareRoutes(gateway: Provider, workers: Provider): Pr
     env: Json;
     options: Json;
     repeat?: number;
+    streamMethod?: "stream" | "streamSimple";
   };
   const definitions: RouteDefinition[] = [
     {
@@ -483,6 +487,15 @@ async function captureCloudflareRoutes(gateway: Provider, workers: Provider): Pr
       env: {},
       options: {},
       repeat: 2,
+    },
+    {
+      name: "gateway-anthropic-stored-simple",
+      provider: gateway,
+      api: "anthropic-messages",
+      credential: storedCredential,
+      env: {},
+      options: {},
+      streamMethod: "streamSimple",
     },
     {
       name: "gateway-completions-stored-key-ambient-ids",
@@ -531,40 +544,56 @@ async function captureCloudflareRoutes(gateway: Provider, workers: Provider): Pr
     }
     const { credential } = definition;
     const memoryStore = {
+      // oxlint-disable-next-line require-await -- the store reads an in-memory credential
       read: async (providerId: string) =>
-        Promise.resolve(providerId === definition.provider.id ? credential : undefined),
-      list: async () =>
-        Promise.resolve([{ providerId: definition.provider.id, type: credential["type"] }]),
+        providerId === definition.provider.id ? credential : undefined,
+      // oxlint-disable-next-line require-await -- the store lists an in-memory credential
+      list: async () => [{ providerId: definition.provider.id, type: credential["type"] }],
       modify: async (_providerId: string, modify: (current: unknown) => unknown) =>
-        Promise.resolve(modify(credential)),
-      delete: async () => Promise.resolve(),
+        await modify(credential),
+      // oxlint-disable-next-line require-await -- the in-memory delete has no work
+      delete: async () => undefined,
     };
     const caseEnv = definition.env;
     const registry = module.createModels({
       credentials: memoryStore,
       authContext: {
+        // oxlint-disable-next-line require-await -- the context reads an in-memory snapshot
         env: async (name: string) => {
           const value = caseEnv[name];
-          return Promise.resolve(typeof value === "string" && value.length > 0 ? value : undefined);
+          return typeof value === "string" && value.length > 0 ? value : undefined;
         },
-        fileExists: async () => Promise.resolve(false),
+        // oxlint-disable-next-line require-await -- Cloudflare resolution reads no files
+        fileExists: async () => false,
       },
     });
     registry.setProvider(definition.provider);
     // oxlint-disable-next-line no-await-in-loop -- one loopback capture per route case, in order
-    const request = await captureWireRequest(async (origin) => {
-      const target = {
-        ...model,
-        baseUrl: loopbackBaseUrl(model.baseUrl, origin),
-      };
-      let failure: unknown;
-      try {
-        await registry.stream(target, context, { maxRetries: 0, ...definition.options }).result();
-      } catch (error) {
-        failure = error;
+    const requests = await captureWireRequests(
+      async (origin) => {
+        const target = {
+          ...model,
+          baseUrl: loopbackBaseUrl(model.baseUrl, origin),
+        };
+        const options = { maxRetries: 0, ...definition.options };
+        const stream =
+          definition.streamMethod === "streamSimple"
+            ? registry.streamSimple(target, context, options)
+            : registry.stream(target, context, options);
+        await stream.result();
+      },
+      `${definition.provider.id}/${definition.name}`,
+      definition.repeat ?? 1,
+    );
+    const [request] = requests;
+    if (request === undefined) {
+      throw new Error(`${definition.provider.id}/${definition.name}: no loopback request`);
+    }
+    for (const repeated of requests.slice(1)) {
+      if (JSON.stringify(repeated) !== JSON.stringify(request)) {
+        throw new Error(`${definition.provider.id}/${definition.name}: repeated request differs`);
       }
-      return failure;
-    }, `${definition.provider.id}/${definition.name}`);
+    }
     cases.push({
       name: definition.name,
       provider: definition.provider.id,
@@ -576,6 +605,7 @@ async function captureCloudflareRoutes(gateway: Provider, workers: Provider): Pr
       credential: definition.credential,
       options: definition.options,
       repeat: definition.repeat ?? 1,
+      streamMethod: definition.streamMethod ?? "stream",
       method: request.method,
       path: request.path,
       requestHeaders: request.headers,

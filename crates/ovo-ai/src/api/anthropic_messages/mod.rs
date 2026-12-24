@@ -543,11 +543,21 @@ pub fn build_request(
         base,
         messages,
         &compat,
-        &betas.join(","),
-        params,
-        has_preferred_strict_tools,
-        effort_messages.then_some(active_effort),
+        BuiltParams {
+            betas: betas.join(","),
+            params,
+            has_preferred_strict_tools,
+            provider_thinking_level: effort_messages.then_some(active_effort),
+        },
     )
+}
+
+/// The completed `buildParams` result `assemble_request` finishes onto the wire.
+struct BuiltParams {
+    betas: String,
+    params: Map<String, Value>,
+    has_preferred_strict_tools: bool,
+    provider_thinking_level: Option<String>,
 }
 
 /// Serialize `params` and finish the request — `url`/`headers`/`body`.
@@ -556,11 +566,14 @@ fn assemble_request(
     base: &StreamOptions,
     messages: &[Message],
     compat: &AnthropicMessagesCompat,
-    betas: &str,
-    params: Map<String, Value>,
-    has_preferred_strict_tools: bool,
-    provider_thinking_level: Option<String>,
+    built: BuiltParams,
 ) -> Result<AnthropicRequest, String> {
+    let BuiltParams {
+        betas,
+        params,
+        has_preferred_strict_tools,
+        provider_thinking_level,
+    } = built;
     // `createThreadRequest`: `{ ...params, thread: { type: "create" } }` —
     // the field is appended to the body, after any `onPayload` result too.
     // Threads engage like `threadSessionId`: `supportsMessageThreads` with a
@@ -585,7 +598,7 @@ fn assemble_request(
         CacheRetention::None => None,
         _ => base.session_id.as_deref(),
     };
-    let headers = request_headers(model, base, messages, betas, session_id, compat);
+    let headers = request_headers(model, base, messages, &betas, session_id, compat);
     Ok(AnthropicRequest {
         url,
         headers,

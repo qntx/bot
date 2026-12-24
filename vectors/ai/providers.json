@@ -884,6 +884,44 @@
             },
             "options": {},
             "repeat": 2,
+            "streamMethod": "stream",
+            "method": "POST",
+            "path": "/v1/stored-account/stored-gateway/anthropic/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "cf-aig-authorization": "Bearer stored-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-anthropic-stored-simple",
+            "provider": "cloudflare-ai-gateway",
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {},
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {},
+            "repeat": 1,
+            "streamMethod": "streamSimple",
             "method": "POST",
             "path": "/v1/stored-account/stored-gateway/anthropic/v1/messages?beta=true",
             "requestHeaders": {
@@ -919,6 +957,7 @@
             },
             "options": {},
             "repeat": 1,
+            "streamMethod": "stream",
             "method": "POST",
             "path": "/v1/ambient-account/ambient-gateway/compat/chat/completions",
             "requestHeaders": {
@@ -954,6 +993,7 @@
             },
             "options": {},
             "repeat": 1,
+            "streamMethod": "stream",
             "method": "POST",
             "path": "/v1/stored-account/stored-gateway/openai/responses",
             "requestHeaders": {
@@ -994,6 +1034,7 @@
               }
             },
             "repeat": 1,
+            "streamMethod": "stream",
             "method": "POST",
             "path": "/v1/stored-account/stored-gateway/anthropic/v1/messages?beta=true",
             "requestHeaders": {
@@ -1031,6 +1072,7 @@
             },
             "options": {},
             "repeat": 1,
+            "streamMethod": "stream",
             "method": "POST",
             "path": "/client/v4/accounts/ambient-account/ai/v1/chat/completions",
             "requestHeaders": {

@@ -1095,6 +1095,11 @@ async fn builtin_providers_dispatch_every_api() {
             "mistral" => &["mistral-conversations"],
             "meta" | "openai" | "xai" => &["openai-responses"],
             "fireworks" | "openrouter" => &["anthropic-messages", "openai-completions"],
+            "cloudflare-ai-gateway" | "github-copilot" => &[
+                "anthropic-messages",
+                "openai-completions",
+                "openai-responses",
+            ],
             "azure" => &["azure-openai-responses", "openai-completions"],
             "opencode" | "opencode-go" => &[
                 "anthropic-messages",
@@ -1265,8 +1270,11 @@ fn builtin_models_registers_every_provider() {
             "azure",
             "baseten",
             "cerebras",
+            "cloudflare-ai-gateway",
+            "cloudflare-workers-ai",
             "deepseek",
             "fireworks",
+            "github-copilot",
             "google",
             "google-vertex",
             "groq",
@@ -1523,6 +1531,167 @@ async fn vertex_request_env_selects_the_adc_file() {
     }
 }
 
+async fn replay_cloudflare_route(entry: &Value) {
+    let name = entry["name"].as_str().unwrap_or_default();
+    let provider_id = entry["provider"].as_str().unwrap_or_default();
+    let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    if let Some(stored) = credential(&entry["credential"]) {
+        credentials
+            .modify(
+                provider_id,
+                Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("{name}: store credential: {error}"));
+    }
+    let env_pairs = entry["env"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()));
+    let ambient: Arc<dyn Env> = Arc::new(MapEnv::new(env_pairs));
+    let mut create = CreateModelsOptions::default();
+    create.credentials = Some(credentials);
+    create.env = Some(ambient);
+    create.file_read = Some(no_files());
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("{name}: models: {e}"));
+    let model_id = entry["modelId"].as_str().unwrap_or_default();
+    let mut model = models
+        .get_models(Some(provider_id))
+        .into_iter()
+        .find(|model| model.id == model_id)
+        .unwrap_or_else(|| panic!("{name}: model {model_id}"));
+    let server = serve_sse().await;
+    model.base_url = local_model_base_url(&server, &model.base_url, provider_id);
+    let context: Context = serde_json::from_value(entry["context"].clone())
+        .unwrap_or_else(|e| panic!("{name}: context: {e}"));
+    let mut options = StreamOptions::default();
+    options.max_retries = Some(0);
+    if let Some(headers) = entry["options"]["headers"].as_object() {
+        options.headers = Some(headers.clone());
+    }
+    let repetitions = entry["repeat"].as_u64().unwrap_or(1);
+    for _ in 0..repetitions {
+        if entry["streamMethod"].as_str() == Some("streamSimple") {
+            let mut simple = SimpleStreamOptions::default();
+            simple.base = options.clone();
+            let _ = models
+                .stream_simple(&model, &context, Some(simple))
+                .result()
+                .await;
+        } else {
+            let _ = models
+                .stream(&model, &context, Some(options.clone()))
+                .result()
+                .await;
+        }
+    }
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        requests.len(),
+        usize::try_from(repetitions).unwrap_or_default(),
+        "{name}: request count"
+    );
+    let expected_headers = entry["requestHeaders"]
+        .as_object()
+        .unwrap_or_else(|| panic!("{name}: requestHeaders"));
+    for request in &requests {
+        assert_eq!(
+            request.method.as_str(),
+            entry["method"].as_str().unwrap_or_default(),
+            "{name}: method"
+        );
+        let path = request.url.query().map_or_else(
+            || request.url.path().to_owned(),
+            |query| format!("{}?{query}", request.url.path()),
+        );
+        assert_eq!(
+            path,
+            entry["path"].as_str().unwrap_or_default(),
+            "{name}: path"
+        );
+        assert_eq!(
+            recorded_request_headers(request),
+            expected_headers.clone(),
+            "{name}: headers"
+        );
+    }
+}
+
+async fn cloudflare_missing_ids_make_no_http() {
+    let ambient: Arc<dyn Env> = Arc::new(MapEnv::new([(
+        String::from("CLOUDFLARE_API_KEY"),
+        String::from("ambient-token"),
+    )]));
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(ambient);
+    create.file_read = Some(no_files());
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let mut model = models
+        .get_models(Some("cloudflare-ai-gateway"))
+        .into_iter()
+        .find(|model| model.api.as_str() == "anthropic-messages")
+        .unwrap_or_else(|| panic!("cloudflare anthropic model"));
+    let server = serve_sse().await;
+    model.base_url = local_model_base_url(&server, &model.base_url, "cloudflare-ai-gateway");
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut options = StreamOptions::default();
+    options.max_retries = Some(0);
+    let message = models
+        .stream(&model, &context, Some(options))
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error, "missing ids stop");
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Provider is not configured: cloudflare-ai-gateway"),
+        "missing ids error"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "missing account/gateway ids produce no HTTP"
+    );
+}
+
+async fn cloudflare_direct_call_keeps_placeholders() {
+    let provider = ovo_ai::providers::cloudflare_ai_gateway(&http())
+        .unwrap_or_else(|e| panic!("cloudflare provider: {e}"));
+    let provider_models = provider.get_models();
+    let catalog_model = provider_models
+        .iter()
+        .find(|model| model.api.as_str() == "anthropic-messages")
+        .unwrap_or_else(|| panic!("cloudflare anthropic model"));
+    let server = serve_sse().await;
+    let mut model = catalog_model.clone();
+    model.base_url = local_model_base_url(&server, &model.base_url, "cloudflare-ai-gateway");
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut options = StreamOptions::default();
+    options.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+    options.max_retries = Some(0);
+    let _ = provider
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1, "direct unresolved request count");
+    let path = requests[0].url.path();
+    assert!(
+        path.contains("%7BCLOUDFLARE_ACCOUNT_ID%7D")
+            && path.contains("%7BCLOUDFLARE_GATEWAY_ID%7D"),
+        "direct call keeps unresolved placeholders in the original model: {path}"
+    );
+}
+
 /// parity: AI-API-CLOUDFLARE
 #[tokio::test]
 async fn cloudflare_routes() {
@@ -1534,83 +1703,10 @@ async fn cloudflare_routes() {
         .as_array()
         .unwrap_or_else(|| panic!("cloudflareRoutes cases"));
     for entry in cases {
-        let name = entry["name"].as_str().unwrap_or_default();
-        let provider_id = entry["provider"].as_str().unwrap_or_default();
-        let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
-        if let Some(stored) = credential(&entry["credential"]) {
-            credentials
-                .modify(
-                    provider_id,
-                    Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
-                )
-                .await
-                .unwrap_or_else(|error| panic!("{name}: store credential: {error}"));
-        }
-        let env_pairs = entry["env"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(key, value)| (key.clone(), value.as_str().unwrap_or_default().to_owned()));
-        let ambient: Arc<dyn Env> = Arc::new(MapEnv::new(env_pairs));
-        let mut create = CreateModelsOptions::default();
-        create.credentials = Some(credentials);
-        create.env = Some(ambient);
-        create.file_read = Some(no_files());
-        let models =
-            builtin_models(create, &http()).unwrap_or_else(|e| panic!("{name}: models: {e}"));
-        let model_id = entry["modelId"].as_str().unwrap_or_default();
-        let mut model = models
-            .get_models(Some(provider_id))
-            .into_iter()
-            .find(|model| model.id == model_id)
-            .unwrap_or_else(|| panic!("{name}: model {model_id}"));
-        let server = serve_sse().await;
-        model.base_url = local_model_base_url(&server, &model.base_url, provider_id);
-        let context: Context = serde_json::from_value(entry["context"].clone())
-            .unwrap_or_else(|e| panic!("{name}: context: {e}"));
-        let mut options = StreamOptions::default();
-        options.max_retries = Some(0);
-        if let Some(headers) = entry["options"]["headers"].as_object() {
-            options.headers = Some(headers.clone());
-        }
-        let repetitions = entry["repeat"].as_u64().unwrap_or(1);
-        for _ in 0..repetitions {
-            let _ = models
-                .stream(&model, &context, Some(options.clone()))
-                .result()
-                .await;
-        }
-        let requests = server.received_requests().await.unwrap_or_default();
-        assert_eq!(
-            requests.len(),
-            usize::try_from(repetitions).unwrap_or_default(),
-            "{name}: request count"
-        );
-        let expected_headers = entry["requestHeaders"]
-            .as_object()
-            .unwrap_or_else(|| panic!("{name}: requestHeaders"));
-        for request in &requests {
-            assert_eq!(
-                request.method.as_str(),
-                entry["method"].as_str().unwrap_or_default(),
-                "{name}: method"
-            );
-            let path = request.url.query().map_or_else(
-                || request.url.path().to_owned(),
-                |query| format!("{}?{query}", request.url.path()),
-            );
-            assert_eq!(
-                path,
-                entry["path"].as_str().unwrap_or_default(),
-                "{name}: path"
-            );
-            assert_eq!(
-                recorded_request_headers(request),
-                expected_headers.clone(),
-                "{name}: headers"
-            );
-        }
+        replay_cloudflare_route(entry).await;
     }
+    cloudflare_missing_ids_make_no_http().await;
+    cloudflare_direct_call_keeps_placeholders().await;
 }
 
 /// parity: AI-API-COPILOT-HEADERS
