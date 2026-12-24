@@ -1086,6 +1086,7 @@ async fn builtin_providers_dispatch_every_api() {
             "anthropic" | "minimax" | "minimax-cn" | "vercel-ai-gateway" => &["anthropic-messages"],
             "google" => &["google-generative-ai"],
             "google-vertex" => &["google-vertex"],
+            "mistral" => &["mistral-conversations"],
             "meta" | "openai" | "xai" => &["openai-responses"],
             "fireworks" | "openrouter" => &["anthropic-messages", "openai-completions"],
             "azure" => &["azure-openai-responses", "openai-completions"],
@@ -1268,6 +1269,7 @@ fn builtin_models_registers_every_provider() {
             "meta",
             "minimax",
             "minimax-cn",
+            "mistral",
             "moonshotai",
             "moonshotai-cn",
             "nvidia",
@@ -1512,5 +1514,77 @@ async fn vertex_request_env_selects_the_adc_file() {
             !error.contains("registry_adc_type"),
             "{label}: the registry credential file was read: {error}"
         );
+    }
+}
+
+/// parity: AI-API-MISTRAL
+#[tokio::test]
+async fn mistral_auth_precedence() {
+    let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let mut create = CreateModelsOptions::default();
+    let env = MapEnv::new([("MISTRAL_API_KEY".into(), "ambient".into())]);
+    assert_eq!(
+        ovo_ai::auth::resolve::find_env_keys("mistral", &env),
+        ["MISTRAL_API_KEY"]
+    );
+    create.env = Some(Arc::new(env));
+    create.credentials = Some(Arc::clone(&store));
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let mut model = models
+        .get_model("mistral", "codestral-latest")
+        .unwrap_or_else(|| panic!("Mistral catalog model missing"));
+    assert_eq!(model.base_url, "https://api.mistral.ai");
+    let server = serve_sse().await;
+    model.base_url = server.uri();
+    let context = Context::default();
+    for key in ["stored", "rotated"] {
+        store
+            .modify(
+                "mistral",
+                Box::new(move |_| {
+                    Box::pin(async move {
+                        Some(Credential::ApiKey(ApiKeyCredential {
+                            key: Some(secrecy::SecretString::from(key)),
+                            env: None,
+                        }))
+                    })
+                }),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("credential: {e}"));
+        if key == "stored" {
+            let mut options = StreamOptions::default();
+            // A credential substring must not change the protocol token "stop".
+            options.api_key = Some(secrecy::SecretString::from("st"));
+            assert_eq!(
+                models
+                    .complete(&model, &context, Some(options))
+                    .await
+                    .stop_reason,
+                StopReason::Stop
+            );
+        }
+        assert_eq!(
+            models
+                .stream_simple(&model, &context, None)
+                .result()
+                .await
+                .stop_reason,
+            StopReason::Stop
+        );
+    }
+    store
+        .delete("mistral")
+        .await
+        .unwrap_or_else(|e| panic!("delete: {e}"));
+    assert_eq!(
+        models.complete(&model, &context, None).await.stop_reason,
+        StopReason::Stop
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 4);
+    for (request, expected) in requests.iter().zip(["st", "stored", "rotated", "ambient"]) {
+        assert_eq!(request.url.path(), "/v1/chat/completions");
+        assert!(request.headers["authorization"] == format!("Bearer {expected}"));
     }
 }

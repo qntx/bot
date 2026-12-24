@@ -409,13 +409,25 @@
       "id": "AI-API-MISTRAL",
       "upstream": [
         "packages/ai/src/api/mistral-conversations.ts",
+        "packages/ai/src/providers/mistral.ts",
         "packages/ai/src/api/constrained-sampling.ts",
         "packages/ai/src/api/transform-messages.ts",
         "packages/ai/src/utils/hash.ts"
       ],
-      "vectors": ["vectors/ai/mistral-request.json"],
-      "rust": ["crates/ovo-ai/tests/it/mistral.rs"],
-      "classes": ["sdk-headers", "header-error-values"]
+      "vectors": ["vectors/ai/mistral-request.json", "vectors/ai/mistral-stream.json"],
+      "rust": [
+        "crates/ovo-ai/tests/it/mistral.rs",
+        "crates/ovo-ai/tests/it/mistral_stream.rs",
+        "crates/ovo-ai/tests/it/providers.rs"
+      ],
+      "classes": [
+        "sdk-headers",
+        "header-error-values",
+        "mistral-redirects",
+        "wall-clock",
+        "engine-error-text",
+        "lone-surrogates"
+      ]
     },
     {
       "id": "AI-MODELS-REGISTRY",
@@ -1011,6 +1023,7 @@
     "wall-clock": "Values taken from the wall clock (Date.now) are masked; presence and type are compared. durationMs presence itself is wall-clock dependent \u2014 lazy.ts L71 stamps the message before event-stream.ts L98 creates the stream clock whose L127 gate writes durationMs only when the timestamp is not earlier, so an actual message missing durationMs aligns to a numeric expected one.",
     "schema-formats": "Format checks use the jsonschema crate's implementations; the decision may differ from TypeBox on edge cases, messages match.",
     "sdk-headers": "Headers the upstream SDK injects (x-stainless-*) and the client identity User-Agent are not compared; only headers pi sets explicitly are.",
+    "mistral-redirects": "Mistral reports redirects as HTTP errors instead of following fetch redirects, keeping credentials on the original host.",
     "header-error-values": "Node's invalid header value TypeError quotes the value; ovo reports the invalid shape without copying it because values can carry credentials.",
     "no-migrations": "Session files of version 1 or 2 (or without version) are rejected with an unsupported-version error; upstream migrates them in memory and rewrites the file. Likewise legacy oauth.json credentials are not migrated into auth.json; ovo only warns about the legacy layout.",
     "missing-cwd": "Opening a session without a usable cwd (header without a string cwd, empty or missing file) needs an explicit cwd; upstream falls back to process.cwd().",

@@ -1,4 +1,4 @@
-//! `mistral-conversations` — Mistral Chat Completions request preparation.
+//! `mistral-conversations` — Mistral Chat Completions requests and streaming.
 //!
 //! This module prepares the request exactly as upstream `stream` and
 //! `streamSimple` do before `fetch`: transcript resolution and conversion,
@@ -6,6 +6,7 @@
 //! ordered snake_case wire renames and `JSON.stringify` bytes.
 
 mod convert;
+mod stream;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -188,7 +189,7 @@ impl std::fmt::Debug for MistralRequest {
     }
 }
 
-/// Mistral request-preparation API.
+/// Native Mistral chat streaming and request preparation.
 #[derive(Clone)]
 pub struct MistralConversationsApi {
     http: Arc<HttpClient>,

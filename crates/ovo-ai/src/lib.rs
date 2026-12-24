@@ -5,7 +5,7 @@
 //! # Entry points
 //!
 //! - [`providers::builtin_models`] builds a [`models::Models`] registry with
-//!   the nine built-in providers wired to the embedded [`catalog`].
+//!   the built-in providers wired to the embedded [`catalog`].
 //!   [`models::Models::stream`], [`models::Models::stream_simple`] and
 //!   [`models::Models::complete`] run requests; [`models::Models::get_model`]
 //!   looks a model up by provider and id.
@@ -28,7 +28,8 @@
 //!   [`cost`], [`estimate`], [`hash`], [`identity`] and [`models_error`].
 //! - `http` (default, implies `runtime`) — the HTTP adapters and built-in providers
 //!   (`anthropic-messages`, `azure-openai-responses`, `openai-completions`,
-//!   `openai-responses`, `google-generative-ai`, `google-vertex`).
+//!   `openai-responses`, `google-generative-ai`, `google-vertex`,
+//!   `mistral-conversations`).
 //! - `host` (default, implies `runtime`) — host process integration:
 //!   `ProcessFileExists`/`FileRead` for credential files and
 //!   `ProcessCommandRunner` for `!command` config values. Without it
