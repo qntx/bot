@@ -240,6 +240,15 @@ if (cliPkg) {
   process.exitCode = 1;
 }
 
+// ovo-desktop is the Tauri binary: like ovo-cli it may assemble the host in
+// process, but it exposes that surface only through typed commands. Scripted
+// providers stay in dev-dependencies and are outside the normal set checked here.
+checkWorkspaceDeps(
+  "ovo-desktop",
+  ["ovo-ai", "ovo-agent", "ovo-session", "ovo-tools", "ovo-harness", "ovo-host", "ovo-config"],
+  false,
+);
+
 // ovo-tools is the host execution layer: it may use tokio `process` (and is
 // the only one of ovo-agent/ovo-session/ovo-tools allowed to do so), while
 // remaining transport-free and depending only on ovo-ai/ovo-agent internally.
