@@ -1534,7 +1534,19 @@ impl AgentSession {
     /// Effective thinking level.
     #[must_use]
     pub fn thinking_level(&self) -> ModelThinkingLevel {
-        self.agent.state().thinking_level
+        self.agent.thinking_level()
+    }
+
+    /// Whether settings enable automatic context compaction.
+    #[must_use]
+    pub fn auto_compaction_enabled(&self) -> bool {
+        self.shared.settings().compaction_enabled()
+    }
+
+    /// Current transcript size without copying the messages.
+    #[must_use]
+    pub fn message_count(&self) -> usize {
+        self.agent.message_count()
     }
 
     /// Current agent transcript.

@@ -1327,6 +1327,7 @@ name = "ovo-rpc"
 version = "0.10.0"
 dependencies = [
  "futures",
+ "libc",
  "ovo-agent",
  "ovo-ai",
  "ovo-harness",

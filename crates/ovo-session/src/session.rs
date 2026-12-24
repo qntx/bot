@@ -309,6 +309,8 @@ impl From<NewSessionError> for LoadError {
 /// resolved labels, and the leaf pointer.
 pub struct Session {
     lines: Vec<Entry>,
+    /// Latest name entry in file order, independent of the selected branch.
+    last_info: Option<usize>,
     header: SessionHeader,
     /// Id to line index; the last occurrence wins, like `Map.set`.
     index: HashMap<String, usize>,
@@ -350,6 +352,7 @@ impl Session {
         let cwd = normalize_cwd(cwd).map_err(|()| NewSessionError::RelativeCwd(cwd.to_owned()))?;
         let mut session = Self {
             lines: Vec::new(),
+            last_info: None,
             header: SessionHeader::from_map_unchecked(Map::new()),
             index: HashMap::new(),
             order: Vec::new(),
@@ -398,6 +401,7 @@ impl Session {
 
         let mut session = Self {
             lines: Vec::new(),
+            last_info: None,
             header: SessionHeader::from_map_unchecked(Map::new()),
             index: HashMap::new(),
             order: Vec::new(),
@@ -452,6 +456,7 @@ impl Session {
         }
         self.header = SessionHeader::from_map_unchecked(header.clone());
         self.lines = vec![Entry::from_map(header)];
+        self.last_info = None;
         self.index.clear();
         self.order.clear();
         self.labels = OrderedMap::default();
@@ -460,6 +465,7 @@ impl Session {
     }
 
     fn rebuild_index(&mut self) {
+        self.last_info = None;
         self.index.clear();
         self.order.clear();
         self.labels = OrderedMap::default();
@@ -474,6 +480,9 @@ impl Session {
                 }
                 self.index.insert(id.to_owned(), position);
                 self.leaf = Some(id.to_owned());
+            }
+            if entry.entry_type() == Some("session_info") {
+                self.last_info = Some(position);
             }
             if entry.entry_type() == Some("label") {
                 let Some(target) = entry.as_map().get("targetId").and_then(Value::as_str) else {
@@ -596,19 +605,9 @@ impl Session {
     /// non-string `name` reads as `None` where upstream throws.
     #[must_use]
     pub fn session_name(&self) -> Option<String> {
-        for entry in self.lines.iter().rev() {
-            if entry.entry_type() == Some("session_info") {
-                let name = entry.as_map().get("name")?;
-                let text = name.as_str()?;
-                let trimmed = js_trim(text);
-                return if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed.to_owned())
-                };
-            }
-        }
-        None
+        let entry = self.lines.get(self.last_info?)?;
+        let name = js_trim(entry.as_map().get("name")?.as_str()?);
+        (!name.is_empty()).then(|| name.to_owned())
     }
 
     /// The compaction-aware context entry list for the active branch.
@@ -670,7 +669,11 @@ impl Session {
             self.order.push(id.clone());
         }
         self.index.insert(id.clone(), self.lines.len());
-        self.lines.push(Entry::from_map(map));
+        let entry = Entry::from_map(map);
+        if entry.entry_type() == Some("session_info") {
+            self.last_info = Some(self.lines.len());
+        }
+        self.lines.push(entry);
         self.leaf = Some(id.clone());
         id
     }
@@ -1208,6 +1211,10 @@ impl Session {
         } else if let Some(position) = self.index.get(id).copied() {
             self.lines.remove(position);
         }
+        self.last_info = self
+            .lines
+            .iter()
+            .rposition(|entry| entry.entry_type() == Some("session_info"));
         self.index.remove(id);
         if let Some(position) = self.order.iter().position(|known| known == id) {
             self.order.remove(position);

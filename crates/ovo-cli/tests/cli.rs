@@ -259,30 +259,125 @@ fn list_models_missing_env_key_is_unavailable() {
 }
 
 #[test]
-fn rpc_mode_is_rejected_before_starting_a_session() {
+fn rpc_rejects_files_before_expansion_but_metadata_wins() {
     let root = Root::new();
-    let (stdout, stderr, code) = root.run(
-        &[
-            "--provider",
-            "faux",
-            "--model",
-            "faux-1",
-            "--mode",
-            "rpc",
-            "-p",
-            "hi",
-        ],
-        Some(&script("ok")),
-        "",
-    );
+    let (stdout, stderr, code) = root.run(&["--mode", "rpc", "@missing"], None, "");
     assert_eq!(code, 1);
     assert_eq!(
         stderr,
-        "Error: RPC mode is not supported by ovo yet
-"
+        "Error: @file arguments are not supported in RPC mode\n"
     );
     assert_eq!(stdout, "");
     assert!(root.session_files().is_empty(), "rpc wrote a session");
+    for flag in ["--help", "--version"] {
+        let (out, err, status) = root.run(&["--mode", "rpc", flag, "@missing"], None, "");
+        assert_eq!(status, 0, "{err}");
+        assert_ne!(out, "");
+    }
+}
+
+#[test]
+fn rpc_state_is_local_and_bad_records_do_not_stop_dispatch() {
+    let root = Root::new();
+    std::fs::write(
+        root.path().join("agent/settings.json"),
+        r#"{"compaction":{"enabled":false},"steeringMode":"all"}"#,
+    )
+    .expect("settings");
+    let args = [
+        "--mode",
+        "rpc",
+        "--model",
+        "faux/faux-1",
+        "--no-session",
+        "-p",
+        "ignored",
+    ];
+    let (out, err, status) = root.run(
+        &args,
+        Some(&script("unused")),
+        concat!(
+            "\n{\nnull\n[]\n{}\n{\"type\":0}\n{\"type\":\"get_state\",\"id\":null}\n",
+            "{\"type\":\"extension_ui_response\"}\n{\"id\":\"a\",\"type\":\"other\"}\r\n",
+            "{\"id\":\"🐈\u{2028}\u{2029}\",\"type\":\"get_state\"}",
+        ),
+    );
+    assert_eq!(status, 0, "{err}");
+    assert!(out.ends_with('\n'));
+    let rows: Vec<serde_json::Value> = out
+        .split_terminator('\n')
+        .map(|line| serde_json::from_str(line).expect("response"))
+        .collect();
+    assert_eq!(rows.len(), 9);
+    for (i, row) in rows[..7].iter().enumerate() {
+        let error = row["error"].as_str().expect("error");
+        assert!(error.starts_with("Failed to parse command: "));
+        if i >= 2 {
+            assert_eq!(error, "Failed to parse command: Invalid command envelope");
+        }
+        assert_eq!(
+            *row,
+            serde_json::json!({"type":"response","success":false,"command":"parse","error":error})
+        );
+    }
+    assert_eq!(
+        rows[7],
+        serde_json::json!({"type":"response","id":"a","command":"other","success":false,"error":"Unknown command: other"})
+    );
+    let data = &rows[8]["data"];
+    assert_eq!(data["model"]["id"], "faux-1");
+    assert!(data["sessionId"].is_string());
+    assert_eq!(
+        rows[8],
+        serde_json::json!({
+            "id":"🐈\u{2028}\u{2029}","type":"response","command":"get_state","success":true,
+            "data":{"model":data["model"],"thinkingLevel":"off","isStreaming":false,"isCompacting":false,
+            "steeringMode":"all","followUpMode":"one-at-a-time","sessionId":data["sessionId"],
+            "autoCompactionEnabled":false,"messageCount":0,"pendingMessageCount":0}
+        })
+    );
+    assert!(!root.path().join("requests.jsonl").exists());
+}
+
+#[test]
+fn rpc_reports_the_resumed_session_without_a_prompt() {
+    let root = Root::new();
+    let faux = script("answer");
+    let (_, err, status) = root.run(&["--model", "faux/faux-1", "-p", "hello"], Some(&faux), "");
+    assert_eq!(status, 0, "{err}");
+    let file = root.session_files().pop().expect("session");
+    let text = std::fs::read_to_string(&file).expect("read");
+    let last: serde_json::Value =
+        serde_json::from_str(text.lines().last().expect("entry")).expect("entry");
+    let mut session = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&file)
+        .expect("open");
+    writeln!(session, "{}", serde_json::json!({"type":"session_info","name":"saved","id":"feed0001","parentId":last["id"]})).expect("name");
+    let (out, err, status) = root.run(
+        &[
+            "--mode",
+            "rpc",
+            "--model",
+            "faux/faux-1",
+            "--session",
+            file.to_str().expect("path"),
+        ],
+        Some(&faux),
+        "{\"type\":\"get_state\"}\n",
+    );
+    assert_eq!(status, 0, "{err}");
+    let response: serde_json::Value = serde_json::from_str(&out).expect("state");
+    assert!(response.get("id").is_none());
+    assert_eq!(response["data"]["sessionName"], "saved");
+    assert_eq!(
+        response["data"]["sessionFile"],
+        file.to_str().expect("path")
+    );
+    assert_eq!(
+        response["data"]["messageCount"], 3,
+        "system, user, assistant"
+    );
 }
 
 #[test]

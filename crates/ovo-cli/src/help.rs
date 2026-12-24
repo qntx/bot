@@ -51,9 +51,11 @@ pub(crate) fn help_text() -> String {
          \n\
          JSON mode writes the session header, then every live session event as one JSON object\n\
          per line on stdout; provider errors and aborts stay in that stream. Diagnostics go to\n\
-         stderr. RPC mode is not supported yet.\n\
+         stderr. RPC mode accepts LF-delimited JSON on stdin and replies on stdout.\n\
+         Send {{\"type\":\"get_state\"}} to query the session. Close stdin to exit.\n\
+         RPC ignores positional messages and rejects @file arguments.\n\
          \n\
-         Not implemented yet: interactive mode, RPC mode, subcommands (install, remove, update,\n\
+         Not implemented yet: interactive mode, subcommands (install, remove, update,\n\
          list, config, auth, mcp), and every other upstream flag; they are rejected when typed.\n\
          \n\
          Environment:\n\

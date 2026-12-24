@@ -521,6 +521,25 @@ impl Agent {
             .snapshot()
     }
 
+    /// Transcript size without copying the message history.
+    #[must_use]
+    pub fn message_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .messages
+            .len()
+    }
+
+    /// Current thinking level without cloning the full agent state.
+    #[must_use]
+    pub fn thinking_level(&self) -> ModelThinkingLevel {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .thinking_level
+    }
+
     /// Replace the model.
     pub fn set_model(&self, model: Model) {
         self.inner

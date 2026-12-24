@@ -379,15 +379,13 @@ fn listen(
     force_exit: ForceExit,
 ) -> std::io::Result<(watch::Receiver<u8>, tokio::task::JoinHandle<()>)> {
     use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate())?;
-    let mut hup = signal(SignalKind::hangup())?;
+    let mut shutdown = crate::rpc::shutdown_signals()?;
     let mut int = signal(SignalKind::interrupt())?;
     let (sender, code) = watch::channel(0);
     let task = handle.spawn(async move {
         loop {
             let exit = tokio::select! {
-                _ = term.recv() => 143,
-                _ = hup.recv() => 129,
+                Some(signal) = shutdown.next() => signal.code(),
                 _ = int.recv() => 130,
             };
             if sender.send_replace(exit) != 0 {
