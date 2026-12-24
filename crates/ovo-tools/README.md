@@ -23,7 +23,20 @@ Restrictions apply to descendants, including those of user shell commands,
 `SandboxPolicy` permits writes under the supplied canonical directories,
 to `/dev/null` and to output descriptors. It adds no temporary directory.
 Networking, including loopback, is denied unless `allow_network` is true.
-Other systems refuse sandboxed requests, including PowerShell on Windows.
+
+On little-endian 64-bit Linux (x86_64, aarch64 and riscv64), each sandboxed
+spawn runs on a fresh thread. It requires Landlock ABI v3 or newer (Linux
+6.2+, including truncation control), no-new-privileges and seccomp filtering.
+The filter blocks ptrace and process_vm_writev. With networking off it also
+blocks socket creation, connection, binding, listening, accepting and io_uring.
+Local socket pairs remain available. These restrictions leave existing file
+descriptors, hard-link aliases, metadata changes such as chmod and external
+services outside the isolation boundary.
+
+If either restriction cannot be enforced, the command is blocked with
+`ExecError::SandboxUnavailable`. Plain runs and other sessions remain
+unrestricted by that request. Other platforms refuse sandboxed requests,
+including PowerShell on Windows.
 Custom executors must opt in with `accepts_sandbox_policy` and enforce the
 policy or return `ExecError::SandboxUnavailable`.
 

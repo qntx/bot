@@ -32,6 +32,9 @@ ryu-js                = "1"
 tokio                 = { version = "1.54", features = [] }
 tokio-util            = "0.7"
 rustix                = "1.1"
+landlock              = "0.4.8"
+libc                  = "0.2.191"
+seccompiler           = { version = "0.5.0", default-features = false }
 thiserror             = "2"
 secrecy               = "0.10.3"
 uuid                  = { version = "1.29", default-features = false, features = ["std", "v4", "v7"] }
