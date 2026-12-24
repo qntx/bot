@@ -46,7 +46,19 @@ async fn sandbox_unavailable() {
     let executor = LocalExecutor::new();
     let mut req = request("touch marker", cwd.clone(), CancellationToken::new(), None);
     req.policy.sandbox = Some(ovo_tools::SandboxPolicy::default());
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            target_endian = "little",
+            target_pointer_width = "64",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        )
+    )))]
     {
         req.command = ExecCommand::Shell {
             shell: Shell::PowerShell,
@@ -66,7 +78,19 @@ async fn sandbox_unavailable() {
         };
         assert_unavailable(executor.exec(req.clone())).await;
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            target_endian = "little",
+            target_pointer_width = "64",
+            any(
+                target_arch = "x86_64",
+                target_arch = "aarch64",
+                target_arch = "riscv64"
+            )
+        )
+    ))]
     {
         let file = cwd.join("file");
         std::fs::write(&file, "").expect("file");
@@ -92,8 +116,22 @@ async fn sandbox_unavailable() {
             assert_unavailable(executor.exec(req.clone())).await;
         }
         req.policy.sandbox = Some(ovo_tools::SandboxPolicy::default());
-        req.policy.env.set.push(("INVALID".into(), "\0".into()));
-        assert_unavailable(executor.exec(req.clone())).await;
+        #[cfg(target_os = "macos")]
+        {
+            req.policy.env.set.push(("INVALID".into(), "\0".into()));
+            assert_unavailable(executor.exec(req.clone())).await;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            req.command = ExecCommand::Program {
+                program: cwd.join("missing-program"),
+                args: vec![],
+            };
+            assert!(matches!(
+                drain(executor.exec(req.clone())).await,
+                Err(ExecError::Spawn { .. })
+            ));
+        }
     }
     req.signal.cancel();
     assert!(matches!(
@@ -115,10 +153,22 @@ async fn assert_unavailable(mut run: ovo_tools::ExecRun) {
     assert!(run.next().await.is_none());
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    )
+))]
 #[tokio::test(start_paused = true)]
 async fn sandbox_tree_cleanup() {
-    for action in ["cancel", "timeout", "drop"] {
+    for action in ["cancel", "timeout", "drop", "kill_all"] {
         let temp = tempfile::tempdir().expect("tempdir");
         let dir = temp.path().canonicalize().expect("cwd");
         let token = CancellationToken::new();
@@ -132,7 +182,8 @@ async fn sandbox_tree_cleanup() {
             writable_roots: vec![dir.clone()],
             ..Default::default()
         });
-        let mut run = LocalExecutor::new().exec(req);
+        let executor = LocalExecutor::new();
+        let mut run = executor.exec(req);
         let shell = drive_until_file_pid(&mut run, &dir.join("shell.pid")).await;
         let child = drive_until_file_pid(&mut run, &dir.join("child.pid")).await;
         match action {
@@ -141,6 +192,10 @@ async fn sandbox_tree_cleanup() {
                 assert!(matches!(drain(run).await, Err(ExecError::Aborted)));
             }
             "timeout" => assert!(matches!(drain(run).await, Err(ExecError::TimedOut { .. }))),
+            "kill_all" => {
+                executor.kill_all();
+                assert_eq!(drain(run).await.expect("killed").code, Some(137));
+            }
             _ => drop(run),
         }
         wait_pid_gone(shell).await;
@@ -148,7 +203,19 @@ async fn sandbox_tree_cleanup() {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    )
+))]
 async fn capture(req: ExecRequest) -> (i32, String, String) {
     let mut run = LocalExecutor::new().exec(req);
     let mut out = Vec::new();
@@ -169,11 +236,25 @@ async fn capture(req: ExecRequest) -> (i32, String, String) {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(
+    target_os = "macos",
+    all(
+        target_os = "linux",
+        target_endian = "little",
+        target_pointer_width = "64",
+        any(
+            target_arch = "x86_64",
+            target_arch = "aarch64",
+            target_arch = "riscv64"
+        )
+    )
+))]
 #[tokio::test]
 async fn sandbox_process_boundaries() {
     use std::net::{TcpListener, TcpStream};
     if let Ok(addr) = std::env::var("OVO_TEST_SANDBOX_ADDR") {
+        #[cfg(target_os = "linux")]
+        std::os::unix::net::UnixStream::pair().expect("local socket pair");
         match TcpStream::connect_timeout(&addr.parse().expect("address"), Duration::from_secs(3)) {
             Ok(_) => println!("probe connected"),
             Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -244,6 +325,20 @@ echo redirected >/dev/stderr
                 "$literal\n"
             );
             std::fs::remove_file(cwd.join(".git/hooks/test")).expect("remove");
+            #[cfg(target_os = "linux")]
+            for change in [r#"truncate -s 0 "$OUTSIDE""#, r#"mv "$OUTSIDE" moved"#] {
+                req.command = invocation(change);
+                let (code, out, err) = capture(req.clone()).await;
+                assert_eq!(code != 0, enabled, "{out} {err}");
+                if enabled {
+                    assert_eq!(
+                        std::fs::read_to_string(&sentinel).expect("sentinel"),
+                        "original\n"
+                    );
+                } else {
+                    std::fs::write(&sentinel, "original\n").expect("restore");
+                }
+            }
             for write in [
                 r#"sh -c 'echo changed > "$OUTSIDE"'"#,
                 "sh -c 'echo changed > link/sentinel'",
@@ -315,6 +410,133 @@ echo redirected >/dev/stderr
             );
         }
     }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+#[test]
+fn sandbox_linux_setup_failure() {
+    use seccompiler::{BpfProgram, SeccompAction, SeccompFilter};
+
+    for syscall in [libc::SYS_landlock_create_ruleset, libc::SYS_seccomp] {
+        std::thread::spawn(move || {
+            let filter: BpfProgram = SeccompFilter::new(
+                [(syscall, vec![])].into(),
+                SeccompAction::Allow,
+                SeccompAction::Errno(libc::EPERM.cast_unsigned()),
+                std::env::consts::ARCH.try_into().expect("native arch"),
+            )
+            .expect("filter")
+            .try_into()
+            .expect("BPF");
+            seccompiler::apply_filter(&filter).expect("block sandbox setup");
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .expect("runtime")
+                .block_on(async {
+                    let temp = tempfile::tempdir().expect("tempdir");
+                    let cwd = temp.path().canonicalize().expect("cwd");
+                    let mut req =
+                        request("touch marker", cwd.clone(), CancellationToken::new(), None);
+                    req.policy.sandbox = Some(ovo_tools::SandboxPolicy {
+                        writable_roots: vec![cwd.clone()],
+                        ..Default::default()
+                    });
+                    let executor = LocalExecutor::new();
+                    assert_unavailable(executor.exec(req.clone())).await;
+                    req.command = ExecCommand::Program {
+                        program: "touch".into(),
+                        args: vec!["marker".into()],
+                    };
+                    assert_unavailable(executor.exec(req)).await;
+                    assert!(!cwd.join("marker").exists());
+                });
+        })
+        .join()
+        .expect("setup failure");
+    }
+}
+
+#[cfg(all(
+    target_os = "linux",
+    target_endian = "little",
+    target_pointer_width = "64",
+    any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "riscv64"
+    )
+))]
+#[test]
+fn sandbox_linux_isolation() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let base = temp.path().canonicalize().expect("base");
+            let root = base.join("root");
+            std::fs::create_dir(&root).expect("root");
+            let executor = LocalExecutor::new();
+            let mut policy = ExecPolicy::new(root.clone());
+            policy.sandbox = Some(ovo_tools::SandboxPolicy {
+                writable_roots: vec![root.clone()],
+                ..Default::default()
+            });
+            let mut run = executor.exec(ExecRequest::new(
+                ExecCommand::Program {
+                    program: "/bin/sh".into(),
+                    args: vec!["-c".into(), tree_command(&root)],
+                },
+                policy,
+                CancellationToken::new(),
+            ));
+
+            // Hold the sole blocking worker at the cwd check, then flush that
+            // check. The next poll dispatches the spawn. Leave its result
+            // queued while both processes report their pids.
+            let (release, barrier) = std::sync::mpsc::channel();
+            let held = tokio::task::spawn_blocking(move || {
+                barrier.recv_timeout(EVENT_TIMEOUT).expect("release")
+            });
+            assert!(futures::poll!(run.next()).is_pending());
+            release.send(()).expect("release");
+            held.await.expect("barrier");
+            tokio::task::spawn_blocking(|| ())
+                .await
+                .expect("cwd checked");
+            assert!(futures::poll!(run.next()).is_pending());
+            let shell = wait_for_file_pid(&root.join("shell.pid")).await;
+            let child = wait_for_file_pid(&root.join("child.pid")).await;
+
+            std::fs::write(base.join("parent"), "ok").expect("parent writes");
+            std::net::TcpListener::bind("127.0.0.1:0").expect("parent networking");
+            let plain = request(
+                "touch plain",
+                base.clone(),
+                CancellationToken::new(),
+                Some(EVENT_TIMEOUT),
+            );
+            assert_eq!(
+                drain(executor.exec(plain)).await.expect("plain").code,
+                Some(0)
+            );
+            assert!(base.join("plain").exists());
+            drop(run);
+            wait_pid_gone(shell).await;
+            wait_pid_gone(child).await;
+        });
 }
 
 fn pid_alive(pid: u32) -> bool {
