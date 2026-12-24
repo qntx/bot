@@ -2,6 +2,8 @@
 //! gateway: one POST of `{ model, context, options }` to `<baseUrl>/messages`
 //! and an SSE stream of serialized assistant-message events.
 
+mod stream;
+
 use std::sync::Arc;
 
 use serde_json::{Map, Value};

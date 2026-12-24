@@ -53,6 +53,7 @@ mod openai_responses;
 mod openai_responses_stream;
 #[cfg(feature = "http")]
 mod pi_messages;
+mod pi_messages_stream;
 mod providers;
 mod proxy_env;
 mod redaction;
