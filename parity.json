@@ -344,6 +344,13 @@
       "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
     },
     {
+      "id": "AI-API-BEDROCK",
+      "upstream": ["packages/ai/src/api/bedrock-converse-stream.ts"],
+      "vectors": ["vectors/ai/bedrock-request.json"],
+      "rust": ["crates/ovo-ai/tests/it/bedrock.rs"],
+      "classes": ["key-order"]
+    },
+    {
       "id": "AI-MODELS-REGISTRY",
       "upstream": ["packages/ai/src/models.ts", "packages/ai/src/models-store.ts"],
       "vectors": [],

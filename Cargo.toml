@@ -12,38 +12,42 @@ repository   = "https://github.com/qntx/bot"
 authors      = ["QNTX <https://qntx.org>"]
 
 [workspace.dependencies]
-tauri                 = "2.12"
-tauri-build           = "2.7"
-tauri-specta          = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
-specta                = "=2.0.0-rc.26"
-specta-typescript     = "=0.0.13"
-serde                 = { version = "1", features = ["derive"] }
-serde_json            = "1"
-proptest              = "1"
-futures               = "0.3"
-regex                 = "1"
-reqwest               = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] }
-bytes                 = "1"
-encoding_rs           = "=0.8.44"
-url                   = "2"
-jsonschema            = { version = "=0.63.2", default-features = false }
-referencing           = "=0.63.2"
-ryu-js                = "1"
-tokio                 = { version = "1.54", features = [] }
-tokio-util            = "0.7"
-rustix                = "1.1"
-thiserror             = "2"
-secrecy               = "0.10.3"
-uuid                  = { version = "1.29", default-features = false, features = ["std", "v4", "v7"] }
-tempfile              = "3.27"
-unicode-normalization = "=0.1.25"
-icu_collator          = { version = "=2.1.1", features = ["compiled_data"] }
-base64                = "0.22.1"
-sha2                  = "0.10.9"
-tracing               = { version = "0.1", default-features = false, features = ["std"] }
-globset               = "0.4.18"
-ignore                = "0.4.25"
-yaml-rust2            = "=0.13.2"
+tauri                  = "2.12"
+tauri-build            = "2.7"
+tauri-specta           = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
+specta                 = "=2.0.0-rc.26"
+specta-typescript      = "=0.0.13"
+serde                  = { version = "1", features = ["derive"] }
+serde_json             = "1"
+proptest               = "1"
+futures                = "0.3"
+regex                  = "1"
+reqwest                = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] }
+bytes                  = "1"
+encoding_rs            = "=0.8.44"
+url                    = "2"
+jsonschema             = { version = "=0.63.2", default-features = false }
+referencing            = "=0.63.2"
+ryu-js                 = "1"
+tokio                  = { version = "1.54", features = [] }
+tokio-util             = "0.7"
+rustix                 = "1.1"
+thiserror              = "2"
+secrecy                = "0.10.3"
+uuid                   = { version = "1.29", default-features = false, features = ["std", "v4", "v7"] }
+tempfile               = "3.27"
+unicode-normalization  = "=0.1.25"
+icu_collator           = { version = "=2.1.1", features = ["compiled_data"] }
+base64                 = "0.22.1"
+aws-config             = { version = "=1.15.0", default-features = false, features = ["rt-tokio", "sso"] }
+aws-credential-types   = "=1.4.0"
+aws-sigv4              = "=1.7.1"
+aws-smithy-eventstream = "=0.61.6"
+sha2                   = "0.10.9"
+tracing                = { version = "0.1", default-features = false, features = ["std"] }
+globset                = "0.4.18"
+ignore                 = "0.4.25"
+yaml-rust2             = "=0.13.2"
 
 [profile.release]
 codegen-units = 1
