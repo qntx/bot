@@ -10,14 +10,24 @@
       "upstream": ["packages/coding-agent/src/core/session-manager.ts"],
       "vectors": ["vectors/ai/js-json.json"],
       "rust": ["crates/ovo-ai/tests/it/json.rs"],
-      "classes": ["lone-surrogates", "input-limits"]
+      "classes": ["lone-surrogates", "input-limits"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-TYPES-SERDE",
       "upstream": ["packages/ai/src/types.ts", "packages/ai/src/providers/model-schema.ts"],
       "vectors": ["vectors/ai/types.json"],
       "rust": ["crates/ovo-ai/tests/it/types.rs"],
-      "classes": ["key-order"]
+      "classes": ["key-order"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-JSON-PARTIAL",
@@ -27,98 +37,168 @@
       ],
       "vectors": ["vectors/ai/streaming-json.json"],
       "rust": ["crates/ovo-ai/tests/it/streaming_json.rs"],
-      "classes": ["engine-error-text", "lone-surrogates"]
+      "classes": ["engine-error-text", "lone-surrogates"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-STREAM-PROTOCOL",
       "upstream": ["packages/ai/src/utils/event-stream.ts"],
       "vectors": ["vectors/ai/stream.json"],
       "rust": ["crates/ovo-ai/tests/it/stream.rs"],
-      "classes": ["key-order"]
+      "classes": ["key-order"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-STREAM-DURATION",
       "upstream": ["packages/ai/src/utils/event-stream.ts"],
       "vectors": [],
       "rust": ["crates/ovo-ai/src/stream/accumulator.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-TRANSCRIPT",
       "upstream": ["packages/ai/src/utils/transcript.ts"],
       "vectors": ["vectors/ai/transcript.json"],
       "rust": ["crates/ovo-ai/tests/it/transcript.rs"],
-      "classes": ["key-order"]
+      "classes": ["key-order"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-TRANSFORM-MESSAGES",
       "upstream": ["packages/ai/src/api/transform-messages.ts"],
       "vectors": ["vectors/ai/transform.json"],
       "rust": ["crates/ovo-ai/tests/it/transcript.rs"],
-      "classes": ["key-order", "wall-clock"]
+      "classes": ["key-order", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-SANITIZE",
       "upstream": ["packages/ai/src/utils/sanitize-unicode.ts", "packages/ai/src/utils/text.ts"],
       "vectors": ["vectors/ai/text.json"],
       "rust": ["crates/ovo-ai/tests/it/transcript.rs"],
-      "classes": ["lone-surrogates"]
+      "classes": ["lone-surrogates"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-IDENTITY",
       "upstream": ["packages/ai/src/utils/identity.ts"],
       "vectors": ["vectors/ai/identity.json"],
       "rust": ["crates/ovo-ai/tests/it/transcript.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-ESTIMATE",
       "upstream": ["packages/ai/src/utils/estimate.ts"],
       "vectors": ["vectors/ai/estimate.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-OVERFLOW",
       "upstream": ["packages/ai/src/utils/overflow.ts"],
       "vectors": ["vectors/ai/overflow.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-RETRY-POLICY",
       "upstream": ["packages/ai/src/utils/retry.ts"],
       "vectors": ["vectors/ai/retry.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs", "crates/ovo-ai/tests/it/http_policy.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-COST",
       "upstream": ["packages/ai/src/models.ts"],
       "vectors": ["vectors/ai/cost.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-SIMPLE-OPTIONS",
       "upstream": ["packages/ai/src/api/simple-options.ts"],
       "vectors": ["vectors/ai/simple-options.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-SCHEMA-COERCE",
       "upstream": ["packages/schema/src/coerce.ts"],
       "vectors": ["vectors/ai/schema-coerce.json"],
       "rust": ["crates/ovo-schema/tests/it/schema.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-SCHEMA-VALIDATE",
       "upstream": ["packages/ai/src/utils/validation.ts", "packages/schema/src/explain.ts"],
       "vectors": ["vectors/ai/schema-validate.json"],
       "rust": ["crates/ovo-schema/tests/it/schema.rs"],
-      "classes": ["schema-formats"]
+      "classes": ["schema-formats"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-HTTP-RETRY",
@@ -130,28 +210,48 @@
       ],
       "vectors": ["vectors/ai/http-retry.json"],
       "rust": ["crates/ovo-ai/tests/it/http_policy.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-ERROR-BODY",
       "upstream": ["packages/ai/src/utils/error-body.ts"],
       "vectors": ["vectors/ai/http-error-body.json"],
       "rust": ["crates/ovo-ai/tests/it/http_policy.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-HTTP-PROXY",
       "upstream": ["packages/ai/src/utils/node-http-proxy.ts"],
       "vectors": ["vectors/ai/http-proxy.json"],
       "rust": ["crates/ovo-ai/tests/it/http_policy.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-HTTP-HEADERS",
       "upstream": ["packages/ai/src/models.ts"],
       "vectors": ["vectors/ai/http-headers.json"],
       "rust": ["crates/ovo-ai/tests/it/http_policy.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-HTTP-SSE",
@@ -162,7 +262,12 @@
       ],
       "vectors": ["vectors/ai/sse.json"],
       "rust": ["crates/ovo-ai/tests/it/http_sse.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-AUTH-APIKEY",
@@ -176,7 +281,12 @@
         "vectors/ai/providers.json"
       ],
       "rust": ["crates/ovo-ai/tests/it/auth.rs", "crates/ovo-ai/tests/it/providers.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "missing",
+        "issues": [269]
+      }
     },
     {
       "id": "AI-AUTH-STORE",
@@ -187,7 +297,12 @@
       ],
       "vectors": ["vectors/ai/auth-store.json", "vectors/ai/auth-write.json"],
       "rust": ["crates/ovo-config/tests/it/auth_ai_vectors.rs", "crates/ovo-ai/tests/it/auth.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [333]
+      }
     },
     {
       "id": "AI-API-ANTHROPIC",
@@ -197,21 +312,36 @@
       ],
       "vectors": ["vectors/ai/anthropic-request.json", "vectors/ai/anthropic-stream.json"],
       "rust": ["crates/ovo-ai/tests/it/anthropic.rs", "crates/ovo-ai/tests/it/anthropic_stream.rs"],
-      "classes": ["sdk-headers", "key-order", "wall-clock"]
+      "classes": ["sdk-headers", "key-order", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "missing",
+        "issues": [258, 323, 346]
+      }
     },
     {
       "id": "AI-CONSTRAINED-SAMPLING",
       "upstream": ["packages/ai/src/api/constrained-sampling.ts"],
       "vectors": ["vectors/ai/constrained-sampling.json"],
       "rust": ["crates/ovo-ai/tests/it/constrained_sampling.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-OPENROUTER-COST",
       "upstream": ["packages/ai/src/utils/openrouter-cost.ts"],
       "vectors": ["vectors/ai/openrouter-cost.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-CATALOG-EMBED",
@@ -264,7 +394,12 @@
       ],
       "vectors": ["vectors/ai/catalog.json"],
       "rust": ["crates/ovo-ai/tests/it/catalog.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-CATALOG-REMOTE",
@@ -276,7 +411,12 @@
       ],
       "vectors": ["vectors/harness/catalog.json"],
       "rust": ["crates/ovo-harness/tests/it/catalog.rs"],
-      "classes": ["key-order"]
+      "classes": ["key-order"],
+      "audit": {
+        "round": 1,
+        "status": "missing",
+        "issues": [281, 282, 333, 345]
+      }
     },
     {
       "id": "AI-PROVIDERS-ALL",
@@ -321,21 +461,36 @@
       ],
       "vectors": ["vectors/ai/providers.json"],
       "rust": ["crates/ovo-ai/tests/it/providers.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "missing",
+        "issues": [221, 250, 256, 268, 270, 271]
+      }
     },
     {
       "id": "AI-FAUX",
       "upstream": ["packages/ai/src/providers/faux.ts"],
       "vectors": ["vectors/ai/faux.json"],
       "rust": ["crates/ovo-testkit/tests/faux.rs", "crates/ovo-ai/tests/it/models.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [283]
+      }
     },
     {
       "id": "AI-SHORT-HASH",
       "upstream": ["packages/ai/src/utils/hash.ts", "packages/ai/src/api/openai-prompt-cache.ts"],
       "vectors": ["vectors/ai/hash.json"],
       "rust": ["crates/ovo-ai/tests/it/ai_utils.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-API-OPENAI-COMPLETIONS",
@@ -348,7 +503,12 @@
       ],
       "vectors": ["vectors/ai/openai-completions-request.json"],
       "rust": ["crates/ovo-ai/tests/it/openai_completions.rs"],
-      "classes": ["sdk-headers"]
+      "classes": ["sdk-headers"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-API-OPENAI-COMPLETIONS-STREAM",
@@ -360,7 +520,12 @@
       ],
       "vectors": ["vectors/ai/openai-completions-stream.json"],
       "rust": ["crates/ovo-ai/tests/it/openai_completions_stream.rs"],
-      "classes": ["engine-error-text", "wall-clock"]
+      "classes": ["engine-error-text", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-API-OPENAI-RESPONSES",
@@ -379,7 +544,12 @@
         "crates/ovo-ai/tests/it/openai_responses.rs",
         "crates/ovo-ai/tests/it/openai_responses_stream.rs"
       ],
-      "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
+      "classes": ["sdk-headers", "engine-error-text", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-API-AZURE",
@@ -396,7 +566,12 @@
         "crates/ovo-ai/tests/it/azure_stream.rs",
         "crates/ovo-ai/tests/it/providers.rs"
       ],
-      "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
+      "classes": ["sdk-headers", "engine-error-text", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-API-GOOGLE",
@@ -406,7 +581,12 @@
       ],
       "vectors": ["vectors/ai/google-request.json", "vectors/ai/google-stream.json"],
       "rust": ["crates/ovo-ai/tests/it/google.rs", "crates/ovo-ai/tests/it/google_stream.rs"],
-      "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
+      "classes": ["sdk-headers", "engine-error-text", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "divergent",
+        "issues": [323]
+      }
     },
     {
       "id": "AI-API-VERTEX",
@@ -417,7 +597,12 @@
         "crates/ovo-ai/tests/it/vertex.rs",
         "crates/ovo-ai/tests/it/vertex_stream.rs"
       ],
-      "classes": ["sdk-headers", "engine-error-text", "wall-clock"]
+      "classes": ["sdk-headers", "engine-error-text", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "divergent",
+        "issues": [323]
+      }
     },
     {
       "id": "AI-API-MISTRAL",
@@ -441,35 +626,60 @@
         "wall-clock",
         "engine-error-text",
         "lone-surrogates"
-      ]
+      ],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-MODELS-REGISTRY",
       "upstream": ["packages/ai/src/models.ts", "packages/ai/src/models-store.ts"],
       "vectors": [],
       "rust": ["crates/ovo-ai/tests/it/models.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AGENT-LOOP",
       "upstream": ["packages/agent/src/agent-loop.ts", "packages/agent/src/types.ts"],
       "vectors": ["vectors/agent/loop.json"],
       "rust": ["crates/ovo-agent/tests/it/loop_vectors.rs"],
-      "classes": ["wall-clock", "key-order"]
+      "classes": ["wall-clock", "key-order"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AGENT-STATE",
       "upstream": ["packages/agent/src/agent.ts"],
       "vectors": ["vectors/agent/agent.json"],
       "rust": ["crates/ovo-agent/tests/it/agent_vectors.rs"],
-      "classes": ["wall-clock", "key-order"]
+      "classes": ["wall-clock", "key-order"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AGENT-TYPES-SERDE",
       "upstream": ["packages/agent/src/types.ts"],
       "vectors": ["vectors/agent/loop.json", "vectors/agent/agent.json"],
       "rust": ["crates/ovo-agent/tests/it/serde.rs"],
-      "classes": ["key-order", "wall-clock"]
+      "classes": ["key-order", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "CONFIG-SETTINGS",
@@ -480,7 +690,12 @@
       ],
       "vectors": ["vectors/config/settings.json"],
       "rust": ["crates/ovo-config/tests/it/settings_vectors.rs"],
-      "classes": ["engine-error-text", "no-migrations", "settings-ill-typed"]
+      "classes": ["engine-error-text", "no-migrations", "settings-ill-typed"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [333]
+      }
     },
     {
       "id": "CONFIG-AUTH",
@@ -491,7 +706,12 @@
       ],
       "vectors": ["vectors/config/auth.json", "vectors/config/resolution.json"],
       "rust": ["crates/ovo-config/tests/it/auth_vectors.rs"],
-      "classes": ["engine-error-text", "auth-invalid-file"]
+      "classes": ["engine-error-text", "auth-invalid-file"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [333]
+      }
     },
     {
       "id": "CONFIG-MODELS",
@@ -502,7 +722,12 @@
       ],
       "vectors": ["vectors/config/models.json"],
       "rust": ["crates/ovo-config/tests/it/models_vectors.rs"],
-      "classes": ["engine-error-text", "schema-error-enumeration"]
+      "classes": ["engine-error-text", "schema-error-enumeration"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "CONFIG-TRUST",
@@ -512,7 +737,12 @@
       ],
       "vectors": ["vectors/config/trust.json"],
       "rust": ["crates/ovo-config/tests/it/trust_vectors.rs"],
-      "classes": ["engine-error-text"]
+      "classes": ["engine-error-text"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [333]
+      }
     },
     {
       "id": "CONFIG-KEYBINDINGS",
@@ -523,7 +753,12 @@
       ],
       "vectors": ["vectors/config/keybindings.json"],
       "rust": ["crates/ovo-config/tests/it/keybindings_vectors.rs"],
-      "classes": ["no-migrations", "engine-error-text"]
+      "classes": ["no-migrations", "engine-error-text"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "CONFIG-PATHS",
@@ -534,7 +769,12 @@
       ],
       "vectors": ["vectors/config/paths.json"],
       "rust": ["crates/ovo-config/src/paths.rs", "crates/ovo-config/tests/it/paths_vectors.rs"],
-      "classes": ["no-migrations"]
+      "classes": ["no-migrations"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "CONFIG-INTEROP",
@@ -545,7 +785,12 @@
       ],
       "vectors": ["vectors/config/interop.json"],
       "rust": ["crates/ovo-config/tests/it/interop_vectors.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "SESSION-MANAGER",
@@ -555,21 +800,36 @@
       ],
       "vectors": ["vectors/session/manager.json"],
       "rust": ["crates/ovo-session/tests/it/manager_vectors.rs"],
-      "classes": ["no-migrations", "missing-cwd"]
+      "classes": ["no-migrations", "missing-cwd"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "SESSION-JS-DATE",
       "upstream": ["packages/coding-agent/src/core/session-manager.ts"],
       "vectors": ["vectors/session/js-date.json"],
       "rust": ["crates/ovo-session/src/js.rs"],
-      "classes": ["js-date-legacy"]
+      "classes": ["js-date-legacy"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "SESSION-INTEROP",
       "upstream": ["packages/coding-agent/src/core/session-manager.ts"],
       "vectors": ["vectors/session/interop.json"],
       "rust": ["crates/ovo-session/tests/it/interop.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [217]
+      }
     },
     {
       "id": "TOOLS-SCHEMA",
@@ -587,28 +847,48 @@
       ],
       "vectors": ["vectors/tools/schema.json", "vectors/tools/search-schema.json"],
       "rust": ["crates/ovo-tools/tests/it/schema_vectors.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-TRUNCATE",
       "upstream": ["packages/coding-agent/src/core/tools/truncate.ts"],
       "vectors": ["vectors/tools/truncate.json"],
       "rust": ["crates/ovo-tools/tests/it/truncate_vectors.rs", "crates/ovo-tools/src/truncate.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-MIME",
       "upstream": ["packages/coding-agent/src/utils/mime.ts"],
       "vectors": ["vectors/tools/mime.json"],
       "rust": ["crates/ovo-tools/src/image.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-EDIT-DIFF",
       "upstream": ["packages/coding-agent/src/core/tools/edit-diff.ts"],
       "vectors": ["vectors/tools/edit-diff.json"],
       "rust": ["crates/ovo-tools/src/edit_diff.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-READ",
@@ -622,7 +902,12 @@
       ],
       "vectors": ["vectors/tools/read.json"],
       "rust": ["crates/ovo-tools/tests/it/read_vectors.rs"],
-      "classes": ["image-processing"]
+      "classes": ["image-processing"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-WRITE",
@@ -632,7 +917,12 @@
       ],
       "vectors": ["vectors/tools/write.json"],
       "rust": ["crates/ovo-tools/tests/it/write_vectors.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-EDIT",
@@ -642,7 +932,12 @@
       ],
       "vectors": ["vectors/tools/edit.json"],
       "rust": ["crates/ovo-tools/tests/it/edit_vectors.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-BASH",
@@ -654,7 +949,12 @@
       ],
       "vectors": ["vectors/tools/bash.json"],
       "rust": ["crates/ovo-tools/tests/it/bash_vectors.rs"],
-      "classes": ["wall-clock"]
+      "classes": ["wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-EXEC",
@@ -665,14 +965,24 @@
       ],
       "vectors": [],
       "rust": ["crates/ovo-tools/tests/it/exec.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-MUTATION-QUEUE",
       "upstream": ["packages/coding-agent/src/core/tools/file-mutation-queue.ts"],
       "vectors": [],
       "rust": ["crates/ovo-tools/tests/it/queue.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "HARNESS-SESSION",
@@ -687,14 +997,24 @@
       ],
       "vectors": ["vectors/harness/session.json"],
       "rust": ["crates/ovo-harness/tests/it/session_vectors.rs"],
-      "classes": ["wall-clock", "key-order"]
+      "classes": ["wall-clock", "key-order"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [338, 339]
+      }
     },
     {
       "id": "HARNESS-ARGS",
       "upstream": ["packages/coding-agent/src/cli/args.ts"],
       "vectors": ["vectors/harness/args.json"],
       "rust": ["crates/ovo-cli/src/args.rs"],
-      "classes": ["missing-value-error"]
+      "classes": ["missing-value-error"],
+      "audit": {
+        "round": 1,
+        "status": "missing",
+        "issues": [281, 285, 298, 341, 342, 343, 344]
+      }
     },
     {
       "id": "TOOLS-GREP",
@@ -704,7 +1024,12 @@
       ],
       "vectors": ["vectors/tools/grep.json"],
       "rust": ["crates/ovo-tools/tests/it/grep_vectors.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-FIND",
@@ -714,14 +1039,24 @@
       ],
       "vectors": ["vectors/tools/find.json"],
       "rust": ["crates/ovo-tools/tests/it/find_vectors.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-LS",
       "upstream": ["packages/coding-agent/src/core/tools/ls.ts"],
       "vectors": ["vectors/tools/ls.json"],
       "rust": ["crates/ovo-tools/tests/it/ls_vectors.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "TOOLS-POWERSHELL",
@@ -731,7 +1066,12 @@
       ],
       "vectors": ["vectors/tools/powershell.json"],
       "rust": ["crates/ovo-tools/tests/it/powershell_vectors.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "HARNESS-PRINT",
@@ -748,7 +1088,12 @@
         "crates/ovo-cli/tests/cli.rs",
         "crates/ovo-cli/tests/common/mod.rs"
       ],
-      "classes": ["wall-clock", "key-order", "sigint-handled", "product-identity"]
+      "classes": ["wall-clock", "key-order", "sigint-handled", "product-identity"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [338]
+      }
     },
     {
       "id": "JSON-EVENTS",
@@ -762,7 +1107,12 @@
         "crates/ovo-cli/tests/json_vectors.rs",
         "crates/ovo-cli/tests/common/mod.rs"
       ],
-      "classes": ["wall-clock", "key-order"]
+      "classes": ["wall-clock", "key-order"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "JSON-MODE",
@@ -781,7 +1131,12 @@
         "crates/ovo-cli/tests/json_vectors.rs",
         "crates/ovo-cli/tests/common/mod.rs"
       ],
-      "classes": ["wall-clock", "key-order", "sigint-handled"]
+      "classes": ["wall-clock", "key-order", "sigint-handled"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [338]
+      }
     },
     {
       "id": "HARNESS-PRINT-CONFIG",
@@ -806,7 +1161,12 @@
         "no-migrations",
         "engine-error-text",
         "minimatch-extglob"
-      ]
+      ],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [263]
+      }
     },
     {
       "id": "HARNESS-INTEROP",
@@ -816,7 +1176,12 @@
       ],
       "vectors": ["vectors/harness/interop.json"],
       "rust": ["crates/ovo-cli/tests/interop.rs"],
-      "classes": ["wall-clock", "key-order"]
+      "classes": ["wall-clock", "key-order"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "HARNESS-RESOURCES",
@@ -836,7 +1201,12 @@
         "lone-surrogates",
         "untrusted-context-files",
         "wall-clock"
-      ]
+      ],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "RES-SLASH-COMMANDS",
@@ -853,7 +1223,12 @@
         "lone-surrogates",
         "untrusted-context-files",
         "wall-clock"
-      ]
+      ],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "RES-RELOAD",
@@ -863,7 +1238,12 @@
       ],
       "vectors": ["vectors/harness/reload.json"],
       "rust": ["crates/ovo-harness/tests/it/session_vectors.rs"],
-      "classes": ["config-dir-name", "key-order", "wall-clock"]
+      "classes": ["config-dir-name", "key-order", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "HARNESS-COMPACTION",
@@ -875,7 +1255,12 @@
       ],
       "vectors": ["vectors/harness/compaction.json"],
       "rust": ["crates/ovo-harness/tests/it/compaction_vectors.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "HARNESS-COMPACTION-SESSION",
@@ -886,7 +1271,12 @@
       ],
       "vectors": ["vectors/harness/compaction-session.json"],
       "rust": ["crates/ovo-harness/tests/it/session_vectors.rs"],
-      "classes": ["wall-clock"]
+      "classes": ["wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [339]
+      }
     },
     {
       "id": "HARNESS-COMPACTION-PRINT",
@@ -900,7 +1290,12 @@
         "crates/ovo-cli/tests/cli.rs",
         "crates/ovo-cli/tests/interop.rs"
       ],
-      "classes": ["wall-clock"]
+      "classes": ["wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "SESSION-CONTEXT-EDIT",
@@ -920,7 +1315,12 @@
         "crates/ovo-harness/tests/it/compaction_vectors.rs",
         "crates/ovo-harness/tests/it/tree_vectors.rs"
       ],
-      "classes": ["no-migrations", "missing-cwd", "wall-clock"]
+      "classes": ["no-migrations", "missing-cwd", "wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "RUNTIME-RECOVERY",
@@ -934,7 +1334,12 @@
         "crates/ovo-harness/tests/it/session_vectors.rs",
         "crates/ovo-harness/tests/it/tree_vectors.rs"
       ],
-      "classes": ["wall-clock", "key-order"]
+      "classes": ["wall-clock", "key-order"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "RUNTIME-QUEUE",
@@ -945,7 +1350,12 @@
       ],
       "vectors": ["vectors/harness/session.json"],
       "rust": ["crates/ovo-harness/tests/it/queue_vectors.rs"],
-      "classes": ["wall-clock", "key-order"]
+      "classes": ["wall-clock", "key-order"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [338]
+      }
     },
     {
       "id": "RUNTIME-BASH",
@@ -961,7 +1371,12 @@
       ],
       "vectors": ["vectors/harness/session.json"],
       "rust": ["crates/ovo-harness/tests/it/bash_vectors.rs"],
-      "classes": ["wall-clock", "key-order"]
+      "classes": ["wall-clock", "key-order"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "COMPACT-BRANCH-SUMMARY",
@@ -975,7 +1390,12 @@
         "crates/ovo-harness/tests/it/compaction_vectors.rs",
         "crates/ovo-harness/tests/it/tree_vectors.rs"
       ],
-      "classes": ["wall-clock"]
+      "classes": ["wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "RUNTIME-TREE-NAV",
@@ -988,7 +1408,12 @@
         "crates/ovo-harness/tests/it/tree_vectors.rs",
         "crates/ovo-harness/tests/it/tree.rs"
       ],
-      "classes": ["wall-clock"]
+      "classes": ["wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [339]
+      }
     },
     {
       "id": "RUNTIME-LIFECYCLE",
@@ -1001,7 +1426,12 @@
         "crates/ovo-harness/tests/it/lifecycle_vectors.rs",
         "crates/ovo-harness/tests/it/runtime.rs"
       ],
-      "classes": ["wall-clock"]
+      "classes": ["wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [339]
+      }
     },
     {
       "id": "SESSION-FORK-CLONE",
@@ -1015,7 +1445,12 @@
         "crates/ovo-harness/tests/it/runtime.rs",
         "crates/ovo-harness/tests/it/runtime_interop.rs"
       ],
-      "classes": ["wall-clock"]
+      "classes": ["wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "RUNTIME-STATS",
@@ -1028,7 +1463,12 @@
         "crates/ovo-harness/tests/it/lifecycle_vectors.rs",
         "crates/ovo-harness/tests/it/runtime.rs"
       ],
-      "classes": ["wall-clock"]
+      "classes": ["wall-clock"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "CLI-SESSIONS",
@@ -1038,7 +1478,12 @@
       ],
       "vectors": [],
       "rust": ["crates/ovo-cli/tests/sessions.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "partial",
+        "issues": [263]
+      }
     },
     {
       "id": "CLI-IMPORT-PI",
@@ -1051,7 +1496,12 @@
         "crates/ovo-config/tests/it/settings_migrate.rs",
         "crates/ovo-cli/tests/import_pi.rs"
       ],
-      "classes": ["engine-error-text", "no-migrations", "settings-ill-typed"]
+      "classes": ["engine-error-text", "no-migrations", "settings-ill-typed"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "SDK-JSONL",
@@ -1059,7 +1509,12 @@
       "vectors": [],
       "rust": [],
       "classes": [],
-      "description": "packages/ovo/tests/jsonl.test.ts — enforces UTF-8 record limits while buffering"
+      "description": "packages/ovo/tests/jsonl.test.ts — enforces UTF-8 record limits while buffering",
+      "audit": {
+        "round": 1,
+        "status": "divergent",
+        "issues": [347]
+      }
     }
   ],
   "classes": {
