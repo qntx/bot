@@ -338,6 +338,17 @@
       }
     },
     {
+      "name": "opencode-session-empty",
+      "kind": "getOpenCodeSessionHeaders",
+      "args": [
+        {
+          "provider": "opencode",
+          "baseUrl": "https://opencode.ai/zen/v1"
+        },
+        ""
+      ]
+    },
+    {
       "name": "opencode-session-none",
       "kind": "getOpenCodeSessionHeaders",
       "args": [

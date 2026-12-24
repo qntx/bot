@@ -1,8 +1,9 @@
 /**
- * `generate-providers.ts` — vectors for the built-in providers ovo registers (AI-PROVIDERS-CORE):
+ * `generate-providers.ts` — vectors for the built-in providers ovo registers (AI-PROVIDERS-ALL):
  * from pi's real `builtinProviders()`, each provider's id, name, base URL, headers, auth names, and
- * the result of its API-key `resolve` for a set of environments and stored credentials. Run with
- * `node scripts/parity/generate-providers.ts`.
+ * the result of its API-key `resolve` for a set of environments and stored credentials. For the
+ * OpenCode providers it also records the outgoing request headers of synthetic stream and
+ * stream-simple calls. Run with `node scripts/parity/generate-providers.ts`.
  */
 import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -22,6 +23,13 @@ type Provider = {
   baseUrl?: string;
   headers?: unknown;
   auth: { apiKey?: { name: string; resolve: Resolve }; oauth?: { name: string } };
+  getModels: () => Array<{ id: string; api: string; baseUrl?: string }>;
+  stream: (model: unknown, context: unknown, options: Json) => { result: () => Promise<unknown> };
+  streamSimple: (
+    model: unknown,
+    context: unknown,
+    options: Json,
+  ) => { result: () => Promise<unknown> };
 };
 
 function isProviderList(value: unknown): value is Provider[] {
@@ -40,6 +48,24 @@ function isAllModule(value: unknown): value is { builtinProviders: () => unknown
   );
 }
 
+type ModelsRegistry = {
+  stream: (model: unknown, context: unknown, options: Json) => { result: () => Promise<unknown> };
+  streamSimple: (
+    model: unknown,
+    context: unknown,
+    options: Json,
+  ) => { result: () => Promise<unknown> };
+};
+
+function isModelsModule(value: unknown): value is { builtinModels: () => ModelsRegistry } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "builtinModels" in value &&
+    typeof value.builtinModels === "function"
+  );
+}
+
 const all: unknown = await import(import.meta.resolve("@earendil-works/pi-ai/providers/all"));
 const builtin = isAllModule(all) ? all.builtinProviders() : undefined;
 if (!isProviderList(builtin)) {
@@ -47,11 +73,343 @@ if (!isProviderList(builtin)) {
 }
 
 const root = join(import.meta.dirname, "../..");
-const registered = new Set(
-  readdirSync(join(root, "crates/ovo-ai/catalog"))
-    .filter((file) => file.endsWith(".json"))
-    .map((file) => file.slice(0, -".json".length)),
+
+/** The static, key-backed chat providers ovo registers, in pi's `builtinProviders()` order. */
+const EXPECTED_PROVIDERS = [
+  "ant-ling",
+  "anthropic",
+  "azure",
+  "baseten",
+  "cerebras",
+  "deepseek",
+  "fireworks",
+  "google",
+  "google-vertex",
+  "groq",
+  "huggingface",
+  "kimi-coding",
+  "meta",
+  "minimax",
+  "minimax-cn",
+  "moonshotai",
+  "moonshotai-cn",
+  "nvidia",
+  "openai",
+  "opencode",
+  "opencode-go",
+  "openrouter",
+  "qwen-token-plan",
+  "qwen-token-plan-cn",
+  "qwen-token-plan-individual",
+  "qwen-token-plan-individual-cn",
+  "together",
+  "vercel-ai-gateway",
+  "xai",
+  "xiaomi",
+  "xiaomi-token-plan-ams",
+  "xiaomi-token-plan-cn",
+  "xiaomi-token-plan-sgp",
+  "zai",
+  "zai-coding-cn",
+] as const;
+
+const catalogProviders = readdirSync(join(root, "crates/ovo-ai/catalog"))
+  .filter((file) => file.endsWith(".json"))
+  .map((file) => file.slice(0, -".json".length));
+const missingCatalogs = EXPECTED_PROVIDERS.filter((id) => !catalogProviders.includes(id));
+const extraCatalogs = catalogProviders.filter(
+  (id) => !(EXPECTED_PROVIDERS as ReadonlyArray<string>).includes(id),
 );
+if (missingCatalogs.length > 0 || extraCatalogs.length > 0) {
+  throw new Error(
+    `catalog set differs from the registered subset; missing: ${missingCatalogs.join(", ") || "none"}; extra: ${extraCatalogs.join(", ") || "none"}`,
+  );
+}
+const registered = new Set<string>(EXPECTED_PROVIDERS);
+
+const SSE = [
+  'data: {"id":"c1","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+  "",
+  "data: [DONE]",
+  "",
+  "",
+].join("\n");
+
+type CapturedRequest = {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body: string;
+};
+
+/** A `fetch` double that records the request the real provider dispatch assembles. */
+function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
+  return async (url: string | URL | Request, init?: RequestInit) => {
+    const headers: Record<string, string> = {};
+    for (const [key, value] of new Headers(init?.headers)) {
+      // `x-stainless-*` is SDK telemetry; pi's default `user-agent` embeds the host platform and
+      // Node version, so freezing it would make the vectors machine-dependent.
+      if (!key.startsWith("x-stainless-") && !(key === "user-agent" && value.startsWith("pi/"))) {
+        headers[key] = value;
+      }
+    }
+    recorded.push({
+      url: url instanceof URL ? url.href : typeof url === "string" ? url : url.url,
+      method: init?.method ?? (url instanceof Request ? url.method : "GET"),
+      headers,
+      body: typeof init?.body === "string" ? init.body : await new Response(init?.body).text(),
+    });
+    return new Response(SSE, { status: 200, headers: { "content-type": "text/event-stream" } });
+  };
+}
+
+/** Capture one direct-provider request for every chat API a provider serves. */
+async function captureApiRequests(provider: Provider): Promise<Json> {
+  const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+  const options = { apiKey: "sk-test", maxRetries: 0 };
+  const byApi = new Map<string, { id: string; api: string; baseUrl?: string }>();
+  for (const model of provider.getModels()) {
+    if (!byApi.has(model.api)) {
+      byApi.set(model.api, model);
+    }
+  }
+  const captured: Json[] = [];
+  for (const [api, model] of byApi) {
+    const recorded: CapturedRequest[] = [];
+    let failure: unknown;
+    try {
+      // oxlint-disable-next-line no-await-in-loop -- one recorded request per API, in catalog order
+      await provider.stream(model, context, { ...options, fetch: captureFetch(recorded) }).result();
+    } catch (error) {
+      failure = error;
+    }
+    const [request] = recorded;
+    if (request === undefined) {
+      const detail = failure instanceof Error ? `: ${failure.message}` : "";
+      throw new Error(`${provider.id}/${api}: no request${detail}`);
+    }
+    const url = new URL(request.url);
+    captured.push({
+      api,
+      modelId: model.id,
+      baseUrl: model.baseUrl ?? null,
+      method: request.method,
+      path: `${url.pathname}${url.search}`,
+    });
+  }
+  return { context, options, cases: captured };
+}
+
+/**
+ * The OpenCode session cases, direct and through `Models`. The direct captures cover every declared
+ * API on both methods; the captures through `Models` use Completions only and prove the shared
+ * header merge, which is API-independent.
+ */
+async function captureOpenCodeHeaders(provider: Provider): Promise<Json> {
+  const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+  const byApi = new Map<string, { id: string; api: string; baseUrl?: string }>();
+  for (const model of provider.getModels()) {
+    if (!byApi.has(model.api)) {
+      byApi.set(model.api, model);
+    }
+  }
+  const completions = byApi.get("openai-completions");
+  if (completions === undefined) {
+    throw new Error(`${provider.id}: no openai-completions chat model`);
+  }
+  type Definition = {
+    name: string;
+    via: "provider" | "models";
+    method: "stream" | "streamSimple";
+    model: { id: string; api: string; baseUrl?: string };
+    modelHeaders?: Json;
+    options: Json;
+  };
+  const definitions: Definition[] = [];
+  for (const [api, model] of byApi) {
+    definitions.push(
+      {
+        name: `${api}-stream-session`,
+        via: "provider",
+        method: "stream",
+        model,
+        options: { sessionId: "conversation-1" },
+      },
+      {
+        name: `${api}-simple-session`,
+        via: "provider",
+        method: "streamSimple",
+        model,
+        options: { sessionId: "conversation-1" },
+      },
+      {
+        name: `${api}-simple-null-mixed-case`,
+        via: "provider",
+        method: "streamSimple",
+        model,
+        options: { sessionId: "conversation-1", headers: { "X-Opencode-Session": null } },
+      },
+    );
+  }
+  definitions.push(
+    {
+      name: "stream-empty-session",
+      via: "provider",
+      method: "stream",
+      model: completions,
+      options: { sessionId: "" },
+    },
+    {
+      name: "stream-caller-header",
+      via: "provider",
+      method: "stream",
+      model: completions,
+      options: {
+        sessionId: "generated-value",
+        headers: { "X-OpenCode-Session": "caller-value" },
+      },
+    },
+    {
+      name: "stream-caller-null",
+      via: "provider",
+      method: "stream",
+      model: completions,
+      options: { sessionId: "generated-value", headers: { "X-OpenCode-Session": null } },
+    },
+    {
+      name: "stream-simple-no-session",
+      via: "provider",
+      method: "streamSimple",
+      model: completions,
+      options: { headers: { "x-custom": "value" } },
+    },
+    {
+      name: "models-null-stream",
+      via: "models",
+      method: "stream",
+      model: completions,
+      modelHeaders: { "X-OpenCode-Session": null },
+      options: { sessionId: "conversation-1" },
+    },
+    {
+      name: "models-null-simple",
+      via: "models",
+      method: "streamSimple",
+      model: completions,
+      modelHeaders: { "X-OpenCode-Session": null },
+      options: { sessionId: "conversation-1" },
+    },
+    {
+      name: "models-value-stream",
+      via: "models",
+      method: "stream",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: { sessionId: "conversation-1" },
+    },
+    {
+      name: "models-value-simple",
+      via: "models",
+      method: "streamSimple",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: { sessionId: "conversation-1" },
+    },
+    {
+      name: "models-conflict-stream",
+      via: "models",
+      method: "stream",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: {
+        sessionId: "conversation-1",
+        headers: { "x-opencode-session": "request-value" },
+      },
+    },
+    {
+      name: "models-conflict-simple",
+      via: "models",
+      method: "streamSimple",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: {
+        sessionId: "conversation-1",
+        headers: { "x-opencode-session": "request-value" },
+      },
+    },
+    {
+      name: "models-null-conflict-stream",
+      via: "models",
+      method: "stream",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: {
+        sessionId: "conversation-1",
+        headers: { "X-OpenCode-Session": null },
+      },
+    },
+    {
+      name: "models-null-conflict-simple",
+      via: "models",
+      method: "streamSimple",
+      model: completions,
+      modelHeaders: { "x-opencode-session": "model-value" },
+      options: {
+        sessionId: "conversation-1",
+        headers: { "X-OpenCode-Session": null },
+      },
+    },
+  );
+  const modelsAll: unknown = await import(
+    import.meta.resolve("@earendil-works/pi-ai/providers/all")
+  );
+  if (!isModelsModule(modelsAll)) {
+    throw new Error("providers/all dist module has no builtinModels");
+  }
+  const registry = modelsAll.builtinModels();
+  const captured: Json[] = [];
+  for (const definition of definitions) {
+    const recorded: CapturedRequest[] = [];
+    const options = {
+      apiKey: "sk-test",
+      maxRetries: 0,
+      ...definition.options,
+      fetch: captureFetch(recorded),
+    };
+    const target =
+      definition.modelHeaders === undefined
+        ? definition.model
+        : { ...definition.model, headers: definition.modelHeaders };
+    const stream =
+      definition.via === "models"
+        ? definition.method === "stream"
+          ? registry.stream(target, context, options)
+          : registry.streamSimple(target, context, options)
+        : definition.method === "stream"
+          ? provider.stream(target, context, options)
+          : provider.streamSimple(target, context, options);
+    // oxlint-disable-next-line no-await-in-loop -- one recorded request per case, in order
+    await stream.result();
+    // The response is a completions-shaped double: non-completions adapters may
+    // report it as a stream error after the request, which is not under test here.
+    const [request] = recorded;
+    if (request === undefined) {
+      throw new Error(`${provider.id}/${definition.name}: no request`);
+    }
+    const { fetch: _fetch, ...recordedOptions } = options;
+    captured.push({
+      name: definition.name,
+      via: definition.via,
+      method: definition.method,
+      modelId: definition.model.id,
+      modelApi: definition.model.api,
+      ...(definition.modelHeaders === undefined ? {} : { modelHeaders: definition.modelHeaders }),
+      options: recordedOptions,
+      requestHeaders: request.headers,
+    });
+  }
+  return { context, cases: captured };
+}
 
 type EnvCase = [string, Json, Json | undefined, string[]?];
 
@@ -178,15 +536,100 @@ const VERTEX_CASES: EnvCase[] = [
 ];
 
 const PRIMARY_KEY: Record<string, string> = {
+  "ant-ling": "ANT_LING_API_KEY",
   anthropic: "ANTHROPIC_API_KEY",
   azure: "AZURE_OPENAI_API_KEY",
+  baseten: "BASETEN_API_KEY",
+  cerebras: "CEREBRAS_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
+  fireworks: "FIREWORKS_API_KEY",
   google: "GEMINI_API_KEY",
   "google-vertex": "GOOGLE_CLOUD_API_KEY",
   groq: "GROQ_API_KEY",
+  huggingface: "HF_TOKEN",
+  "kimi-coding": "KIMI_API_KEY",
+  meta: "META_API_KEY",
+  minimax: "MINIMAX_API_KEY",
+  "minimax-cn": "MINIMAX_CN_API_KEY",
+  moonshotai: "MOONSHOT_API_KEY",
+  "moonshotai-cn": "MOONSHOT_API_KEY",
+  nvidia: "NVIDIA_API_KEY",
   openai: "OPENAI_API_KEY",
+  opencode: "OPENCODE_API_KEY",
+  "opencode-go": "OPENCODE_API_KEY",
   openrouter: "OPENROUTER_API_KEY",
+  "qwen-token-plan": "QWEN_TOKEN_PLAN_TEAM_API_KEY",
+  "qwen-token-plan-cn": "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY",
+  "qwen-token-plan-individual": "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY",
+  "qwen-token-plan-individual-cn": "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY",
+  together: "TOGETHER_API_KEY",
+  "vercel-ai-gateway": "AI_GATEWAY_API_KEY",
   xai: "XAI_API_KEY",
+  xiaomi: "XIAOMI_API_KEY",
+  "xiaomi-token-plan-ams": "XIAOMI_TOKEN_PLAN_AMS_API_KEY",
+  "xiaomi-token-plan-cn": "XIAOMI_TOKEN_PLAN_CN_API_KEY",
+  "xiaomi-token-plan-sgp": "XIAOMI_TOKEN_PLAN_SGP_API_KEY",
+  zai: "ZAI_API_KEY",
+  "zai-coding-cn": "ZAI_CODING_CN_API_KEY",
+};
+
+/** Alias precedence cases for Qwen's specific-before-regional key lists. */
+const QWEN_ALIAS_CASES: Record<string, EnvCase[]> = {
+  "qwen-token-plan": [
+    [
+      "team-beats-regional",
+      { QWEN_TOKEN_PLAN_TEAM_API_KEY: "team", QWEN_TOKEN_PLAN_API_KEY: "regional" },
+      undefined,
+    ],
+    [
+      "empty-team-falls-back-regional",
+      { QWEN_TOKEN_PLAN_TEAM_API_KEY: "", QWEN_TOKEN_PLAN_API_KEY: "regional" },
+      undefined,
+    ],
+    ["regional-fallback", { QWEN_TOKEN_PLAN_API_KEY: "regional" }, undefined],
+  ],
+  "qwen-token-plan-cn": [
+    [
+      "team-beats-regional",
+      { QWEN_TOKEN_PLAN_TEAM_CN_API_KEY: "team-cn", QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" },
+      undefined,
+    ],
+    [
+      "empty-team-falls-back-regional",
+      { QWEN_TOKEN_PLAN_TEAM_CN_API_KEY: "", QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" },
+      undefined,
+    ],
+    ["regional-fallback", { QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" }, undefined],
+  ],
+  "qwen-token-plan-individual": [
+    [
+      "individual-beats-regional",
+      { QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY: "individual", QWEN_TOKEN_PLAN_API_KEY: "regional" },
+      undefined,
+    ],
+    [
+      "empty-individual-falls-back-regional",
+      { QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY: "", QWEN_TOKEN_PLAN_API_KEY: "regional" },
+      undefined,
+    ],
+    ["regional-fallback", { QWEN_TOKEN_PLAN_API_KEY: "regional" }, undefined],
+  ],
+  "qwen-token-plan-individual-cn": [
+    [
+      "individual-beats-regional",
+      {
+        QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY: "individual-cn",
+        QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn",
+      },
+      undefined,
+    ],
+    [
+      "empty-individual-falls-back-regional",
+      { QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY: "", QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" },
+      undefined,
+    ],
+    ["regional-fallback", { QWEN_TOKEN_PLAN_CN_API_KEY: "regional-cn" }, undefined],
+  ],
 };
 
 /** Replace the placeholder `KEY` with the provider's API key variable. */
@@ -208,6 +651,7 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
     ...COMMON_CASES,
     ...(provider.id === "anthropic" ? ANTHROPIC_CASES : []),
     ...(provider.id === "google-vertex" ? VERTEX_CASES : []),
+    ...(QWEN_ALIAS_CASES[provider.id] ?? []),
   ]) {
     const env = forProvider(rawEnv, provider.id);
     // oxlint-disable-next-line no-await-in-loop -- one resolution per case, in order
@@ -237,6 +681,18 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
       result: result ?? null,
     });
   }
+  // Azure resolves its deployment-specific endpoint from options or env at stream time, so a
+  // static capture has no URL to pin; AI-API-AZURE proves both of its dispatches instead.
+  const apiRequests =
+    provider.id === "azure"
+      ? null
+      : // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
+        await captureApiRequests(provider);
+  const openCodeHeaders =
+    provider.id === "opencode" || provider.id === "opencode-go"
+      ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
+        await captureOpenCodeHeaders(provider)
+      : undefined;
   cases.push({
     id: provider.id,
     name: provider.name,
@@ -245,6 +701,8 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
     apiKeyAuth: apiKey?.name ?? null,
     oauth: provider.auth.oauth?.name ?? null,
     resolutions,
+    apiRequests,
+    ...(openCodeHeaders === undefined ? {} : { openCodeHeaders }),
   });
 }
 if (cases.length !== registered.size) {
