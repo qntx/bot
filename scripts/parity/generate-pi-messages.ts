@@ -191,6 +191,12 @@ const BASIC: Case[] = [
     }),
   },
   {
+    name: "debug-replaces-existing-query-parameter",
+    model: model({ baseUrl: "https://radius.example.test/api?debug=0&keep=1" }),
+    context: ctx([user("hello")]),
+    options: options({ debug: true }),
+  },
+  {
     name: "headers-request-overrides-and-null-removal",
     model: model(),
     context: ctx([user("hello")]),
@@ -319,6 +325,18 @@ const FAILURES: Case[] = [
     model: model(),
     context: ctx([user("hello")]),
     options: {},
+  },
+  {
+    name: "invalid-header-name",
+    model: model(),
+    context: ctx([user("hello")]),
+    options: options({ headers: { "bad name": "x" } }),
+  },
+  {
+    name: "invalid-header-value-byte-string",
+    model: model(),
+    context: ctx([user("hello")]),
+    options: options({ headers: { "x-wide": "Ā" } }),
   },
   {
     name: "malformed-base-url",

@@ -12,7 +12,7 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
-use crate::auth::redact::redact_key_and_bearer_header_values;
+use crate::auth::redact::redact_api_key_and_bearer_header_values;
 use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError, read_capped_body};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -242,10 +242,6 @@ fn response_status_text(response: &reqwest::Response) -> String {
         .unwrap_or_default()
 }
 
-fn redact(text: &str, headers: &Map<String, Value>) -> String {
-    redact_key_and_bearer_header_values(text, headers, &["api-key", "x-api-key"])
-}
-
 /// `parsePiMessagesErrorBody`: only a top-level object whose `error` is a
 /// non-array object is structured.
 fn parse_error_body(body: &str) -> Option<Map<String, Value>> {
@@ -276,8 +272,9 @@ fn response_failure(
     body: &str,
     headers: &Map<String, Value>,
 ) -> LocalFailure {
-    let body = redact(body, headers);
-    let status_text = redact(&response_status_text(response), headers);
+    let body = redact_api_key_and_bearer_header_values(body, headers);
+    let status_text =
+        redact_api_key_and_bearer_header_values(&response_status_text(response), headers);
     let error = parse_error_body(&body);
     let error_message = error
         .as_ref()
@@ -587,17 +584,6 @@ struct WireBlock {
     open: bool,
 }
 
-fn empty_tool_call(id: String, name: String) -> ToolCall {
-    ToolCall {
-        id,
-        name,
-        arguments: Map::new(),
-        thought_signature: None,
-        namespace: None,
-        arguments_error: None,
-    }
-}
-
 struct IndexedEvent {
     content_index: WireContentIndex,
     event_type: &'static str,
@@ -660,7 +646,10 @@ impl PiMessagesEvent {
             } => indexed(
                 content_index,
                 "toolcall_start",
-                IndexedAction::Start(StartBlock::ToolCall(empty_tool_call(id, tool_name))),
+                IndexedAction::Start(StartBlock::ToolCall {
+                    id,
+                    name: tool_name,
+                }),
             ),
             Self::TextDelta {
                 content_index,
@@ -825,13 +814,23 @@ impl EventConverter {
         raw_index: &WireContentIndex,
         event_type: &str,
     ) -> Result<(), String> {
-        self.start_index(raw_index, event_type)?;
+        self.content_index(raw_index, true, event_type)?;
         let kind = block.kind();
         self.blocks.push(WireBlock { kind, open: true });
         match block {
             StartBlock::Text => sender.text_start().await.map(|_| ()),
             StartBlock::Thinking => sender.thinking_start().await.map(|_| ()),
-            StartBlock::ToolCall(call) => sender.toolcall_start(call).await.map(|_| ()),
+            StartBlock::ToolCall { id, name } => sender
+                .toolcall_start(ToolCall {
+                    id,
+                    name,
+                    arguments: Map::new(),
+                    thought_signature: None,
+                    namespace: None,
+                    arguments_error: None,
+                })
+                .await
+                .map(|_| ()),
         }
         .map_err(|_| closed())
     }
@@ -938,10 +937,6 @@ impl EventConverter {
         Ok(index)
     }
 
-    fn start_index(&self, raw: &WireContentIndex, event_type: &str) -> Result<usize, String> {
-        self.content_index(raw, true, event_type)
-    }
-
     fn open_index(
         &self,
         raw: &WireContentIndex,
@@ -998,7 +993,7 @@ fn validate_open(
 enum StartBlock {
     Text,
     Thinking,
-    ToolCall(ToolCall),
+    ToolCall { id: String, name: String },
 }
 
 impl StartBlock {
@@ -1006,7 +1001,7 @@ impl StartBlock {
         match self {
             Self::Text => WireBlockKind::Text,
             Self::Thinking => WireBlockKind::Thinking,
-            Self::ToolCall(_) => WireBlockKind::ToolCall,
+            Self::ToolCall { .. } => WireBlockKind::ToolCall,
         }
     }
 }

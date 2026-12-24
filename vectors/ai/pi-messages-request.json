@@ -118,6 +118,52 @@
 			}
 		},
 		{
+			"name": "debug-replaces-existing-query-parameter",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test/api?debug=0&keep=1",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"debug": true
+			},
+			"request": {
+				"method": "POST",
+				"url": "https://radius.example.test/api?debug=1&keep=1%2Fmessages",
+				"headers": {
+					"accept": "text/event-stream",
+					"authorization": "Bearer radius-test-key",
+					"content-type": "application/json"
+				},
+				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{}}"
+			}
+		},
+		{
 			"name": "headers-request-overrides-and-null-removal",
 			"model": {
 				"id": "radius-large",
@@ -882,6 +928,88 @@
 			"options": {},
 			"request": {
 				"error": "No API key provided for provider \"radius\""
+			}
+		},
+		{
+			"name": "invalid-header-name",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"headers": {
+					"bad name": "x"
+				}
+			},
+			"request": {
+				"error": "Headers.append: \"bad name\" is an invalid header name."
+			}
+		},
+		{
+			"name": "invalid-header-value-byte-string",
+			"model": {
+				"id": "radius-large",
+				"name": "Radius Large",
+				"api": "pi-messages",
+				"provider": "radius",
+				"baseUrl": "https://radius.example.test",
+				"input": [
+					"text",
+					"image"
+				],
+				"cost": {
+					"input": 0,
+					"output": 0,
+					"cacheRead": 0,
+					"cacheWrite": 0
+				},
+				"reasoning": false,
+				"contextWindow": 128000,
+				"maxTokens": 4096
+			},
+			"context": {
+				"messages": [
+					{
+						"role": "user",
+						"content": "hello",
+						"timestamp": 0
+					}
+				]
+			},
+			"options": {
+				"apiKey": "radius-test-key",
+				"headers": {
+					"x-wide": "Ā"
+				}
+			},
+			"request": {
+				"error": "Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."
 			}
 		},
 		{

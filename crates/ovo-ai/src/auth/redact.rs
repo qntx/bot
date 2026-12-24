@@ -116,6 +116,16 @@ pub(crate) fn redact_key_and_bearer_header_values(
     redact_secret_values(error.to_owned(), secrets.iter().map(String::as_str))
 }
 
+/// Redact the common `api-key`/`x-api-key` headers and bearer credentials
+/// from provider-controlled error text.
+#[cfg(feature = "http")]
+pub(crate) fn redact_api_key_and_bearer_header_values(
+    error: &str,
+    headers: &serde_json::Map<String, Value>,
+) -> String {
+    redact_key_and_bearer_header_values(error, headers, &["api-key", "x-api-key"])
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(feature = "http")]

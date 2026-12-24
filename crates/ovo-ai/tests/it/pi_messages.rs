@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use ovo_ai::api::pi_messages::{PiMessagesApi, PiMessagesOptions, PiMessagesRequest};
+use ovo_ai::api::pi_messages::{PiMessagesApi, PiMessagesOptions};
 use ovo_ai::auth::env::{Env, MapEnv};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
@@ -216,7 +216,7 @@ async fn pi_messages_request() {
         let request = prepared.unwrap_or_else(|e| panic!("{name}: prepare: {e}"));
         assert_eq!(
             case["request"]["method"].as_str(),
-            Some(PiMessagesRequest::METHOD),
+            Some("POST"),
             "{name}: vector method"
         );
         assert_eq!(
@@ -236,5 +236,35 @@ async fn pi_messages_request() {
             expected,
             "{name}: headers"
         );
+    }
+}
+
+#[tokio::test]
+async fn pi_messages_prepare_debug_hides_request_values() {
+    let mut case = vectors()[0].clone();
+    case["model"]["baseUrl"] = serde_json::json!("https://user:password@example.test");
+    case["options"]["headers"] = serde_json::json!({"x-api-key": "header-secret"});
+    let model: ovo_ai::types::model::Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    let context: ovo_ai::types::context::Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let transcript = normalize_context(&context);
+    let options = pi_messages_options(&case["options"]);
+    let api = PiMessagesApi::new(http(), ambient(&case));
+
+    let request = api
+        .prepare(&model, &transcript, &options)
+        .await
+        .unwrap_or_else(|e| panic!("prepare: {e}"));
+    let debug = format!("{request:?}");
+
+    for hidden in [
+        "radius-test-key",
+        "header-secret",
+        "password",
+        "example.test",
+        "hello",
+    ] {
+        assert!(!debug.contains(hidden), "{hidden} visible in {debug}");
     }
 }

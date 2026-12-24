@@ -454,6 +454,7 @@
         "wall-clock",
         "engine-error-text",
         "terminal-error-message",
+        "header-error-values",
         "error-stacks",
         "credential-redaction"
       ]

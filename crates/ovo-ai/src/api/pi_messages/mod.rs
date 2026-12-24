@@ -67,18 +67,12 @@ pub struct PiMessagesRequest {
     pub body: Vec<u8>,
 }
 
-impl PiMessagesRequest {
-    /// The only method this adapter prepares.
-    pub const METHOD: &'static str = "POST";
-}
-
 impl std::fmt::Debug for PiMessagesRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PiMessagesRequest")
-            .field("url", &self.url)
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
-            .field("body", &format_args!("{} bytes", self.body.len()))
-            .finish()
+            .field("body_len", &self.body.len())
+            .finish_non_exhaustive()
     }
 }
 
@@ -152,9 +146,31 @@ fn messages_url(base_url: &str, debug: bool) -> Result<String, String> {
     let mut url = url::Url::parse(&format!("{}/messages", base_url.trim_end_matches('/')))
         .map_err(|_| String::from("Invalid URL"))?;
     if debug {
-        url.query_pairs_mut().append_pair("debug", "1");
+        set_query_parameter(&mut url, "debug", "1");
     }
     Ok(url.into())
+}
+
+/// `URLSearchParams.set`: replace the first occurrence, remove later
+/// duplicates and append when the key is absent.
+fn set_query_parameter(url: &mut url::Url, key: &str, value: &str) {
+    let mut pairs = Vec::new();
+    let mut replaced = false;
+    for (name, existing) in url.query_pairs() {
+        if name == key {
+            if !replaced {
+                pairs.push((name.into_owned(), value.to_owned()));
+                replaced = true;
+            }
+        } else {
+            pairs.push((name.into_owned(), existing.into_owned()));
+        }
+    }
+    if !replaced {
+        pairs.push((key.to_owned(), value.to_owned()));
+    }
+    url.set_query(None);
+    url.query_pairs_mut().extend_pairs(pairs);
 }
 
 /// The pre-hook payload: keys in upstream insertion order, with only
