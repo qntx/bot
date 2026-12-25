@@ -168,6 +168,7 @@ pub type ProviderHeaders = Map<String, Value>;
 
 /// `providerHeadersToRecord`: later sources override; a `null` removes
 /// the name; the surviving entry keeps its last-written display case.
+///
 /// Iteration follows JavaScript object property order. `undefined` when
 /// nothing is left.
 #[must_use]
