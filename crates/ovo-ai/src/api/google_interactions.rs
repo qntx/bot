@@ -1307,6 +1307,8 @@ struct ParsedProviderError {
     facts: super::google_interactions_error_scan::MessageFacts,
     /// The display-safe rendering, bounded like other provider errors.
     display_message: String,
+    /// Original `ErrorInfo` reason for classification only; it is never
+    /// published, so redaction must not rewrite it.
     reason: Option<String>,
     quota_limit_zero: bool,
     quota_allowance: bool,
@@ -1384,10 +1386,6 @@ impl ParsedProviderError {
         self.message = redacted;
         self.display_message =
             truncate_error_text_with_len(&self.message, display_len, MAX_PROVIDER_ERROR_BODY_CHARS);
-        self.reason = self
-            .reason
-            .as_deref()
-            .map(|reason| redactor.redact_text(reason));
     }
 }
 

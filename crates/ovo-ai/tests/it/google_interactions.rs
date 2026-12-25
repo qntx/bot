@@ -1657,6 +1657,29 @@ data: {"event_type":"interaction.completed","interaction":{"id":"interaction-cle
 }
 
 #[tokio::test]
+async fn google_interactions_classifies_reason_before_redaction() {
+    let token = "SERVICE_DISABLED";
+    let body = r#"{"error":{"message":"Permission denied.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED"}]}}"#;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(403).set_body_string(body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (model, context) = fixture(server.uri());
+    let api = new_api();
+    let message = api
+        .stream_with(&model, normalize_context(&context), token_options(token))
+        .result()
+        .await;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("403 Permission denied. The Google AI Ultra plan is currently unavailable in Pi."),
+        "credential redaction must not change the original ErrorInfo classification"
+    );
+}
+
+#[tokio::test]
 async fn google_interactions_redacts_credentials_before_display_truncation() {
     let token = "truncation-boundary-marker-token";
     let prefix = "x".repeat(3_990);
