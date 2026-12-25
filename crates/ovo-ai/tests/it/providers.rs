@@ -727,11 +727,7 @@ fn local_model_base_url(server: &MockServer, base_url: &str, provider: &str) -> 
         .unwrap_or_else(|| panic!("{provider}: baseUrl {base_url} has no scheme"))
         .1;
     let path = authority.find('/').map_or("", |index| &authority[index..]);
-    if path.is_empty() {
-        server.uri()
-    } else {
-        format!("{}{path}", server.uri())
-    }
+    format!("{}{path}", server.uri())
 }
 
 fn captured_api_options(value: &Value) -> StreamOptions {
