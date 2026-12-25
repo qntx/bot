@@ -17,7 +17,8 @@
     reason = "branch structure mirrors upstream object construction"
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ovo_agent::AgentMessage;
@@ -245,7 +246,7 @@ pub enum AppendError {
     #[error("failed to write session file {}", path.display())]
     Write {
         /// The session file.
-        path: std::path::PathBuf,
+        path: PathBuf,
         /// The I/O error.
         #[source]
         source: std::io::Error,
@@ -259,6 +260,40 @@ pub enum BranchError {
     /// The entry does not exist.
     #[error("Entry {0} not found")]
     EntryNotFound(String),
+}
+
+/// Why a branch export failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BranchExportError {
+    /// A trailing entry does not continue the exported branch as a valid entry.
+    #[error("invalid trailing entry {index}: {reason}")]
+    InvalidEntry {
+        /// Zero-based trailing entry index.
+        index: usize,
+        /// What is invalid.
+        reason: String,
+    },
+    /// The output path names the source session file.
+    #[error("export destination {} aliases source session file {}", output.display(), source_file.display())]
+    SourceConflict {
+        /// The resolved output path.
+        output: PathBuf,
+        /// The source session file.
+        source_file: PathBuf,
+    },
+    /// Serializing an output record failed.
+    #[error("failed to serialize branch export")]
+    Json(#[source] JsonError),
+    /// Reading or writing the export destination failed.
+    #[error("failed to export session branch to {}", path.display())]
+    Io {
+        /// The resolved output path.
+        path: PathBuf,
+        /// The I/O error.
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// Why a new session could not be started.
@@ -1182,6 +1217,101 @@ impl Session {
             .extend(label_lines.into_iter().map(Entry::from_map));
         self.rebuild_index();
         Ok(())
+    }
+
+    /// Serialize the active branch as a fresh version 3 JSONL session.
+    ///
+    /// The exported header keeps the session id and cwd but receives the
+    /// current timestamp. Branch entries keep their ids and other fields;
+    /// their `parentId` chain is rewritten to the linear exported order.
+    /// `trailing` receives the final exported parent and the header
+    /// timestamp and appends export-only entries.
+    ///
+    /// # Errors
+    /// Returns [`BranchExportError::Json`] when a record cannot be serialized.
+    pub fn serialize_branch(
+        &self,
+        trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
+    ) -> Result<String, BranchExportError> {
+        let timestamp = js::to_iso_string(self.sources.now_ms());
+        self.serialize_branch_at(trailing, &timestamp)
+    }
+
+    pub(crate) fn serialize_branch_at(
+        &self,
+        trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
+        timestamp: &str,
+    ) -> Result<String, BranchExportError> {
+        let branch: Vec<(Option<String>, Map<String, Value>)> = self
+            .branch_path(None)
+            .into_iter()
+            .map(|entry| (entry.id().map(str::to_owned), entry.as_map().clone()))
+            .collect();
+
+        let mut records: Vec<Map<String, Value>> = Vec::with_capacity(branch.len() + 1);
+        let mut header = Map::new();
+        header.insert("type".to_owned(), Value::String("session".to_owned()));
+        header.insert("version".to_owned(), Value::Number(3.into()));
+        header.insert("id".to_owned(), Value::String(self.session_id().to_owned()));
+        header.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
+        header.insert("cwd".to_owned(), Value::String(self.cwd.clone()));
+        records.push(header);
+
+        let mut parent_id: Option<String> = None;
+        let mut exported_ids = HashSet::new();
+        for (id, mut copy) in branch {
+            let parent = match &parent_id {
+                Some(parent) => Value::String(parent.clone()),
+                None => Value::Null,
+            };
+            copy.insert("parentId".to_owned(), parent);
+            if let Some(id) = &id {
+                exported_ids.insert(id.clone());
+            }
+            parent_id = id;
+            records.push(copy);
+        }
+
+        let trailing_entries = trailing(parent_id.as_deref(), timestamp);
+        let mut expected_parent = parent_id.as_deref();
+        for (index, entry) in trailing_entries.iter().enumerate() {
+            let invalid = |reason: String| BranchExportError::InvalidEntry { index, reason };
+            if entry.entry_type() == Some("session") {
+                return Err(invalid(
+                    "session headers cannot be trailing entries".to_owned(),
+                ));
+            }
+            let Some(id) = entry.id().filter(|id| !id.is_empty()) else {
+                return Err(invalid("id must be a non-empty string".to_owned()));
+            };
+            if !exported_ids.insert(id.to_owned()) {
+                return Err(invalid(format!("duplicate id {id}")));
+            }
+            let parent_matches = match (entry.as_map().get("parentId"), expected_parent) {
+                (Some(Value::Null), None) => true,
+                (Some(Value::String(actual)), Some(expected)) => actual == expected,
+                _ => false,
+            };
+            if !parent_matches {
+                return Err(invalid(
+                    "parentId must continue the exported branch".to_owned(),
+                ));
+            }
+            expected_parent = Some(id);
+        }
+
+        records.extend(trailing_entries.into_iter().map(Entry::into_map));
+
+        let mut out = String::new();
+        for record in &records {
+            out.push_str(&json::to_string(record).map_err(BranchExportError::Json)?);
+            out.push('\n');
+        }
+        Ok(out)
+    }
+
+    pub(crate) fn export_timestamp(&self) -> String {
+        js::to_iso_string(self.sources.now_ms())
     }
 
     /// Every line serialized compactly plus `"\n"`, in original order.
