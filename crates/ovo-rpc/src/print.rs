@@ -4,10 +4,10 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use futures::StreamExt;
 use futures::future::BoxFuture;
-use ovo_harness::{AgentSession, AgentSessionRuntime, RebindSession, SessionEvent};
-use tokio::sync::{mpsc, watch};
+use futures::{FutureExt, Stream, StreamExt};
+use ovo_harness::{AgentSession, AgentSessionRuntime, RebindSession, SessionEvent, SessionEvents};
+use tokio::sync::watch;
 
 use crate::event_json::to_json_event;
 use crate::jsonl::JsonlEncoder;
@@ -242,7 +242,7 @@ enum ForwardError {
     Prompt(String),
 }
 
-type Subscription = Arc<tokio::sync::Mutex<mpsc::Receiver<SessionEvent>>>;
+type Subscription = Arc<tokio::sync::Mutex<Option<SessionEvents>>>;
 
 struct PrintRebind {
     subscription: Option<Subscription>,
@@ -253,7 +253,7 @@ impl RebindSession for PrintRebind {
     fn rebind<'a>(&'a mut self, runtime: &'a mut AgentSessionRuntime) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let Some(subscription) = &self.subscription {
-                *subscription.lock().await = runtime.session().subscribe();
+                *subscription.lock().await = Some(runtime.session().subscribe());
             }
             for diagnostic in runtime.take_unreported_diagnostics() {
                 write_diagnostic(&self.stderr, &diagnostic);
@@ -272,11 +272,11 @@ async fn write_session_event(
 }
 
 async fn drain_subscription(
-    receiver: &mut mpsc::Receiver<SessionEvent>,
+    receiver: &mut (impl Stream<Item = SessionEvent> + Unpin + Send),
     writer: &mut StdoutWriter,
 ) -> Result<(), ForwardError> {
     writer.drain().await?;
-    while let Ok(event) = receiver.try_recv() {
+    while let Some(Some(event)) = receiver.next().now_or_never() {
         write_session_event(writer, &event).await?;
         writer.drain().await?;
     }
@@ -284,14 +284,14 @@ async fn drain_subscription(
 }
 
 async fn next_event(
-    subscription: &mut Option<&mut mpsc::Receiver<SessionEvent>>,
+    subscription: &mut Option<SessionEvents>,
     writer: &mut StdoutWriter,
 ) -> Result<SessionEvent, ForwardError> {
     let Some(events) = subscription else {
         return std::future::pending().await;
     };
     writer.drain().await?;
-    events.recv().await.ok_or(ForwardError::Closed)
+    events.next().await.ok_or(ForwardError::Closed)
 }
 
 async fn run_one_prompt(
@@ -302,9 +302,8 @@ async fn run_one_prompt(
 ) -> Result<(), ovo_harness::PromptError> {
     let mut options = ovo_harness::PromptOptions::default();
     options.images = prompt.images;
-    if let ovo_harness::PromptOutcome::Started(mut run) =
-        session.prompt(prompt.text, options).await?
-    {
+    let disposition = session.prompt(prompt.text, options).await?;
+    if let ovo_harness::PromptOutcome::Started(mut run) = disposition {
         if let Some(error) = &run.expansion_error {
             stderr_line(
                 stderr,
@@ -330,7 +329,7 @@ async fn run_one_prompt(
 async fn drive_prompt(
     session: &AgentSession,
     prompt: PrintPrompt,
-    mut subscription: Option<&mut mpsc::Receiver<SessionEvent>>,
+    subscription: &mut Option<SessionEvents>,
     writer: &mut StdoutWriter,
     stderr: &SharedStderr,
     signal: &mut watch::Receiver<u8>,
@@ -343,7 +342,7 @@ async fn drive_prompt(
         tokio::select! {
             biased;
             _ = signal.changed() => break Ok(()),
-            event = next_event(&mut subscription, writer) => {
+            event = next_event(subscription, writer) => {
                 let result = match event {
                     Ok(event) => write_session_event(writer, &event).await,
                     Err(error) => Err(error),
@@ -430,9 +429,9 @@ async fn run_prompts(
             .map_err(|error| ForwardError::Prompt(error.to_string()))?;
         writer.write(JsonlEncoder::encode(&header)?).await?;
         writer.drain().await?;
-        Some(Arc::new(tokio::sync::Mutex::new(
+        Some(Arc::new(tokio::sync::Mutex::new(Some(
             runtime.session().subscribe(),
-        )))
+        ))))
     } else {
         None
     };
@@ -446,29 +445,30 @@ async fn run_prompts(
             break;
         }
         let mut events = match &subscription {
-            Some(stream) => Some(stream.lock().await),
+            Some(stream) => stream.lock().await.take(),
             None => None,
         };
         let result = drive_prompt(
             runtime.session(),
             prompt,
-            events.as_deref_mut(),
+            &mut events,
             writer,
             stderr,
             signal,
             executor,
         )
         .await;
-        if let Some(events) = events.as_deref_mut() {
-            if prompts.peek().is_none() || result.is_err() {
-                events.close();
-            }
-            if matches!(result, Ok(()) | Err(ForwardError::Prompt(_))) {
-                drain_subscription(events, writer).await?;
-            }
+        if let Some(stream) = &mut events
+            && matches!(result, Ok(()) | Err(ForwardError::Prompt(_)))
+        {
+            drain_subscription(stream, writer).await?;
         }
-        drop(events);
         result?;
+        if let Some(subscription) = &subscription
+            && prompts.peek().is_some()
+        {
+            *subscription.lock().await = events;
+        }
     }
     Ok(())
 }
@@ -633,19 +633,14 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            let (sender, mut receiver) = mpsc::channel(4);
             let mut writer = StdoutWriter::spawn(
                 Box::new(std::io::sink()),
                 &tokio::runtime::Handle::current(),
             );
-            sender
-                .send(SessionEvent::MessageUpdate {
-                    message: user_message(),
-                    assistant_message_event: ovo_ai::stream::AssistantMessageEvent::Start,
-                })
-                .await
-                .expect("send");
-            drop(sender);
+            let mut receiver = futures::stream::iter([SessionEvent::MessageUpdate {
+                message: user_message(),
+                assistant_message_event: ovo_ai::stream::AssistantMessageEvent::Start,
+            }]);
             let result = drain_subscription(&mut receiver, &mut writer).await;
             assert!(matches!(
                 result,
@@ -662,11 +657,9 @@ mod tests {
             .build()
             .expect("runtime");
         runtime.block_on(async {
-            let (sender, mut receiver) = mpsc::channel(4);
             let mut writer =
                 StdoutWriter::spawn(Box::new(BrokenStdout), &tokio::runtime::Handle::current());
-            sender.send(SessionEvent::AgentStart).await.expect("send");
-            drop(sender);
+            let mut receiver = futures::stream::iter([SessionEvent::AgentStart]);
             let result = drain_subscription(&mut receiver, &mut writer).await;
             assert!(matches!(
                 result,

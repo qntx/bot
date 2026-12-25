@@ -7,6 +7,9 @@ pub mod anthropic_messages;
 /// `azure-openai-responses` — the Azure OpenAI Responses API adapter.
 #[cfg(feature = "http")]
 pub mod azure_openai_responses;
+/// `bedrock-converse-stream` — the Amazon Bedrock ConverseStream adapter.
+#[cfg(feature = "bedrock")]
+pub mod bedrock_converse_stream;
 pub mod constrained_sampling;
 pub mod github_copilot;
 /// `google-generative-ai` — the Gemini Developer API adapter.
@@ -17,6 +20,8 @@ pub mod google_vertex;
 /// `mistral-conversations` — the Mistral Chat Completions API adapter.
 #[cfg(feature = "http")]
 pub mod mistral_conversations;
+#[cfg(feature = "http")]
+pub mod openai_codex_responses;
 /// `openai-completions` — the OpenAI Chat Completions API adapter.
 pub mod openai_completions;
 pub mod openai_prompt_cache;

@@ -2861,3 +2861,168 @@ async fn overlay_provider_replaces_the_catalog_and_delegates_requests() {
     let result = stream.result().await;
     assert_eq!(result.stop_reason, StopReason::Stop);
 }
+
+struct CodexRecorder(TestProvider);
+impl ovo_ai::provider::ChatApi for CodexRecorder {
+    fn stream(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: StreamOptions,
+    ) -> AssistantStream {
+        self.0.stream(model, context, options)
+    }
+}
+
+fn codex_registry(
+    credentials: Arc<dyn CredentialStore>,
+    model: &Model,
+    recorder: Arc<CodexRecorder>,
+) -> Arc<Models> {
+    use std::collections::BTreeMap;
+
+    use ovo_ai::provider::{ApiDispatch, ProviderSpec, create_provider};
+    let mut options = CreateModelsOptions::default();
+    options.credentials = Some(credentials);
+    let models = create_models(options);
+    let oauth = ovo_ai::auth::resolve::openai_codex_oauth();
+    assert_eq!(
+        oauth.name, "OpenAI (ChatGPT Plus/Pro)",
+        "OAuth display name"
+    );
+    let provider = create_provider(ProviderSpec {
+        id: model.provider.as_str().into(),
+        name: None,
+        base_url: None,
+        headers: None,
+        auth: ProviderAuth {
+            api_key: None,
+            oauth: Some(oauth),
+        },
+        models: vec![AnyModel::Chat(Box::new(model.clone()))],
+        api: Some(ApiDispatch::Single(recorder)),
+        images: BTreeMap::new(),
+        classifiers: BTreeMap::new(),
+        fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
+    })
+    .unwrap_or_else(|e| panic!("{e}"));
+    models.set_provider(Arc::new(provider));
+    models
+}
+
+/// parity: AI-API-CODEX
+#[tokio::test]
+async fn codex_stored_oauth_resolution() {
+    const ID: &str = "openai-codex";
+    const FUTURE: f64 = 4_102_444_800_000.0;
+    let recorder = Arc::new(CodexRecorder(TestProvider::new(ID)));
+    let model = test_model(ID, "codex");
+    let start = |credentials| codex_registry(credentials, &model, Arc::clone(&recorder));
+    let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let models = start(Arc::clone(&store));
+    let overrides = AuthResolutionOverrides {
+        api_key: Some("caller".into()),
+        ..AuthResolutionOverrides::default()
+    };
+    let mut options = StreamOptions::default();
+    options.api_key = overrides.api_key.clone();
+    for credential in [
+        None,
+        Some(Credential::ApiKey(ApiKeyCredential {
+            key: Some("wrong".into()),
+            env: None,
+        })),
+    ] {
+        if let Some(c) = credential {
+            models.login(ID, c).await.unwrap();
+        }
+        assert!(
+            models
+                .get_auth(ProviderOrModel::Id(ID), &overrides)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        let result = models
+            .complete(&model, &context(), Some(options.clone()))
+            .await;
+        assert_eq!(
+            result.error_message.as_deref(),
+            Some("Provider is not configured: openai-codex")
+        );
+    }
+    let credential = |access: &str, expires| {
+        Credential::OAuth(OAuthCredential {
+            access: access.into(),
+            refresh: "private-refresh".into(),
+            expires,
+            extra: json!({"accountId":"private-account"})
+                .as_object()
+                .unwrap()
+                .clone(),
+            key_order: vec![],
+        })
+    };
+    for c in [credential("stale", 0.0), credential("", FUTURE)] {
+        models.login(ID, c.clone()).await.unwrap();
+        assert_eq!(
+            models.check_auth(ID).await.unwrap().unwrap().kind.as_str(),
+            "oauth"
+        );
+        let error = models
+            .get_auth(ProviderOrModel::Id(ID), &overrides)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ModelsErrorCode::Oauth);
+        assert_eq!(error.to_string(), "OAuth refresh failed for openai-codex");
+        assert_eq!(store.read(ID).await.unwrap(), Some(c));
+    }
+    let first = credential("first-access", FUTURE);
+    models.login(ID, first.clone()).await.unwrap();
+    let snapshot = models
+        .get_auth(ProviderOrModel::Id(ID), &overrides)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(snapshot.source.as_deref(), Some("OAuth"));
+    assert!(snapshot.env.is_none());
+    models
+        .login(ID, credential("second-access", FUTURE))
+        .await
+        .unwrap();
+    for registry in [models, start(store)] {
+        let result = registry
+            .complete(&model, &context(), Some(options.clone()))
+            .await;
+        assert_eq!(result.stop_reason, StopReason::Stop);
+    }
+    assert!(
+        snapshot
+            .auth
+            .api_key
+            .as_ref()
+            .is_some_and(|key| key.expose_secret() == "first-access")
+    );
+    let debug = format!("{first:?} {snapshot:?}");
+    for secret in ["first-access", "private-refresh", "private-account"] {
+        assert!(!debug.contains(secret));
+    }
+    let error = start(Arc::new(FailingStore))
+        .get_auth(ProviderOrModel::Id(ID), &overrides)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ModelsErrorCode::Auth);
+    assert_eq!(
+        error.to_string(),
+        "Credential store read failed for openai-codex"
+    );
+    let calls = recorder.0.calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert!(
+        calls
+            .iter()
+            .all(|(_, o)| o.api_key.as_ref().unwrap().expose_secret() == "second-access")
+    );
+}

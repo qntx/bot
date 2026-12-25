@@ -6,6 +6,7 @@ pub mod events;
 pub mod queue;
 mod recovery;
 mod reload;
+mod route;
 pub mod stats;
 pub mod tree;
 
@@ -35,9 +36,10 @@ use ovo_session::{NewEntry, SessionManager, Sources};
 use ovo_tools::{Executor, ToolContext};
 pub use queue::{ClearedQueues, StreamingBehavior};
 pub use reload::ReloadError;
+use route::Route;
+pub use route::SessionEvents;
 use serde_json::{Map, Value};
 pub use stats::{ContextUsage, SessionStats, TokenTotals};
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 pub use tree::{
     ForkMessage, NavigateTreeError, NavigateTreeOptions, NavigationRun, TreeNavigation,
@@ -232,14 +234,10 @@ pub enum PromptError {
 }
 
 #[derive(Default)]
-#[expect(
-    clippy::struct_excessive_bools,
-    reason = "active/abort/settled/compaction are independent runtime latches rather than exclusive states"
-)]
 pub(crate) struct MutableState {
-    active_sender: Option<mpsc::Sender<SessionEvent>>,
+    active_sender: Option<Route>,
     active: bool,
-    abort_requested: bool,
+    run_token: CancellationToken,
     retry_attempt: u32,
     retry_cancel: Option<Arc<tokio::sync::Notify>>,
     settled: Option<Settled>,
@@ -250,11 +248,11 @@ pub(crate) struct MutableState {
     branch_summary_token: Option<CancellationToken>,
     prompt_preflight: u32,
     manual_compaction_active: bool,
-    manual_compaction_sender: Option<mpsc::Sender<SessionEvent>>,
+    manual_compaction_sender: Option<Route>,
     manual_compaction_settled: Option<Settled>,
-    navigation_sender: Option<mpsc::Sender<SessionEvent>>,
+    navigation_sender: Option<Route>,
     navigation_settled: Option<Settled>,
-    subscribers: Vec<mpsc::Sender<SessionEvent>>,
+    subscribers: Vec<Route>,
     /// Steering mirror texts (`_steeringMessages`), in queue order.
     steering_messages: Vec<String>,
     /// Follow-up mirror texts (`_followUpMessages`), in queue order.
@@ -414,33 +412,9 @@ impl Shared {
         self.settings().block_images()
     }
 
-    async fn emit(&self, event: SessionEvent) {
-        let (active_sender, manual_sender, navigation_sender, subscribers) = {
-            let state = self.lock();
-            (
-                state.active_sender.clone(),
-                state.manual_compaction_sender.clone(),
-                state.navigation_sender.clone(),
-                state.subscribers.clone(),
-            )
-        };
-        for sender in <[_; 3]>::from((active_sender, manual_sender, navigation_sender))
-            .into_iter()
-            .flatten()
-            .chain(subscribers)
-        {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the event channel may close when its run drops the receiver mid-stream; the runtime must keep emitting"
-            )]
-            let _ = sender.send(event.clone()).await;
-        }
-        self.lock().subscribers.retain(|sender| !sender.is_closed());
-    }
-
     /// `_emitQueueUpdate` (agent-session.ts L1133-L1140): copies of both
     /// mirror arrays.
-    async fn emit_queue_update(&self) {
+    fn emit_queue_update(&self) {
         let (steering, follow_up) = {
             let state = self.lock();
             (
@@ -448,11 +422,10 @@ impl Shared {
                 state.follow_up_messages.clone(),
             )
         };
-        self.emit(SessionEvent::QueueUpdate {
+        self.emit(&SessionEvent::QueueUpdate {
             steering,
             follow_up,
-        })
-        .await;
+        });
     }
 
     async fn append(
@@ -550,7 +523,7 @@ impl Listener {
     /// then normalize queued images with the current model. Returns the
     /// message downstream events and persistence must use when it differs
     /// from the delivered one.
-    async fn delivery_time_user_message(&self, message: &AgentMessage) -> Option<AgentMessage> {
+    fn delivery_time_user_message(&self, message: &AgentMessage) -> Option<AgentMessage> {
         let AgentMessage::User(user) = message else {
             return None;
         };
@@ -576,7 +549,7 @@ impl Listener {
             }
         };
         if removed {
-            self.shared.emit_queue_update().await;
+            self.shared.emit_queue_update();
         }
 
         // Normalize queued images at delivery (#11738), before events and
@@ -620,7 +593,7 @@ impl Listener {
             && matches!(message, AgentMessage::User(_))
         {
             self.shared.lock().overflow_recovery_attempted = false;
-            self.delivery_time_user_message(message).await
+            self.delivery_time_user_message(message)
         } else {
             None
         };
@@ -643,12 +616,13 @@ impl Listener {
                 substituted = Some(normalized);
             }
         }
+        let token = self.shared.lock().run_token.clone();
         if let AgentEvent::AgentEnd { messages } = event {
             let (attempt, aborted, pairs) = {
                 let mut state = self.shared.lock();
                 (
                     state.retry_attempt,
-                    state.abort_requested,
+                    state.run_token.is_cancelled(),
                     std::mem::take(&mut state.normalized_messages),
                 )
             };
@@ -665,16 +639,19 @@ impl Listener {
                 self.shared.retry_config(),
             );
             self.shared
-                .emit(SessionEvent::AgentEnd {
-                    messages: messages.clone(),
-                    will_retry,
-                })
+                .emit_output(
+                    SessionEvent::AgentEnd {
+                        messages: messages.clone(),
+                        will_retry,
+                    },
+                    &token,
+                )
                 .await;
         } else if let Some(mut forwarded) = SessionEvent::from_agent(event) {
             if let Some(message) = &substituted {
                 substitute_event_message(&mut forwarded, message);
             }
-            self.shared.emit(forwarded).await;
+            self.shared.emit_output(forwarded, &token).await;
         }
 
         let AgentEvent::MessageEnd { message } = event else {
@@ -690,13 +667,11 @@ impl Listener {
             self.shared.lock().run_last_assistant = Some(assistant.as_ref().clone());
             let retry_success = self.complete_retry(assistant);
             if let Some(attempt) = retry_success {
-                self.shared
-                    .emit(SessionEvent::AutoRetryEnd {
-                        success: true,
-                        attempt,
-                        final_error: None,
-                    })
-                    .await;
+                self.shared.emit(&SessionEvent::AutoRetryEnd {
+                    success: true,
+                    attempt,
+                    final_error: None,
+                });
             }
         }
     }
@@ -747,8 +722,10 @@ impl std::fmt::Debug for PromptOutcome {
 }
 
 /// Event stream of one prompt. It closes after [`SessionEvent::AgentSettled`].
+/// An unread run stops the agent at 256 events. Read it, drop it, call
+/// [`Self::outcome`] or abort the run to release the agent.
 pub struct PromptRun {
-    receiver: mpsc::Receiver<SessionEvent>,
+    receiver: SessionEvents,
     outcome: SharedFuture<oneshot::Receiver<Result<(), PromptError>>>,
     /// Skill expansion failure of this prompt; print mode writes it as
     /// `Extension error (<path>): <message>`.
@@ -768,7 +745,7 @@ impl Stream for PromptRun {
         mut self: Pin<&mut Self>,
         context: &mut TaskContext<'_>,
     ) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(context)
+        Pin::new(&mut self.receiver).poll_next(context)
     }
 }
 
@@ -776,8 +753,7 @@ impl PromptRun {
     /// Wait for the post-run loop and return its outcome.
     ///
     /// The event receiver closes first: a caller that skips the stream must
-    /// not apply backpressure, or a run with more events than the channel
-    /// capacity would block `Shared::emit` before it could settle.
+    /// not apply backpressure while waiting for settlement.
     ///
     /// # Errors
     /// Returns a settings failure reached after the run. A failure message in
@@ -1739,9 +1715,7 @@ impl AgentSession {
             // Upstream decrements `_promptPreflightCount` in the `finally`
             // after `_queuePrompt` returns, so tree navigation remains
             // blocked while this queue operation emits its update.
-            return self
-                .queue_prompt(text, images, streaming_behavior, expansion_error)
-                .await;
+            return self.queue_prompt(text, images, streaming_behavior, expansion_error);
         }
 
         let Some(model) = self.model() else {
@@ -1766,26 +1740,24 @@ impl AgentSession {
         // The double-check (agent-session.ts L2340-L2347, #12186): the auth
         // probe awaited, so a prior run may have started meanwhile.
         if self.shared.lock().active {
-            return self
-                .queue_prompt(text, images, streaming_behavior, expansion_error)
-                .await;
+            return self.queue_prompt(text, images, streaming_behavior, expansion_error);
         }
 
         // Upstream activates the run before `_prepareRun`, so overflow and
         // threshold compaction events emitted during pre-prompt preparation
         // are part of this prompt stream.
-        let (sender, receiver) = mpsc::channel(256);
+        let (sender, receiver) = Route::channel();
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         let (settled_sender, settled) = Settled::new();
         {
             let mut state = self.shared.lock();
             state.active = true;
-            state.abort_requested = false;
+            state.run_token = CancellationToken::new();
             state.retry_attempt = 0;
             state.retry_cancel = None;
             state.run_last_assistant = None;
             state.settled = Some(settled);
-            state.active_sender = Some(sender.clone());
+            state.active_sender = Some(sender);
         }
         drop(activity);
         if let Some(assistant) = compaction::run_last_assistant(&self.shared)
@@ -1794,7 +1766,6 @@ impl AgentSession {
             // `_prepareRun` throwing propagates through `_startRun`'s catch
             // (agent-session.ts L2010-L2017): same release as the Agent path.
             release_unstarted_run(&self.shared).await;
-            drop(sender);
             return Err(PromptError::Settings(error));
         }
 
@@ -1826,7 +1797,6 @@ impl AgentSession {
         bash::flush_pending_bash_messages(&self.shared).await;
         let Ok(handle) = self.agent.prompt(starting) else {
             release_unstarted_run(&self.shared).await;
-            drop(sender);
             return Err(PromptError::Agent);
         };
         let shared = Arc::clone(&self.shared);
@@ -1836,7 +1806,6 @@ impl AgentSession {
             recovery::post_run_loop(
                 agent,
                 shared,
-                sender,
                 handle,
                 model_context_window,
                 settled_sender,
@@ -1853,7 +1822,7 @@ impl AgentSession {
 
     /// `_queuePrompt` (agent-session.ts L2349-L2367): queue an expanded
     /// prompt into the active run by its streaming behavior.
-    async fn queue_prompt(
+    fn queue_prompt(
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
@@ -1863,11 +1832,11 @@ impl AgentSession {
         match streaming_behavior {
             None => Err(PromptError::AlreadyRunning),
             Some(StreamingBehavior::Steer) => {
-                self.queue_steering(text, images).await;
+                self.queue_steering(text, images);
                 Ok(PromptOutcome::Queued { expansion_error })
             }
             Some(StreamingBehavior::FollowUp) => {
-                self.queue_follow_up(text, images).await;
+                self.queue_follow_up(text, images);
                 Ok(PromptOutcome::Queued { expansion_error })
             }
         }
@@ -1875,31 +1844,23 @@ impl AgentSession {
 
     /// `_queueSteer` (agent-session.ts L2477-L2488): mirror the text, emit
     /// the update, and enqueue the user message.
-    async fn queue_steering(
-        &self,
-        text: String,
-        images: Vec<ovo_ai::types::content::ImageContent>,
-    ) {
+    fn queue_steering(&self, text: String, images: Vec<ovo_ai::types::content::ImageContent>) {
         {
             let mut state = self.shared.lock();
             state.steering_messages.push(text.clone());
         }
-        self.shared.emit_queue_update().await;
+        self.shared.emit_queue_update();
         let message = self.queued_user_message(text, images);
         self.agent.steer(message);
     }
 
     /// `_queueFollowUp` (agent-session.ts L2494-L2502).
-    async fn queue_follow_up(
-        &self,
-        text: String,
-        images: Vec<ovo_ai::types::content::ImageContent>,
-    ) {
+    fn queue_follow_up(&self, text: String, images: Vec<ovo_ai::types::content::ImageContent>) {
         {
             let mut state = self.shared.lock();
             state.follow_up_messages.push(text.clone());
         }
-        self.shared.emit_queue_update().await;
+        self.shared.emit_queue_update();
         let message = self.queued_user_message(text, images);
         self.agent.follow_up(message);
     }
@@ -1930,7 +1891,14 @@ impl AgentSession {
         }
         message
     }
+}
 
+#[expect(
+    clippy::unused_async,
+    clippy::unused_async_trait_impl,
+    reason = "queue commands must keep their public future API and take effect on first poll"
+)]
+impl AgentSession {
     /// Queue a steering message while the agent is running
     /// (`steer`, agent-session.ts L2450-L2462). Delivered after the current
     /// assistant turn finishes executing its tool calls, before the next
@@ -1952,7 +1920,7 @@ impl AgentSession {
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
         let (text, expansion_error) = self.expand_command_text(&text);
-        self.queue_steering(text, images).await;
+        self.queue_steering(text, images);
         expansion_error
     }
 
@@ -1967,7 +1935,7 @@ impl AgentSession {
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
         let (text, expansion_error) = self.expand_command_text(&text);
-        self.queue_follow_up(text, images).await;
+        self.queue_follow_up(text, images);
         expansion_error
     }
 
@@ -1983,10 +1951,12 @@ impl AgentSession {
             }
         };
         self.agent.clear_all_queues();
-        self.shared.emit_queue_update().await;
+        self.shared.emit_queue_update();
         cleared
     }
+}
 
+impl AgentSession {
     /// Number of queued messages across both queues
     /// (`pendingMessageCount`).
     #[must_use]
@@ -2100,15 +2070,15 @@ impl AgentSession {
             self.shell_environment().temp_dir,
             token.clone(),
         );
-        let shared = Arc::clone(&self.shared);
-        let id = options.id.clone();
-        let result = ovo_tools::execute_user_bash(self.executor.as_ref(), request, move |chunk| {
+        let result = ovo_tools::execute_user_bash(self.executor.as_ref(), request, |chunk| {
             on_chunk(&chunk);
-            let shared = Arc::clone(&shared);
-            let id = id.clone();
-            async move {
-                bash::emit_chunk(&shared, id, chunk).await;
-            }
+            self.shared.emit_output(
+                SessionEvent::BashExecutionUpdate {
+                    id: options.id.clone(),
+                    delta: chunk,
+                },
+                &token,
+            )
         })
         .await;
         if let Ok(result) = &result {
@@ -2182,7 +2152,7 @@ impl AgentSession {
         {
             let mut state = self.shared.lock();
             state.manual_compaction_active = true;
-            state.manual_compaction_sender = Some(sender.clone());
+            state.manual_compaction_sender = Some(sender);
             state.manual_compaction_settled = Some(settled);
         }
         drop(activity);
@@ -2194,7 +2164,6 @@ impl AgentSession {
                 package_dir,
                 custom_instructions,
                 outcome,
-                sender,
                 settled_sender,
             )
             .await;
@@ -2208,20 +2177,23 @@ impl AgentSession {
         self.shared.lock().active
     }
 
-    /// Subscribe to every session event until the returned receiver is dropped.
+    /// Subscribe to every session event. An unread subscription stops the
+    /// agent at 256 events until you read, drop it or abort the operation.
     #[must_use]
-    pub fn subscribe(&self) -> mpsc::Receiver<SessionEvent> {
-        let (sender, receiver) = mpsc::channel(256);
+    pub fn subscribe(&self) -> SessionEvents {
+        let (sender, receiver) = Route::channel();
         self.shared.lock().subscribers.push(sender);
         receiver
     }
 
     /// Abort the active run and cancel retry sleep, compaction, and branch summarization.
     pub async fn abort(&self) {
-        let (active, settled, compaction_settled, navigation_settled) = {
+        let (settled, compaction_settled, navigation_settled) = {
             let mut state = self.shared.lock();
             if state.active {
-                state.abort_requested = true;
+                // The awakened listener must reacquire this lock before returning to the agent.
+                state.run_token.cancel();
+                self.agent.abort();
             }
             if let Some(cancel) = state.retry_cancel.take() {
                 // `notify_one` stores a permit: the wake-up survives the
@@ -2235,15 +2207,11 @@ impl AgentSession {
                 token.cancel();
             }
             (
-                state.active,
                 state.settled.clone(),
                 state.manual_compaction_settled.clone(),
                 state.navigation_settled.clone(),
             )
         };
-        if active {
-            self.agent.abort();
-        }
         if let Some(settled) = settled {
             settled.wait().await;
         }
@@ -2273,15 +2241,14 @@ impl AgentSession {
             .await
             .is_ok()
         {
-            self.shared
-                .emit(SessionEvent::ThinkingLevelChanged {
-                    level: thinking_wire(level).to_owned(),
-                })
-                .await;
+            self.shared.emit(&SessionEvent::ThinkingLevelChanged {
+                level: thinking_wire(level).to_owned(),
+            });
         }
     }
 
-    /// Flush and join the session writer. The runtime must not be used after
+    /// Cancel active runs and shell commands, then flush and join the writer.
+    /// The runtime must not be used after
     /// this call.
     pub async fn close(&self) {
         drop(self.close_with_manager().await);
@@ -2293,6 +2260,7 @@ impl AgentSession {
     /// aborted turn is persisted to it before the fork's branch drops it
     /// again (agent-session-runtime.ts L357-L363, #8724).
     pub(crate) async fn close_with_manager(&self) -> Option<SessionManager> {
+        self.abort_bash();
         self.abort().await;
         self.shared.writer.close().await
     }
@@ -2329,44 +2297,19 @@ async fn release_unstarted_run(shared: &Arc<Shared>) {
 /// `Settled` sender so every waiter (including `abort()`) wakes. Dropping
 /// the sender would also resolve the waiters, which is why `abort()`
 /// cannot hang if the loop task is dropped before reaching here.
-async fn finish_post_run(
-    shared: &Arc<Shared>,
-    sender: mpsc::Sender<SessionEvent>,
-    settled: oneshot::Sender<()>,
-) {
-    let aborted = shared.lock().abort_requested;
-    // agent-session.ts L2045: the finally of `_startRun` flushes deferred
-    // bash records before the settle event closes the lifecycle. Upstream's
-    // flush and settle run with no await between them; here appends are
-    // async, so a bash result can land mid-flush. `active` clears only
-    // inside the same guard that observes the pending list empty, so a
-    // late result is either flushed by the next pass or takes the direct
-    // path in `record_bash_result` (review C6).
+async fn finish_post_run(shared: &Arc<Shared>, settled: oneshot::Sender<()>) {
+    // Flush and detach under the same empty-list check as release_unstarted_run.
     loop {
         bash::flush_pending_bash_messages(shared).await;
-        let drained = {
-            let mut state = shared.lock();
-            if state.pending_bash_messages.is_empty() {
-                state.active = false;
-                drop(state);
-                true
-            } else {
-                drop(state);
-                false
-            }
-        };
-        if drained {
+        let mut state = shared.lock();
+        if state.pending_bash_messages.is_empty() {
+            state.active = false;
+            let aborted = state.run_token.is_cancelled();
+            state.push(&SessionEvent::AgentSettled { aborted }, std::iter::empty());
+            state.active_sender = None;
             break;
         }
-    }
-    // `_emitAgentSettled` clears `_isAgentRunActive` before notifying
-    // listeners (agent-session.ts L1165-L1173). The run channel stays routed
-    // until after this event so its consumer still receives `agent_settled`.
-    shared.emit(SessionEvent::AgentSettled { aborted }).await;
-    {
-        let mut state = shared.lock();
-        state.active_sender = None;
-        state.abort_requested = false;
+        drop(state);
     }
     // Resolving the sender wakes every `Settled` waiter (and dropping it
     // would too, which is why `abort()` cannot hang if this task is dropped).
@@ -2375,7 +2318,6 @@ async fn finish_post_run(
         reason = "the receiver may already be gone on abort; resolving a settled sender is best-effort wakeup"
     )]
     let _ = settled.send(());
-    drop(sender);
 }
 
 #[cfg(test)]

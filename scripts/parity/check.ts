@@ -218,6 +218,36 @@ function checkUpstreamPackage(
 
 const ID_PATTERN = /^[A-Z]+(-[A-Z0-9]+)+$/;
 
+function positiveInteger(value: unknown): boolean {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function auditError(audit: unknown): string | undefined {
+  if (!isRecord(audit) || !positiveInteger(audit["round"])) {
+    return "audit needs a positive integer round";
+  }
+  const { issues, status } = audit;
+  if (
+    status !== "proven" &&
+    status !== "missing" &&
+    status !== "divergent" &&
+    status !== "partial"
+  ) {
+    return "audit status must be missing, divergent, partial or proven";
+  }
+  if (
+    !Array.isArray(issues) ||
+    !issues.every(positiveInteger) ||
+    new Set(issues).size !== issues.length
+  ) {
+    return "audit issues must be unique positive integers";
+  }
+  if ((status === "proven") !== (issues.length === 0)) {
+    return "audit issues must be empty for proven capabilities and nonempty for gaps";
+  }
+  return undefined;
+}
+
 /** Validate a parsed parity.json; returns one error string per violation. */
 export function checkParity(parity: unknown, fs: ParityFs, upstream = false): string[] {
   const errors: string[] = [];
@@ -241,6 +271,11 @@ export function checkParity(parity: unknown, fs: ParityFs, upstream = false): st
       seenIds.add(id);
     } else {
       errors.push("capability: missing string id");
+    }
+
+    const error = auditError(entry["audit"]);
+    if (error !== undefined) {
+      errors.push(`${id}: ${error}`);
     }
 
     const capabilityClasses = asStringArray(entry["classes"]);

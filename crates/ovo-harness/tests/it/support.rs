@@ -41,7 +41,8 @@ pub(super) async fn prompt_started(
 ) -> Result<PromptRun, ovo_harness::PromptError> {
     let mut options = PromptOptions::default();
     options.images = images;
-    match session.prompt(text, options).await? {
+    let outcome = session.prompt(text, options).await?;
+    match outcome {
         PromptOutcome::Started(run) => Ok(run),
         PromptOutcome::Queued { .. } => panic!("vector scenarios never queue a prompt"),
     }
