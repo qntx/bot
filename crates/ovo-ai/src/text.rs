@@ -269,7 +269,11 @@ fn radix_digits_to_f64(digits: &str, radix: u32) -> f64 {
     }
     let radix_bits = radix.trailing_zeros();
     let mut head = 0u64;
-    let mut significant_bits = 0usize;
+    // Only the count through 1024 significant bits affects the result: 53
+    // bits are exact, the 54th is the rounding guard, and an exponent above
+    // 1023 is Infinity. Saturating there keeps every later digit sticky work
+    // without an unbounded counter or a conversion guard.
+    let mut significant_bits = 0u16;
     let mut sticky = false;
     for &byte in digits.as_bytes() {
         let digit = match byte {
@@ -291,7 +295,7 @@ fn radix_digits_to_f64(digits: &str, radix: u32) -> f64 {
             } else {
                 sticky |= bit != 0;
             }
-            significant_bits += 1;
+            significant_bits = significant_bits.saturating_add(1).min(1024);
         }
     }
     if significant_bits == 0 {
@@ -304,7 +308,7 @@ fn radix_digits_to_f64(digits: &str, radix: u32) -> f64 {
     if head & 1 == 1 && (sticky || mantissa & 1 == 1) {
         mantissa += 1;
     }
-    let exponent = u16::try_from(significant_bits - 1).unwrap_or(u16::MAX);
+    let exponent = significant_bits - 1;
     if exponent > 1023 {
         return f64::INFINITY;
     }
@@ -444,6 +448,26 @@ mod tests {
         assert_eq!(
             js_number_from_str(concat!("0x", "ffffffffffffffffffffffffffffffff")),
             3.402_823_669_209_385e38
+        );
+        assert_eq!(
+            js_number_from_str("0x10000000000000001"),
+            1.844_674_407_370_955_2e19
+        );
+        assert_eq!(
+            js_number_from_str("0x10000000000000003"),
+            1.844_674_407_370_955_2e19
+        );
+        assert_eq!(
+            js_number_from_str(&format!("0x1{}", "0".repeat(255))),
+            1.123_558_209_288_947_4e307
+        );
+        assert_eq!(
+            js_number_from_str(&format!("0x{}", "f".repeat(255))),
+            1.123_558_209_288_947_4e307
+        );
+        assert_eq!(
+            js_number_from_str(&format!("0x{}", "f".repeat(256))),
+            f64::INFINITY
         );
         assert_eq!(js_parse_float("0x10"), 0.0);
         assert_eq!(js_parse_float("2.5 seconds"), 2.5);
