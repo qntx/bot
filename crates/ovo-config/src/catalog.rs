@@ -272,7 +272,7 @@ impl CatalogStore {
         cancelled: Option<&dyn Fn() -> bool>,
         edit: impl FnOnce(&mut Map<String, Value>),
     ) -> Result<(), CatalogStoreError> {
-        let (mut document, _lock) = self.load_locked_cancellable(cancelled)?;
+        let (mut document, lock) = self.load_locked_cancellable(cancelled)?;
         edit(&mut document.raw);
         let text = to_string_pretty_exact(&document.raw).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
@@ -280,6 +280,10 @@ impl CatalogStore {
         if cancelled.is_some_and(|cancelled| cancelled()) {
             return Err(self.cancelled());
         }
+        lock.verify().map_err(|source| CatalogStoreError::Lock {
+            path: self.path.clone(),
+            source,
+        })?;
         write_atomic(&self.path, &text, Create::Private).map_err(|source| self.io(source))
     }
 
@@ -897,6 +901,57 @@ mod tests {
         let mut entry = empty_entry();
         entry.checked_at = Some(2);
         entry
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writer_that_lost_its_lock_keeps_the_new_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("models-store.json");
+        let store_a = CatalogStore::new(&path);
+        let store_b = CatalogStore::new(&path);
+        store_a.write("alpha", &empty_entry()).unwrap();
+        let before = std::fs::read(&path).unwrap();
+
+        let calls = std::cell::Cell::new(0_usize);
+        store_a
+            .write_cancellable("alpha", &replacement_entry(), || {
+                calls.set(calls.get() + 1);
+                false
+            })
+            .unwrap();
+        let final_call = calls.get();
+        assert!(final_call >= 3, "cancellation gates missing");
+        std::fs::write(&path, &before).unwrap();
+
+        let b_bytes = std::cell::RefCell::new(Vec::new());
+        let gate_calls = std::cell::Cell::new(0_usize);
+        let result = store_a.write_cancellable("alpha", &replacement_entry(), || {
+            let call = gate_calls.get() + 1;
+            gate_calls.set(call);
+            if call == final_call {
+                crate::storage::set_epoch_time(&lock_path(&path)).unwrap();
+                store_b.write("beta", &empty_entry()).unwrap();
+                *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
+            }
+            false
+        });
+
+        let error = match result {
+            Err(error) => error,
+            Ok(()) => panic!("writer that lost its lock unexpectedly succeeded"),
+        };
+        assert!(
+            matches!(
+                error,
+                CatalogStoreError::Lock {
+                    source: LockError::Lost { .. },
+                    ..
+                }
+            ),
+            "not a lost-lock error: {error:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b_bytes.borrow().as_slice());
     }
 
     #[test]
