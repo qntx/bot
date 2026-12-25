@@ -611,6 +611,9 @@ fn branch_export_round_trips() {
         fs::read(&linked_source).expect("linked source after rejected export"),
         linked_before
     );
+    linked
+        .append(NewEntry::Message(user("after rejected alias")))
+        .expect("append still writes the linked source");
 
     let unflushed_dir = temp.path().join("unflushed-real");
     fs::create_dir_all(&unflushed_dir).expect("unflushed session dir");

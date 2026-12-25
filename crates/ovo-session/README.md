@@ -18,6 +18,6 @@ and the default destination is `session-<ISO timestamp with ':' and '.'
 replaced by '-'>.jsonl` in that working directory. Parents are created
 recursively, and the file is written through a private
 temporary sibling before an atomic replacement. Existing destinations must
-be readable files and must not alias the source session file.
-Errors before replacement leave the previous destination untouched, and the
-returned path is absolute. Exported sessions can contain personal history.
+be readable files and must not alias the source session file. A failed export
+leaves the previous destination unchanged, and the returned path is absolute.
+Exported sessions can contain personal history.
