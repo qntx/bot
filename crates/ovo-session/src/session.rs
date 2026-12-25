@@ -262,6 +262,24 @@ pub enum BranchError {
     EntryNotFound(String),
 }
 
+/// Why a trailing export entry is invalid.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidTrailingEntry {
+    /// Session headers belong only at the start of the export.
+    #[error("session headers cannot be trailing entries")]
+    SessionHeader,
+    /// Every entry needs a non-empty string id.
+    #[error("id must be a non-empty string")]
+    MissingId,
+    /// The id already occurs in the exported branch or trailing entries.
+    #[error("duplicate id {0}")]
+    DuplicateId(String),
+    /// The entry does not continue the exported branch.
+    #[error("parentId must continue the exported branch")]
+    WrongParent,
+}
+
 /// Why a branch export failed.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -272,7 +290,8 @@ pub enum BranchExportError {
         /// Zero-based trailing entry index.
         index: usize,
         /// What is invalid.
-        reason: String,
+        #[source]
+        reason: InvalidTrailingEntry,
     },
     /// The output path names the source session file.
     #[error("export destination {} aliases source session file {}", output.display(), source_file.display())]
@@ -1277,17 +1296,15 @@ impl Session {
         let trailing_entries = trailing(parent_id.as_deref(), timestamp);
         let mut expected_parent = parent_id.as_deref();
         for (index, entry) in trailing_entries.iter().enumerate() {
-            let invalid = |reason: String| BranchExportError::InvalidEntry { index, reason };
+            let invalid = |reason| BranchExportError::InvalidEntry { index, reason };
             if entry.entry_type() == Some("session") {
-                return Err(invalid(
-                    "session headers cannot be trailing entries".to_owned(),
-                ));
+                return Err(invalid(InvalidTrailingEntry::SessionHeader));
             }
             let Some(id) = entry.id().filter(|id| !id.is_empty()) else {
-                return Err(invalid("id must be a non-empty string".to_owned()));
+                return Err(invalid(InvalidTrailingEntry::MissingId));
             };
             if !exported_ids.insert(id.to_owned()) {
-                return Err(invalid(format!("duplicate id {id}")));
+                return Err(invalid(InvalidTrailingEntry::DuplicateId(id.to_owned())));
             }
             let parent_matches = match (entry.as_map().get("parentId"), expected_parent) {
                 (Some(Value::Null), None) => true,
@@ -1295,9 +1312,7 @@ impl Session {
                 _ => false,
             };
             if !parent_matches {
-                return Err(invalid(
-                    "parentId must continue the exported branch".to_owned(),
-                ));
+                return Err(invalid(InvalidTrailingEntry::WrongParent));
             }
             expected_parent = Some(id);
         }

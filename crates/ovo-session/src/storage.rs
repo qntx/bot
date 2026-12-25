@@ -1009,7 +1009,7 @@ impl SessionManager {
     /// Relative output paths resolve against `cwd`; a leading `~` component
     /// resolves against `home`. Parents are created recursively, the bytes
     /// are written to a private temporary sibling, and the destination is
-    /// replaced atomically. Existing destinations must be readable and
+    /// replaced atomically. Existing destinations must be readable
     /// files and must not alias the source session file.
     ///
     /// # Errors

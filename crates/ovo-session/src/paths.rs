@@ -1,7 +1,8 @@
 //! Path resolution, encoding, and comparison helpers.
 //!
-//! Unlike upstream `normalizePath` this does no `~` expansion or `file://`
-//! handling: callers pass already-resolved host paths.
+//! Session identity paths are already resolved by callers. `resolve_host_path`
+//! is the export destination resolver and performs the contract's leading `~`
+//! expansion without upstream's `file://` handling.
 
 use std::path::{Component, Path, PathBuf};
 
