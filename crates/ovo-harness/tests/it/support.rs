@@ -673,8 +673,13 @@ pub(super) fn perform(
                 result_object(Value::Null)
             }
             "getUserMessagesForForking" => result_object(
-                serde_json::to_value(runtime.user_messages_for_forking().await)
-                    .expect("fork messages"),
+                serde_json::to_value(
+                    runtime
+                        .user_messages_for_forking()
+                        .await
+                        .expect("session read"),
+                )
+                .expect("fork messages"),
             ),
             "compact" => {
                 let mut run = runtime.compact(None).await;

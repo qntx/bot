@@ -1226,9 +1226,9 @@
     {
       "id": "RPC-FRAMING",
       "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
-      "vectors": [],
-      "rust": ["crates/ovo-rpc/tests/jsonl.rs"],
-      "classes": [],
+      "vectors": ["vectors/harness/rpc.json"],
+      "rust": ["crates/ovo-rpc/tests/jsonl.rs", "crates/ovo-cli/tests/rpc_vectors.rs"],
+      "classes": ["engine-error-text"],
       "audit": {
         "round": 1,
         "status": "proven",
@@ -1242,14 +1242,38 @@
         "packages/coding-agent/src/modes/rpc/rpc-types.ts",
         "packages/coding-agent/src/core/output-guard.ts"
       ],
-      "vectors": [],
-      "rust": ["crates/ovo-cli/tests/rpc_shutdown.rs"],
+      "vectors": ["vectors/harness/rpc.json"],
+      "rust": ["crates/ovo-cli/tests/rpc_shutdown.rs", "crates/ovo-cli/tests/rpc_vectors.rs"],
       "classes": ["engine-error-text", "input-limits"],
       "audit": {
         "round": 1,
         "status": "proven",
         "issues": []
       }
+    },
+    {
+      "id": "RPC-RESPONSE",
+      "upstream": [
+        "packages/coding-agent/src/modes/rpc/rpc-mode.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-types.ts"
+      ],
+      "vectors": ["vectors/harness/rpc.json"],
+      "rust": ["crates/ovo-cli/tests/rpc_vectors.rs"],
+      "classes": ["engine-error-text"],
+      "audit": { "round": 1, "status": "proven", "issues": [] }
+    },
+    {
+      "id": "RPC-STATE",
+      "upstream": [
+        "packages/coding-agent/src/modes/rpc/rpc-mode.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-types.ts",
+        "packages/coding-agent/src/core/agent-session.ts",
+        "packages/coding-agent/src/core/session-manager.ts"
+      ],
+      "vectors": ["vectors/harness/rpc.json"],
+      "rust": ["crates/ovo-cli/tests/rpc_vectors.rs"],
+      "classes": ["engine-error-text"],
+      "audit": { "round": 1, "status": "proven", "issues": [] }
     },
     {
       "id": "HARNESS-PRINT-CONFIG",
@@ -2554,10 +2578,9 @@
       "milestone": "M4",
       "capability": "RPC-INTEROP"
     },
-    "packages/coding-agent/test/suite/regressions/5868-rpc-unknown-command-id.test.ts": {
-      "milestone": "M4",
-      "capability": "RPC-RESPONSE"
-    },
+    "packages/coding-agent/test/suite/regressions/5868-rpc-unknown-command-id.test.ts": [
+      "RPC-RESPONSE"
+    ],
     "packages/coding-agent/test/auth-check.test.ts": {
       "milestone": "M5",
       "capability": "CLI-AUTH"

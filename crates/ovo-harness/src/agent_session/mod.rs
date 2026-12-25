@@ -26,6 +26,7 @@ use ovo_agent::{Agent, AgentEvent, AgentListener, AgentMessage, AgentOptions, Qu
 use ovo_ai::cost::clamp_thinking_level;
 use ovo_ai::identity::ClientIdentity;
 use ovo_ai::options::SimpleStreamOptions;
+use ovo_ai::text::{content_text_blocks, js_trim};
 use ovo_ai::transcript::get_current_system_message;
 use ovo_ai::types::content::{
     StopReason, TextContent, TextOrBlocks, TextOrBlocksWithImages, UserContentBlock,
@@ -1523,6 +1524,26 @@ impl AgentSession {
     #[must_use]
     pub fn message_count(&self) -> usize {
         self.agent.message_count()
+    }
+
+    /// Last nonblank assistant reply. A normal stop ends the search even
+    /// when the reply contains no text.
+    #[must_use]
+    pub fn last_assistant_text(&self) -> Option<String> {
+        for message in self.messages().iter().rev() {
+            let AgentMessage::Assistant(reply) = message else {
+                continue;
+            };
+            let text = content_text_blocks(&reply.content, "");
+            let trimmed = js_trim(&text);
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_owned());
+            }
+            if reply.stop_reason == StopReason::Stop {
+                break;
+            }
+        }
+        None
     }
 
     /// Current agent transcript.
