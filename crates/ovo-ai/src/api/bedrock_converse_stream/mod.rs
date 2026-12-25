@@ -8,9 +8,8 @@
 mod convert;
 mod stream;
 
-pub use stream::BedrockConverseStreamApi;
-
 use serde_json::{Map, Value, json};
+pub use stream::BedrockConverseStreamApi;
 
 use crate::api::constrained_sampling::{StrictSamplingRequired, UnsupportedStrictSchema};
 use crate::auth::env::{Env, env_value};

@@ -1,7 +1,5 @@
 //! Bearer-token transport, AWS `EventStream` decoding and the Bedrock stream fold.
 
-use indexmap::IndexMap;
-use indexmap::map::Entry;
 use std::sync::Arc;
 
 use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
@@ -9,6 +7,8 @@ use aws_smithy_types::event_stream::Message;
 use base64::Engine as _;
 use bytes::{Buf, BytesMut};
 use futures::StreamExt;
+use indexmap::IndexMap;
+use indexmap::map::Entry;
 use secrecy::ExposeSecret;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
