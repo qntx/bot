@@ -728,7 +728,6 @@ fn persist_file(
         path: path.to_path_buf(),
         source,
     })?;
-    drop(lock);
     Ok(())
 }
 
