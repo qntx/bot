@@ -577,6 +577,26 @@ fn branch_export_round_trips() {
         }
     }
 
+    let root_error = persisted
+        .export_jsonl(&cwd, &home, Some(Path::new("/")), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect_err("filesystem root is rejected as a destination");
+    assert!(matches!(root_error, BranchExportError::Io { .. }));
+
+    let dangling_output = temp.path().join("dangling-output.jsonl");
+    std::os::unix::fs::symlink(temp.path().join("missing-target"), &dangling_output)
+        .expect("dangling output symlink");
+    let dangling_error = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&dangling_output),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect_err("dangling output symlink is rejected");
+    assert!(matches!(dangling_error, BranchExportError::Io { .. }));
+
     let directory_output = temp.path().join("destination-directory");
     fs::create_dir_all(&directory_output).expect("destination directory");
     let directory_error = persisted
