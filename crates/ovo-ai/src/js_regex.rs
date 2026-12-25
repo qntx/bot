@@ -101,6 +101,7 @@ pub(crate) fn compile_i_pattern(fragment: &str) -> Option<Regex> {
 }
 
 #[cfg(test)]
+#[expect(clippy::panic, reason = "test code asserts freely")]
 mod tests {
     use super::*;
 
