@@ -9,6 +9,7 @@ use ovo_session::{Entry, SessionManager};
 use serde_json::Value;
 
 use super::AgentSession;
+use crate::writer::WriteError;
 
 /// Token totals of one `SessionStats`; serializes like upstream's
 /// `tokens` object.
@@ -242,26 +243,13 @@ fn compute_stats(manager: &SessionManager, context_window: Option<u64>) -> Sessi
 impl AgentSession {
     /// `getSessionStats`: message counts and usage totals over every entry
     /// in file order, plus the current context usage.
-    pub async fn session_stats(&self) -> SessionStats {
+    ///
+    /// # Errors
+    /// Returns [`WriteError::Closed`] if the session writer has stopped.
+    pub async fn session_stats(&self) -> Result<SessionStats, WriteError> {
         let window = self.model().map(|model| model.context_window);
-        self.shared
-            .writer
-            .read(move |session| compute_stats(session, window))
+        self.read_session(move |session| compute_stats(session, window))
             .await
-            .unwrap_or_else(|| SessionStats {
-                session_file: self
-                    .session_file()
-                    .map(|f| f.to_string_lossy().into_owned()),
-                session_id: self.session_id(),
-                user_messages: 0,
-                assistant_messages: 0,
-                tool_calls: 0,
-                tool_results: 0,
-                total_messages: 0,
-                tokens: TokenTotals::default(),
-                cost: 0.0,
-                context_usage: None,
-            })
     }
 
     /// The model registry this session resolves providers against; the

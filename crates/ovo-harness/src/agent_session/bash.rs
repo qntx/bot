@@ -80,7 +80,7 @@ pub(super) async fn record_bash_result(
         return;
     };
     // The streaming check and the push share one guard (review C6): a
-    // result recorded while `finish_post_run` flushes must either join the
+    // result recorded while `post_run_loop` flushes must either join the
     // pending list before the flush re-checks it or take the direct path
     // after `active` cleared, never strand in between.
     {
@@ -102,10 +102,14 @@ pub(super) async fn flush_bash_messages(shared: &Arc<Shared>, messages: Vec<Agen
     if messages.is_empty() {
         return;
     }
+    append_bash_messages(shared, messages).await;
+    refresh_finalized_context(shared).await;
+}
+
+pub(super) async fn append_bash_messages(shared: &Arc<Shared>, messages: Vec<AgentMessage>) {
     for message in messages {
         drop(shared.append(message_entry(&message)).await);
     }
-    refresh_finalized_context(shared).await;
 }
 
 /// Drain the pending list and flush it; the upstream flush points

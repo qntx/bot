@@ -3,6 +3,7 @@ import { execFileSync, spawn } from "node:child_process";
 /* oxlint-disable no-await-in-loop -- scenarios, phases and prompts run strictly in order */
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */
 import crypto from "node:crypto";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -19,6 +20,7 @@ import {
 import { findPackageJSON, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
@@ -3976,6 +3978,29 @@ async function toolGroupSurvived(cwd: string): Promise<boolean> {
   return true;
 }
 
+function cliEnvironment(root: string, index: number): Record<string, string> {
+  return {
+    PATH: process.env["PATH"] ?? "",
+    HOME: join(root, "home"),
+    TMPDIR: join(root, "tmp"),
+    TZ: "UTC",
+    PI_CODING_AGENT_DIR: join(root, "agent"),
+    PI_PACKAGE_DIR: PACKAGE_DIR,
+    PI_OFFLINE: "1",
+    PI_FAUX_SCRIPT: join(root, "script.json"),
+    PI_FAUX_LOG: join(root, "requests.jsonl"),
+    HARNESS_T0: String(T0 + 1000 * index),
+    ...(currentConfig === undefined
+      ? {}
+      : {
+          PI_FAUX_LOG_API_KEY: "1",
+          HARNESS_SORTED_READDIR: "1",
+          PI_FAUX_API_KEY: currentConfig.fauxApiKey ?? "",
+          ...currentConfig.env,
+        }),
+  };
+}
+
 async function runCliStep(
   step: CliStep,
   index: number,
@@ -3992,26 +4017,7 @@ async function runCliStep(
   const argv = step.argv.map((arg) =>
     arg.replaceAll("$ROOT", root).replaceAll("$SESSION", session ?? ""),
   );
-  const env: Record<string, string> = {
-    PATH: process.env["PATH"] ?? "",
-    HOME: join(root, "home"),
-    TMPDIR: join(root, "tmp"),
-    TZ: "UTC",
-    PI_CODING_AGENT_DIR: join(root, "agent"),
-    PI_PACKAGE_DIR: PACKAGE_DIR,
-    PI_OFFLINE: "1",
-    PI_FAUX_SCRIPT: script,
-    PI_FAUX_LOG: log,
-    HARNESS_T0: String(T0 + 1000 * index),
-    ...(currentConfig === undefined
-      ? {}
-      : {
-          PI_FAUX_LOG_API_KEY: "1",
-          HARNESS_SORTED_READDIR: "1",
-          PI_FAUX_API_KEY: currentConfig.fauxApiKey ?? "",
-          ...currentConfig.env,
-        }),
-  };
+  const env = cliEnvironment(root, index);
   const child = spawn(process.execPath, ["--import", PRELOAD, CLI, "-e", EXTENSION, ...argv], {
     cwd,
     env,
@@ -5105,6 +5111,223 @@ function reloadScenarios(): Scenario[] {
     },
   ];
 }
+
+type Milestone =
+  | { kind: "response" | "responseSuccess" | "responseError"; id?: string }
+  | { kind: "event"; type: string }
+  | { kind: "lines"; count: number }
+  | { kind: "quiet" };
+type RpcStep = { send: string[]; waitFor: Milestone };
+
+function reached(wait: Milestone, record: JsonObject, count: number): boolean {
+  switch (wait.kind) {
+    case "lines":
+      return count >= wait.count;
+    case "event":
+      return record["type"] === wait.type;
+    case "quiet":
+      return false;
+    default:
+      return (
+        record["type"] === "response" &&
+        record["id"] === wait.id &&
+        (wait.kind === "response" || record["success"] === (wait.kind === "responseSuccess"))
+      );
+  }
+}
+
+async function runRpcScenario(
+  name: string,
+  steps: RpcStep[],
+  files: Record<string, string> = {},
+): Promise<Case> {
+  const root = scenarioRoot("ovo-rpc-");
+  const session =
+    files["work/history.jsonl"] === undefined ? ["--no-session"] : ["--session", "./history.jsonl"];
+  const argv = ["--mode", "rpc", "--model", "faux/faux-1", ...session];
+  const script = { models: [{ id: "faux-1" }], responses: [] };
+  for (const dir of ["work", "home", "tmp", "agent"]) {
+    mkdirSync(join(root, dir));
+  }
+  for (const [path, contents] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), contents.replaceAll("$ROOT", root));
+  }
+  writeFileSync(join(root, "script.json"), JSON.stringify(script));
+  const child = spawn(
+    process.execPath,
+    ["--import", PRELOAD, CLI, "--no-extensions", "-e", EXTENSION, ...argv],
+    {
+      cwd: join(root, "work"),
+      env: cliEnvironment(root, 0),
+      detached: true,
+    },
+  );
+  const closed = once(child, "close");
+  const lines = createInterface({ input: child.stdout, crlfDelay: Number.POSITIVE_INFINITY })[
+    Symbol.asyncIterator
+  ]();
+  const stdout: JsonObject[] = [];
+  let stderr = "";
+  child.stderr.setEncoding("utf8").on("data", (chunk: string) => {
+    stderr += chunk;
+  });
+  const terminate = (): void => {
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+      process.kill(-child.pid, "SIGKILL");
+    }
+  };
+  const timer = setTimeout(terminate, 120_000);
+  try {
+    for (const { send, waitFor } of steps) {
+      if (send.length > 0) {
+        child.stdin.write(`${send.join("\n")}\n`);
+      }
+      if (waitFor.kind === "quiet") {
+        child.stdin.end();
+      }
+      for (;;) {
+        const next = await lines.next();
+        if (next.done === true) {
+          if (waitFor.kind !== "quiet") {
+            throw new Error(`${name}: premature EOF: ${stderr}`);
+          }
+          break;
+        }
+        const record = asJsonObject(asJson(JSON.parse(next.value)));
+        stdout.push(record);
+        if (reached(waitFor, record, stdout.length)) {
+          break;
+        }
+      }
+    }
+    await closed;
+    if (child.exitCode !== 0) {
+      throw new Error(`${name}: pi failed: ${stderr}`);
+    }
+    const sessions: JsonObject = {};
+    walkJsonl(root, root, sessions);
+    return {
+      name,
+      input: asJsonObject(toJson({ argv, script, t0: T0, files, steps })),
+      expected: asJsonObject(
+        normalize({ stdout, stderr, exitCode: child.exitCode, files: sessions }, root),
+      ),
+      classes: name === "responses" ? ["engine-error-text"] : [],
+    };
+  } finally {
+    clearTimeout(timer);
+    terminate();
+    await closed;
+    removeRoot(root);
+  }
+}
+
+const quiet: RpcStep = { send: [], waitFor: { kind: "quiet" } };
+function query(type: string, since?: string): RpcStep {
+  const id = since ?? type;
+  return { send: [JSON.stringify({ type, id, since })], waitFor: { kind: "response", id } };
+}
+const queries = [
+  "get_state",
+  "get_messages",
+  "get_session_stats",
+  "get_fork_messages",
+  "get_commands",
+  "get_entries",
+  "get_tree",
+].map((name) => query(name));
+const timestamp = new RealDate(T0).toISOString();
+const history = [
+  { type: "session", version: 3, id: "reopened", cwd: "$ROOT/work" },
+  { type: "model_change", id: "model", parentId: null, provider: "faux", modelId: "faux-1" },
+  { type: "thinking_level_change", id: "level", parentId: "model", thinkingLevel: "off" },
+  {
+    type: "message",
+    id: "root",
+    parentId: "level",
+    message: { role: "user", content: "Start", timestamp: T0 },
+    future: { keep: true },
+  },
+  {
+    type: "message",
+    id: "sibling",
+    parentId: "root",
+    message: { role: "user", content: "Other branch", timestamp: T0 },
+  },
+  {
+    type: "message",
+    id: "answer",
+    parentId: "root",
+    message: {
+      ...reply([text("  hel"), thinking("private"), text("lo ")]),
+      api: "faux-cli",
+      provider: "faux",
+      model: "faux-1",
+    },
+  },
+  {
+    type: "message",
+    id: "aborted",
+    parentId: "answer",
+    message: {
+      ...reply([text("  ")], { stopReason: "aborted" }),
+      api: "faux-cli",
+      provider: "faux",
+      model: "faux-1",
+    },
+  },
+  { type: "label", id: "mark", parentId: "aborted", targetId: "answer", label: "Selected" },
+  { type: "session_info", id: "name", parentId: "mark", name: "Live queries" },
+]
+  .map((entry) => JSON.stringify({ ...entry, timestamp }))
+  .join("\n");
+writeVectors("vectors/harness/rpc.json", [
+  await runRpcScenario("responses", [
+    {
+      send: [
+        '{"type":"extension_ui_response","id":"ignored"}',
+        '{"type":"get_state","extra":true}\r',
+      ],
+      waitFor: { kind: "responseSuccess" },
+    },
+    { send: ['{"type":"get_state","id":""}'], waitFor: { kind: "response", id: "" } },
+    { send: ['{"type":"unknown","id":"雪"}'], waitFor: { kind: "responseError", id: "雪" } },
+    { send: ["{"], waitFor: { kind: "lines", count: 4 } },
+    { send: ['{"type":"unknown"}'], waitFor: { kind: "responseError" } },
+    {
+      send: ['{"type":"get_state","id":"after"}'],
+      waitFor: { kind: "responseSuccess", id: "after" },
+    },
+    {
+      send: ['{"type":"unknown","id":"repeat"}', '{"type":"unknown","id":"repeat"}'],
+      waitFor: { kind: "lines", count: 8 },
+    },
+    quiet,
+  ]),
+  await runRpcScenario("memory", [...queries, quiet]),
+  await runRpcScenario(
+    "persistent",
+    [
+      ...queries,
+      query("get_last_assistant_text"),
+      query("get_entries", "sibling"),
+      query("get_entries", "name"),
+      query("get_entries", "missing"),
+      quiet,
+    ],
+    {
+      "work/history.jsonl": `${history}\n`,
+      "agent/prompts/query.md": "---\ndescription: Query template\n---\nTemplate.",
+      "agent/skills/sample/SKILL.md": "---\nname: sample\ndescription: Sample skill\n---\nSample.",
+      "agent/settings.json": JSON.stringify({
+        steeringMode: "all",
+        followUpMode: "all",
+        compaction: { enabled: false },
+      }),
+    },
+  ),
+]);
 
 const sessionCases: Case[] = [];
 for (const scenario of scenarios()) {

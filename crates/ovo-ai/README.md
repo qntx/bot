@@ -57,6 +57,20 @@ one POST, reports redirects as errors to keep credentials on the original
 host, and applies `timeout_ms` (default 60 seconds) to response headers only.
 The shared idle timeout and cancellation signal also cover the response body.
 
+Custom providers can select `api::pi_messages::PiMessagesApi` through
+`ApiDispatch::Single` for gateways such as Radius. The adapter sends one POST
+with Fetch ByteString headers, the model ID, normalized transcript and
+forwarded options. It validates content indexes and uses the final tool call
+in place of streamed argument fragments. The first terminal record must fit
+within 16 MiB of response body bytes, including SSE framing and heartbeats.
+
+For HTTP errors, the adapter selects the original `error.message` and
+`error.code` before redacting credentials in diagnostic keys and text.
+It withholds a string as `<redacted>` if decoding JSON escapes reveals a
+credential or if the text still changes after eight levels, even with no
+credential headers. Incomplete bodies are transport failures. Once more
+than 64 KiB arrive, the adapter reports `response body exceeded 65536 bytes`.
+
 With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
 builds a Bedrock `ConverseStream` path and body offline, including transcript
 conversion, reasoning controls, cache points, tool configuration and the

@@ -43,6 +43,7 @@ mod dir;
 #[cfg(feature = "fuzzing")]
 pub mod fuzzing;
 pub mod keybindings;
+pub mod mcp;
 pub mod models;
 pub mod paths;
 pub mod settings;

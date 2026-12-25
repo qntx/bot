@@ -34,6 +34,8 @@ mod auth_vectors;
 mod interop_live;
 mod interop_vectors;
 mod keybindings_vectors;
+mod mcp;
+mod mcp_vectors;
 mod models_overlay;
 mod models_vectors;
 mod paths_vectors;

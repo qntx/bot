@@ -4,8 +4,8 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use futures::{FutureExt as _, StreamExt as _};
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::{ModelThinkingLevel, ThinkingLevel};
 use ovo_harness::{
@@ -16,6 +16,7 @@ use ovo_testkit::faux::{
 };
 use ovo_testkit::support::js_value_eq;
 use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
 
 /// `scenarioRoot` in generate-harness.ts: the scenario root is exactly 128
 /// characters long on every machine (a padding directory inside the mkdtemp
@@ -56,6 +57,105 @@ pub(super) async fn prompt_run(
     images: Vec<ovo_ai::types::content::ImageContent>,
 ) -> PromptRun {
     prompt_started(session, text, images).await.expect("prompt")
+}
+
+pub(super) async fn step(session: &AgentSession) {
+    assert!(
+        matches!(
+            session.read_session(|_| ()).await,
+            Ok(()) | Err(ovo_harness::WriteError::Closed)
+        ),
+        "writer fence failed"
+    );
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+}
+
+pub(super) async fn bounded<T>(session: &AgentSession, future: impl Future<Output = T>) -> T {
+    tokio::pin!(future);
+    for _ in 0..4096 {
+        if let Some(value) = future.as_mut().now_or_never() {
+            return value;
+        }
+        step(session).await;
+    }
+    panic!("exceeded 4096 steps");
+}
+
+#[derive(Default)]
+pub(super) struct Workers {
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    hold: Mutex<Option<Hold>>,
+}
+
+struct Hold {
+    index: usize,
+    entered: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
+pub(super) struct HeldTask {
+    pub(super) entered: oneshot::Receiver<()>,
+    release: oneshot::Sender<()>,
+}
+
+impl HeldTask {
+    pub(super) fn release(self) {
+        self.release.send(()).expect("release held task");
+    }
+}
+
+impl ovo_agent::Spawn for Workers {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        let mut tasks = self.tasks.lock().expect("tasks");
+        let hold = self
+            .hold
+            .lock()
+            .expect("hold")
+            .take_if(|hold| hold.index == tasks.len());
+        let handle = if let Some(hold) = hold {
+            hold.entered.send(()).expect("held task");
+            tokio::spawn(async move {
+                hold.release.await.expect("release held task");
+                task.await;
+            })
+        } else {
+            tokio::spawn(task)
+        };
+        tasks.push(handle);
+    }
+}
+
+impl Workers {
+    pub(super) fn hold_after(&self, skip: usize) -> HeldTask {
+        let index = self.tasks.lock().expect("tasks").len() + skip;
+        let (entered, wait) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        *self.hold.lock().expect("hold") = Some(Hold {
+            index,
+            entered,
+            release: resume,
+        });
+        HeldTask {
+            entered: wait,
+            release,
+        }
+    }
+
+    pub(super) async fn join_driver(&self) {
+        let driver = self.tasks.lock().expect("tasks").remove(0);
+        driver.await.expect("agent driver");
+    }
+
+    pub(super) async fn join(&self) {
+        let handles = std::mem::take(&mut *self.tasks.lock().expect("tasks"));
+        for task in handles {
+            task.await.expect("worker");
+        }
+        assert!(
+            self.tasks.lock().expect("tasks").is_empty(),
+            "outstanding workers"
+        );
+    }
 }
 
 pub(super) struct TokioSpawn;
@@ -673,8 +773,13 @@ pub(super) fn perform(
                 result_object(Value::Null)
             }
             "getUserMessagesForForking" => result_object(
-                serde_json::to_value(runtime.user_messages_for_forking().await)
-                    .expect("fork messages"),
+                serde_json::to_value(
+                    runtime
+                        .user_messages_for_forking()
+                        .await
+                        .expect("session read"),
+                )
+                .expect("fork messages"),
             ),
             "compact" => {
                 let mut run = runtime.compact(None).await;

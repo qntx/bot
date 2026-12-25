@@ -634,7 +634,7 @@ pub fn collect_paths(dir: &Path, out: &mut Vec<PathBuf>) {
 /// stat command`). Zombies are dead: in a container whose init does not
 /// reap, a killed tool's processes stay as zombies, which `kill -0` still
 /// reports as present.
-fn live_group_members(group: i64) -> Vec<String> {
+pub(super) fn live_group_members(group: i64) -> Vec<String> {
     // A missing `ps` must fail the test, not read as "no survivors".
     let ps = Command::new("ps")
         .args(["-eo", "pid,pgid,stat,args"])
@@ -656,6 +656,25 @@ fn live_group_members(group: i64) -> Vec<String> {
         })
         .map(str::to_owned)
         .collect()
+}
+
+pub(super) async fn block_writer(
+    reader: std::sync::Arc<ovo_harness::AgentSession>,
+) -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
+    let (entered, blocked) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let read = tokio::spawn(async move {
+        reader
+            .read_session(move |_| {
+                entered.send(()).expect("ready");
+                wait.recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("release");
+            })
+            .await
+            .expect("read");
+    });
+    blocked.await.expect("blocked");
+    (release, read)
 }
 
 #[cfg(test)]

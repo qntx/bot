@@ -32,6 +32,12 @@ The public surface covers:
   canonical path keys, and atomic trust updates.
 - `keybindings`: platform-dependent default keybinding definitions and
   non-migrating keybindings-file loading.
+- `mcp`: `mcp.json` loading, validation, and locked edits. The global file
+  layers under the trusted project file, project entries replace or override
+  global servers by name, and `add`/`remove`/`update` rewrite a file under a
+  lock directory with its indentation and unknown keys preserved. Secrets in
+  environment values, headers, and client secrets stay unresolved and are
+  redacted in `Debug` output.
 
 The crate performs synchronous `std::fs` I/O on the calling thread. It never
 starts a process and never reads the process environment; callers pass home

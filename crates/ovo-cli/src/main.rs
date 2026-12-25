@@ -1,7 +1,8 @@
 #![forbid(unsafe_code)]
-//! `ovo` — the print-mode coding-agent binary.
+//! `ovo` — the non-interactive coding-agent binary.
 //!
-//! `ovo` runs one non-interactive agent session per invocation: it reads a
+//! RPC mode serves local session state queries over stdin and stdout.
+//! In print mode, `ovo` reads a
 //! prompt from the command line, piped stdin, and `@file` arguments, drives
 //! the configured model with the read/bash/edit/write tools, prints the
 //! final assistant text on stdout, and exits nonzero when the request fails.
