@@ -34,6 +34,590 @@
   },
   "cases": [
     {
+      "name": "modeled-hook-members",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAADZAAAAVxTIBhYNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrU3RhcnQNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "bw==",
+        "bnQ=",
+        "ZW50Qmw=",
+        "b2NrSW5kZXgiOjAsInN0YXI=",
+        "dCI6eyJ0b29sVXNlIjp7InRvb2xVc2VJZCI6ImlkIiwibmFtZSI6InJlYWQiLCJ0eXBlIjoic2VydmVyX3Rvbw==",
+        "bF91",
+        "c2UiLCJleHRyYSI6dHJ1ZX19fa3tABsAAAChAAAAV91qrRgNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbnQ=",
+        "ZQ==",
+        "bnQ=",
+        "QmxvY2s=",
+        "SW5kZXgiOjAsImRlbHRhIjo=",
+        "eyJ0b29sVXNlIjp7ImlucHV0Ijoie30ifX19bKuYOwAAAH0AAABW5mgP1g06bWVzc2FnZS10eXBlBwAFZXZlbg==",
+        "dAs6",
+        "ZXZlbnQtdHlwZQcAEGNvbnRlbnRCbG9ja1N0b3ANOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbnRlbnRCbG9ja0luZGV4IjowfVh+qsIAAAFAAAAAVwOCkNINOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmU=",
+        "bg==",
+        "dC0=",
+        "dHlwZQc=",
+        "ABFjb250ZW50QmxvY2tEZWw=",
+        "dGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbnRlbnRCbG9ja0luZGV4IjoxLCJkZWx0YQ==",
+        "Ijp7",
+        "ImNpdGF0aW9uIjp7InRpdGxlIjoic291cmNlIiwic291cmNlIjoiYXJ0aWNsZSIsInNvdXJjZUNvbnRlbnQiOlt7InRleHQiOiJyZWYiLCJleHRyYSI6dHJ1ZX1dLCJsb2NhdGlvbiI6eyJkb2N1bWVudENoYXIiOnsiZG9jdW0=",
+        "ZQ==",
+        "bnQ=",
+        "SW5kZXg=",
+        "IjowLCJzdGFydCI6MSwiZW4=",
+        "ZCI6NCwiZXh0cmEiOnRydWV9fSwiZXh0cmEiOjF9fX1HPdZbAAAAngAAAFf+G4JPDTptZXNzYWdlLXR5cGUHAA==",
+        "BWV2",
+        "ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbnRlbnRCbG9ja0luZGV4IjoxLCJkZWx0YSI6eyJmdXR1cmUiOnsidmFsdWUiOjQyfX19iqY0cgA=",
+        "AA==",
+        "AIk=",
+        "AAAAVyw=",
+        "28ndDTptZXNzYWdlLXR5cGU=",
+        "BwAFZXZlbnQLOmV2ZW50LXR5cGUHABFjb250ZW50QmxvY2tEZWx0YQ06Y29udGVudC10eXBlBwAQYXBwbGljYQ==",
+        "dGlv",
+        "bi9qc29ueyJjb250ZW50QmxvY2tJbmRleCI6MSwiZGVsdGEiOnt9fQx4KKYAAACaAAAAVwubJI8NOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrU3RhcnQNOmNvbnRlbnQtdHlwZQcAEGE=",
+        "cA==",
+        "cGw=",
+        "aWNhdGk=",
+        "b24vanNvbnsiY29udGVudEI=",
+        "bG9ja0luZGV4IjoyLCJzdGFydCI6eyJmdXR1cmUiOiJvcGFxdWUifX2SdPDjAAAArwAAAFdiWhN5DTptZXNzYQ==",
+        "Z2Ut",
+        "dHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbnRlbnRCbG9ja0luZGV4IjoyLCJkZWx0YSI6eyJyZWFzb25pbmdDb250ZW50Ijo=",
+        "ew==",
+        "ImY=",
+        "dXR1cmU=",
+        "Ijoib3BhcXVlIn19fRMJeUo=",
+        "AAAAfQAAAFbmaA/WDTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcAEGNvbnRlbnRCbG9ja1N0bw==",
+        "cA06",
+        "Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsiY29udGVudEJsb2NrSW5kZXgiOjJ9akjIQAAAALgAAABRWfn93g06bWVzc2FnZS10eXBlBwAFZXZlbnQLOmV2ZW50LXR5cGUHAAttZXNzYWdlU3RvcA06Y29udGVudC0=",
+        "dA==",
+        "eXA=",
+        "ZQcAEGE=",
+        "cHBsaWNhdGlvbi9qc29ueyI=",
+        "c3RvcFJlYXNvbiI6ImVuZF90dXJuIiwiYWRkaXRpb25hbE1vZGVsUmVzcG9uc2VGaWVsZHMiOnsibmVzdGVkIg==",
+        "Olt0",
+        "cnVlLDNdfSwiZXh0cmEiOjF9rOK0xQAAAPAAAABOvHLjow06bWVzc2FnZS10eXBlBwAFZXZlbnQLOmV2ZW50LXR5cGUHAAhtZXRhZGF0YQ06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsibWV0cmljcyI6eyJsYXQ=",
+        "ZQ==",
+        "bmM=",
+        "eU1zIjo=",
+        "NDIsImV4dHJhIjoxfSwicGU=",
+        "cmZvcm1hbmNlQ29uZmlnIjp7ImxhdGVuY3kiOiJvcHRpbWl6ZWQiLCJleHRyYSI6MX0sInNlcnZpY2VUaWVyIg==",
+        "Onsi",
+        "dHlwZSI6InByaW9yaXR5IiwiZXh0cmEiOjF9LCJleHRyYSI6MX2+tCm6"
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-modeled-hook-members"
+        ]
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockStart": {
+            "start": {
+              "toolUse": {
+                "toolUseId": "id",
+                "name": "read",
+                "type": "server_tool_use"
+              }
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "toolUse": {
+                "input": "{}"
+              }
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockStop": {
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "citation": {
+                "title": "source",
+                "source": "article",
+                "sourceContent": [
+                  {
+                    "text": "ref"
+                  }
+                ],
+                "location": {
+                  "documentChar": {
+                    "documentIndex": 0,
+                    "start": 1,
+                    "end": 4
+                  }
+                }
+              }
+            },
+            "contentBlockIndex": 1
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "$unknown": [
+                "future",
+                {
+                  "value": 42
+                }
+              ]
+            },
+            "contentBlockIndex": 1
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {},
+            "contentBlockIndex": 1
+          }
+        },
+        {
+          "contentBlockStart": {
+            "start": {
+              "$unknown": [
+                "future",
+                "opaque"
+              ]
+            },
+            "contentBlockIndex": 2
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "reasoningContent": {
+                "$unknown": [
+                  "future",
+                  "opaque"
+                ]
+              }
+            },
+            "contentBlockIndex": 2
+          }
+        },
+        {
+          "contentBlockStop": {
+            "contentBlockIndex": 2
+          }
+        },
+        {
+          "messageStop": {
+            "stopReason": "end_turn",
+            "additionalModelResponseFields": {
+              "nested": [
+                true,
+                3
+              ]
+            }
+          }
+        },
+        {
+          "metadata": {
+            "metrics": {
+              "latencyMs": 42
+            },
+            "performanceConfig": {
+              "latency": "optimized"
+            },
+            "serviceTier": {
+              "type": "priority"
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 0,
+          "block": {
+            "type": "toolCall",
+            "id": "id",
+            "name": "read",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "{}",
+          "block": {
+            "type": "toolCall",
+            "id": "id",
+            "name": "read",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 0,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "id",
+            "name": "read",
+            "arguments": {}
+          },
+          "block": {
+            "type": "toolCall",
+            "id": "id",
+            "name": "read",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 1,
+          "content": ""
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "id",
+            "name": "read",
+            "arguments": {}
+          },
+          {
+            "type": "thinking",
+            "thinking": "",
+            "thinkingSignature": ""
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "end_turn"
+      }
+    },
+    {
+      "name": "nonzero-trailing-bits",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAAC2AAAAVw+q5ooNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "bw==",
+        "bnQ=",
+        "ZW50Qmw=",
+        "b2NrSW5kZXgiOjAsImRlbHQ=",
+        "YSI6eyJyZWFzb25pbmdDb250ZW50Ijp7InJlZGFjdGVkQ29udGVudCI6IkFCPT0ifX1956iglAAAAH0AAABW5g==",
+        "aA/W",
+        "DTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcAEGNvbnRlbnRCbG9ja1N0b3ANOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbnRlbnRCbG9ja0luZGV4IjowfVh+qsIAAAC2AAAAVw+q5ooNOm0=",
+        "ZQ==",
+        "c3M=",
+        "YWdlLXQ=",
+        "eXBlBwAFZXZlbnQLOmV2ZW4=",
+        "dC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbg==",
+        "dGVu",
+        "dEJsb2NrSW5kZXgiOjEsImRlbHRhIjp7InJlYXNvbmluZ0NvbnRlbnQiOnsicmVkYWN0ZWRDb250ZW50IjoiLy85PSJ9fX0Z/nK9AAAAfQAAAFbmaA/WDTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcAEGNvbnQ=",
+        "ZQ==",
+        "bnQ=",
+        "QmxvY2s=",
+        "U3RvcA06Y29udGVudC10eXA=",
+        "ZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbnRlbnRCbG9ja0luZGV4IjoxfUFlm4MAAAB6AAAAUcosRmUNOm1lcw==",
+        "c2Fn",
+        "ZS10eXBlBwAFZXZlbnQLOmV2ZW50LXR5cGUHAAttZXNzYWdlU3RvcA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsic3RvcFJlYXNvbiI6ImVuZF90dXJuIn09wzv6"
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-nonzero-trailing-bits"
+        ]
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "reasoningContent": {
+                "redactedContent": "AA=="
+              }
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockStop": {
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "reasoningContent": {
+                "redactedContent": "//8="
+              }
+            },
+            "contentBlockIndex": 1
+          }
+        },
+        {
+          "contentBlockStop": {
+            "contentBlockIndex": 1
+          }
+        },
+        {
+          "messageStop": {
+            "stopReason": "end_turn"
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "[Reasoning redacted]"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "[Reasoning redacted]"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 1,
+          "delta": "[Reasoning redacted]"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 1,
+          "content": "[Reasoning redacted]"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "[Reasoning redacted]",
+            "thinkingSignature": "AA==",
+            "redacted": true
+          },
+          {
+            "type": "thinking",
+            "thinking": "[Reasoning redacted]",
+            "thinkingSignature": "//8=",
+            "redacted": true
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "end_turn"
+      }
+    },
+    {
+      "name": "open-text-only-thinking",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAACrAAAAV5fatbkNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "bw==",
+        "bnQ=",
+        "ZW50Qmw=",
+        "b2NrSW5kZXgiOjAsImRlbHQ=",
+        "YSI6eyJyZWFzb25pbmdDb250ZW50Ijp7InRleHQiOiJvcGVuIn19fY5K0P0AAAB6AAAAUcosRmUNOm1lc3NhZw==",
+        "ZS10",
+        "eXBlBwAFZXZlbnQLOmV2ZW50LXR5cGUHAAttZXNzYWdlU3RvcA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsic3RvcFJlYXNvbiI6ImVuZF90dXJuIn09wzv6"
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-open-text-only-thinking"
+        ]
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "reasoningContent": {
+                "text": "open"
+              }
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "messageStop": {
+            "stopReason": "end_turn"
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "open"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "open",
+            "thinkingSignature": ""
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "end_turn"
+      }
+    },
+    {
       "name": "empty-thinking-text",
       "chunks": [
         "AA==",

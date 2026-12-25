@@ -67,14 +67,25 @@ against pi's documented limits.
 through the shared HTTP client with bearer authentication. The bearer is the
 explicit `BedrockOptions::bearer_token`, then the resolved request API key,
 then `AWS_BEARER_TOKEN_BEDROCK` from scoped options before the injected
-ambient environment; absence fails before dispatch. Callers cannot override
+ambient environment. Missing credentials fail before dispatch. Callers cannot override
 `authorization`, `host` or `x-amz-*` headers, redirects are not followed with
 the credential, and secrets are redacted from errors and diagnostics. The
 adapter decodes AWS EventStream frames incrementally with checksum validation
 and rejects an advertised frame over 16 MiB of payload plus 128 KiB of headers
-and 16 framing bytes. It preserves interleaved text, tool calls, signed or
-redacted reasoning, raw stop reasons, cache-aware usage and
-`bedrock_response_failure` diagnostics. SigV4 signing, profiles, SDK retries,
+and 16 framing bytes. The provider hook receives modeled events before
+the adapter folds them, with canonical padded base64 for binary reasoning.
+Unknown events are skipped. Unknown union members use the SDK's `$unknown`
+representation.
+
+Text, tool calls and reasoning can interleave across up to 1024 open blocks.
+Signed reasoning and opaque redacted reasoning share a 16 MiB response limit,
+counted in UTF-8 and decoded bytes respectively, including closed blocks.
+Signatures become available at block stop or stream settlement. Cancellation
+interrupts pending hooks and reads, retains accepted partials and ends with
+`aborted`. Only failures can carry a `bedrock_response_failure` diagnostic.
+The adapter reads cache-aware usage even after the raw stop reason arrives.
+
+SigV4 signing, profiles, SDK retries,
 strict-tool fallback policy, custom fetch and provider registration are not
 part of this bearer transport.
 

@@ -240,6 +240,82 @@ type Case = {
 };
 const cases: Case[] = [
   {
+    name: "modeled-hook-members",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        event("contentBlockStart", {
+          contentBlockIndex: 0,
+          start: {
+            toolUse: { toolUseId: "id", name: "read", type: "server_tool_use", extra: true },
+          },
+        }),
+        event("contentBlockDelta", { contentBlockIndex: 0, delta: { toolUse: { input: "{}" } } }),
+        blockStop(0),
+        event("contentBlockDelta", {
+          contentBlockIndex: 1,
+          delta: {
+            citation: {
+              title: "source",
+              source: "article",
+              sourceContent: [{ text: "ref", extra: true }],
+              location: { documentChar: { documentIndex: 0, start: 1, end: 4, extra: true } },
+              extra: 1,
+            },
+          },
+        }),
+        event("contentBlockDelta", { contentBlockIndex: 1, delta: { future: { value: 42 } } }),
+        event("contentBlockDelta", { contentBlockIndex: 1, delta: {} }),
+        event("contentBlockStart", { contentBlockIndex: 2, start: { future: "opaque" } }),
+        event("contentBlockDelta", {
+          contentBlockIndex: 2,
+          delta: { reasoningContent: { future: "opaque" } },
+        }),
+        blockStop(2),
+        event("messageStop", {
+          stopReason: "end_turn",
+          additionalModelResponseFields: { nested: [true, 3] },
+          extra: 1,
+        }),
+        event("metadata", {
+          metrics: { latencyMs: 42, extra: 1 },
+          performanceConfig: { latency: "optimized", extra: 1 },
+          serviceTier: { type: "priority", extra: 1 },
+          extra: 1,
+        }),
+      ]),
+    ),
+  },
+  {
+    name: "nonzero-trailing-bits",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        ...["AB==", "//9="].flatMap((redactedContent, contentBlockIndex) => [
+          event("contentBlockDelta", {
+            contentBlockIndex,
+            delta: { reasoningContent: { redactedContent } },
+          }),
+          blockStop(contentBlockIndex),
+        ]),
+        stop("end_turn"),
+      ]),
+    ),
+  },
+  {
+    name: "open-text-only-thinking",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        event("contentBlockDelta", {
+          contentBlockIndex: 0,
+          delta: { reasoningContent: { text: "open" } },
+        }),
+        stop("end_turn"),
+      ]),
+    ),
+  },
+  {
     name: "empty-thinking-text",
     chunks: split(
       Buffer.concat([
