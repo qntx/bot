@@ -1359,7 +1359,7 @@ fn edit_file<T>(
     if let Some(parent) = path.parent() {
         ensure_dir(parent, DirMode::Default).map_err(|source| McpConfigError::io(path, source))?;
     }
-    let _lock = FileLock::acquire(path, &settings_lock_options()).map_err(|source| {
+    let lock = FileLock::acquire(path, &settings_lock_options()).map_err(|source| {
         McpConfigError::Lock {
             path: path.to_path_buf(),
             source,
@@ -1381,6 +1381,10 @@ fn edit_file<T>(
                 |error| McpConfigError::io(path, io::Error::new(io::ErrorKind::InvalidData, error)),
             )?;
         serialized.push('\n');
+        lock.verify().map_err(|source| McpConfigError::Lock {
+            path: path.to_path_buf(),
+            source,
+        })?;
         write_atomic(path, &serialized, Create::Private)
             .map_err(|source| McpConfigError::io(path, source))?;
     }
@@ -1637,4 +1641,54 @@ fn validate_edit_entry(
     validate_exposures(&normalized)
         .map_err(|error| McpConfigError::invalid(path, field_error(name, &error)))?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "tests unwrap fixture setup")]
+mod tests {
+    use super::*;
+
+    fn lock_path(path: &Path) -> PathBuf {
+        let mut lock = path.as_os_str().to_os_string();
+        lock.push(".lock");
+        PathBuf::from(lock)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writer_that_lost_its_lock_keeps_the_new_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("mcp.json");
+        let b_bytes = std::cell::RefCell::new(Vec::new());
+
+        let result = edit_file(&path, |document| {
+            server_entry_mut(document, true).unwrap().insert(
+                "alpha".to_owned(),
+                serde_json::json!({"command": "alpha-command"}),
+            );
+            crate::storage::set_epoch_time(&lock_path(&path)).unwrap();
+            McpConfig::add(&path, "beta", &McpServer::stdio("beta", "beta-command")).unwrap();
+            *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
+            Ok((true, ()))
+        });
+
+        assert!(
+            result.is_err(),
+            "writer that lost its lock unexpectedly succeeded"
+        );
+        let error = result.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                McpConfigError::Lock {
+                    path: error_path,
+                    source: LockError::Lost { .. }
+                } if error_path == &path
+            ),
+            "not a lost-lock error for {}: {error:?}",
+            path.display()
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b_bytes.borrow().as_slice());
+        McpConfig::add(&path, "next", &McpServer::stdio("next", "next-command")).unwrap();
+    }
 }
