@@ -19,6 +19,12 @@ call the run's `outcome()`, or cancel the operation to release it. Commands,
 queue updates and settlement never wait for readers. Cancellation delivers
 remaining events even when the stream is full.
 
+An active prompt accepts steering and follow-up input until `AgentSettled`,
+including while the session saves shell output after `AgentEnd`. Steering
+runs first, with FIFO order within each queue. Direct `steer` and `follow_up`
+calls never start a run. Idle input waits for a later prompt or `clear_queue`.
+A prompt with a streaming behavior starts normally when idle.
+
 The runtime compacts automatically when projected context crosses the
 model's threshold, and once compacts and retries after context-overflow
 or recoverable truncated responses. Embedders can also drive manual

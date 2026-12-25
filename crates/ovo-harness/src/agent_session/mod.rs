@@ -343,6 +343,16 @@ pub(crate) struct Shared {
     sources: Arc<dyn Sources>,
 }
 
+impl MutableState {
+    fn emit_queue_update(&mut self) {
+        let event = SessionEvent::QueueUpdate {
+            steering: self.steering_messages.clone(),
+            follow_up: self.follow_up_messages.clone(),
+        };
+        self.push(&event, std::iter::empty());
+    }
+}
+
 impl Shared {
     fn lock(&self) -> std::sync::MutexGuard<'_, MutableState> {
         self.state
@@ -410,22 +420,6 @@ impl Shared {
     /// `settingsManager.getBlockImages()`.
     pub(crate) fn block_images(&self) -> bool {
         self.settings().block_images()
-    }
-
-    /// `_emitQueueUpdate` (agent-session.ts L1133-L1140): copies of both
-    /// mirror arrays.
-    fn emit_queue_update(&self) {
-        let (steering, follow_up) = {
-            let state = self.lock();
-            (
-                state.steering_messages.clone(),
-                state.follow_up_messages.clone(),
-            )
-        };
-        self.emit(&SessionEvent::QueueUpdate {
-            steering,
-            follow_up,
-        });
     }
 
     async fn append(
@@ -528,7 +522,7 @@ impl Listener {
             return None;
         };
         let message_text = user_content_text(user);
-        let removed = {
+        let tracked = {
             let mut state = self.shared.lock();
             if let Some(index) = state
                 .steering_messages
@@ -536,26 +530,15 @@ impl Listener {
                 .position(|t| *t == message_text)
             {
                 state.steering_messages.remove(index);
-                true
+                state.emit_queue_update();
             } else if let Some(index) = state
                 .follow_up_messages
                 .iter()
                 .position(|t| *t == message_text)
             {
                 state.follow_up_messages.remove(index);
-                true
-            } else {
-                false
+                state.emit_queue_update();
             }
-        };
-        if removed {
-            self.shared.emit_queue_update();
-        }
-
-        // Normalize queued images at delivery (#11738), before events and
-        // persistence see the message. The tracked copy matches by value.
-        let tracked = {
-            let mut state = self.shared.lock();
             state
                 .queued_image_messages
                 .iter()
@@ -1711,11 +1694,17 @@ impl AgentSession {
         } = options;
         let (text, expansion_error) = self.expand_command_text(&text);
 
-        if self.shared.lock().active {
-            // Upstream decrements `_promptPreflightCount` in the `finally`
-            // after `_queuePrompt` returns, so tree navigation remains
-            // blocked while this queue operation emits its update.
-            return self.queue_prompt(text, images, streaming_behavior, expansion_error);
+        {
+            let mut state = self.shared.lock();
+            if state.active {
+                return self.queue_prompt(
+                    &mut state,
+                    text,
+                    images,
+                    streaming_behavior,
+                    expansion_error,
+                );
+            }
         }
 
         let Some(model) = self.model() else {
@@ -1737,12 +1726,6 @@ impl AgentSession {
 
         preflight.finish();
 
-        // The double-check (agent-session.ts L2340-L2347, #12186): the auth
-        // probe awaited, so a prior run may have started meanwhile.
-        if self.shared.lock().active {
-            return self.queue_prompt(text, images, streaming_behavior, expansion_error);
-        }
-
         // Upstream activates the run before `_prepareRun`, so overflow and
         // threshold compaction events emitted during pre-prompt preparation
         // are part of this prompt stream.
@@ -1751,6 +1734,16 @@ impl AgentSession {
         let (settled_sender, settled) = Settled::new();
         {
             let mut state = self.shared.lock();
+            // The auth probe awaited, so another prompt may have started.
+            if state.active {
+                return self.queue_prompt(
+                    &mut state,
+                    text,
+                    images,
+                    streaming_behavior,
+                    expansion_error,
+                );
+            }
             state.active = true;
             state.run_token = CancellationToken::new();
             state.retry_attempt = 0;
@@ -1824,72 +1817,51 @@ impl AgentSession {
     /// prompt into the active run by its streaming behavior.
     fn queue_prompt(
         &self,
+        state: &mut MutableState,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
         streaming_behavior: Option<StreamingBehavior>,
         expansion_error: Option<crate::resources::expand::ExpansionError>,
     ) -> Result<PromptOutcome, PromptError> {
-        match streaming_behavior {
-            None => Err(PromptError::AlreadyRunning),
-            Some(StreamingBehavior::Steer) => {
-                self.queue_steering(text, images);
-                Ok(PromptOutcome::Queued { expansion_error })
+        let behavior = streaming_behavior.ok_or(PromptError::AlreadyRunning)?;
+        self.enqueue(state, behavior, self.queued_user_message(text, images));
+        Ok(PromptOutcome::Queued { expansion_error })
+    }
+
+    fn enqueue(&self, state: &mut MutableState, behavior: StreamingBehavior, user: UserMessage) {
+        let text = user_content_text(&user);
+        if matches!(&user.content, TextOrBlocksWithImages::Blocks(blocks) if blocks.len() > 1) {
+            state
+                .queued_image_messages
+                .push(AgentMessage::User(user.clone()));
+        }
+        match behavior {
+            StreamingBehavior::Steer => {
+                state.steering_messages.push(text);
+                self.agent.steer(AgentMessage::User(user));
             }
-            Some(StreamingBehavior::FollowUp) => {
-                self.queue_follow_up(text, images);
-                Ok(PromptOutcome::Queued { expansion_error })
+            StreamingBehavior::FollowUp => {
+                state.follow_up_messages.push(text);
+                self.agent.follow_up(AgentMessage::User(user));
             }
         }
+        state.emit_queue_update();
     }
 
-    /// `_queueSteer` (agent-session.ts L2477-L2488): mirror the text, emit
-    /// the update, and enqueue the user message.
-    fn queue_steering(&self, text: String, images: Vec<ovo_ai::types::content::ImageContent>) {
-        {
-            let mut state = self.shared.lock();
-            state.steering_messages.push(text.clone());
-        }
-        self.shared.emit_queue_update();
-        let message = self.queued_user_message(text, images);
-        self.agent.steer(message);
-    }
-
-    /// `_queueFollowUp` (agent-session.ts L2494-L2502).
-    fn queue_follow_up(&self, text: String, images: Vec<ovo_ai::types::content::ImageContent>) {
-        {
-            let mut state = self.shared.lock();
-            state.follow_up_messages.push(text.clone());
-        }
-        self.shared.emit_queue_update();
-        let message = self.queued_user_message(text, images);
-        self.agent.follow_up(message);
-    }
-
-    /// Build the queued user message: text block first, raw images after;
-    /// image-carrying messages are tracked for delivery-time normalization
-    /// (agent-session.ts `_queuedMessagesWithImages`).
     fn queued_user_message(
         &self,
         text: String,
         images: Vec<ovo_ai::types::content::ImageContent>,
-    ) -> AgentMessage {
+    ) -> UserMessage {
         let mut content = vec![UserContentBlock::Text(TextContent {
             text,
             text_signature: None,
         })];
-        let has_images = !images.is_empty();
         content.extend(images.into_iter().map(UserContentBlock::Image));
-        let message = AgentMessage::User(UserMessage {
+        UserMessage {
             content: TextOrBlocksWithImages::Blocks(content),
             timestamp: self.sources.now_ms(),
-        });
-        if has_images {
-            self.shared
-                .lock()
-                .queued_image_messages
-                .push(message.clone());
         }
-        message
     }
 }
 
@@ -1899,7 +1871,7 @@ impl AgentSession {
     reason = "queue commands must keep their public future API and take effect on first poll"
 )]
 impl AgentSession {
-    /// Queue a steering message while the agent is running
+    /// Queue a steering message, retaining it when idle until cleared or polled
     /// (`steer`, agent-session.ts L2450-L2462). Delivered after the current
     /// assistant turn finishes executing its tool calls, before the next
     /// model call. Expands skill commands and prompt templates.
@@ -1920,13 +1892,15 @@ impl AgentSession {
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
         let (text, expansion_error) = self.expand_command_text(&text);
-        self.queue_steering(text, images);
+        let user = self.queued_user_message(text, images);
+        self.enqueue(&mut self.shared.lock(), StreamingBehavior::Steer, user);
         expansion_error
     }
 
     /// Queue a follow-up message (`followUp`, agent-session.ts
     /// L2464-L2474). Delivered when the agent has no more tool calls or
-    /// steering messages. Same expansion and error contract as
+    /// steering messages. When idle it waits for a later run or a clear.
+    /// Same expansion and error contract as
     /// [`AgentSession::steer`].
     #[must_use]
     pub async fn follow_up(
@@ -1935,7 +1909,8 @@ impl AgentSession {
         images: Vec<ovo_ai::types::content::ImageContent>,
     ) -> Option<crate::resources::expand::ExpansionError> {
         let (text, expansion_error) = self.expand_command_text(&text);
-        self.queue_follow_up(text, images);
+        let user = self.queued_user_message(text, images);
+        self.enqueue(&mut self.shared.lock(), StreamingBehavior::FollowUp, user);
         expansion_error
     }
 
@@ -1943,15 +1918,14 @@ impl AgentSession {
     /// copies, clear both mirrors and both agent queues, and emit the
     /// update.
     pub async fn clear_queue(&self) -> ClearedQueues {
-        let cleared = {
-            let mut state = self.shared.lock();
-            ClearedQueues {
-                steering: std::mem::take(&mut state.steering_messages),
-                follow_up: std::mem::take(&mut state.follow_up_messages),
-            }
+        let mut state = self.shared.lock();
+        let cleared = ClearedQueues {
+            steering: std::mem::take(&mut state.steering_messages),
+            follow_up: std::mem::take(&mut state.follow_up_messages),
         };
         self.agent.clear_all_queues();
-        self.shared.emit_queue_update();
+        state.queued_image_messages.clear();
+        state.emit_queue_update();
         cleared
     }
 }
