@@ -16,7 +16,10 @@ use ovo_session::{
     BranchExportError, CreateOptions, Entry, NewEntry, NewSessionOptions, OpenOptions, Session,
     SessionManager, SessionStore, Sources,
 };
+use proptest::prelude::*;
 use serde_json::{Map, Value};
+
+use crate::support::vector_cases;
 
 const T0: i64 = 1_767_323_045_678;
 
@@ -67,6 +70,60 @@ fn records(jsonl: &str) -> Vec<Value> {
         .lines()
         .map(|line| ovo_ai::json::from_str::<Value>(line).expect("valid record"))
         .collect()
+}
+
+fn fill_export_tokens(value: &Value, parent: Option<&str>, timestamp: &str) -> Value {
+    match value {
+        Value::String(text) if text == "$parentId" => {
+            parent.map_or(Value::Null, |parent| Value::String(parent.to_owned()))
+        }
+        Value::String(text) if text == "$timestamp" => Value::String(timestamp.to_owned()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| fill_export_tokens(item, parent, timestamp))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, child)| (key.clone(), fill_export_tokens(child, parent, timestamp)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn assert_upstream_vector(case: &Value) {
+    let name = case["name"].as_str().expect("vector case name");
+    let input = case["input"].as_object().expect("vector input");
+    let records = input["records"].as_array().expect("vector records").clone();
+    let cwd = input["cwd"].as_str().expect("vector cwd");
+    let session = Session::from_records(
+        cwd,
+        NewSessionOptions::default(),
+        records,
+        ExportSources::new(),
+    )
+    .unwrap_or_else(|error| panic!("{name}: load records: {error}"));
+    let trailing = input["trailing"]
+        .as_array()
+        .expect("vector trailing")
+        .clone();
+    let actual = session
+        .serialize_branch(move |parent, timestamp| {
+            trailing
+                .iter()
+                .map(|entry| match fill_export_tokens(entry, parent, timestamp) {
+                    Value::Object(map) => Entry::from_map(map),
+                    _ => panic!("trailing entry is not an object"),
+                })
+                .collect()
+        })
+        .unwrap_or_else(|error| panic!("{name}: serialize: {error}"));
+    let expected = case["expected"]["jsonl"]
+        .as_str()
+        .expect("vector expected jsonl");
+    assert_eq!(actual, expected, "{name}");
 }
 
 fn trailing_entry(id: &str, parent: Option<&str>, timestamp: &str) -> Entry {
@@ -192,7 +249,7 @@ fn branch_export_round_trips() {
     let persisted_root = persisted
         .append(NewEntry::Message(user("root")))
         .expect("append persisted root");
-    persisted
+    let persisted_sibling = persisted
         .append(NewEntry::Message(user("mainline sibling")))
         .expect("append persisted sibling");
     persisted
@@ -297,6 +354,74 @@ fn branch_export_round_trips() {
     assert_eq!(
         default_path,
         cwd.join("session-2026-01-02T03-04-05-678Z.jsonl")
+    );
+
+    persisted
+        .branch(&persisted_sibling)
+        .expect("switch to sibling");
+    let switched_relative = Path::new("exports").join("switched.jsonl");
+    let switched_path = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&switched_relative),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect("export switched branch");
+    let switched = store
+        .open(&switched_path, OpenOptions::default())
+        .expect("reopen switched export");
+    let switched_ids: Vec<String> = switched
+        .session()
+        .branch_path(None)
+        .iter()
+        .filter_map(|entry| entry.id().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        switched_ids,
+        vec![persisted_root.clone(), persisted_sibling.clone()]
+    );
+    persisted
+        .branch(&persisted_fork)
+        .expect("switch back to fork");
+
+    let invalid_output = temp.path().join("invalid-tail.jsonl");
+    fs::write(
+        &invalid_output,
+        b"previous
+",
+    )
+    .expect("previous invalid output");
+    let invalid_parent = persisted
+        .export_jsonl(&cwd, &home, Some(&invalid_output), |_parent, timestamp| {
+            vec![trailing_entry(
+                "bad-output-parent",
+                Some("missing"),
+                timestamp,
+            )]
+        })
+        .expect_err("invalid output trailing parent is rejected");
+    assert!(matches!(
+        invalid_parent,
+        BranchExportError::InvalidEntry { .. }
+    ));
+    let duplicate_output_id = persisted_root.clone();
+    let duplicate_output = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&invalid_output),
+            move |_parent, timestamp| vec![trailing_entry(&duplicate_output_id, None, timestamp)],
+        )
+        .expect_err("duplicate output trailing id is rejected");
+    assert!(matches!(
+        duplicate_output,
+        BranchExportError::InvalidEntry { .. }
+    ));
+    assert_eq!(
+        fs::read(&invalid_output).expect("invalid output preserved"),
+        b"previous
+"
     );
 
     let direct_alias = persisted
@@ -415,5 +540,132 @@ fn branch_export_round_trips() {
             fs::set_permissions(&protected_dir, fs::Permissions::from_mode(0o700))
                 .expect("restore protected directory");
         }
+    }
+
+    for case in vector_cases("vectors/session/export.json") {
+        assert_upstream_vector(&case);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GeneratedRow {
+    use_parent: bool,
+    choice: usize,
+    text: String,
+}
+
+fn generated_rows() -> impl Strategy<Value = Vec<GeneratedRow>> {
+    prop::collection::vec(
+        (prop::bool::weighted(0.8), any::<usize>(), ".{0,12}").prop_map(
+            |(use_parent, choice, text)| GeneratedRow {
+                use_parent,
+                choice,
+                text,
+            },
+        ),
+        0..12,
+    )
+}
+
+fn oracle_path(rows: &[GeneratedRow]) -> Vec<String> {
+    let parents: std::collections::HashMap<String, Option<String>> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let parent = if index == 0 || !row.use_parent {
+                None
+            } else {
+                Some(format!("e{}", row.choice % index))
+            };
+            (format!("e{index}"), parent)
+        })
+        .collect();
+    let mut path = Vec::new();
+    let mut current = rows.last().map(|_| format!("e{}", rows.len() - 1));
+    while let Some(id) = current {
+        current = parents.get(&id).cloned().flatten();
+        path.push(id);
+    }
+    path.reverse();
+    path
+}
+
+fn generated_records(rows: &[GeneratedRow]) -> Vec<Value> {
+    let mut records = vec![serde_json::json!({
+        "type": "session",
+        "version": 3,
+        "id": "generated-export",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "cwd": "/project",
+    })];
+    for (index, row) in rows.iter().enumerate() {
+        let parent = if index == 0 || !row.use_parent {
+            None
+        } else {
+            Some(format!("e{}", row.choice % index))
+        };
+        records.push(serde_json::json!({
+            "type": "custom",
+            "customType": "generated",
+            "id": format!("e{index}"),
+            "parentId": parent,
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "data": {
+                "text": row.text,
+            },
+        }));
+    }
+    records
+}
+
+proptest! {
+    #[test]
+    fn generated_branch_round_trips(rows in generated_rows()) {
+        let path = oracle_path(&rows);
+        let input_records = generated_records(&rows);
+        let session = Session::from_records(
+            "/project",
+            NewSessionOptions::default(),
+            input_records,
+            ExportSources::new(),
+        )
+        .expect("generated session");
+        let before = session.to_jsonl().expect("generated source");
+        let exported = session
+            .serialize_branch(|_parent, _timestamp| Vec::new())
+            .expect("serialize generated branch");
+
+        prop_assert!(exported.ends_with('\n'));
+        prop_assert!(!exported.ends_with("\n\n"));
+        let output_records = records(&exported);
+        prop_assert_eq!(output_records.len(), path.len() + 1);
+        for (index, id) in path.iter().enumerate() {
+            let record = &output_records[index + 1];
+            prop_assert_eq!(&record["id"], id);
+            if index == 0 {
+                prop_assert_eq!(&record["parentId"], &Value::Null);
+            } else {
+                prop_assert_eq!(&record["parentId"], &Value::String(path[index - 1].clone()));
+            }
+        }
+        prop_assert_eq!(
+            session.to_jsonl().expect("generated source after"),
+            before
+        );
+
+        let reparsed = ovo_session::parse_session_lines(&exported);
+        let reopened = Session::from_records(
+            "/project",
+            NewSessionOptions::default(),
+            reparsed,
+            ExportSources::new(),
+        )
+        .expect("reopen generated export");
+        let roundtrip_ids: Vec<String> = reopened
+            .branch_path(None)
+            .iter()
+            .filter_map(|entry| entry.id().map(str::to_owned))
+            .collect();
+        prop_assert_eq!(roundtrip_ids, path);
     }
 }

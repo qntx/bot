@@ -1029,14 +1029,11 @@ impl SessionManager {
         trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
     ) -> Result<PathBuf, BranchExportError> {
         let timestamp = self.session.export_timestamp();
-        let output = match output {
-            Some(output) => paths::resolve_host_path(output, cwd, home),
-            None => paths::resolve_host_path(
-                Path::new(&default_export_file_name(&timestamp)),
-                cwd,
-                home,
-            ),
-        };
+        let requested = output.map_or_else(
+            || PathBuf::from(default_export_file_name(&timestamp)),
+            Path::to_path_buf,
+        );
+        let output = paths::resolve_host_path(&requested, cwd, home);
         let output = std::path::absolute(&output).map_err(|error| export_io(&output, error))?;
         check_export_destination(&output, self.session_file(), cwd, home)?;
         let jsonl = self.session.serialize_branch_at(trailing, &timestamp)?;
