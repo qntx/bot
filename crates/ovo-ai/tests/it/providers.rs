@@ -756,8 +756,15 @@ async fn federated_exchange_is_shared_and_wire_exact() {
         .unwrap_or_else(|e| panic!("models: {e}"));
     let model = anthropic_federation_model(&server);
     let context = anthropic_federation_context();
-    let first = models.stream(&model, &context, None);
-    let second = models.stream(&model, &context, None);
+    let beta_options = || {
+        let mut options = StreamOptions::default();
+        let mut headers = Map::new();
+        headers.insert(String::from("anthropic-beta"), Value::from("existing-beta"));
+        options.headers = Some(headers);
+        Some(options)
+    };
+    let first = models.stream(&model, &context, beta_options());
+    let second = models.stream(&model, &context, beta_options());
     let (first, second) = futures::future::join(first.result(), second.result()).await;
     assert!(
         first.error_message.is_none(),
@@ -819,12 +826,28 @@ async fn federated_exchange_is_shared_and_wire_exact() {
             None,
             "federation sends no API key"
         );
-        assert_eq!(
-            request_header(request, "anthropic-beta").as_deref(),
-            Some("oauth-2025-04-20"),
-            "federated bearer carries the OAuth beta without Claude Code identity"
-        );
     }
+    let beta_values: Vec<Option<String>> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/messages")
+        .map(|request| request_header(request, "anthropic-beta"))
+        .collect();
+    assert_eq!(
+        beta_values
+            .iter()
+            .filter(|value| value.as_deref() == Some("existing-beta,oauth-2025-04-20"))
+            .count(),
+        2,
+        "the OAuth beta appends to merged request betas: {beta_values:?}"
+    );
+    assert_eq!(
+        beta_values
+            .iter()
+            .filter(|value| value.as_deref() == Some("oauth-2025-04-20"))
+            .count(),
+        1,
+        "a request without a configured beta carries only the OAuth beta: {beta_values:?}"
+    );
 }
 
 async fn stored_key_suppresses_federation_exchange() {
