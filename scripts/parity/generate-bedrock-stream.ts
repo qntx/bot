@@ -2,6 +2,7 @@ import { writeFileSync } from "node:fs";
 // Serve binary AWS EventStream frames to the published Bedrock adapter on loopback.
 import { createServer } from "node:http";
 import type { Server } from "node:http";
+import { crc32 } from "node:zlib";
 
 import { normalizeContext } from "@earendil-works/pi-ai";
 import type { AssistantMessage, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
@@ -28,39 +29,6 @@ const model: Model<"bedrock-converse-stream"> = {
 };
 const context: Context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
 
-function xor32(left: number, right: number) {
-  let result = 0;
-  let place = 1;
-  let a = left;
-  let b = right;
-  while (a > 0 || b > 0) {
-    if (a % 2 !== b % 2) {
-      result += place;
-    }
-    a = Math.floor(a / 2);
-    b = Math.floor(b / 2);
-    place *= 2;
-  }
-  return result;
-}
-const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
-  let c = n;
-  for (let k = 0; k < 8; k++) {
-    c = c % 2 === 1 ? xor32(0xedb88320, Math.floor(c / 2)) : Math.floor(c / 2);
-  }
-  return c;
-});
-function crc32(bytes: Buffer) {
-  let c = 0xffffffff;
-  for (const byte of bytes) {
-    const tableValue = crcTable[xor32(c, byte) % 256];
-    if (tableValue === undefined) {
-      throw new Error("crc table index out of range");
-    }
-    c = xor32(tableValue, Math.floor(c / 256));
-  }
-  return 0xffffffff - c;
-}
 function header(name: string, value: string) {
   const n = Buffer.from(name);
   const v = Buffer.from(value);
@@ -276,6 +244,39 @@ type Case = {
   abort?: "before";
 };
 const cases: Case[] = [
+  {
+    name: "empty-thinking-text",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        event("contentBlockDelta", {
+          contentBlockIndex: 0,
+          delta: { reasoningContent: { text: "" } },
+        }),
+        event("contentBlockStop", { contentBlockIndex: 0 }),
+        stop("end_turn"),
+        metadata({ inputTokens: 1, outputTokens: 1, totalTokens: 2 }),
+      ]),
+    ),
+  },
+  {
+    name: "interleaved-text-indexes",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        textDelta(0, "a"),
+        textDelta(1, "b"),
+        textDelta(0, "c"),
+        blockStop(1),
+        textDelta(0, "d"),
+        textDelta(1, "e"),
+        blockStop(1),
+        blockStop(0),
+        stop("end_turn"),
+        metadata({ inputTokens: 4, outputTokens: 2, totalTokens: 6 }),
+      ]),
+    ),
+  },
   { name: "interleaved-tools-cache", chunks: split(interleaved) },
   { name: "redacted-reasoning", chunks: split(redacted) },
   { name: "simple", simple: true, chunks: split(simple) },

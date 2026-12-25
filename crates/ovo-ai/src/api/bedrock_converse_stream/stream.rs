@@ -1,7 +1,7 @@
 //! Bearer-token transport, AWS `EventStream` decoding and the Bedrock stream fold.
 
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use indexmap::IndexMap;
+use indexmap::map::Entry;
 use std::sync::Arc;
 
 use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
@@ -22,7 +22,7 @@ use crate::auth::env::{Env, env_value};
 use crate::auth::redact::redact_secret_values;
 use crate::cost::calculate_cost;
 use crate::http::client::{HttpClient, MAX_ERROR_BODY_BYTES, SendError, read_capped_body};
-use crate::http::error_body::normalize_provider_error;
+use crate::http::error_body::{format_provider_error, normalize_provider_error};
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
@@ -236,12 +236,6 @@ impl BedrockStreamError {
     }
 }
 
-impl From<String> for BedrockStreamError {
-    fn from(message: String) -> Self {
-        Self::plain(message)
-    }
-}
-
 async fn send_failure_diagnostic(
     sender: &mut AssistantStreamSender,
     error: BedrockStreamError,
@@ -339,13 +333,9 @@ impl EventStreamFrames {
     }
 
     fn next_item(&mut self) -> Result<Option<FrameItem>, BedrockStreamError> {
-        if !self.frame_started && self.buffer.remaining() >= 4 {
-            let Some(prefix) = self.buffer.get(..4) else {
-                return Ok(None);
-            };
-            let Ok(prefix) = <&[u8; 4]>::try_from(prefix) else {
-                return Ok(None);
-            };
+        if !self.frame_started
+            && let Some(prefix) = self.buffer.first_chunk::<4>()
+        {
             let advertised = u32::from_be_bytes(*prefix) as usize;
             if advertised > MAX_FRAME_BYTES {
                 return Err(BedrockStreamError::plain(format!(
@@ -535,7 +525,7 @@ struct StreamFoldContext<'a> {
 struct FoldState {
     model: Model,
     started: bool,
-    open: HashMap<usize, OpenBlock>,
+    open: IndexMap<usize, OpenBlock>,
     stop: Option<StopState>,
 }
 
@@ -567,7 +557,7 @@ impl FoldState {
         Self {
             model: model.clone(),
             started: false,
-            open: HashMap::new(),
+            open: IndexMap::new(),
             stop: None,
         }
     }
@@ -775,7 +765,9 @@ impl FoldState {
             return Ok(());
         };
         let index = open.content_index;
-        if let Some(text) = reasoning.get("text").and_then(Value::as_str) {
+        if let Some(text) = reasoning.get("text").and_then(Value::as_str)
+            && !text.is_empty()
+        {
             block.thinking.push_str(text);
             sender
                 .thinking_delta(index, text)
@@ -806,7 +798,7 @@ impl FoldState {
     ) -> Result<(), BedrockStreamError> {
         self.require_started("contentBlockStop")?;
         let provider_index = content_index(event)?;
-        let Some(mut open) = self.open.remove(&provider_index) else {
+        let Some(mut open) = self.open.shift_remove(&provider_index) else {
             return Ok(());
         };
         flush_one_redacted(&mut open, sender).await?;
@@ -1078,18 +1070,7 @@ fn format_bedrock_error(
         fields.insert("body".into(), Value::from(body));
     }
     let normalized = normalize_provider_error(core, Some(&Value::Object(fields)));
-    let normalized_core = if !normalized.message_carries_body
-        && normalized.status.is_some()
-        && normalized.body.is_some()
-    {
-        format!(
-            "{}: {}",
-            normalized.status.unwrap_or_default(),
-            normalized.body.unwrap_or_default()
-        )
-    } else {
-        normalized.message
-    };
+    let normalized_core = format_provider_error(&normalized, None);
     let hint = if normalized_core
         .to_lowercase()
         .contains("data retention mode")
@@ -1183,8 +1164,15 @@ fn http_error(
         },
     );
     let prefix = code.as_deref().map(exception_prefix);
-    let raw_body = (!parsed_json).then_some(body);
-    let message = format_bedrock_error(&core, prefix, Some(status), raw_body);
+    let raw_body = if parsed_json {
+        None
+    } else {
+        Some(redact_secret_values(
+            body.to_owned(),
+            [bearer.expose_secret()],
+        ))
+    };
+    let message = format_bedrock_error(&core, prefix, Some(status), raw_body.as_deref());
     let diagnostic = failure_diagnostic(Some(status), code.as_deref(), response_request_id, bearer);
     BedrockStreamError {
         message: redact_secret_values(message, [bearer.expose_secret()]),
