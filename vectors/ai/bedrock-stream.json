@@ -3235,6 +3235,612 @@
       }
     },
     {
+      "name": "unknown-event",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAABxAAAAUb38d3QNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwALZnV0dXJlRXZlbnQNOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257Imlnbm9yZWQ=",
+        "Ig==",
+        "OnQ=",
+        "cnVlfZ8=",
+        "awixAAAAlgAAAFfOa8mODTo=",
+        "bWVzc2FnZS10eXBlBwAFZXZlbnQLOmV2ZW50LXR5cGUHABFjb250ZW50QmxvY2tEZWx0YQ06Y29udGVudC10eQ==",
+        "cGUH",
+        "ABBhcHBsaWNhdGlvbi9qc29ueyJjb250ZW50QmxvY2tJbmRleCI6MCwiZGVsdGEiOnsidGV4dCI6ImtlcHQifX1U+HKkAAAAfQAAAFbmaA/WDTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcAEGNvbnRlbnRCbG8=",
+        "Yw==",
+        "a1M=",
+        "dG9wDTo=",
+        "Y29udGVudC10eXBlBwAQYXA=",
+        "cGxpY2F0aW9uL2pzb257ImNvbnRlbnRCbG9ja0luZGV4IjowfVh+qsIAAAB6AAAAUcosRmUNOm1lc3NhZ2UtdA==",
+        "eXBl",
+        "BwAFZXZlbnQLOmV2ZW50LXR5cGUHAAttZXNzYWdlU3RvcA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsic3RvcFJlYXNvbiI6ImVuZF90dXJuIn09wzv6AAAAmgAAAE5v8IxPDTptZXNzYWdlLXR5cGUHAAVldmU=",
+        "bg==",
+        "dAs=",
+        "OmV2ZW4=",
+        "dC10eXBlBwAIbWV0YWRhdGE=",
+        "DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJ1c2FnZSI6eyJpbnB1dFRva2VucyI6MSwib3V0cA==",
+        "dXRU",
+        "b2tlbnMiOjEsInRvdGFsVG9rZW5zIjoyfX0xBNOI"
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-unknown-event"
+        ]
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "text": "kept"
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockStop": {
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "messageStop": {
+            "stopReason": "end_turn"
+          }
+        },
+        {
+          "metadata": {
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 1,
+              "totalTokens": 2
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "kept"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "kept"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "kept"
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 1,
+          "output": 1,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 2,
+          "cost": {
+            "input": 0.000003,
+            "output": 0.000015,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0.000018,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "end_turn"
+      }
+    },
+    {
+      "name": "extra-fields-stripped",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAADBAAAAV0RY2lUNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "bw==",
+        "bnQ=",
+        "ZW50Qmw=",
+        "b2NrSW5kZXgiOjAsImRlbHQ=",
+        "YSI6eyJ0ZXh0Ijoia2VwdCIsImZ1dHVyZURlbHRhIjoiZHJvcCJ9LCJmdXR1cmVNZW1iZXIiOiJkcm9wIn0/9w==",
+        "kOEA",
+        "AAB9AAAAVuZoD9YNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwAQY29udGVudEJsb2NrU3RvcA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsiY29udGVudEJsb2NrSW5kZXgiOjB9WH6qwgAAAHo=",
+        "AA==",
+        "AAA=",
+        "UcosRmU=",
+        "DTptZXNzYWdlLXR5cGUHAAU=",
+        "ZXZlbnQLOmV2ZW50LXR5cGUHAAttZXNzYWdlU3RvcA06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbg==",
+        "eyJz",
+        "dG9wUmVhc29uIjoiZW5kX3R1cm4ifT3DO/oAAACaAAAATm/wjE8NOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwAIbWV0YWRhdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257InVzYWdlIjp7Imk=",
+        "bg==",
+        "cHU=",
+        "dFRva2U=",
+        "bnMiOjEsIm91dHB1dFRva2U=",
+        "bnMiOjEsInRvdGFsVG9rZW5zIjoyfX0xBNOI"
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-extra-fields-stripped"
+        ]
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "text": "kept"
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockStop": {
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "messageStop": {
+            "stopReason": "end_turn"
+          }
+        },
+        {
+          "metadata": {
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 1,
+              "totalTokens": 2
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "kept"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "kept"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "kept"
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 1,
+          "output": 1,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 2,
+          "cost": {
+            "input": 0.000003,
+            "output": 0.000015,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0.000018,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "end_turn"
+      }
+    },
+    {
+      "name": "cache-details-empty",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAACTAAAAVwaLRv4NOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "bw==",
+        "bnQ=",
+        "ZW50Qmw=",
+        "b2NrSW5kZXgiOjAsImRlbHQ=",
+        "YSI6eyJ0ZXh0IjoieCJ9falE77sAAAB9AAAAVuZoD9YNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eQ==",
+        "cGUH",
+        "ABBjb250ZW50QmxvY2tTdG9wDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJjb250ZW50QmxvY2tJbmRleCI6MH1YfqrCAAAAegAAAFHKLEZlDTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQcAC20=",
+        "ZQ==",
+        "c3M=",
+        "YWdlU3Q=",
+        "b3ANOmNvbnRlbnQtdHlwZQc=",
+        "ABBhcHBsaWNhdGlvbi9qc29ueyJzdG9wUmVhc29uIjoiZW5kX3R1cm4ifT3DO/oAAACcAAAATuCwee8NOm1lcw==",
+        "c2Fn",
+        "ZS10eXBlBwAFZXZlbnQLOmV2ZW50LXR5cGUHAAhtZXRhZGF0YQ06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsidXNhZ2UiOnsiaW5wdXRUb2tlbnMiOjMsIm91dHB1dFRva2VucyI6MiwiY2FjaGVEZXRhaWxzIjo=",
+        "Ww==",
+        "XX0=",
+        "fZKy4Kg="
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-cache-details-empty"
+        ]
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "text": "x"
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockStop": {
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "messageStop": {
+            "stopReason": "end_turn"
+          }
+        },
+        {
+          "metadata": {
+            "usage": {
+              "inputTokens": 3,
+              "outputTokens": 2,
+              "cacheDetails": []
+            }
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "x"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "x"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "x"
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 3,
+          "output": 2,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 5,
+          "cost": {
+            "input": 0.000009,
+            "output": 0.00003,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0.000039,
+            "totalFromProvider": false
+          },
+          "cacheWrite1h": 0
+        },
+        "stopReason": "stop",
+        "rawStopReason": "end_turn"
+      }
+    },
+    {
+      "name": "signature-failure",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAACsAAAAVyX6aakNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "bw==",
+        "bnQ=",
+        "ZW50Qmw=",
+        "b2NrSW5kZXgiOjAsImRlbHQ=",
+        "YSI6eyJyZWFzb25pbmdDb250ZW50Ijp7InRleHQiOiJ0aGluayJ9fX06YZqGAAAArwAAAFdiWhN5DTptZXNzYQ==",
+        "Z2Ut",
+        "dHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbnRlbnRCbG9ja0luZGV4IjowLCJkZWx0YSI6eyJyZWFzb25pbmdDb250ZW50Ijo=",
+        "ew==",
+        "InM=",
+        "aWduYXQ=",
+        "dXJlIjoic2lnIn19fbZGSBw=",
+        "AAAAjAAAAGErgdM0DTptZXNzYWdlLXR5cGUHAAlleGNlcHRpb24POmV4Y2VwdGlvbi10eXBlBwATdmFsaWRhdA==",
+        "aW9u",
+        "RXhjZXB0aW9uDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJtZXNzYWdlIjoic3RyZWFtIGRlbmllZCJ9q1oqtQ=="
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-signature-failure"
+        ]
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "reasoningContent": {
+                "text": "think"
+              }
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "reasoningContent": {
+                "signature": "sig"
+              }
+            },
+            "contentBlockIndex": 0
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "think"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "think",
+            "thinkingSignature": "sig"
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Validation error: stream denied",
+        "diagnostics": [
+          {
+            "type": "bedrock_response_failure",
+            "details": {
+              "errorCode": "ValidationException",
+              "requestId": "rid-signature-failure"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "denied-header-error",
+      "status": 400,
+      "omitRequestId": true,
+      "headers": {
+        "x-amzn-errortype": "ValidationException:extra",
+        "x-amz-request-id": "rid-second"
+      },
+      "chunks": [
+        "ew==",
+        "Im0=",
+        "ZXNzYWc=",
+        "ZSI6ImRlbmllZCJ9"
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "responses": [
+        [
+          400,
+          null
+        ]
+      ],
+      "providerEvents": [],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Validation error: denied",
+        "diagnostics": [
+          {
+            "type": "bedrock_response_failure",
+            "details": {
+              "status": 400,
+              "errorCode": "ValidationException",
+              "requestId": "rid-second"
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "error-frame",
       "chunks": [
         "AA==",
@@ -3349,12 +3955,25 @@
         "ltX63g06bWVzc2FnZS10eXA=",
         "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
         "L2pz",
-        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAACZAAAAV0w7Xl8NOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAACWAAAAV85ryY4NOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
         "bw==",
         "bnQ=",
         "ZW50Qmw=",
         "b2NrSW5kZXgiOjAsImRlbHQ=",
-        "YSI6eyJ0ZXh0IjoicGFydGlhbCJ9fSv3PpQAAAB9AAAAVuZoD9YN"
+        "YSI6eyJ0ZXh0IjoiZG9uZSJ9fTReODIAAAB9AAAAVuZoD9YNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudA==",
+        "LXR5",
+        "cGUHABBjb250ZW50QmxvY2tTdG9wDTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbi9qc29ueyJjb250ZW50QmxvY2tJbmRleCI6MH1YfqrCAAAAegAAAFHKLEZlDTptZXNzYWdlLXR5cGUHAAVldmVudAs6ZXZlbnQtdHlwZQc=",
+        "AA==",
+        "C20=",
+        "ZXNzYWc=",
+        "ZVN0b3ANOmNvbnRlbnQtdHk=",
+        "cGUHABBhcHBsaWNhdGlvbi9qc29ueyJzdG9wUmVhc29uIjoiZW5kX3R1cm4ifT3DO/oAAACaAAAATm/wjE8NOg==",
+        "bWVz",
+        "c2FnZS10eXBlBwAFZXZlbnQLOmV2ZW50LXR5cGUHAAhtZXRhZGF0YQ06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsidXNhZ2UiOnsiaW5wdXRUb2tlbnMiOjEsIm91dHB1dFRva2VucyI6MSwidG90YWxUb2tlbnM=",
+        "Ig==",
+        "OjI=",
+        "fX0xBNM=",
+        "iAAAAH0AAABW5mgP1g0="
       ],
       "requests": [
         {
@@ -3383,9 +4002,28 @@
         {
           "contentBlockDelta": {
             "delta": {
-              "text": "partial"
+              "text": "done"
             },
             "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockStop": {
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "messageStop": {
+            "stopReason": "end_turn"
+          }
+        },
+        {
+          "metadata": {
+            "usage": {
+              "inputTokens": 1,
+              "outputTokens": 1,
+              "totalTokens": 2
+            }
           }
         }
       ],
@@ -3400,7 +4038,12 @@
         {
           "type": "text_delta",
           "contentIndex": 0,
-          "delta": "partial"
+          "delta": "done"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "done"
         },
         {
           "type": "error",
@@ -3412,27 +4055,29 @@
         "content": [
           {
             "type": "text",
-            "text": "partial"
+            "text": "done"
           }
         ],
         "api": "bedrock-converse-stream",
         "provider": "amazon-bedrock",
         "model": "anthropic.claude-sonnet-4-5-v1:0",
         "usage": {
-          "input": 0,
-          "output": 0,
+          "input": 1,
+          "output": 1,
           "cacheRead": 0,
           "cacheWrite": 0,
-          "totalTokens": 0,
+          "totalTokens": 2,
           "cost": {
-            "input": 0,
-            "output": 0,
+            "input": 0.000003,
+            "output": 0.000015,
             "cacheRead": 0,
             "cacheWrite": 0,
-            "total": 0
+            "total": 0.000018,
+            "totalFromProvider": false
           }
         },
         "stopReason": "error",
+        "rawStopReason": "end_turn",
         "errorMessage": "Truncated event message received.",
         "diagnostics": [
           {

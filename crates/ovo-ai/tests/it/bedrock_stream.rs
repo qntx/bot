@@ -3,6 +3,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use aws_smithy_eventstream::frame::write_message_to;
+use aws_smithy_types::event_stream::{Header, HeaderValue, Message as EventMessage};
 use base64::Engine as _;
 use futures::StreamExt;
 use ovo_ai::api::bedrock_converse_stream::{BedrockConverseStreamApi, BedrockOptions};
@@ -12,7 +14,7 @@ use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
-use ovo_ai::types::content::StopReason;
+use ovo_ai::types::content::{AssistantContentBlock, StopReason};
 use ovo_ai::types::context::Context;
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::message::Message;
@@ -36,6 +38,50 @@ struct ServedCase {
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+async fn read_request(socket: &mut tokio::net::TcpStream) -> Option<CapturedRequest> {
+    let mut received = Vec::new();
+    let mut buffer = [0_u8; 4096];
+    loop {
+        if let Some(head_end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&received[..head_end]).into_owned();
+            let mut lines = head.split("\r\n");
+            let mut request_line = lines.next().unwrap_or_default().split_whitespace();
+            let method = request_line.next().unwrap_or_default().to_owned();
+            let path = request_line.next().unwrap_or_default().to_owned();
+            let mut headers = HashMap::new();
+            let mut content_length = 0_usize;
+            for line in lines {
+                let Some((header_name, value)) = line.split_once(':') else {
+                    continue;
+                };
+                let lower_name = header_name.to_ascii_lowercase();
+                let value = value.trim().to_owned();
+                if lower_name == "content-length" {
+                    content_length = value.parse().unwrap_or(0);
+                }
+                headers.insert(lower_name, value);
+            }
+            let body_start = head_end + 4;
+            if received.len() >= body_start + content_length {
+                let body =
+                    String::from_utf8_lossy(&received[body_start..body_start + content_length])
+                        .into_owned();
+                return Some(CapturedRequest {
+                    path,
+                    method,
+                    headers,
+                    body,
+                });
+            }
+        }
+        let read = socket.read(&mut buffer).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        received.extend_from_slice(&buffer[..read]);
+    }
 }
 
 /// Serve the vector chunks as real HTTP/1.1 chunks after capturing the one request.
@@ -73,61 +119,37 @@ async fn serve_case(case: &Value) -> ServedCase {
         str::to_owned,
     );
     let location = case["location"].as_str().map(str::to_owned);
+    let omit_request_id = case["omitRequestId"].as_bool() == Some(true);
+    let response_headers = case["headers"].as_object().map_or_default(|headers| {
+        headers
+            .iter()
+            .filter_map(|(header_name, value)| {
+                value
+                    .as_str()
+                    .map(|value| format!("{header_name}: {value}\r\n"))
+            })
+            .collect::<String>()
+    });
     let hold_after_write = case["holdAfterWrite"].as_bool() == Some(true);
     tokio::spawn(async move {
         let Ok((mut socket, _)) = listener.accept().await else {
             return;
         };
-        let mut received = Vec::new();
-        let mut buffer = [0_u8; 4096];
-        let request = loop {
-            if let Some(head_end) = received.windows(4).position(|w| w == b"\r\n\r\n") {
-                let head = String::from_utf8_lossy(&received[..head_end]).into_owned();
-                let mut lines = head.split("\r\n");
-                let mut request_line = lines.next().unwrap_or_default().split_whitespace();
-                let method = request_line.next().unwrap_or_default().to_owned();
-                let path = request_line.next().unwrap_or_default().to_owned();
-                let mut headers = HashMap::new();
-                let mut content_length = 0_usize;
-                for line in lines {
-                    let Some((header_name, value)) = line.split_once(':') else {
-                        continue;
-                    };
-                    let lower_name = header_name.to_ascii_lowercase();
-                    let value = value.trim().to_owned();
-                    if lower_name == "content-length" {
-                        content_length = value.parse().unwrap_or(0);
-                    }
-                    headers.insert(lower_name, value);
-                }
-                let body_start = head_end + 4;
-                if received.len() >= body_start + content_length {
-                    let body =
-                        String::from_utf8_lossy(&received[body_start..body_start + content_length])
-                            .into_owned();
-                    break CapturedRequest {
-                        path,
-                        method,
-                        headers,
-                        body,
-                    };
-                }
-            }
-            let Ok(read) = socket.read(&mut buffer).await else {
-                return;
-            };
-            if read == 0 {
-                return;
-            }
-            received.extend_from_slice(&buffer[..read]);
+        let Some(request) = read_request(&mut socket).await else {
+            return;
         };
         *lock(&task_captured) = Some(request);
         let content_type = content_type.as_str();
         let location_header = location
             .as_deref()
             .map_or_else(String::new, |target| format!("location: {target}\r\n"));
+        let request_id_header = if omit_request_id {
+            String::new()
+        } else {
+            format!("x-amzn-requestid: rid-{name}\r\n")
+        };
         let head = format!(
-            "HTTP/1.1 {status} Status\r\ncontent-type: {content_type}\r\nx-amzn-requestid: rid-{name}\r\n{location_header}transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+            "HTTP/1.1 {status} Status\r\ncontent-type: {content_type}\r\n{request_id_header}{location_header}{response_headers}transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
         );
         if socket.write_all(head.as_bytes()).await.is_err() {
             return;
@@ -489,6 +511,41 @@ fn bytes_case(name: &str, bytes: &[u8], status: u64) -> Value {
         "status": status,
         "chunks": [base64::engine::general_purpose::STANDARD.encode(bytes)],
     })
+}
+
+fn event_frame(event_type: &str, payload: &str) -> Vec<u8> {
+    let message = EventMessage::new(payload.as_bytes().to_vec())
+        .add_header(Header::new(
+            ":message-type",
+            HeaderValue::String("event".into()),
+        ))
+        .add_header(Header::new(
+            ":event-type",
+            HeaderValue::String(event_type.to_owned().into()),
+        ))
+        .add_header(Header::new(
+            ":content-type",
+            HeaderValue::String("application/json".into()),
+        ));
+    let mut frame = Vec::new();
+    write_message_to(&message, &mut frame)
+        .unwrap_or_else(|error| panic!("write {event_type} frame: {error}"));
+    frame
+}
+
+fn frames_case(name: &str, frames: &[Vec<u8>]) -> Value {
+    json!({
+        "name": name,
+        "status": 200,
+        "chunks": frames
+            .iter()
+            .map(|frame| base64::engine::general_purpose::STANDARD.encode(frame))
+            .collect::<Vec<_>>(),
+    })
+}
+
+fn message_start_frame() -> Vec<u8> {
+    event_frame("messageStart", r#"{"role":"assistant"}"#)
 }
 
 /// parity: AI-API-BEDROCK
@@ -914,4 +971,317 @@ async fn bedrock_offline_failure_is_terminal_and_redacted() {
         !error.contains(secret),
         "offline error must not contain the bearer"
     );
+}
+
+#[tokio::test]
+async fn bedrock_malformed_modeled_fields_fail_closed() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let cases = [
+        (
+            "object-text",
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"text":{"bad":true}}}"#,
+            ),
+            "delta.text",
+        ),
+        (
+            "unpadded-redacted",
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"reasoningContent":{"redactedContent":"AA"}}}"#,
+            ),
+            "padded base64",
+        ),
+        (
+            "whitespace-redacted",
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":0,"delta":{"reasoningContent":{"redactedContent":"AA\n=="}}}"#,
+            ),
+            "padded base64",
+        ),
+    ];
+    for (name, malformed, expected) in cases {
+        let frames = vec![
+            message_start_frame(),
+            malformed,
+            event_frame(
+                "contentBlockDelta",
+                r#"{"contentBlockIndex":1,"delta":{"text":"after"}}"#,
+            ),
+            event_frame("contentBlockStop", r#"{"contentBlockIndex":1}"#),
+            event_frame("messageStop", r#"{"stopReason":"end_turn"}"#),
+        ];
+        let case = frames_case(name, &frames);
+        let (message, _) = run_transport(
+            &vectors,
+            &case,
+            transport_options(None, None),
+            Some("malformed-field-token"),
+            MapEnv::default(),
+        )
+        .await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Error,
+            "{name} must fail closed"
+        );
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|error| error.contains(expected)),
+            "{name} error must name the malformed field: {:?}",
+            message.error_message
+        );
+    }
+}
+
+#[tokio::test]
+async fn bedrock_usage_wire_numbers_are_validated_before_cost() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let cases = [
+        (
+            "nonnumeric-cache-detail",
+            r#"{"usage":{"inputTokens":3,"outputTokens":2,"cacheDetails":[{"ttl":"1h","inputTokens":"2"}]}}"#,
+            "cacheDetails.inputTokens",
+        ),
+        (
+            "overflowing-billed-input",
+            r#"{"usage":{"inputTokens":18446744073709551615,"outputTokens":0,"cacheReadInputTokens":1}}"#,
+            "billed input token count overflows",
+        ),
+    ];
+    for (name, usage, expected) in cases {
+        let frames = vec![
+            message_start_frame(),
+            event_frame("messageStop", r#"{"stopReason":"end_turn"}"#),
+            event_frame("metadata", usage),
+        ];
+        let case = frames_case(name, &frames);
+        let (message, _) = run_transport(
+            &vectors,
+            &case,
+            transport_options(None, None),
+            Some("usage-validation-token"),
+            MapEnv::default(),
+        )
+        .await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Error,
+            "{name} must fail closed"
+        );
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|error| error.contains(expected)),
+            "{name} error must name the invalid count: {:?}",
+            message.error_message
+        );
+    }
+}
+
+#[tokio::test]
+async fn bedrock_secret_echoes_are_redacted_from_the_whole_message() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let bearer = "stop-echo-bearer-secret";
+    let frames = vec![
+        message_start_frame(),
+        event_frame(
+            "messageStop",
+            &format!(r#"{{"stopReason":"gateway echoed {bearer}"}}"#),
+        ),
+    ];
+    let stop_case = frames_case("secret-stop-reason", &frames);
+    let (stop_message, _) = run_transport(
+        &vectors,
+        &stop_case,
+        transport_options(None, None),
+        Some(bearer),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(stop_message.stop_reason, StopReason::Error);
+    assert!(
+        !format!("{stop_message:?}").contains(bearer),
+        "the whole returned message must not contain the bearer"
+    );
+    assert_eq!(
+        stop_message.raw_stop_reason.as_deref(),
+        Some("gateway echoed <redacted>"),
+        "raw provider metadata is redacted before publication"
+    );
+
+    let api_key = "denial-echo-api-key-secret";
+    let body = format!(r#"{{"message":"gateway echoed {api_key}"}}"#);
+    let denial_case = bytes_case("secret-denial-api-key", body.as_bytes(), 400);
+    let mut options = transport_options(None, None);
+    let mut headers = JsonMap::new();
+    headers.insert("x-api-key".into(), Value::from(api_key));
+    options.headers = Some(headers);
+    let (denial_message, _) = run_transport(
+        &vectors,
+        &denial_case,
+        options,
+        Some("denial-bearer"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(denial_message.stop_reason, StopReason::Error);
+    assert!(
+        !format!("{denial_message:?}").contains(api_key),
+        "the whole returned message must not contain the forwarded API key"
+    );
+    assert!(
+        denial_message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.contains("<redacted>")),
+        "the API-key echo is replaced in the error text: {:?}",
+        denial_message.error_message
+    );
+}
+
+#[tokio::test]
+async fn bedrock_cancel_after_redacted_placeholder_keeps_private_signature() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let frames = vec![
+        message_start_frame(),
+        event_frame(
+            "contentBlockDelta",
+            r#"{"contentBlockIndex":0,"delta":{"reasoningContent":{"text":"think"}}}"#,
+        ),
+        event_frame(
+            "contentBlockDelta",
+            r#"{"contentBlockIndex":0,"delta":{"reasoningContent":{"redactedContent":"AAECAwQF"}}}"#,
+        ),
+    ];
+    let mut case = frames_case("cancel-redacted", &frames);
+    case["holdAfterWrite"] = Value::from(true);
+    let served = serve_case(&case).await;
+    let model = test_model(&vectors, served.uri);
+    let signal = tokio_util::sync::CancellationToken::new();
+    let mut options = transport_options(None, None);
+    options.signal = Some(signal.clone());
+    let mut bedrock = BedrockOptions::default();
+    bedrock.base = options;
+    bedrock.bearer_token = Some(secrecy::SecretString::from(
+        "cancel-redacted-token".to_owned(),
+    ));
+    let api = test_api(MapEnv::default());
+    let mut stream = api.stream_with(&model, test_transcript(&vectors), bedrock);
+    let mut saw_placeholder = false;
+    while let Some(event) = stream.next().await {
+        if matches!(
+            &event,
+            AssistantMessageEvent::ThinkingDelta { delta, .. } if delta == "[Reasoning redacted]"
+        ) {
+            saw_placeholder = true;
+            signal.cancel();
+        }
+    }
+    let message = stream.result().await;
+    assert!(saw_placeholder, "the redacted placeholder must arrive");
+    assert_eq!(message.stop_reason, StopReason::Aborted);
+    let Some(AssistantContentBlock::Thinking(block)) = message.content.first() else {
+        panic!("cancelled redacted stream lost its thinking block")
+    };
+    assert_eq!(block.thinking, "think[Reasoning redacted]");
+    assert_eq!(block.thinking_signature.as_deref(), Some("AAECAwQF"));
+    assert_eq!(block.redacted, Some(true));
+}
+
+#[tokio::test]
+async fn bedrock_private_redacted_storage_and_open_indices_are_bounded() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let megabyte = base64::engine::general_purpose::STANDARD.encode(vec![7_u8; 1024 * 1024]);
+    let one_byte = base64::engine::general_purpose::STANDARD.encode([7_u8]);
+    let mut redacted_frames = vec![message_start_frame()];
+    for _ in 0..16 {
+        redacted_frames.push(event_frame(
+            "contentBlockDelta",
+            &format!(
+                r#"{{"contentBlockIndex":0,"delta":{{"reasoningContent":{{"redactedContent":"{megabyte}"}}}}}}"#
+            ),
+        ));
+    }
+    redacted_frames.push(event_frame(
+        "contentBlockDelta",
+        &format!(
+            r#"{{"contentBlockIndex":0,"delta":{{"reasoningContent":{{"redactedContent":"{one_byte}"}}}}}}"#
+        ),
+    ));
+    let redacted_case = frames_case("redacted-storage-limit", &redacted_frames);
+    let (redacted_message, _) = run_transport(
+        &vectors,
+        &redacted_case,
+        transport_options(None, None),
+        Some("redacted-limit-token"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(redacted_message.stop_reason, StopReason::Error);
+    assert!(
+        redacted_message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.contains("retained redactedContent exceeds")),
+        "aggregate redacted bytes must hit their limit: {:?}",
+        redacted_message.error_message
+    );
+
+    let mut open_frames = vec![message_start_frame()];
+    for index in 0..=1024 {
+        open_frames.push(event_frame(
+            "contentBlockDelta",
+            &format!(
+                r#"{{"contentBlockIndex":{index},"delta":{{"reasoningContent":{{"text":"x"}}}}}}"#
+            ),
+        ));
+    }
+    let open_case = frames_case("open-index-limit", &open_frames);
+    let (open_message, _) = run_transport(
+        &vectors,
+        &open_case,
+        transport_options(None, None),
+        Some("open-limit-token"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(open_message.stop_reason, StopReason::Error);
+    assert!(
+        open_message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.contains("more than 1024 open content blocks")),
+        "distinct open indices must hit their limit: {:?}",
+        open_message.error_message
+    );
+}
+
+#[tokio::test]
+async fn bedrock_stop_classification_uses_the_wire_reason_before_redaction() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let frames = vec![
+        message_start_frame(),
+        event_frame("messageStop", r#"{"stopReason":"end_turn"}"#),
+    ];
+    let case = frames_case("secret-is-stop-reason", &frames);
+    let (message, _) = run_transport(
+        &vectors,
+        &case,
+        transport_options(None, None),
+        Some("end_turn"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Stop,
+        "redaction must not reclassify a valid provider stop"
+    );
+    assert_eq!(message.raw_stop_reason.as_deref(), Some("<redacted>"));
 }

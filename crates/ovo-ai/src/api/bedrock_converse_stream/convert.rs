@@ -143,7 +143,7 @@ static UNPADDED_BASE64_ENGINE: base64::engine::general_purpose::GeneralPurpose =
 /// the engines check alphabet, length and padding. Used for image data,
 /// redacted reasoning and every schema blob, so one canonical base64 string
 /// is the only blob form inside preparation.
-pub(super) fn canonical_base64(data: &str) -> Result<String, BedrockPrepareError> {
+fn canonical_base64(data: &str) -> Result<String, BedrockPrepareError> {
     if !data.is_ascii() {
         return Err(BedrockPrepareError::InvalidBase64);
     }
@@ -381,8 +381,6 @@ fn cache_point(cache_retention: CacheRetention) -> Value {
     json!({ "cachePoint": cache_point })
 }
 
-/// `convertMessages`.
-///
 /// User content becomes blocks in order, with one `<empty>` placeholder when
 /// a block list produced nothing but blank or unsupported blocks.
 fn convert_user_content(
@@ -407,6 +405,8 @@ fn convert_user_content(
     Ok(converted)
 }
 
+/// `convertMessages`.
+///
 /// # Errors
 /// Upstream's unsupported-image and invalid-base64 errors.
 pub(super) fn convert_messages(

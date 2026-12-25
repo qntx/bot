@@ -233,6 +233,8 @@ type Case = {
   chunks: string[];
   status?: number;
   contentType?: string;
+  headers?: Record<string, string>;
+  omitRequestId?: boolean;
   simple?: boolean;
   abort?: "before";
 };
@@ -328,12 +330,89 @@ const cases: Case[] = [
     ),
   },
   {
+    name: "unknown-event",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        event("futureEvent", { ignored: true }),
+        textDelta(0, "kept"),
+        blockStop(0),
+        stop("end_turn"),
+        metadata({ inputTokens: 1, outputTokens: 1, totalTokens: 2 }),
+      ]),
+    ),
+  },
+  {
+    name: "extra-fields-stripped",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        event("contentBlockDelta", {
+          contentBlockIndex: 0,
+          delta: { text: "kept", futureDelta: "drop" },
+          futureMember: "drop",
+        }),
+        blockStop(0),
+        stop("end_turn"),
+        metadata({ inputTokens: 1, outputTokens: 1, totalTokens: 2 }),
+      ]),
+    ),
+  },
+  {
+    name: "cache-details-empty",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        textDelta(0, "x"),
+        blockStop(0),
+        stop("end_turn"),
+        metadata({ inputTokens: 3, outputTokens: 2, cacheDetails: [] }),
+      ]),
+    ),
+  },
+  {
+    name: "signature-failure",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        event("contentBlockDelta", {
+          contentBlockIndex: 0,
+          delta: { reasoningContent: { text: "think" } },
+        }),
+        event("contentBlockDelta", {
+          contentBlockIndex: 0,
+          delta: { reasoningContent: { signature: "sig" } },
+        }),
+        exception("validationException", { message: "stream denied" }),
+      ]),
+    ),
+  },
+  {
+    name: "denied-header-error",
+    status: 400,
+    omitRequestId: true,
+    headers: {
+      "x-amzn-errortype": "ValidationException:extra",
+      "x-amz-request-id": "rid-second",
+    },
+    chunks: textBody(JSON.stringify({ message: "denied" })),
+  },
+  {
     name: "error-frame",
     chunks: split(Buffer.concat([validPrefix, errorFrame("streamError", "broken stream")])),
   },
   {
     name: "truncated-frame",
-    chunks: split(Buffer.concat([validPrefix, truncatedFrame])),
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        textDelta(0, "done"),
+        blockStop(0),
+        stop("end_turn"),
+        metadata({ inputTokens: 1, outputTokens: 1, totalTokens: 2 }),
+        truncatedFrame,
+      ]),
+    ),
   },
   {
     name: "bad-crc",
@@ -413,7 +492,8 @@ async function capture(test: Case) {
         "content-type":
           test.contentType ??
           (status === 200 ? "application/vnd.amazon.eventstream" : "application/json"),
-        "x-amzn-requestid": `rid-${test.name}`,
+        ...(test.omitRequestId === true ? {} : { "x-amzn-requestid": `rid-${test.name}` }),
+        ...test.headers,
       });
       for (const chunk of test.chunks) {
         response.write(Buffer.from(chunk, "base64"));
