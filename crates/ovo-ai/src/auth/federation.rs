@@ -26,10 +26,10 @@ const FEDERATION_BETA_HEADER: &str = "oidc-federation-2026-04-01";
 
 /// The token endpoint enforces a 16 KiB assertion limit, measured as JS
 /// string length — UTF-16 code units.
-pub(crate) const ASSERTION_LIMIT_UNITS: usize = 16 * 1024;
+const ASSERTION_LIMIT_UNITS: usize = 16 * 1024;
 
 /// Successful token JSON is bounded at 1 MiB; one byte more is invalid.
-pub(crate) const MAX_TOKEN_RESPONSE_BYTES: usize = 1 << 20;
+const MAX_TOKEN_RESPONSE_BYTES: usize = 1 << 20;
 
 const EXCHANGE_DEADLINE: Duration = Duration::from_secs(15);
 const GRANT_TYPE_JWT_BEARER: &str = "urn:ietf:params:oauth:grant-type:jwt-bearer";
@@ -194,7 +194,7 @@ struct CurrentCache {
 }
 
 impl CurrentCache {
-    fn new(key: CacheKey, generation: u64) -> Self {
+    const fn new(key: CacheKey, generation: u64) -> Self {
         Self {
             key,
             generation,
@@ -213,6 +213,14 @@ struct CacheState {
 
 type ExchangeResult = Result<AccessToken, FederationError>;
 type SharedExchange = Shared<BoxFuture<'static, ExchangeResult>>;
+
+/// What the cache decided for one caller before any wait begins.
+enum TokenAcquisition {
+    /// A still-usable bearer token.
+    Cached(String),
+    /// The shared exchange the caller must wait for, plus its cancellation share.
+    Wait(SharedExchange, ExchangeWaiter),
+}
 
 struct PendingExchange {
     generation: u64,
@@ -239,8 +247,6 @@ impl Drop for ExchangeWaiter {
     }
 }
 
-type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
-
 /// Federation token acquisition shared by one `AnthropicMessagesApi` clone
 /// family. The only retained state is the current configuration's token and
 /// in-flight exchange; a configuration change increments the generation so a
@@ -249,7 +255,6 @@ pub(crate) struct FederationTokens {
     http: Arc<HttpClient>,
     files: Arc<dyn FileRead>,
     state: Arc<Mutex<CacheState>>,
-    clock: Clock,
 }
 
 impl Clone for FederationTokens {
@@ -258,7 +263,6 @@ impl Clone for FederationTokens {
             http: Arc::clone(&self.http),
             files: Arc::clone(&self.files),
             state: Arc::clone(&self.state),
-            clock: Arc::clone(&self.clock),
         }
     }
 }
@@ -276,7 +280,6 @@ impl FederationTokens {
             http,
             files,
             state: Arc::new(Mutex::new(CacheState::default())),
-            clock: Arc::new(now_seconds),
         }
     }
 
@@ -299,47 +302,9 @@ impl FederationTokens {
             base_url: base_url.trim_end_matches('/').to_owned(),
             config: config.clone(),
         };
-        let now = (self.clock)();
-        let (shared, waiter) = {
-            let mut state = lock_cache(&self.state);
-            if state
-                .current
-                .as_ref()
-                .is_some_and(|current| current.key != key)
-            {
-                state.generation = state.generation.wrapping_add(1);
-                state.current = None;
-            }
-            let generation = state.generation;
-            let current = state
-                .current
-                .get_or_insert_with(|| CurrentCache::new(key.clone(), generation));
-            if let Some(cached) = &current.cached {
-                let remaining = cached.expires_at - now;
-                if remaining > ADVISORY_REFRESH_THRESHOLD_SECONDS {
-                    return Ok(cached.token.clone());
-                }
-                if remaining > MANDATORY_REFRESH_THRESHOLD_SECONDS {
-                    if current.pending.is_none()
-                        && now - current.last_advisory_error >= ADVISORY_REFRESH_BACKOFF_SECONDS
-                    {
-                        let generation = current.generation;
-                        current.pending = Some(self.start_exchange(&current.key, generation, true));
-                    }
-                    return Ok(cached.token.clone());
-                }
-            }
-            let generation = current.generation;
-            let pending = current
-                .pending
-                .get_or_insert_with(|| self.start_exchange(&current.key, generation, false));
-            pending.waiters.fetch_add(1, Ordering::AcqRel);
-            (
-                pending.shared.clone(),
-                ExchangeWaiter {
-                    pending: Arc::clone(pending),
-                },
-            )
+        let (shared, waiter) = match self.acquire_token(&key, now_seconds()) {
+            TokenAcquisition::Cached(token) => return Ok(token),
+            TokenAcquisition::Wait(shared, waiter) => (shared, waiter),
         };
         let result = tokio::select! {
             biased;
@@ -348,6 +313,59 @@ impl FederationTokens {
         };
         drop(waiter);
         result.map(|token| token.token)
+    }
+
+    /// Choose a cached token or join/start the current exchange while the
+    /// state lock is held. The lock never crosses the caller's wait.
+    fn acquire_token(&self, key: &CacheKey, now: f64) -> TokenAcquisition {
+        let mut state = lock_cache(&self.state);
+        if state
+            .current
+            .as_ref()
+            .is_some_and(|current| current.key != *key)
+        {
+            state.generation = state.generation.wrapping_add(1);
+            state.current = None;
+        }
+        let generation = state.generation;
+        let current = state
+            .current
+            .get_or_insert_with(|| CurrentCache::new(key.clone(), generation));
+        let acquisition = if let Some(token) = self.cached_or_start_advisory(current, now) {
+            TokenAcquisition::Cached(token)
+        } else {
+            let pending = current.pending.get_or_insert_with(|| {
+                self.start_exchange(&current.key, current.generation, false)
+            });
+            pending.waiters.fetch_add(1, Ordering::AcqRel);
+            TokenAcquisition::Wait(
+                pending.shared.clone(),
+                ExchangeWaiter {
+                    pending: Arc::clone(pending),
+                },
+            )
+        };
+        drop(state);
+        acquisition
+    }
+
+    /// The cache-hit half of the SDK renewal policy. Advisory renewal starts
+    /// in the background and the caller keeps the stale-but-valid token.
+    fn cached_or_start_advisory(&self, current: &mut CurrentCache, now: f64) -> Option<String> {
+        let cached = current.cached.as_ref()?;
+        let remaining = cached.expires_at - now;
+        if remaining > ADVISORY_REFRESH_THRESHOLD_SECONDS {
+            return Some(cached.token.clone());
+        }
+        if remaining <= MANDATORY_REFRESH_THRESHOLD_SECONDS {
+            return None;
+        }
+        if current.pending.is_none()
+            && now - current.last_advisory_error >= ADVISORY_REFRESH_BACKOFF_SECONDS
+        {
+            current.pending = Some(self.start_exchange(&current.key, current.generation, true));
+        }
+        Some(cached.token.clone())
     }
 
     /// Start one exchange task and expose its cloneable result to every
@@ -363,7 +381,6 @@ impl FederationTokens {
         let http = Arc::clone(&self.http);
         let files = Arc::clone(&self.files);
         let state = Arc::clone(&self.state);
-        let clock = Arc::clone(&self.clock);
         let run_key = key.clone();
         let finish_key = key.clone();
         let join = tokio::spawn(async move {
@@ -373,7 +390,6 @@ impl FederationTokens {
                 &run_key.config,
                 &files,
                 &exchange_cancel,
-                &clock,
             );
             let result = match tokio::time::timeout(EXCHANGE_DEADLINE, exchange).await {
                 Ok(result) => result,
@@ -385,7 +401,7 @@ impl FederationTokens {
                 generation,
                 &result,
                 advisory,
-                (&clock)(),
+                now_seconds(),
             );
             result
         });
@@ -441,6 +457,7 @@ fn finish_exchange(
         Err(_) if advisory => current.last_advisory_error = now,
         Err(_) => {}
     }
+    drop(state);
 }
 
 fn lock_cache(state: &Arc<Mutex<CacheState>>) -> std::sync::MutexGuard<'_, CacheState> {
@@ -458,11 +475,11 @@ async fn read_identity_token(
 ) -> Result<String, FederationError> {
     let path = config.identity_token_file.clone();
     let reader = Arc::clone(files);
-    let read = tokio::task::spawn_blocking(move || reader.read_file(&path));
+    let reading = tokio::task::spawn_blocking(move || reader.read_file(&path));
     let bytes = tokio::select! {
         biased;
         () = signal.cancelled() => return Err(FederationError::Aborted),
-        read = read => read.map_err(|_join| FederationError::IdentityTokenRead)?,
+        read = reading => read.map_err(|_join| FederationError::IdentityTokenRead)?,
     };
     let bytes = bytes.map_err(|_io| FederationError::IdentityTokenRead)?;
     if signal.is_cancelled() {
@@ -490,7 +507,6 @@ async fn exchange_token(
     config: &FederationConfig,
     files: &Arc<dyn FileRead>,
     signal: &CancellationToken,
-    clock: &Clock,
 ) -> ExchangeResult {
     require_secure_token_endpoint(base_url)?;
     let assertion = read_identity_token(files, config, signal).await?;
@@ -542,7 +558,7 @@ async fn exchange_token(
         .map_err(|error| exchange_send_error(error, &assertion))?;
     let status = response.status().as_u16();
     let bytes = read_bounded_body(response, signal).await?;
-    parse_token_response(&bytes, &assertion, (clock)(), status)
+    parse_token_response(&bytes, &assertion, now_seconds(), status)
 }
 
 /// `requireSecureTokenEndpoint`: HTTPS everywhere except loopback HTTP.
@@ -617,10 +633,10 @@ fn parse_token_response(bytes: &[u8], assertion: &str, now: f64, status: u16) ->
             .as_str()
             .is_some_and(|token_type| token_type.eq_ignore_ascii_case("bearer"));
         if !valid {
-            let token_type = token_type
-                .as_str()
-                .map(str::to_owned)
-                .unwrap_or_else(|| crate::json::to_string(token_type).unwrap_or_default());
+            let token_type = token_type.as_str().map_or_else(
+                || crate::json::to_string(token_type).unwrap_or_default(),
+                str::to_owned,
+            );
             return Err(FederationError::TokenResponseUnsupportedType {
                 token_type: crate::auth::redact::redact_secret_values(token_type, [assertion]),
             });
@@ -667,9 +683,8 @@ fn exchange_send_error(error: SendError, assertion: &str) -> FederationError {
 /// error fields; plain text is cut at 2000 JS string units. Exact assertions
 /// are then removed in every transport encoding used by the request.
 fn redact_sensitive_text(text: &str, assertion: &str) -> String {
-    let redacted = match crate::json::from_str::<Value>(text) {
-        Ok(value) => redact_sensitive_json(&value, assertion),
-        Err(_) => {
+    let redacted = crate::json::from_str::<Value>(text).map_or_else(
+        |_| {
             const MAX_CHARS: usize = 2000;
             if crate::text::js_len(text) <= MAX_CHARS {
                 text.to_owned()
@@ -681,8 +696,9 @@ fn redact_sensitive_text(text: &str, assertion: &str) -> String {
                     len - MAX_CHARS
                 )
             }
-        }
-    };
+        },
+        |value| redact_sensitive_json(&value, assertion),
+    );
     crate::auth::redact::redact_secret_values(redacted, [assertion])
 }
 
@@ -708,24 +724,4 @@ fn now_seconds() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or_default(|elapsed| elapsed.as_secs() as f64)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn response_boundary_is_exact() {
-        assert_eq!(MAX_TOKEN_RESPONSE_BYTES, 1_048_576);
-        assert_eq!(ASSERTION_LIMIT_UNITS, 16_384);
-    }
-
-    #[test]
-    fn loopback_http_is_allowed_and_remote_http_is_not() {
-        assert!(require_secure_token_endpoint("http://127.0.0.1:1234").is_ok());
-        assert!(require_secure_token_endpoint("http://localhost").is_ok());
-        assert!(require_secure_token_endpoint("http://[::1]").is_ok());
-        assert!(require_secure_token_endpoint("https://example.com").is_ok());
-        assert!(require_secure_token_endpoint("http://example.com").is_err());
-    }
 }

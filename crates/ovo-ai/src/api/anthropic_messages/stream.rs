@@ -183,8 +183,7 @@ async fn run(
             .flatten()
             .map(|config| (runtime, config))
     });
-    let mut federated_options = None;
-    if let Some((runtime, config)) = federation {
+    let federated_options = if let Some((runtime, config)) = federation {
         let token = runtime
             .tokens
             .token(&model.base_url, &config, signal)
@@ -192,8 +191,10 @@ async fn run(
             .map_err(|error| error.to_string())?;
         let mut owned = options.clone();
         insert_bearer_header(&mut owned.base.headers, &token);
-        federated_options = Some(owned);
-    }
+        Some(owned)
+    } else {
+        None
+    };
     let federated = federated_options.is_some();
     let options = federated_options.as_ref().unwrap_or(options);
     let base = &options.base;

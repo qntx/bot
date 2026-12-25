@@ -114,6 +114,8 @@ pub fn anthropic_with_settings(
     anthropic_inner(http, settings, None)
 }
 
+type FederationInjection<'a> = (&'a Arc<dyn Env>, &'a Arc<dyn FileRead>);
+
 /// The Anthropic provider used by `builtinProviders`, with the host's env
 /// and file-read capabilities available to workload identity federation.
 fn anthropic_with_injection(
@@ -128,7 +130,7 @@ fn anthropic_with_injection(
 fn anthropic_inner(
     http: &Arc<HttpClient>,
     settings: AnthropicMessagesSettings,
-    injection: Option<(&Arc<dyn Env>, &Arc<dyn FileRead>)>,
+    injection: Option<FederationInjection<'_>>,
 ) -> Result<SpecProvider, ModelsError> {
     let api_key = ApiKeyAuth::custom("Anthropic API key", Arc::new(resolve_anthropic_auth));
     let mut api = AnthropicMessagesApi::with_settings(Arc::clone(http), settings);
@@ -1116,9 +1118,7 @@ fn resolve_anthropic_auth_inner(
         "ANTHROPIC_ORGANIZATION_ID",
         "ANTHROPIC_IDENTITY_TOKEN_FILE",
     ] {
-        let Some(value) = env_get(env, name) else {
-            return None;
-        };
+        let value = env_get(env, name)?;
         federation.insert(String::from(name), Value::from(value));
     }
     for name in ["ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID"] {
