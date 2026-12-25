@@ -236,9 +236,86 @@ type Case = {
   headers?: Record<string, string>;
   omitRequestId?: boolean;
   simple?: boolean;
+  trailingSlash?: boolean;
   abort?: "before";
 };
 const cases: Case[] = [
+  { name: "trailing-slash", trailingSlash: true, chunks: split(simple) },
+  {
+    name: "multiple-unknown-members",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        event("contentBlockDelta", {
+          contentBlockIndex: 0,
+          delta: { futureA: { x: 1 }, futureB: { y: 2 } },
+        }),
+        event("contentBlockDelta", {
+          contentBlockIndex: 0,
+          delta: { futureB: { y: 2 }, futureA: { x: 1 } },
+        }),
+        stop("end_turn"),
+      ]),
+    ),
+  },
+  {
+    name: "image-tool-result-trace",
+    chunks: split(
+      Buffer.concat([
+        messageStart,
+        event("contentBlockStart", {
+          contentBlockIndex: 0,
+          start: { image: { format: "png", extra: 1 } },
+        }),
+        event("contentBlockDelta", {
+          contentBlockIndex: 0,
+          delta: { image: { source: { bytes: "AB==" }, extra: 1 } },
+        }),
+        event("contentBlockDelta", {
+          contentBlockIndex: 0,
+          delta: {
+            image: {
+              source: {
+                s3Location: { uri: "s3://example/image", bucketOwner: "example", extra: 1 },
+              },
+              error: { message: "failed", extra: 1 },
+            },
+          },
+        }),
+        blockStop(0),
+        event("contentBlockStart", {
+          contentBlockIndex: 1,
+          start: {
+            toolResult: {
+              toolUseId: "call-2",
+              type: "server_tool_result",
+              status: "success",
+              extra: 1,
+            },
+          },
+        }),
+        event("contentBlockDelta", {
+          contentBlockIndex: 1,
+          delta: { toolResult: [{ text: "hello" }, { json: { result: [1, 2] } }, { future: 42 }] },
+        }),
+        blockStop(1),
+        stop("end_turn"),
+        event("metadata", {
+          trace: {
+            promptRouter: { invokedModelId: "test-model", extra: 1 },
+            guardrail: {
+              modelOutput: ["example"],
+              inputAssessment: {},
+              outputAssessments: {},
+              actionReason: "test",
+              extra: 1,
+            },
+            extra: 1,
+          },
+        }),
+      ]),
+    ),
+  },
   {
     name: "modeled-hook-members",
     chunks: split(
@@ -590,7 +667,10 @@ async function capture(test: Case) {
   if (address === null || typeof address === "string") {
     throw new Error("loopback server has no port");
   }
-  const wireModel = { ...model, baseUrl: `http://127.0.0.1:${address.port}` };
+  const wireModel = {
+    ...model,
+    baseUrl: `http://127.0.0.1:${address.port}${test.trailingSlash === true ? "/" : ""}`,
+  };
   const controller = new AbortController();
   if (test.abort === "before") {
     controller.abort();

@@ -87,9 +87,10 @@ redirects and redacts credentials in errors and diagnostics. The
 adapter decodes AWS EventStream frames incrementally with checksum validation
 and rejects an advertised frame over 16 MiB of payload plus 128 KiB of headers
 and 16 framing bytes. The provider hook receives modeled events before
-the adapter folds them, with canonical padded base64 for binary reasoning.
-Unknown events are skipped. Unknown union members use the SDK's `$unknown`
-representation.
+the adapter folds them, with canonical padded base64 for binary members.
+Images, tool results and traces reach the hook without creating assistant
+blocks. Unknown events are skipped. A union with only one unknown member
+uses the SDK's `$unknown` representation. Multiple unknowns alone yield `{}`.
 
 Text, tool calls and reasoning can interleave across up to 1024 open blocks.
 Signed reasoning and opaque redacted reasoning share a 16 MiB response limit,

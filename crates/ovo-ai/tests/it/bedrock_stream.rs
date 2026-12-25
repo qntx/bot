@@ -325,6 +325,9 @@ async fn run_case(vectors: &Value, case: &Value) {
     let mut model: Model = serde_json::from_value(vectors["model"].clone())
         .unwrap_or_else(|error| panic!("model: {error}"));
     model.base_url = served.uri;
+    if case["trailingSlash"] == true {
+        model.base_url.push('/');
+    }
     let context: Context = serde_json::from_value(vectors["context"].clone())
         .unwrap_or_else(|error| panic!("context: {error}"));
     let http = Arc::new(HttpClient::new(HttpClientConfig::default()));

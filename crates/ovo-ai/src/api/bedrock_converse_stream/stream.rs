@@ -117,7 +117,7 @@ impl BedrockConverseStreamApi {
         .map_err(|error| {
             BedrockStreamError::plain(redact_request_text(&error.to_string(), &headers))
         })?;
-        let url = format!("{}{}", model.base_url, payload.path);
+        let url = format!("{}{}", model.base_url.trim_end_matches('/'), payload.path);
         let mut response = self
             .http
             .send_single(
@@ -495,6 +495,8 @@ enum BedrockEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         metrics: Option<Metrics>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        trace: Option<Box<StreamTrace>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         performance_config: Option<PerformanceConfig>,
         #[serde(skip_serializing_if = "Option::is_none")]
         service_tier: Option<ServiceTier>,
@@ -515,6 +517,11 @@ enum WireUnion<T> {
 #[serde(rename_all = "camelCase")]
 enum WireStart {
     ToolUse(WireToolUseStart),
+    Image {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        format: Option<String>,
+    },
+    ToolResult(ToolResultStart),
 }
 
 #[derive(Serialize)]
@@ -538,6 +545,82 @@ enum WireDelta {
     },
     ReasoningContent(WireUnion<Reasoning>),
     Citation(Citation),
+    Image {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<WireUnion<ImageSource>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        error: Option<ImageError>,
+    },
+    ToolResult(Vec<WireUnion<ToolResultDelta>>),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ToolResultStart {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_use_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    r#type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ToolResultDelta {
+    Text(String),
+    Json(Value),
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ImageSource {
+    Bytes(#[serde(serialize_with = "serialize_blob")] Vec<u8>),
+    S3Location(S3Location),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct S3Location {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bucket_owner: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct ImageError {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StreamTrace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    guardrail: Option<GuardrailTrace>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_router: Option<PromptRouterTrace>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GuardrailTrace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model_output: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_assessment: Option<Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_assessments: Option<Map<String, Value>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    action_reason: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PromptRouterTrace {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    invoked_model_id: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -752,6 +835,7 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
             BedrockEvent::Metadata {
                 usage: parse_usage(&object)?,
                 metrics: optional_field(&object, "metrics", "metadata.metrics")?,
+                trace: optional_field(&object, "trace", "metadata.trace")?,
                 performance_config: optional_field(
                     &object,
                     "performanceConfig",
@@ -822,6 +906,7 @@ fn union<T>(
             member: object
                 .iter()
                 .next()
+                .filter(|_| object.len() == 1)
                 .map(|(key, value)| (key.clone(), value.clone())),
         },
         WireUnion::Known,
@@ -829,17 +914,28 @@ fn union<T>(
 }
 
 fn parse_start(key: &str, value: &Value) -> Result<Option<WireStart>, BedrockStreamError> {
-    if key != "toolUse" {
-        return Ok(None);
-    }
-    let tool = value
-        .as_object()
-        .ok_or_else(|| malformed_wire("start.toolUse is not an object"))?;
-    Ok(Some(WireStart::ToolUse(WireToolUseStart {
-        tool_use_id: optional_field(tool, "toolUseId", "toolUse.toolUseId")?,
-        name: optional_field(tool, "name", "toolUse.name")?,
-        r#type: optional_field(tool, "type", "toolUse.type")?,
-    })))
+    Ok(Some(match key {
+        "toolUse" => {
+            let tool = value
+                .as_object()
+                .ok_or_else(|| malformed_wire("start.toolUse is not an object"))?;
+            WireStart::ToolUse(WireToolUseStart {
+                tool_use_id: optional_field(tool, "toolUseId", "toolUse.toolUseId")?,
+                name: optional_field(tool, "name", "toolUse.name")?,
+                r#type: optional_field(tool, "type", "toolUse.type")?,
+            })
+        }
+        "image" => {
+            let image = value
+                .as_object()
+                .ok_or_else(|| malformed_wire("start.image is not an object"))?;
+            WireStart::Image {
+                format: optional_field(image, "format", "image.format")?,
+            }
+        }
+        "toolResult" => WireStart::ToolResult(field("start.toolResult", value)?),
+        _ => return Ok(None),
+    }))
 }
 
 fn parse_delta(key: &str, value: &Value) -> Result<Option<WireDelta>, BedrockStreamError> {
@@ -852,6 +948,29 @@ fn parse_delta(key: &str, value: &Value) -> Result<Option<WireDelta>, BedrockStr
             WireDelta::ToolUse {
                 input: optional_field(tool, "input", "delta.toolUse.input")?,
             }
+        }
+        "image" => {
+            let image = value
+                .as_object()
+                .ok_or_else(|| malformed_wire("delta.image is not an object"))?;
+            WireDelta::Image {
+                source: image
+                    .get("source")
+                    .map(|source| union(source, "image.source", parse_image_source))
+                    .transpose()?,
+                error: optional_field(image, "error", "image.error")?,
+            }
+        }
+        "toolResult" => {
+            let results = value
+                .as_array()
+                .ok_or_else(|| malformed_wire("delta.toolResult is not an array"))?;
+            WireDelta::ToolResult(
+                results
+                    .iter()
+                    .map(|item| union(item, "toolResult", parse_tool_result))
+                    .collect::<Result<_, _>>()?,
+            )
         }
         "citation" => {
             let item = value
@@ -886,24 +1005,43 @@ fn parse_location(
     }))
 }
 
+fn parse_image_source(key: &str, value: &Value) -> Result<Option<ImageSource>, BedrockStreamError> {
+    Ok(Some(match key {
+        "bytes" => ImageSource::Bytes(decode_blob(key, value)?),
+        "s3Location" => ImageSource::S3Location(field(key, value)?),
+        _ => return Ok(None),
+    }))
+}
+
+fn parse_tool_result(
+    key: &str,
+    value: &Value,
+) -> Result<Option<ToolResultDelta>, BedrockStreamError> {
+    Ok(Some(match key {
+        "text" => ToolResultDelta::Text(field("toolResult.text", value)?),
+        "json" => ToolResultDelta::Json(value.clone()),
+        _ => return Ok(None),
+    }))
+}
+
+fn decode_blob(key: &str, value: &Value) -> Result<Vec<u8>, BedrockStreamError> {
+    const PADDED: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+    );
+    let text = value
+        .as_str()
+        .ok_or_else(|| malformed_wire(format!("{key} is not a string")))?;
+    PADDED
+        .decode(text)
+        .map_err(|_| malformed_wire(format!("{key} is not valid padded base64")))
+}
+
 fn parse_reasoning(key: &str, value: &Value) -> Result<Option<Reasoning>, BedrockStreamError> {
     Ok(Some(match key {
         "text" => Reasoning::Text(field(key, value)?),
         "signature" => Reasoning::Signature(field(key, value)?),
-        "redactedContent" => {
-            const PADDED: base64::engine::GeneralPurpose = base64::engine::GeneralPurpose::new(
-                &base64::alphabet::STANDARD,
-                base64::engine::GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
-            );
-            let text = value
-                .as_str()
-                .ok_or_else(|| malformed_wire("redactedContent is not a string"))?;
-            Reasoning::RedactedContent(
-                PADDED
-                    .decode(text)
-                    .map_err(|_| malformed_wire("redactedContent is not valid padded base64"))?,
-            )
-        }
+        "redactedContent" => Reasoning::RedactedContent(decode_blob(key, value)?),
         _ => return Ok(None),
     }))
 }
@@ -1172,7 +1310,7 @@ impl<'a> FoldState<'a> {
             return Ok(());
         };
         match delta {
-            WireDelta::Citation(_) => Ok(()),
+            WireDelta::Citation(_) | WireDelta::Image { .. } | WireDelta::ToolResult(_) => Ok(()),
             WireDelta::Text(text) => self.text_delta(provider_index, &text, sender).await,
             WireDelta::ToolUse { input } => {
                 self.tool_delta(provider_index, input.as_deref().unwrap_or_default(), sender)
