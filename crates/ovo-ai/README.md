@@ -108,6 +108,7 @@ authentication, then reports a missing or incapable per-API implementation in
 the operation-specific stream or typed error, and forwards the effective
 model plus the authenticated headers, identity, environment, signal and
 response callback.
+
 `DeferredFetchOptions` adds an optional `wait` in milliseconds to the shared
 request options; the default, like explicit zero, performs one status check.
 There is no automatic polling. Faux keeps the completed scripted response in
