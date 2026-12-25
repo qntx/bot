@@ -874,8 +874,55 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[test]
-    fn writer_that_lost_its_lock_keeps_the_new_bytes() {
+    #[derive(Clone, Copy, Debug)]
+    enum ResumeOrder {
+        AfterBRelease,
+        BeforeBRelease,
+    }
+
+    #[cfg(unix)]
+    struct PausedWrite {
+        gate: std::sync::Arc<std::sync::Barrier>,
+        thread: std::thread::JoinHandle<Result<Option<Credential>, AuthStoreError>>,
+    }
+
+    #[cfg(unix)]
+    impl PausedWrite {
+        fn start(path: &Path, second: Credential) -> Self {
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let thread_gate = std::sync::Arc::clone(&gate);
+            let thread_path = path.to_path_buf();
+            let thread = std::thread::spawn(move || Self::run(&thread_path, second, &thread_gate));
+            Self { gate, thread }
+        }
+
+        fn run(
+            path: &Path,
+            second: Credential,
+            gate: &std::sync::Barrier,
+        ) -> Result<Option<Credential>, AuthStoreError> {
+            gate.wait();
+            let writer_b = AuthStore::new(path);
+            writer_b.modify("second", |_| {
+                gate.wait();
+                gate.wait();
+                Some(second)
+            })
+        }
+
+        fn begin_takeover(&self) {
+            self.gate.wait();
+            self.gate.wait();
+        }
+
+        fn finish(self) {
+            self.gate.wait();
+            self.thread.join().unwrap().unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    fn takeover(order: ResumeOrder) {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("auth.json");
         let store_a = AuthStore::new(&path);
@@ -894,13 +941,27 @@ mod tests {
         });
         let b_bytes = std::cell::RefCell::new(Vec::new());
 
-        let result = store_a.modify("first", |_| {
-            let real = std::fs::canonicalize(&path).unwrap();
-            crate::storage::set_epoch_time(&crate::storage::lock_path(&real)).unwrap();
-            store_b.set("second", second).unwrap();
-            *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
-            Some(first)
-        });
+        let result = match order {
+            ResumeOrder::AfterBRelease => store_a.modify("first", |_| {
+                let real = std::fs::canonicalize(&path).unwrap();
+                crate::storage::set_epoch_time(&crate::storage::lock_path(&real)).unwrap();
+                store_b.set("second", second).unwrap();
+                *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
+                Some(first)
+            }),
+            ResumeOrder::BeforeBRelease => {
+                let paused = PausedWrite::start(&path, second);
+                let result = store_a.modify("first", |_| {
+                    let real = std::fs::canonicalize(&path).unwrap();
+                    crate::storage::set_epoch_time(&crate::storage::lock_path(&real)).unwrap();
+                    paused.begin_takeover();
+                    Some(first)
+                });
+                paused.finish();
+                *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
+                result
+            }
+        };
 
         let error = result.unwrap_err();
         assert!(
@@ -911,10 +972,22 @@ mod tests {
                     ..
                 }
             ),
-            "not a lost-lock error: {error:?}"
+            "not a lost-lock error in {order:?}: {error:?}"
         );
-        assert_eq!(std::fs::read(&path).unwrap(), b_bytes.borrow().as_slice());
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b_bytes.borrow().as_slice(),
+            "bytes differ in {order:?}"
+        );
         store_b.set("next", next).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writer_that_lost_its_lock_keeps_the_new_bytes() {
+        for order in [ResumeOrder::AfterBRelease, ResumeOrder::BeforeBRelease] {
+            takeover(order);
+        }
     }
 
     #[test]
