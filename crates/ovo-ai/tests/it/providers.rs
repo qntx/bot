@@ -1311,7 +1311,7 @@ async fn malformed_federation_exchanges_stop_before_inference() {
         (
             "unsupported-type",
             200,
-            r#"{"access_token":"type-secret","token_type":"mac","expires_in":3600}"#,
+            r#"{"access_token":"type-secret","token_type":"mac type-secret","expires_in":3600}"#,
             "unsupported token_type",
             Some("type-secret"),
         ),

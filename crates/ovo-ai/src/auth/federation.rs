@@ -630,7 +630,10 @@ fn parse_token_response(bytes: &[u8], assertion: &str, now: f64, status: u16) ->
                 str::to_owned,
             );
             return Err(FederationError::TokenResponseUnsupportedType {
-                token_type: crate::auth::redact::redact_secret_values(token_type, [assertion]),
+                token_type: crate::auth::redact::redact_secret_values(
+                    token_type,
+                    [assertion, access_token],
+                ),
             });
         }
     }
