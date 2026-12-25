@@ -24,6 +24,10 @@ use super::stream_support::{
 };
 use crate::api::constrained_sampling::json_schema_tool_parameters;
 use crate::api::google_shared::resolve_google_thinking_level;
+use crate::auth::redact::{
+    canonical_secret_values, key_and_bearer_header_secrets, redact_secret_prefixes_at_end,
+    redact_with_canonical_secrets,
+};
 use crate::cost::{calculate_cost, clamp_thinking_level};
 use crate::http::client::{HttpClient, MAX_ERROR_BODY_BYTES, RedirectMode, SendError, backoff};
 use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, truncate_error_text};
@@ -242,7 +246,9 @@ async fn run(
     };
     let body = crate::json::to_vec(&body_value).map_err(|error| error.to_string())?;
     let signal = base.signal.clone().unwrap_or_default();
-    let response = send_interactions(http, &url, &body, &headers, model, base, &signal).await?;
+    let redactor = CredentialRedactor::new(&headers);
+    let response =
+        send_interactions(http, &url, &body, &headers, model, base, &signal, &redactor).await?;
     if matches!(response.status().as_u16(), 204 | 205) {
         return Err(format!("{} response has no body", model.provider));
     }
@@ -250,9 +256,9 @@ async fn run(
         .start()
         .await
         .map_err(|_| super::stream_support::closed())?;
-    fold_response(response, model, base, &signal, sender)
+    fold_response(response, model, base, &signal, sender, &redactor)
         .await
-        .map_err(|error| redact_error(&error, &headers))
+        .map_err(|error| redactor.redact_text(&error))
 }
 
 /// pi's `providerHeadersToRecord(getIdentityHeaders(...), defaults, options.headers)`.
@@ -547,6 +553,7 @@ async fn send_interactions(
     model: &Model,
     base: &StreamOptions,
     signal: &CancellationToken,
+    redactor: &CredentialRedactor,
 ) -> Result<reqwest::Response, String> {
     let timeout = base
         .timeout_ms
@@ -586,13 +593,15 @@ async fn send_interactions(
                 ));
             }
             Err(error @ (SendError::Connect(_) | SendError::Request(_))) => {
-                return Err(redact_error(&plain_fetch_transport_error(&error), headers));
+                return Err(redactor.redact_text(&plain_fetch_transport_error(&error)));
+            }
+            Err(SendError::InvalidProxy { .. } | SendError::ProxyResolution(_)) => {
+                return Err(String::from("Invalid proxy URL"));
             }
             Err(error) => {
-                return Err(redact_error(
-                    &crate::http::error_body::with_cause_detail(&error),
-                    headers,
-                ));
+                return Err(
+                    redactor.redact_text(&crate::http::error_body::with_cause_detail(&error))
+                );
             }
         };
         notify_fetch_response(base, &response, model).await;
@@ -607,12 +616,12 @@ async fn send_interactions(
                 if signal.is_cancelled() || matches!(error, SendError::Aborted) {
                     String::from("Request aborted")
                 } else {
-                    redact_error(&crate::http::error_body::with_cause_detail(&error), headers)
+                    redactor.redact_text(&crate::http::error_body::with_cause_detail(&error))
                 }
             })?;
         let classified =
-            classify_interactions_error(status, &response_headers, &body_scan, &model.id);
-        let message = redact_error(&classified.message, headers);
+            classify_interactions_error(status, &response_headers, &body_scan, &model.id, redactor);
+        let message = classified.message;
         if signal.is_cancelled() {
             return Err(String::from("Request aborted"));
         }
@@ -669,8 +678,29 @@ fn plain_fetch_transport_error(error: &SendError) -> String {
     )
 }
 
-fn redact_error(error: &str, headers: &Map<String, Value>) -> String {
-    crate::auth::redact::redact_key_and_bearer_header_values(error, headers, &[])
+/// Canonical credential forms for one prepared request. Server-controlled
+/// metadata is scrubbed before it can be queued; errors are scrubbed before
+/// classification output, display truncation or terminal publication.
+struct CredentialRedactor {
+    secrets: Vec<String>,
+}
+
+impl CredentialRedactor {
+    fn new(headers: &Map<String, Value>) -> Self {
+        let secrets =
+            key_and_bearer_header_secrets(headers, &["x-goog-api-key", "api-key", "x-api-key"]);
+        Self {
+            secrets: canonical_secret_values(secrets.iter().map(String::as_str)),
+        }
+    }
+
+    fn redact_text(&self, text: &str) -> String {
+        redact_with_canonical_secrets(text.to_owned(), &self.secrets)
+    }
+
+    fn redact_incomplete_text(&self, text: String) -> String {
+        redact_secret_prefixes_at_end(self.redact_text(&text), &self.secrets)
+    }
 }
 
 /// Fold one successful SSE response through pi's `StepConverter`.
@@ -680,6 +710,7 @@ async fn fold_response(
     base: &StreamOptions,
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
+    redactor: &CredentialRedactor,
 ) -> Result<DoneReason, String> {
     let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
     let mut converter = StepConverter::default();
@@ -697,7 +728,7 @@ async fn fold_response(
         let parsed: Value =
             crate::json::from_str(&event.data).map_err(|error| error.to_string())?;
         on_provider_stream_event(base, &parsed, model).await;
-        converter.handle(&parsed, model, sender).await?;
+        converter.handle(&parsed, model, sender, redactor).await?;
         if converter.status.is_some() {
             break;
         }
@@ -712,7 +743,7 @@ async fn fold_response(
     };
     if let Some(raw) = status.text() {
         sender
-            .metadata(Metadata::RawStopReason(raw.to_owned()))
+            .metadata(Metadata::RawStopReason(redactor.redact_text(raw)))
             .await
             .map_err(|_| super::stream_support::closed())?;
     }
@@ -883,6 +914,7 @@ impl StepConverter {
         event: &Value,
         model: &Model,
         sender: &mut AssistantStreamSender,
+        redactor: &CredentialRedactor,
     ) -> Result<(), String> {
         match event.get("event_type").and_then(Value::as_str) {
             Some("step.start") => {
@@ -898,7 +930,7 @@ impl StepConverter {
                 self.stop(key, sender).await?;
             }
             Some("interaction.completed") => {
-                self.complete(event.get("interaction"), model, sender)
+                self.complete(event.get("interaction"), model, sender, redactor)
                     .await?;
             }
             Some("error") => {
@@ -1144,6 +1176,7 @@ impl StepConverter {
         interaction: Option<&Value>,
         model: &Model,
         sender: &mut AssistantStreamSender,
+        redactor: &CredentialRedactor,
     ) -> Result<(), String> {
         match interaction {
             None => {
@@ -1163,7 +1196,7 @@ impl StepConverter {
             .and_then(Value::as_str)
         {
             sender
-                .metadata(Metadata::ResponseId(id.to_owned()))
+                .metadata(Metadata::ResponseId(redactor.redact_text(id)))
                 .await
                 .map_err(|_| super::stream_support::closed())?;
         }
@@ -1212,6 +1245,9 @@ struct ParsedProviderError {
     reason: Option<String>,
     quota_limit: Option<f64>,
     quota_allowance: bool,
+    /// Whether `message` is the prefix of a longer wire string rather than
+    /// the complete provider text.
+    message_incomplete: bool,
 }
 
 impl ParsedProviderError {
@@ -1220,6 +1256,7 @@ impl ParsedProviderError {
         reason: Option<String>,
         quota_limit: Option<f64>,
         quota_allowance: bool,
+        message_incomplete: bool,
     ) -> Self {
         let display_message = truncate_error_text(&message, MAX_PROVIDER_ERROR_BODY_CHARS);
         Self {
@@ -1228,7 +1265,22 @@ impl ParsedProviderError {
             reason,
             quota_limit,
             quota_allowance,
+            message_incomplete,
         }
+    }
+
+    /// Scrub before the classifier composes or truncates display text.
+    fn redact(&mut self, redactor: &CredentialRedactor) {
+        self.message = if self.message_incomplete {
+            redactor.redact_incomplete_text(std::mem::take(&mut self.message))
+        } else {
+            redactor.redact_text(&self.message)
+        };
+        self.display_message = truncate_error_text(&self.message, MAX_PROVIDER_ERROR_BODY_CHARS);
+        self.reason = self
+            .reason
+            .as_deref()
+            .map(|reason| redactor.redact_text(reason));
     }
 }
 
@@ -1251,8 +1303,10 @@ fn classify_interactions_error(
     headers: &HeaderRecord,
     body: &super::google_interactions_error_scan::ErrorBodyScan,
     model_id: &str,
+    redactor: &CredentialRedactor,
 ) -> ClassifiedError {
-    let error = parse_error_body_scan(body);
+    let mut error = parse_error_body_scan(body);
+    error.redact(redactor);
     let message = |hint: Option<String>| {
         [
             status.to_string(),
@@ -1397,9 +1451,10 @@ fn parse_error_body_scan(
             scan.facts.reason.clone(),
             scan.facts.quota_limit,
             scan.facts.quota_allowance,
+            message.truncated,
         );
     }
-    ParsedProviderError::new(js_trim(&scan.prefix).to_owned(), None, None, false)
+    ParsedProviderError::new(js_trim(&scan.prefix).to_owned(), None, None, false, true)
 }
 
 fn parse_error_body(body: &str) -> ParsedProviderError {
@@ -1412,7 +1467,7 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
             .find_map(|line| line.strip_prefix("data:").map(js_trim))
             .map(str::to_owned)
     };
-    let fallback = || ParsedProviderError::new(trimmed.to_owned(), None, None, false);
+    let fallback = || ParsedProviderError::new(trimmed.to_owned(), None, None, false, false);
     let Ok(parsed) = crate::json::from_str::<Value>(&json_text.unwrap_or_default()) else {
         return fallback();
     };
@@ -1474,6 +1529,7 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
         reason,
         limit,
         violation.is_some_and(is_allowance_violation),
+        false,
     )
 }
 

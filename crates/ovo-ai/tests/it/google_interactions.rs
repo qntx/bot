@@ -1278,6 +1278,121 @@ async fn google_interactions_errors_redact_credentials() {
     }
 }
 
+#[tokio::test]
+async fn google_interactions_terminal_metadata_redacts_credentials() {
+    for header_name in ["x-goog-api-key", "api-key", "x-api-key"] {
+        let secret = format!("{header_name}-echo-marker");
+        let sse = format!(
+            "event: interaction.completed\ndata: {{\"event_type\":\"interaction.completed\",\"interaction\":{{\"id\":\"id-{secret}\",\"status\":\"{secret}\"}}}}\n\n"
+        );
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+            .mount(&server)
+            .await;
+        let (model, context) = fixture(server.uri());
+        let api = new_api();
+        let mut options = GoogleInteractionsOptions::default();
+        options.base.headers = serde_json::from_value(serde_json::json!({
+            "Authorization": "Bearer terminal-metadata-marker",
+            header_name: secret,
+        }))
+        .ok();
+        let mut stream = api.stream_with(&model, normalize_context(&context), options);
+        let mut surfaces = Vec::new();
+        while let Some(event) = stream.next().await {
+            surfaces.push(format!("event: {event:?}"));
+            surfaces.push(
+                ovo_ai::json::to_string(stream.partial())
+                    .unwrap_or_else(|e| panic!("partial: {e}")),
+            );
+        }
+        let message = stream.result().await;
+        surfaces.push(format!("result debug: {message:?}"));
+        surfaces
+            .push(ovo_ai::json::to_string(&message).unwrap_or_else(|e| panic!("result json: {e}")));
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|error| error.contains("<redacted>")),
+            "terminal error is not redacted: {:?}",
+            message.error_message
+        );
+        for surface in surfaces {
+            assert!(
+                !surface.contains(&secret),
+                "credential echoed into public surface: {surface}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_redacts_credentials_before_display_truncation() {
+    let token = "truncation-boundary-marker-token";
+    let prefix = "x".repeat(3_990);
+    let body = format!("{prefix}{token} trailing text");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (model, context) = fixture(server.uri());
+    let api = new_api();
+    let message = api
+        .stream_with(&model, normalize_context(&context), token_options(token))
+        .result()
+        .await;
+    let error = message.error_message.as_deref().unwrap_or_default();
+    assert!(!error.contains(token), "{error}");
+    assert!(
+        !error.contains(&token[..10]),
+        "truncated credential prefix survived: {error}"
+    );
+    assert!(error.contains("<redacted>"), "{error}");
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1, "boundary error dispatch count");
+}
+
+#[tokio::test]
+async fn google_interactions_proxy_errors_do_not_leak_userinfo() {
+    let secret = "proxy-password-marker";
+    let server = MockServer::start().await;
+    let (model, context) = fixture(server.uri());
+    let mut env = serde_json::Map::new();
+    env.insert(
+        String::from("http_proxy"),
+        Value::from(format!("http://proxy-user:{secret}@127.0.0.1:bad/")),
+    );
+    let mut config = HttpClientConfig::default();
+    config.env = Some(env);
+    let api = GoogleInteractionsApi::new(Arc::new(HttpClient::new(config)));
+    let message = api
+        .stream_with(
+            &model,
+            normalize_context(&context),
+            token_options("proxy-request-marker"),
+        )
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    let serialized = ovo_ai::json::to_string(&message).unwrap_or_default();
+    let debug = format!("{message:?}");
+    assert!(!serialized.contains(secret), "{serialized}");
+    assert!(!debug.contains(secret), "{debug}");
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "malformed proxy must fail before dispatch"
+    );
+}
+
 /// Replays every generated response vector through the public stream API.
 #[tokio::test]
 async fn google_interactions_replays_upstream_events() {

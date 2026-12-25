@@ -76,15 +76,9 @@ where
     values
 }
 
-/// Replace exact, form-encoded and JSON-string-encoded occurrences of an
-/// already canonicalized secret list, then search for escaped spellings:
-/// undo one level of JSON escapes at a time, at most eight, and withhold
-/// the whole string when a known form appears at any level or the text
-/// still changes after the eighth. The search never depends on a JSON
-/// parser, so prose, nested string levels and inputs a parser refuses are
-/// all covered by the same rule.
+/// Every transport spelling redaction knows, longest first.
 #[cfg(feature = "http")]
-pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
+fn canonical_secret_forms(secrets: &[String]) -> Vec<String> {
     let mut forms: Vec<String> = Vec::new();
     for secret in secrets {
         forms.push(secret.clone());
@@ -101,6 +95,43 @@ pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]
             }
         }
     }
+    forms.sort_by_key(String::len);
+    forms.reverse();
+    forms
+}
+
+/// Redact a secret prefix cut off at the end of an input that is known to
+/// be incomplete. This must run before display truncation or diagnostics
+/// publication; otherwise a credential straddling the cut can survive as a
+/// visible fragment even though the complete credential does not occur in
+/// the clipped text.
+#[cfg(feature = "http")]
+pub(crate) fn redact_secret_prefixes_at_end(mut text: String, secrets: &[String]) -> String {
+    for form in canonical_secret_forms(secrets) {
+        for len in (1..form.len()).rev() {
+            if len > text.len() || !form.is_char_boundary(len) {
+                continue;
+            }
+            if text.ends_with(&form[..len]) {
+                text.truncate(text.len() - len);
+                text.push_str("<redacted>");
+                return text;
+            }
+        }
+    }
+    text
+}
+
+/// Replace exact, form-encoded and JSON-string-encoded occurrences of an
+/// already canonicalized secret list, then search for escaped spellings:
+/// undo one level of JSON escapes at a time, at most eight, and withhold
+/// the whole string when a known form appears at any level or the text
+/// still changes after the eighth. The search never depends on a JSON
+/// parser, so prose, nested string levels and inputs a parser refuses are
+/// all covered by the same rule.
+#[cfg(feature = "http")]
+pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
+    let forms = canonical_secret_forms(secrets);
     for form in &forms {
         text = text.replace(form.as_str(), "<redacted>");
     }
