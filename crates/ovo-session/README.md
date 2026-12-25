@@ -14,7 +14,9 @@ source tree.
 `SessionManager::export_jsonl` publishes that document for file-backed and
 in-memory sessions. Relative destinations resolve against the caller-supplied
 working directory, a leading `~` resolves against the caller-supplied home,
-parents are created recursively, and the file is written through a private
+and the default destination is `session-<ISO timestamp with ':' and '.'
+replaced by '-'>.jsonl` in that working directory. Parents are created
+recursively, and the file is written through a private
 temporary sibling before an atomic replacement. Existing destinations must
 be readable files and must not alias the source session file.
 Errors before replacement leave the previous destination untouched, and the

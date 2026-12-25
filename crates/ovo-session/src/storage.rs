@@ -998,7 +998,9 @@ impl SessionManager {
     /// Export the active branch as one complete version 3 JSONL file.
     ///
     /// Relative output paths resolve against `cwd`; a leading `~` component
-    /// resolves against `home`. Parents are created recursively, the bytes
+    /// resolves against `home`. Without `output`, the file is
+    /// `session-<ISO timestamp with ':' and '.' replaced by '-'>.jsonl` in
+    /// `cwd`. Parents are created recursively, the bytes
     /// are written to a private temporary sibling, and the destination is
     /// replaced atomically. Existing destinations must be readable
     /// files and must not alias the source session file.
