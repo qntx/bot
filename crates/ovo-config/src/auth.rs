@@ -269,9 +269,17 @@ impl AuthStore {
         Ok((document, lock))
     }
 
-    fn write_document(&self, document: &Map<String, Value>) -> Result<(), AuthStoreError> {
+    fn write_document(
+        &self,
+        document: &Map<String, Value>,
+        lock: &FileLock,
+    ) -> Result<(), AuthStoreError> {
         let text = serialize_document(document).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
+        })?;
+        lock.verify().map_err(|source| AuthStoreError::Lock {
+            path: self.path.clone(),
+            source,
         })?;
         write_atomic(&self.path, &text, Create::Private).map_err(|source| self.io(source))
     }
@@ -311,7 +319,7 @@ impl AuthStore {
         provider: &str,
         f: impl FnOnce(Option<Credential>) -> Option<Credential>,
     ) -> Result<Option<Credential>, AuthStoreError> {
-        let (mut document, _lock) = self.load_locked()?;
+        let (mut document, lock) = self.load_locked()?;
         let current = document
             .get(provider)
             .map(|value| credential(provider, value))
@@ -322,7 +330,7 @@ impl AuthStore {
         insert_credential(&mut document, provider, &next).map_err(|error| {
             self.io(std::io::Error::new(std::io::ErrorKind::InvalidData, error))
         })?;
-        self.write_document(&document)?;
+        self.write_document(&document, &lock)?;
         Ok(Some(next))
     }
 
@@ -340,9 +348,9 @@ impl AuthStore {
     /// # Errors
     /// Returns an error when the file cannot be written.
     pub fn remove(&self, provider: &str) -> Result<(), AuthStoreError> {
-        let (mut document, _lock) = self.load_locked()?;
+        let (mut document, lock) = self.load_locked()?;
         document.shift_remove(provider);
-        self.write_document(&document)
+        self.write_document(&document, &lock)
     }
 }
 
@@ -863,6 +871,59 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o400
         );
+    }
+
+    fn lock_path(path: &Path) -> PathBuf {
+        let real = std::fs::canonicalize(path).unwrap();
+        let mut lock = real.as_os_str().to_os_string();
+        lock.push(".lock");
+        PathBuf::from(lock)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writer_that_lost_its_lock_keeps_the_new_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("auth.json");
+        let store_a = AuthStore::new(&path);
+        let store_b = AuthStore::new(&path);
+        let first = Credential::ApiKey(ApiKeyCredential {
+            key: Some(SecretString::from("first-secret")),
+            env: None,
+        });
+        let second = Credential::ApiKey(ApiKeyCredential {
+            key: Some(SecretString::from("second-secret")),
+            env: None,
+        });
+        let next = Credential::ApiKey(ApiKeyCredential {
+            key: Some(SecretString::from("next-secret")),
+            env: None,
+        });
+        let b_bytes = std::cell::RefCell::new(Vec::new());
+
+        let result = store_a.modify("first", |_| {
+            crate::storage::set_epoch_time(&lock_path(&path)).unwrap();
+            store_b.set("second", second).unwrap();
+            *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
+            Some(first)
+        });
+
+        let error = match result {
+            Err(error) => error,
+            Ok(_) => panic!("writer that lost its lock unexpectedly succeeded"),
+        };
+        assert!(
+            matches!(
+                error,
+                AuthStoreError::Lock {
+                    source: LockError::Lost { .. },
+                    ..
+                }
+            ),
+            "not a lost-lock error: {error:?}"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b_bytes.borrow().as_slice());
+        store_b.set("next", next).unwrap();
     }
 
     #[test]

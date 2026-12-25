@@ -343,6 +343,22 @@ fn lock_mtime(lock: &Path) -> io::Result<SystemTime> {
     fs::metadata(lock)?.modified()
 }
 
+#[cfg(all(test, unix))]
+pub(crate) fn set_epoch_time(path: &Path) -> io::Result<()> {
+    let times = rustix::fs::Timestamps {
+        last_access: rustix::fs::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+        last_modification: rustix::fs::Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        },
+    };
+    rustix::fs::utimensat(rustix::fs::CWD, path, &times, rustix::fs::AtFlags::empty())
+        .map_err(io::Error::from)
+}
+
 fn acquire_once(lock: &Path, stale: Duration) -> io::Result<Acquire> {
     match fs::create_dir(lock) {
         Ok(()) => {
@@ -737,23 +753,7 @@ mod tests {
         fs::write(&file, "{}").unwrap();
         let lock_path = lock_path(&file);
         fs::create_dir(&lock_path).unwrap();
-        let times = rustix::fs::Timestamps {
-            last_access: rustix::fs::Timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
-            },
-            last_modification: rustix::fs::Timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
-            },
-        };
-        rustix::fs::utimensat(
-            rustix::fs::CWD,
-            &lock_path,
-            &times,
-            rustix::fs::AtFlags::empty(),
-        )
-        .unwrap();
+        set_epoch_time(&lock_path).unwrap();
         let lock = FileLock::acquire(&file, &settings_lock_options()).unwrap();
         drop(lock);
     }
@@ -768,23 +768,7 @@ mod tests {
         let lock_path = lock_path(&file);
         fs::remove_dir(&lock_path).unwrap();
         fs::create_dir(&lock_path).unwrap();
-        let times = rustix::fs::Timestamps {
-            last_access: rustix::fs::Timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
-            },
-            last_modification: rustix::fs::Timespec {
-                tv_sec: 1,
-                tv_nsec: 0,
-            },
-        };
-        rustix::fs::utimensat(
-            rustix::fs::CWD,
-            &lock_path,
-            &times,
-            rustix::fs::AtFlags::empty(),
-        )
-        .unwrap();
+        set_epoch_time(&lock_path).unwrap();
 
         let error = lock.verify().unwrap_err();
         match error {
