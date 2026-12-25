@@ -688,6 +688,68 @@ async fn bedrock_error_text_never_contains_the_bearer() {
 }
 
 #[tokio::test]
+async fn bedrock_content_before_message_start_fails_instead_of_panicking() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let simple = vector_case(&vectors, "simple");
+    let body = simple["chunks"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|chunk| {
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.as_str().unwrap_or_default())
+                .unwrap_or_else(|error| panic!("vector chunk base64: {error}"))
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    let Some(prefix) = body.get(..4) else {
+        panic!("simple vector is empty")
+    };
+    let Ok(prefix) = <&[u8; 4]>::try_from(prefix) else {
+        panic!("simple vector prefix is short")
+    };
+    let first_frame_len = u32::from_be_bytes(*prefix) as usize;
+    let Some(rest) = body.get(first_frame_len..) else {
+        panic!("simple vector second frame is missing")
+    };
+    let Some(second_prefix) = rest.get(..4) else {
+        panic!("simple vector second prefix is missing")
+    };
+    let Ok(second_prefix) = <&[u8; 4]>::try_from(second_prefix) else {
+        panic!("simple vector second prefix is short")
+    };
+    let second_frame_len = u32::from_be_bytes(*second_prefix) as usize;
+    let Some(delta_frame) = rest.get(..second_frame_len) else {
+        panic!("simple vector second frame is incomplete")
+    };
+    let case = bytes_case("content-before-start", delta_frame, 200);
+    let options = transport_options(None, None);
+    let run = run_transport(
+        &vectors,
+        &case,
+        options,
+        Some("ordering-token"),
+        MapEnv::default(),
+    );
+    let (message, _) = tokio::time::timeout(std::time::Duration::from_secs(5), run)
+        .await
+        .unwrap_or_else(|_| panic!("content before messageStart left the stream pending"));
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "content before messageStart must be a terminal malformed-wire error"
+    );
+    assert!(
+        message.error_message.as_deref().is_some_and(|error| {
+            error.contains("before messageStart")
+                || error.contains("Malformed Bedrock event stream")
+        }),
+        "malformed ordering error: {:?}",
+        message.error_message
+    );
+}
+
+#[tokio::test]
 async fn bedrock_cancel_midstream_ends_owned_response() {
     let vectors = vector("vectors/ai/bedrock-stream.json");
     let simple = vector_case(&vectors, "simple");
@@ -746,6 +808,29 @@ async fn bedrock_cancel_midstream_ends_owned_response() {
         message.error_message.as_deref(),
         Some("Request aborted"),
         "abort error"
+    );
+}
+
+#[tokio::test]
+async fn bedrock_non_json_error_surfaces_status_body_and_retention_hint() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let body = "  data retention mode default is not available  ";
+    let case = bytes_case("non-json-retention", body.as_bytes(), 403);
+    let options = transport_options(None, None);
+    let (message, _) = run_transport(
+        &vectors,
+        &case,
+        options,
+        Some("non-json-token"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some(
+            "403: data retention mode default is not available See https://docs.aws.amazon.com/bedrock/latest/userguide/data-retention.html for supported data retention modes."
+        ),
+        "non-JSON HTTP error formatting"
     );
 }
 

@@ -577,6 +577,13 @@ impl FoldState {
         }
     }
 
+    fn require_started(&self, event: &str) -> Result<(), BedrockStreamError> {
+        if self.started {
+            return Ok(());
+        }
+        Err(malformed_wire(format!("{event} before messageStart")))
+    }
+
     async fn fold_item(
         &mut self,
         item: FrameItem,
@@ -651,6 +658,7 @@ impl FoldState {
         event: &Value,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
+        self.require_started("contentBlockStart")?;
         let index = content_index(event)?;
         let tool = event
             .get("start")
@@ -697,6 +705,7 @@ impl FoldState {
         event: &Value,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
+        self.require_started("contentBlockDelta")?;
         let provider_index = content_index(event)?;
         let Some(delta) = event.get("delta").and_then(Value::as_object) else {
             return Ok(());
@@ -800,6 +809,7 @@ impl FoldState {
         event: &Value,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
+        self.require_started("contentBlockStop")?;
         let provider_index = content_index(event)?;
         let Some(mut open) = self.open.remove(&provider_index) else {
             return Ok(());
@@ -840,6 +850,7 @@ impl FoldState {
         event: &Value,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
+        self.require_started("messageStop")?;
         let reason = event
             .get("stopReason")
             .and_then(Value::as_str)
@@ -861,6 +872,7 @@ impl FoldState {
         event: &Value,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
+        self.require_started("metadata")?;
         let Some(raw) = event.get("usage") else {
             return Ok(());
         };
@@ -1132,6 +1144,7 @@ fn http_error(
     let parsed = crate::json::from_str::<Value>(body)
         .ok()
         .and_then(|value| value.as_object().cloned());
+    let parsed_json = parsed.is_some();
     let (core, code) = parsed.map_or_else(
         || {
             (
@@ -1164,7 +1177,8 @@ fn http_error(
         },
     );
     let prefix = code.as_deref().map(exception_prefix);
-    let message = format_bedrock_error(&core, prefix, Some(status), None);
+    let raw_body = (!parsed_json).then_some(body);
+    let message = format_bedrock_error(&core, prefix, Some(status), raw_body);
     let diagnostic = failure_diagnostic(Some(status), code.as_deref(), response_request_id, bearer);
     BedrockStreamError {
         message: redact_secret_values(message, [bearer.expose()]),
