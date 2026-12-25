@@ -1368,17 +1368,22 @@ impl ParsedProviderError {
     }
 
     /// Scrub before the classifier composes or truncates display text.
+    /// When redaction changes the text, measure the redacted rendering
+    /// rather than leaking the original credential length in the suffix.
     fn redact(&mut self, redactor: &CredentialRedactor) {
-        self.message = if self.message_incomplete {
+        let redacted = if self.message_incomplete {
             redactor.redact_incomplete_text(&self.message)
         } else {
             redactor.redact_text(&self.message)
         };
-        self.display_message = truncate_error_text_with_len(
-            &self.message,
-            self.message_utf16_len,
-            MAX_PROVIDER_ERROR_BODY_CHARS,
-        );
+        let display_len = if redacted == self.message {
+            self.message_utf16_len
+        } else {
+            crate::text::js_len(&redacted)
+        };
+        self.message = redacted;
+        self.display_message =
+            truncate_error_text_with_len(&self.message, display_len, MAX_PROVIDER_ERROR_BODY_CHARS);
         self.reason = self
             .reason
             .as_deref()

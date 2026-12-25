@@ -1685,6 +1685,28 @@ async fn google_interactions_redacts_credentials_before_display_truncation() {
 }
 
 #[tokio::test]
+async fn google_interactions_redaction_does_not_leak_credential_length() {
+    let token = "x".repeat(4_500);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500).set_body_string(&token))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (model, context) = fixture(server.uri());
+    let api = new_api();
+    let message = api
+        .stream_with(&model, normalize_context(&context), token_options(&token))
+        .result()
+        .await;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("500 <redacted>"),
+        "redaction must not leak the original credential length"
+    );
+}
+
+#[tokio::test]
 async fn google_interactions_proxy_errors_do_not_leak_userinfo() {
     let secret = "proxy-password-marker";
     let server = MockServer::start().await;
