@@ -3602,6 +3602,73 @@ const MCP_HTTP_ADD = {
   exposure: "hidden",
 };
 
+// Whole-field replacement makes the project toolExposure order alone decide
+// wildcard precedence, so permuting that order must permute tool results.
+function permutations<T>(items: T[]): T[][] {
+  if (items.length <= 1) {
+    return [items];
+  }
+  const out: T[][] = [];
+  for (const [index, item] of items.entries()) {
+    const rest = [...items.slice(0, index), ...items.slice(index + 1)];
+    for (const tail of permutations(rest)) {
+      out.push([item, ...tail]);
+    }
+  }
+  return out;
+}
+
+function overrideOrderScenario(): Scenario<McpInput> {
+  const exposures: Array<[string, string]> = [
+    ["a_*", "direct"],
+    ["*", "hidden"],
+    ["exact", "deferred"],
+  ];
+  const orders = permutations(exposures);
+  const globalServers: Record<string, Json> = {};
+  const projectServers: Record<string, Json> = {};
+  for (const [index, order] of orders.entries()) {
+    const name = `perm${index}`;
+    globalServers[name] = {
+      command: `perm-${index}`,
+      exposure: "direct",
+      toolExposure: { global_only: "direct", "a_*": "deferred", "*": "deferred" },
+    };
+    const toolExposure: Record<string, string> = {};
+    for (const [key, value] of order) {
+      toolExposure[key] = value;
+    }
+    projectServers[name] = { exposure: "codemode", toolExposure };
+  }
+  globalServers["replaced"] = {
+    command: "global-replaced",
+    exposure: "hidden",
+    toolExposure: { gone: "direct", "*": "hidden" },
+  };
+  projectServers["replaced"] = {
+    command: "project-replaced",
+    toolExposure: { kept: "direct" },
+  };
+  globalServers["untouched"] = { command: "untouched" };
+  return {
+    name: "load/override-order-permutations",
+    upstream: "lane (extensions/mcp/config.ts whole-field override replacement)",
+    input: {
+      files: {
+        global: pretty({ mcpServers: globalServers }),
+        project: pretty({ mcpServers: projectServers }),
+      },
+      steps: [
+        {
+          op: "load",
+          trusted: true,
+          tools: ["a_x", "exact", "global_only", "gone", "kept", "other"],
+        },
+      ],
+    },
+  };
+}
+
 const MCP_SCENARIOS: Array<Scenario<McpInput>> = [
   {
     name: "load/missing-empty",
@@ -3748,6 +3815,14 @@ const MCP_SCENARIOS: Array<Scenario<McpInput>> = [
               url: "http://localhost/mcp",
               auth: { provider: "user-provider" },
             },
+            // The raw url key decides the auth rejection even when the
+            // validated transport is stdio.
+            "dash-name": {
+              type: "stdio",
+              command: "project-dash",
+              url: "https://dash.example/mcp",
+              auth: { provider: "user-provider" },
+            },
           },
         }),
       },
@@ -3853,6 +3928,7 @@ const MCP_SCENARIOS: Array<Scenario<McpInput>> = [
       ],
     },
   },
+  overrideOrderScenario(),
   {
     name: "load/numeric-server-order",
     upstream: "lane (Object.entries key order)",

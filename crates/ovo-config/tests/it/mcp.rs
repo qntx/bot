@@ -475,6 +475,225 @@ fn trusted_layers_and_edits_match_pi() {
     assert!(reloaded.contains("\"unrelated\": \"external\""));
     assert!(reloaded.contains("\"enabled\": false"));
 
+    // A name that collides with an existing namespace is a conflict and
+    // leaves the file unchanged.
+    write(
+        &edit_path,
+        "{\n  \"mcpServers\": {\n    \"dash-name\": {\"command\": \"alpha\"}\n  }\n}",
+    );
+    let before_collision = read(&edit_path);
+    assert!(matches!(
+        McpConfig::add(&edit_path, "dash_name", &McpServer::stdio("dash_name", "y")),
+        Err(McpConfigError::Conflict { .. })
+    ));
+    assert_eq!(read(&edit_path), before_collision);
+    assert!(matches!(
+        McpConfig::add(&edit_path, "bad name", &McpServer::stdio("bad name", "y")),
+        Err(McpConfigError::Invalid { .. })
+    ));
+    assert_eq!(read(&edit_path), before_collision);
+
+    // Updating an entry that does not validate fails without rewriting.
+    write(
+        &edit_path,
+        "{\n  \"mcpServers\": {\n    \"broken\": {\n      \"url\": \"https://example.com/mcp\",\n      \"oauth\": {\"callbackPort\": 65536}\n    }\n  }\n}",
+    );
+    let before_broken = read(&edit_path);
+    assert!(matches!(
+        McpConfig::update(&edit_path, "broken", &patch(&[("enabled", json!(false))])),
+        Err(McpConfigError::Invalid { .. })
+    ));
+    assert_eq!(read(&edit_path), before_broken);
+
+    // Invalid UTF-8 in an unrelated string refuses the edit unchanged.
+    let invalid_utf8 = b"{\n  \"mcpServers\": {\n    \"alpha\": {\"command\": \"alpha\"}\n  },\n  \"unrelated\": \"bad \xff byte\"\n}\n";
+    fs::create_dir_all(
+        edit_path
+            .parent()
+            .unwrap_or_else(|| panic!("missing parent")),
+    )
+    .unwrap_or_else(|error| panic!("mkdir: {error}"));
+    fs::write(&edit_path, invalid_utf8).unwrap_or_else(|error| panic!("write utf8: {error}"));
+    assert!(matches!(
+        McpConfig::update(&edit_path, "alpha", &patch(&[("enabled", json!(false))])),
+        Err(McpConfigError::Invalid { .. })
+    ));
+    assert_eq!(
+        fs::read(&edit_path).unwrap_or_else(|error| panic!("read utf8: {error}")),
+        invalid_utf8
+    );
+
+    // A loaded definition round-trips unknown fields through add.
+    write(
+        &edit_path,
+        "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"command\": \"run\",\n      \"future\": {\"kept\": true}\n    }\n  }\n}",
+    );
+    let loaded_alpha = {
+        let agent = AgentDir::new(temp.path().join("rt"));
+        fs::create_dir_all(agent.path()).unwrap_or_else(|error| panic!("mkdir rt: {error}"));
+        fs::copy(&edit_path, agent.path().join("mcp.json"))
+            .unwrap_or_else(|error| panic!("copy: {error}"));
+        let config = McpConfig::load(&agent, &cwd, false);
+        config
+            .servers
+            .into_iter()
+            .find(|server| server.name == "alpha")
+            .unwrap_or_else(|| panic!("alpha loads"))
+    };
+    let mut modified = loaded_alpha;
+    modified.timeout_seconds = 30.0;
+    assert!(matches!(
+        McpConfig::add(&edit_path, "alpha", &modified),
+        Ok(true)
+    ));
+    let roundtripped = read(&edit_path);
+    assert!(roundtripped.contains("\"future\""), "{roundtripped}");
+    assert!(roundtripped.contains("\"kept\": true"), "{roundtripped}");
+    assert!(roundtripped.contains("\"timeout\": 30"), "{roundtripped}");
+
+    // New MCP files are owner-only because they can carry secrets.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let private_path = temp.path().join("private").join("mcp.json");
+        McpConfig::add(&private_path, "alpha", &replacement)
+            .unwrap_or_else(|error| panic!("add private: {error}"));
+        let mode = fs::metadata(&private_path)
+            .unwrap_or_else(|error| panic!("metadata: {error}"))
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600, "mode {mode:o}");
+    }
+
+    // Debug redacts secrets everywhere they can appear.
+    let mut secret_server = McpServer::http(
+        "alpha",
+        "https://user:secret-password@example.com/mcp?key=secret-query-token"
+            .parse()
+            .unwrap_or_else(|error| panic!("url: {error}")),
+    );
+    let mut oauth = ovo_config::mcp::McpOAuth::default();
+    oauth.client_secret = Some(secrecy::SecretString::from(
+        "secret-client-value".to_owned(),
+    ));
+    oauth.auth_server_metadata_url = Some(
+        "https://idp.example/metadata?token=secret-metadata-token"
+            .parse()
+            .unwrap_or_else(|error| panic!("url: {error}")),
+    );
+    if let McpTransport::Http {
+        oauth: slot,
+        headers,
+        ..
+    } = &mut secret_server.transport
+    {
+        *slot = Some(oauth);
+        headers.insert(
+            "Authorization".to_owned(),
+            Value::String("Bearer secret-header-value".to_owned()),
+        );
+    }
+    let mut stdio_secret = McpServer::stdio("beta", "run");
+    if let McpTransport::Stdio { args, env, .. } = &mut stdio_secret.transport {
+        args.push("--token=secret-arg-value".to_owned());
+        env.insert(
+            "KEY".to_owned(),
+            Value::String("secret-env-value".to_owned()),
+        );
+    }
+    let cases: [(&McpServer, &[&str]); 2] = [
+        (
+            &secret_server,
+            &[
+                "secret-password",
+                "secret-query-token",
+                "secret-client-value",
+                "secret-metadata-token",
+                "secret-header-value",
+            ],
+        ),
+        (&stdio_secret, &["secret-arg-value", "secret-env-value"]),
+    ];
+    for (server, sentinels) in cases {
+        let debug = format!("{server:?}");
+        for sentinel in sentinels {
+            assert!(!debug.contains(sentinel), "{sentinel} in {debug}");
+        }
+    }
+
+    // A trusted project entry carrying both url and auth keys is rejected
+    // whatever transport validates, and the global definition survives.
+    {
+        let scoped = temp.path().join("scope");
+        let scope_agent = AgentDir::new(scoped.join("agent"));
+        let scope_cwd = scoped.join("project");
+        fs::create_dir_all(scope_agent.path()).unwrap_or_else(|error| panic!("mkdir: {error}"));
+        fs::create_dir_all(project_config_dir(&scope_cwd))
+            .unwrap_or_else(|error| panic!("mkdir: {error}"));
+        write(
+            &scope_agent.path().join("mcp.json"),
+            &json!({"mcpServers": {"svc": {"command": "global-command"}}}).to_string(),
+        );
+        write(
+            &project_config_dir(&scope_cwd).join("mcp.json"),
+            &json!({"mcpServers": {"svc": {
+                "type": "stdio",
+                "command": "project-command",
+                "url": "https://example.com/mcp",
+                "auth": {"provider": "user-provider"}
+            }}})
+            .to_string(),
+        );
+        let scoped_load = McpConfig::load(&scope_agent, &scope_cwd, true);
+        let svc = scoped_load
+            .servers
+            .iter()
+            .find(|server| server.name == "svc")
+            .unwrap_or_else(|| panic!("global svc survives: {:?}", scoped_load.errors));
+        match &svc.transport {
+            McpTransport::Stdio { command, .. } => assert_eq!(command, "global-command"),
+            McpTransport::Http { .. } => panic!("wrong transport"),
+        }
+        assert!(
+            scoped_load.errors.iter().any(|error| error
+                .to_string()
+                .contains("auth is only allowed in the global")),
+            "{:?}",
+            scoped_load.errors
+        );
+    }
+
+    // A target whose parent denies traversal is an I/O failure, not absence.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let blocked = temp.path().join("blocked").join("mcp.json");
+        fs::create_dir_all(blocked.parent().unwrap_or_else(|| panic!("missing parent")))
+            .unwrap_or_else(|error| panic!("mkdir: {error}"));
+        write(
+            &blocked,
+            "{\n  \"mcpServers\": {\n    \"alpha\": {\"command\": \"alpha\"}\n  }\n}",
+        );
+        fs::set_permissions(
+            blocked.parent().unwrap_or_else(|| panic!("missing parent")),
+            fs::Permissions::from_mode(0o000),
+        )
+        .unwrap_or_else(|error| panic!("chmod: {error}"));
+        // Root reads through any mode; only then is the refusal untestable.
+        if fs::read(&blocked).is_err() {
+            assert!(matches!(
+                McpConfig::remove(&blocked, "alpha"),
+                Err(McpConfigError::Io { .. })
+            ));
+        }
+        fs::set_permissions(
+            blocked.parent().unwrap_or_else(|| panic!("missing parent")),
+            fs::Permissions::from_mode(0o700),
+        )
+        .unwrap_or_else(|error| panic!("chmod back: {error}"));
+    }
+
     let race_path = temp.path().join("race").join("mcp.json");
     let barrier = std::sync::Barrier::new(3);
     std::thread::scope(|scope| {

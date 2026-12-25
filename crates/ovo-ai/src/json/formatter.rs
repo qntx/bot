@@ -531,6 +531,24 @@ mod tests {
             Ok(text) => assert!(text.contains("\n                    \"b\": 1"), "{text}"),
             Err(error) => panic!("serialize failed: {error}"),
         }
+        // Node truncates to ten UTF-16 code units, not ten chars.
+        let emoji = "😀".repeat(10);
+        match crate::json::to_string_pretty_with_indent(&value, &emoji) {
+            Ok(text) => assert_eq!(
+                text,
+                "{\n😀😀😀😀😀\"a\": {\n😀😀😀😀😀😀😀😀😀😀\"b\": 1\n😀😀😀😀😀},\n😀😀😀😀😀\"c\": []\n}"
+            ),
+            Err(error) => panic!("serialize failed: {error}"),
+        }
+        match crate::json::to_string_pretty_with_indent(&value, "ab😀cd😀efgh") {
+            Ok(text) => assert!(text.starts_with("{\nab😀cd😀ef\"a\""), "{text}"),
+            Err(error) => panic!("serialize failed: {error}"),
+        }
+        // An empty indent is compact output.
+        match crate::json::to_string_pretty_with_indent(&value, "") {
+            Ok(text) => assert_eq!(text, "{\"a\":{\"b\":1},\"c\":[]}"),
+            Err(error) => panic!("serialize failed: {error}"),
+        }
     }
 
     #[test]

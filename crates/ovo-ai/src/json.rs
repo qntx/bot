@@ -105,8 +105,8 @@ pub fn to_string_pretty<T: ?Sized + Serialize>(value: &T) -> Result<String, Json
 }
 
 /// Serialize `value` into the exact bytes `JSON.stringify(value, null, indent)`
-/// produces. As in JavaScript, only the first ten characters of a string
-/// indent are used.
+/// produces. As in JavaScript, a string indent is truncated to ten UTF-16
+/// code units and an empty indent means compact output.
 ///
 /// # Errors
 /// Returns the `serde_json` error when serialization fails.
@@ -128,7 +128,19 @@ fn to_vec_pretty_with_indent<T: ?Sized + Serialize>(
     value: &T,
     indent: &str,
 ) -> Result<Vec<u8>, JsonError> {
-    let indent = indent.chars().take(10).collect::<String>();
+    // JSON.stringify truncates a string indent to ten UTF-16 code units,
+    // and an empty indent means compact output.
+    let mut width = 0usize;
+    let indent = indent
+        .chars()
+        .take_while(|character| {
+            width += character.len_utf16();
+            width <= 10
+        })
+        .collect::<String>();
+    if indent.is_empty() {
+        return to_vec(value);
+    }
     let (writer, buffer) = SharedBuffer::pair();
     {
         let formatter = JsFormatter::pretty_with_indent(Rc::clone(&buffer), indent.as_bytes());

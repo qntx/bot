@@ -14,13 +14,31 @@ use url::Url;
 
 use crate::dir::{AgentDir, project_config_dir};
 use crate::storage::{
-    Create, DirMode, FileLock, LockError, ensure_dir, read_text, settings_lock_options,
-    write_atomic,
+    Create, DirMode, FileLock, LockError, ensure_dir, read_text, read_text_strict,
+    settings_lock_options, write_atomic,
 };
 
 const DEFAULT_TIMEOUT_SECONDS: f64 = 60.0;
 const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
 const OVERRIDE_KEYS: [&str; 3] = ["enabled", "exposure", "toolExposure"];
+/// Server object keys the typed model owns; everything else is preserved.
+const SCHEMA_KEYS: [&str; 15] = [
+    "command",
+    "args",
+    "env",
+    "cwd",
+    "url",
+    "headers",
+    "oauth",
+    "auth",
+    "type",
+    "description",
+    "enabled",
+    "timeout",
+    "protocol",
+    "exposure",
+    "toolExposure",
+];
 
 /// How a server's tools reach the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -173,11 +191,14 @@ impl std::fmt::Debug for McpOAuth {
                 &self.client_secret.as_ref().map(|_| "<redacted>"),
             )
             .field("callback_port", &self.callback_port)
-            .field("callback_url", &self.callback_url)
+            .field("callback_url", &self.callback_url.as_ref().map(RedactedUrl))
             .field("scope", &self.scope)
             .field("client_name", &self.client_name)
             .field("client_registration", &self.client_registration)
-            .field("auth_server_metadata_url", &self.auth_server_metadata_url)
+            .field(
+                "auth_server_metadata_url",
+                &self.auth_server_metadata_url.as_ref().map(RedactedUrl),
+            )
             .finish()
     }
 }
@@ -191,6 +212,32 @@ impl std::fmt::Debug for RedactedMap<'_> {
             map.entry(key, &"<redacted>");
         }
         map.finish()
+    }
+}
+
+/// Debug form of a URL without its password or query, both of which carry
+/// credentials in MCP configurations.
+struct RedactedUrl<'a>(&'a Url);
+
+impl std::fmt::Debug for RedactedUrl<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut sanitized = self.0.clone();
+        let _password_result = sanitized.set_password(None);
+        sanitized.set_query(None);
+        std::fmt::Debug::fmt(sanitized.as_str(), f)
+    }
+}
+
+/// Debug form of arguments whose values can carry tokens.
+struct RedactedArgs<'a>(&'a [String]);
+
+impl std::fmt::Debug for RedactedArgs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut list = f.debug_list();
+        for _ in self.0 {
+            list.entry(&"<redacted>");
+        }
+        list.finish()
     }
 }
 
@@ -236,7 +283,7 @@ impl std::fmt::Debug for McpTransport {
             } => f
                 .debug_struct("Stdio")
                 .field("command", command)
-                .field("args", args)
+                .field("args", &RedactedArgs(args))
                 .field("env", &RedactedMap(env))
                 .field("cwd", cwd)
                 .finish(),
@@ -247,7 +294,7 @@ impl std::fmt::Debug for McpTransport {
                 auth_provider,
             } => f
                 .debug_struct("Http")
-                .field("url", url)
+                .field("url", &RedactedUrl(url))
                 .field("headers", &RedactedMap(headers))
                 .field("oauth", oauth)
                 .field("auth_provider", auth_provider)
@@ -257,7 +304,7 @@ impl std::fmt::Debug for McpTransport {
 }
 
 /// One validated MCP server entry and where it came from.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 #[non_exhaustive]
 pub struct McpServer {
     /// Server name.
@@ -282,6 +329,27 @@ pub struct McpServer {
     pub tool_exposure: Vec<(String, Exposure)>,
     /// Transport and its settings.
     pub transport: McpTransport,
+    /// Raw validated object the entry was loaded from, so a write-back keeps
+    /// keys this crate does not model. Empty for constructor-built servers.
+    raw: Map<String, Value>,
+}
+
+impl std::fmt::Debug for McpServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpServer")
+            .field("name", &self.name)
+            .field("source", &self.source)
+            .field("override_path", &self.override_path)
+            .field("project", &self.project)
+            .field("description", &self.description)
+            .field("enabled", &self.enabled)
+            .field("timeout_seconds", &self.timeout_seconds)
+            .field("protocol", &self.protocol)
+            .field("exposure", &self.exposure)
+            .field("tool_exposure", &self.tool_exposure)
+            .field("transport", &self.transport)
+            .finish_non_exhaustive()
+    }
 }
 
 impl McpServer {
@@ -308,6 +376,7 @@ impl McpServer {
                 env: Map::new(),
                 cwd: None,
             },
+            raw: Map::new(),
         }
     }
 
@@ -334,6 +403,7 @@ impl McpServer {
                 oauth: None,
                 auth_provider: None,
             },
+            raw: Map::new(),
         }
     }
 
@@ -434,6 +504,17 @@ fn valid_name(name: &str) -> bool {
 
 fn namespace(name: &str) -> String {
     format!("mcp__{}", name.replace('-', "_"))
+}
+
+/// JavaScript truthiness, which pi's raw configuration checks apply.
+fn js_truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Bool(value) => *value,
+        Value::Number(value) => value.as_f64() != Some(0.0),
+        Value::String(value) => !value.is_empty(),
+        Value::Array(_) | Value::Object(_) => true,
+    }
 }
 
 fn array_index(key: &str) -> Option<u32> {
@@ -918,6 +999,7 @@ impl LoadState {
             exposure: validated.exposure,
             tool_exposure: validated.tool_exposure,
             transport: validated.transport,
+            raw: validated.raw.clone(),
         };
         let entry = StateServer {
             raw: validated.raw,
@@ -1009,13 +1091,8 @@ fn load_full_entry(state: &mut LoadState, path: &Path, project: bool, name: &str
         return;
     }
     if project
-        && matches!(
-            &validated.transport,
-            McpTransport::Http {
-                auth_provider: Some(_),
-                ..
-            }
-        )
+        && validated.raw.contains_key("url")
+        && validated.raw.get("auth").is_some_and(js_truthy)
     {
         state.errors.push(McpConfigError::invalid(
             path,
@@ -1240,7 +1317,22 @@ fn server_json(server: &McpServer) -> Result<Map<String, Value>, String> {
         }
         insert_field(&mut object, "toolExposure", Value::Object(tool_exposure));
     }
-    Ok(object)
+    // Overlay the typed serialization on the raw object the server was
+    // loaded from: keys this crate does not model survive a write-back in
+    // their original positions, while schema keys are derived from the
+    // typed fields alone.
+    let mut merged = Map::new();
+    for (key, value) in &server.raw {
+        if let Some(typed) = object.shift_remove(key) {
+            merged.insert(key.clone(), typed);
+        } else if !SCHEMA_KEYS.contains(&key.as_str()) {
+            merged.insert(key.clone(), value.clone());
+        }
+    }
+    for (key, value) in object {
+        merged.insert(key, value);
+    }
+    Ok(merged)
 }
 
 fn validated_server_json(
@@ -1323,7 +1415,13 @@ fn edit_file<T>(
             source,
         }
     })?;
-    let text = read_text(path).map_err(|source| McpConfigError::io(path, source))?;
+    let text = read_text_strict(path).map_err(|source| {
+        if source.kind() == io::ErrorKind::InvalidData {
+            McpConfigError::invalid(path, source.to_string())
+        } else {
+            McpConfigError::io(path, source)
+        }
+    })?;
     let mut document = parse_edit_document(path, text.as_deref())?;
     let (changed, output) = edit(&mut document)?;
     if changed {
@@ -1333,7 +1431,7 @@ fn edit_file<T>(
                 |error| McpConfigError::io(path, io::Error::new(io::ErrorKind::InvalidData, error)),
             )?;
         serialized.push('\n');
-        write_atomic(path, &serialized, Create::Default)
+        write_atomic(path, &serialized, Create::Private)
             .map_err(|source| McpConfigError::io(path, source))?;
     }
     Ok(output)
@@ -1468,6 +1566,16 @@ impl McpConfig {
                     "expected an object with an \"mcpServers\" object",
                 ));
             };
+            if let Some(other) = servers
+                .keys()
+                .find(|other| other.as_str() != name && namespace(other) == namespace(name))
+            {
+                return Err(McpConfigError::Conflict {
+                    path: path.to_path_buf(),
+                    name: name.to_owned(),
+                    other: other.clone(),
+                });
+            }
             let replaced = servers.contains_key(name);
             servers.insert(name.to_owned(), definition);
             Ok((true, replaced))
@@ -1481,7 +1589,10 @@ impl McpConfig {
     /// Returns a typed error for an invalid document, lock failure, or file
     /// I/O failure.
     pub fn remove(path: &Path, name: &str) -> Result<bool, McpConfigError> {
-        if !path.exists() {
+        if !path
+            .try_exists()
+            .map_err(|source| McpConfigError::io(path, source))?
+        {
             return Ok(false);
         }
         edit_file(path, |document| {
@@ -1526,7 +1637,44 @@ impl McpConfig {
             let keep_defaults = is_override_entry(server);
             apply_enabled_patch(path, name, server, patch, keep_defaults)?;
             apply_exposure_patch(path, name, server, patch, keep_defaults)?;
+            validate_edit_entry(path, name, server)?;
             Ok((true, ()))
         })
     }
+}
+
+/// Revalidates one edited entry: a full definition against pi's validator, a
+/// bare override against the keys and values an override may carry.
+fn validate_edit_entry(
+    path: &Path,
+    name: &str,
+    server: &Map<String, Value>,
+) -> Result<(), McpConfigError> {
+    if !is_override_entry(server) {
+        validate_server(name, &Value::Object(server.clone()))
+            .map_err(|message| McpConfigError::invalid(path, message))?;
+        return Ok(());
+    }
+    if let Some(key) = server
+        .keys()
+        .find(|key| !OVERRIDE_KEYS.contains(&key.as_str()))
+    {
+        return Err(McpConfigError::invalid(
+            path,
+            format!(
+                "server \"{name}\": an override can only set enabled, exposure, toolExposure; got \"{key}\""
+            ),
+        ));
+    }
+    if let Some(enabled) = server.get("enabled")
+        && !enabled.is_boolean()
+    {
+        return Err(McpConfigError::invalid(
+            path,
+            field_error(name, "enabled must be a boolean"),
+        ));
+    }
+    validate_exposures(server)
+        .map_err(|error| McpConfigError::invalid(path, field_error(name, &error)))?;
+    Ok(())
 }

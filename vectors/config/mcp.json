@@ -497,7 +497,7 @@
       "input": {
         "files": {
           "global": "{\n  \"mcpServers\": {\n    \"dash-name\": {\n      \"command\": \"dash\"\n    },\n    \"dash_name\": {\n      \"command\": \"collision\"\n    },\n    \"loop-auth\": {\n      \"url\": \"http://127.0.0.1/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    },\n    \"bad-auth\": {\n      \"url\": \"http://example.com/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    }\n  }\n}",
-          "project": "{\n  \"mcpServers\": {\n    \"loop-auth\": {\n      \"url\": \"http://localhost/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    }\n  }\n}"
+          "project": "{\n  \"mcpServers\": {\n    \"loop-auth\": {\n      \"url\": \"http://localhost/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    },\n    \"dash-name\": {\n      \"type\": \"stdio\",\n      \"command\": \"project-dash\",\n      \"url\": \"https://dash.example/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    }\n  }\n}"
         },
         "steps": [
           {
@@ -558,7 +558,8 @@
               "errors": [
                 "$ROOT/agent/mcp.json: server \"dash_name\" conflicts with \"dash-name\"",
                 "$ROOT/agent/mcp.json: server \"bad-auth\": auth requires an https URL, or http on localhost, 127.0.0.1, or [::1]",
-                "$ROOT/project/.pi/mcp.json: server \"loop-auth\": auth is only allowed in the global mcp.json"
+                "$ROOT/project/.pi/mcp.json: server \"loop-auth\": auth is only allowed in the global mcp.json",
+                "$ROOT/project/.pi/mcp.json: server \"dash-name\": auth is only allowed in the global mcp.json"
               ],
               "exposures": []
             },
@@ -567,7 +568,7 @@
                 "text": "{\n  \"mcpServers\": {\n    \"dash-name\": {\n      \"command\": \"dash\"\n    },\n    \"dash_name\": {\n      \"command\": \"collision\"\n    },\n    \"loop-auth\": {\n      \"url\": \"http://127.0.0.1/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    },\n    \"bad-auth\": {\n      \"url\": \"http://example.com/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    }\n  }\n}"
               },
               "project": {
-                "text": "{\n  \"mcpServers\": {\n    \"loop-auth\": {\n      \"url\": \"http://localhost/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    }\n  }\n}"
+                "text": "{\n  \"mcpServers\": {\n    \"loop-auth\": {\n      \"url\": \"http://localhost/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    },\n    \"dash-name\": {\n      \"type\": \"stdio\",\n      \"command\": \"project-dash\",\n      \"url\": \"https://dash.example/mcp\",\n      \"auth\": {\n        \"provider\": \"user-provider\"\n      }\n    }\n  }\n}"
               },
               "target": null
             }
@@ -1026,6 +1027,544 @@
                 "text": "{\"mcpServers\":{\"exposures\":{\"command\":\"run\",\"exposure\":\"codemode\",\"toolExposure\":{\"z*\":\"direct\",\"*\":\"hidden\",\"exact\":\"deferred\",\"alias\":\"codemode-deferred\"}}}}"
               },
               "project": null,
+              "target": null
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "load/override-order-permutations",
+      "upstream": "lane (extensions/mcp/config.ts whole-field override replacement)",
+      "input": {
+        "files": {
+          "global": "{\n  \"mcpServers\": {\n    \"perm0\": {\n      \"command\": \"perm-0\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm1\": {\n      \"command\": \"perm-1\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm2\": {\n      \"command\": \"perm-2\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm3\": {\n      \"command\": \"perm-3\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm4\": {\n      \"command\": \"perm-4\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm5\": {\n      \"command\": \"perm-5\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"replaced\": {\n      \"command\": \"global-replaced\",\n      \"exposure\": \"hidden\",\n      \"toolExposure\": {\n        \"gone\": \"direct\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"untouched\": {\n      \"command\": \"untouched\"\n    }\n  }\n}",
+          "project": "{\n  \"mcpServers\": {\n    \"perm0\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"a_*\": \"direct\",\n        \"*\": \"hidden\",\n        \"exact\": \"deferred\"\n      }\n    },\n    \"perm1\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"a_*\": \"direct\",\n        \"exact\": \"deferred\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"perm2\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"*\": \"hidden\",\n        \"a_*\": \"direct\",\n        \"exact\": \"deferred\"\n      }\n    },\n    \"perm3\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"*\": \"hidden\",\n        \"exact\": \"deferred\",\n        \"a_*\": \"direct\"\n      }\n    },\n    \"perm4\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"exact\": \"deferred\",\n        \"a_*\": \"direct\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"perm5\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"exact\": \"deferred\",\n        \"*\": \"hidden\",\n        \"a_*\": \"direct\"\n      }\n    },\n    \"replaced\": {\n      \"command\": \"project-replaced\",\n      \"toolExposure\": {\n        \"kept\": \"direct\"\n      }\n    }\n  }\n}"
+        },
+        "steps": [
+          {
+            "op": "load",
+            "trusted": true,
+            "tools": [
+              "a_x",
+              "exact",
+              "global_only",
+              "gone",
+              "kept",
+              "other"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "steps": [
+          {
+            "value": {
+              "servers": [
+                {
+                  "name": "perm0",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-0",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "a_*",
+                      "direct"
+                    ],
+                    [
+                      "*",
+                      "hidden"
+                    ],
+                    [
+                      "exact",
+                      "deferred"
+                    ]
+                  ]
+                },
+                {
+                  "name": "perm1",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-1",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "a_*",
+                      "direct"
+                    ],
+                    [
+                      "exact",
+                      "deferred"
+                    ],
+                    [
+                      "*",
+                      "hidden"
+                    ]
+                  ]
+                },
+                {
+                  "name": "perm2",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-2",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "*",
+                      "hidden"
+                    ],
+                    [
+                      "a_*",
+                      "direct"
+                    ],
+                    [
+                      "exact",
+                      "deferred"
+                    ]
+                  ]
+                },
+                {
+                  "name": "perm3",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-3",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "*",
+                      "hidden"
+                    ],
+                    [
+                      "exact",
+                      "deferred"
+                    ],
+                    [
+                      "a_*",
+                      "direct"
+                    ]
+                  ]
+                },
+                {
+                  "name": "perm4",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-4",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "exact",
+                      "deferred"
+                    ],
+                    [
+                      "a_*",
+                      "direct"
+                    ],
+                    [
+                      "*",
+                      "hidden"
+                    ]
+                  ]
+                },
+                {
+                  "name": "perm5",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": "$ROOT/project/.pi/mcp.json",
+                  "transport": "stdio",
+                  "command": "perm-5",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "exact",
+                      "deferred"
+                    ],
+                    [
+                      "*",
+                      "hidden"
+                    ],
+                    [
+                      "a_*",
+                      "direct"
+                    ]
+                  ]
+                },
+                {
+                  "name": "replaced",
+                  "source": "$ROOT/project/.pi/mcp.json",
+                  "scope": "project",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "project-replaced",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": [
+                    [
+                      "kept",
+                      "direct"
+                    ]
+                  ]
+                },
+                {
+                  "name": "untouched",
+                  "source": "$ROOT/agent/mcp.json",
+                  "scope": "global",
+                  "override": null,
+                  "transport": "stdio",
+                  "command": "untouched",
+                  "args": [],
+                  "env": {},
+                  "cwd": null,
+                  "url": null,
+                  "headers": {},
+                  "oauth": null,
+                  "authProvider": null,
+                  "description": null,
+                  "enabled": true,
+                  "timeout": 60,
+                  "protocol": "auto",
+                  "exposure": "codemode",
+                  "toolExposure": []
+                }
+              ],
+              "autoEnableCodemode": true,
+              "errors": [],
+              "exposures": [
+                {
+                  "server": "perm0",
+                  "tool": "a_x",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "perm0",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm0",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm0",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm0",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm0",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "a_x",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm1",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "a_x",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm2",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "a_x",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm3",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "a_x",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm4",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "a_x",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "exact",
+                  "exposure": "deferred"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "global_only",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "gone",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "kept",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "perm5",
+                  "tool": "other",
+                  "exposure": "hidden"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "a_x",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "exact",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "global_only",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "gone",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "kept",
+                  "exposure": "direct"
+                },
+                {
+                  "server": "replaced",
+                  "tool": "other",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "a_x",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "exact",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "global_only",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "gone",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "kept",
+                  "exposure": "codemode"
+                },
+                {
+                  "server": "untouched",
+                  "tool": "other",
+                  "exposure": "codemode"
+                }
+              ]
+            },
+            "files": {
+              "global": {
+                "text": "{\n  \"mcpServers\": {\n    \"perm0\": {\n      \"command\": \"perm-0\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm1\": {\n      \"command\": \"perm-1\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm2\": {\n      \"command\": \"perm-2\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm3\": {\n      \"command\": \"perm-3\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm4\": {\n      \"command\": \"perm-4\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"perm5\": {\n      \"command\": \"perm-5\",\n      \"exposure\": \"direct\",\n      \"toolExposure\": {\n        \"global_only\": \"direct\",\n        \"a_*\": \"deferred\",\n        \"*\": \"deferred\"\n      }\n    },\n    \"replaced\": {\n      \"command\": \"global-replaced\",\n      \"exposure\": \"hidden\",\n      \"toolExposure\": {\n        \"gone\": \"direct\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"untouched\": {\n      \"command\": \"untouched\"\n    }\n  }\n}"
+              },
+              "project": {
+                "text": "{\n  \"mcpServers\": {\n    \"perm0\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"a_*\": \"direct\",\n        \"*\": \"hidden\",\n        \"exact\": \"deferred\"\n      }\n    },\n    \"perm1\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"a_*\": \"direct\",\n        \"exact\": \"deferred\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"perm2\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"*\": \"hidden\",\n        \"a_*\": \"direct\",\n        \"exact\": \"deferred\"\n      }\n    },\n    \"perm3\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"*\": \"hidden\",\n        \"exact\": \"deferred\",\n        \"a_*\": \"direct\"\n      }\n    },\n    \"perm4\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"exact\": \"deferred\",\n        \"a_*\": \"direct\",\n        \"*\": \"hidden\"\n      }\n    },\n    \"perm5\": {\n      \"exposure\": \"codemode\",\n      \"toolExposure\": {\n        \"exact\": \"deferred\",\n        \"*\": \"hidden\",\n        \"a_*\": \"direct\"\n      }\n    },\n    \"replaced\": {\n      \"command\": \"project-replaced\",\n      \"toolExposure\": {\n        \"kept\": \"direct\"\n      }\n    }\n  }\n}"
+              },
               "target": null
             }
           }
