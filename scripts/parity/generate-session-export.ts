@@ -1,47 +1,43 @@
 /// <reference types="node" />
 /* oxlint-disable no-restricted-types -- JSON data uses null for JS null */
 import { mkdirSync, writeFileSync } from "node:fs";
+import { mock } from "node:test";
 
+import type { UserMessage } from "@earendil-works/pi-ai";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { SessionEntry } from "@earendil-works/pi-coding-agent";
+import type {
+  CustomEntry,
+  FileEntry,
+  SessionEntry,
+  SessionHeader,
+  SessionMessageEntry,
+} from "@earendil-works/pi-coding-agent";
 
 import { serializeSessionBranch } from "./pi-internal.js";
 
 // SESSION-EXPORT vectors: literal session trees replayed through upstream's real
 // `serializeSessionBranch` from `@earendil-works/pi-coding-agent@1.10.0`. The export clock is
-// fixed by replacing Date; trailing entries carry `$parentId`/`$timestamp` tokens that the
+// fixed by the pinned Node test clock; trailing entries carry `$parentId`/`$timestamp` tokens that the
 // upstream factory and the Rust replay both replace with the arguments their factory receives.
 
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-type JsonObject = Record<string, Json>;
-type Case = { name: string; input: JsonObject; expected: JsonObject; classes: string[] };
+type JsonObject = Record<string, unknown>;
+type Case = {
+  name: string;
+  input: { cwd: string; records: FileEntry[]; trailing: SessionEntry[] };
+  expected: JsonObject;
+  classes: string[];
+};
 
 const T0 = Date.UTC(2026, 0, 2, 3, 4, 5, 678);
-const RealDate = Date;
-class FakeDate extends RealDate {
-  constructor(...args: unknown[]) {
-    if (args.length === 0) {
-      super(T0);
-    } else {
-      // oxlint-disable-next-line no-unsafe-type-assertion -- forwards the caller's own arguments
-      super(...(args as [string]));
-    }
-  }
+mock.timers.enable({ apis: ["Date"], now: T0 });
 
-  static override now(): number {
-    return T0;
-  }
-}
-// oxlint-disable-next-line no-unsafe-type-assertion -- the fixed export clock must satisfy the Date constructor shape
-globalThis.Date = FakeDate as DateConstructor;
-
-const user = (text: string, timestamp = 1): JsonObject => ({
+const user = (text: string, timestamp = 1): UserMessage => ({
   role: "user",
   content: text,
   timestamp,
 });
 
-const header = (id: string): JsonObject => ({
+const header = (id: string): SessionHeader => ({
   type: "session",
   version: 3,
   id,
@@ -49,21 +45,15 @@ const header = (id: string): JsonObject => ({
   cwd: "/project",
 });
 
-const message = (
-  id: string,
-  parentId: string | null,
-  text: string,
-  extra: JsonObject = {},
-): JsonObject => ({
+const message = (id: string, parentId: string | null, text: string): SessionMessageEntry => ({
   type: "message",
   id,
   parentId,
   timestamp: "2026-01-01T00:00:01.000Z",
   message: user(text),
-  ...extra,
 });
 
-const trailingShare = (id: string): JsonObject => ({
+const trailingShare = (id: string): CustomEntry => ({
   type: "custom",
   customType: "pi.share",
   id,
@@ -74,26 +64,37 @@ const trailingShare = (id: string): JsonObject => ({
   },
 });
 
-const forkRecords = (): JsonObject[] => [
+const messageWithExtension = (
+  id: string,
+  parentId: string | null,
+  text: string,
+): SessionMessageEntry & { extensionData: { preserved: boolean } } => ({
+  ...message(id, parentId, text),
+  extensionData: {
+    preserved: true,
+  },
+});
+
+const forkRecords = (): FileEntry[] => [
   header("export-session"),
-  message("root0001", null, "root", {
-    extensionData: {
-      preserved: true,
-    },
-  }),
+  messageWithExtension("root0001", null, "root"),
   message("sibling1", "root0001", "mainline sibling"),
   message("fork0001", "root0001", "fork child"),
 ];
 
-function fillObject(entry: JsonObject, parentId: string | null, timestamp: string): JsonObject {
-  const out: JsonObject = {};
+function fillObject(
+  entry: object,
+  parentId: string | null,
+  timestamp: string,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
   for (const [key, child] of Object.entries(entry)) {
     out[key] = fill(child, parentId, timestamp);
   }
   return out;
 }
 
-function fill(value: Json, parentId: string | null, timestamp: string): Json {
+function fill(value: unknown, parentId: string | null, timestamp: string): unknown {
   if (value === "$parentId") {
     return parentId;
   }
@@ -109,13 +110,8 @@ function fill(value: Json, parentId: string | null, timestamp: string): Json {
   return value;
 }
 
-function asSessionEntries(records: ReadonlyArray<JsonObject>): SessionEntry[] {
-  // oxlint-disable-next-line no-unsafe-type-assertion -- vector literals are upstream-shaped by construction
-  return records as unknown as SessionEntry[];
-}
-
-function run(name: string, records: JsonObject[], trailing: JsonObject[]): Case {
-  const manager = SessionManager.inMemory("/project", undefined, asSessionEntries(records));
+function run(name: string, records: FileEntry[], trailing: SessionEntry[]): Case {
+  const manager = SessionManager.inMemory("/project", undefined, records);
   const jsonl = serializeSessionBranch(manager, (parentId, timestamp) =>
     trailing.map((entry) => fillObject(entry, parentId, timestamp)),
   );
