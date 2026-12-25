@@ -316,18 +316,31 @@ pub(crate) const fn auth_lock_options() -> LockOptions {
     }
 }
 
+/// A lock-directory failure shared by the configuration stores.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum LockError {
+    /// The lock directory is already held by another writer.
     #[error("lock file is already being held: {}", lock.display())]
-    Held { lock: PathBuf },
+    Held {
+        /// The lock directory.
+        lock: PathBuf,
+    },
+    /// Lock acquisition was cancelled.
     #[error("lock acquisition was cancelled")]
     Cancelled,
+    /// The lock directory was removed or replaced while this writer held it.
     #[error("lock was lost: {}", lock.display())]
-    Lost { lock: PathBuf },
+    Lost {
+        /// The lock directory.
+        lock: PathBuf,
+    },
+    /// Lock-directory I/O failed.
     #[error("failed to acquire lock {}: {source}", lock.display())]
     Io {
+        /// The lock directory.
         lock: PathBuf,
+        /// The I/O error.
         #[source]
         source: io::Error,
     },
