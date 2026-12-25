@@ -275,9 +275,9 @@ async function captureWireRequest(
 }
 
 /** Move a catalog base URL to the loopback origin without rewriting its path. */
-function loopbackBaseUrl(baseUrl: string | undefined, origin: string): string | undefined {
+function loopbackBaseUrl(baseUrl: string | undefined, origin: string): string {
   if (baseUrl === undefined) {
-    return undefined;
+    throw new Error("catalog model has no baseUrl to rebase");
   }
   const path = baseUrl.replace(/^https?:\/\/[^/]+/, "");
   return `${origin}${path}`;
@@ -524,6 +524,33 @@ async function captureCloudflareRoutes(gateway: Provider, workers: Provider): Pr
           "cf-aig-authorization": "Bearer caller-token",
           Authorization: "Bearer caller-authorization",
           "x-api-key": "caller-key",
+        },
+      },
+    },
+    {
+      name: "gateway-anthropic-request-key-suppressed",
+      provider: gateway,
+      api: "anthropic-messages",
+      credential: storedCredential,
+      env: {},
+      options: {
+        apiKey: "request-token",
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: "request-account",
+          CLOUDFLARE_GATEWAY_ID: "request-gateway",
+        },
+      },
+    },
+    {
+      name: "gateway-completions-request-env-wins",
+      provider: gateway,
+      api: "openai-completions",
+      credential: storedCredential,
+      env: {},
+      options: {
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: "request-account",
+          CLOUDFLARE_GATEWAY_ID: "request-gateway",
         },
       },
     },

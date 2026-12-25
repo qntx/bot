@@ -1048,6 +1048,89 @@
             }
           },
           {
+            "name": "gateway-anthropic-request-key-suppressed",
+            "provider": "cloudflare-ai-gateway",
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {},
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {
+              "apiKey": "request-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "request-account",
+                "CLOUDFLARE_GATEWAY_ID": "request-gateway"
+              }
+            },
+            "repeat": 1,
+            "streamMethod": "stream",
+            "method": "POST",
+            "path": "/v1/request-account/request-gateway/anthropic/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "cf-aig-authorization": "Bearer request-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-completions-request-env-wins",
+            "provider": "cloudflare-ai-gateway",
+            "api": "openai-completions",
+            "modelId": "workers-ai/@cf/daily-co/phonellm-mini-alpha-2",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {},
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "request-account",
+                "CLOUDFLARE_GATEWAY_ID": "request-gateway"
+              }
+            },
+            "repeat": 1,
+            "streamMethod": "stream",
+            "method": "POST",
+            "path": "/v1/request-account/request-gateway/compat/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "cf-aig-authorization": "Bearer stored-token",
+              "content-type": "application/json"
+            }
+          },
+          {
             "name": "workers-completions-stored-key-ambient-account",
             "provider": "cloudflare-workers-ai",
             "api": "openai-completions",

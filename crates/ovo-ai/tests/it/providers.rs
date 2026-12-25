@@ -1570,6 +1570,12 @@ async fn replay_cloudflare_route(entry: &Value) {
     if let Some(headers) = entry["options"]["headers"].as_object() {
         options.headers = Some(headers.clone());
     }
+    if let Some(api_key) = entry["options"]["apiKey"].as_str() {
+        options.api_key = Some(secrecy::SecretString::from(String::from(api_key)));
+    }
+    if let Some(env) = entry["options"]["env"].as_object() {
+        options.env = Some(env.clone());
+    }
     let repetitions = entry["repeat"].as_u64().unwrap_or(1);
     for _ in 0..repetitions {
         if entry["streamMethod"].as_str() == Some("streamSimple") {
@@ -1589,7 +1595,7 @@ async fn replay_cloudflare_route(entry: &Value) {
     let requests = server.received_requests().await.unwrap_or_default();
     assert_eq!(
         requests.len(),
-        usize::try_from(repetitions).unwrap_or_default(),
+        usize::try_from(repetitions).unwrap_or_else(|_| panic!("{name}: repeat fits usize")),
         "{name}: request count"
     );
     let expected_headers = entry["requestHeaders"]

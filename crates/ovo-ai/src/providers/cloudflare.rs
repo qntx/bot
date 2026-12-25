@@ -178,8 +178,9 @@ fn resolve_cloudflare_auth(
     })
 }
 
-/// `resolveCloudflareModel`: copy the request model only when endpoint
-/// substitution changes its URL; unresolved placeholders stay in place.
+/// `resolveCloudflareModel`: endpoint substitution happens only when an
+/// options env exists; unresolved placeholders stay in place, and the catalog
+/// model is never mutated.
 fn resolve_cloudflare_model(model: &Model, env: Option<&ProviderEnv>) -> Model {
     let Some(env) = env else {
         return model.clone();
