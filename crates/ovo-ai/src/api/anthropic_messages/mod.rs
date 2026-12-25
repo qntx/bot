@@ -5,8 +5,7 @@
 //! the headers in the SDK's merge order. The streaming side lives in
 //! the `stream` module (feature `http`).
 //!
-//! Not yet ported (M5): workload identity federation, GitHub Copilot
-//! dynamic headers.
+//! Not yet ported (M5): workload identity federation.
 
 use serde_json::{Map, Value, json};
 
@@ -43,6 +42,13 @@ const MESSAGE_THREADS_BETA: &str = "message-threads-2026-08-12";
 #[must_use]
 pub(crate) fn is_oauth_token(api_key: &str) -> bool {
     api_key.contains("sk-ant-oat")
+}
+
+/// `createClient`'s branch order: Copilot bearer auth is never Claude OAuth,
+/// even when the token text matches the Claude OAuth shape.
+#[must_use]
+pub(crate) fn is_claude_oauth_token(model: &Model, api_key: &str) -> bool {
+    model.provider.as_str() != "github-copilot" && is_oauth_token(api_key)
 }
 
 /// `getAnthropicCompat` plus the other `model.compat` fields the adapter reads.
@@ -394,7 +400,8 @@ pub struct AnthropicRequest {
 
 /// Compat + oauth resolved before building.
 fn request_prelude(model: &Model, base: &StreamOptions) -> (AnthropicMessagesCompat, bool) {
-    let oauth = is_oauth_token(
+    let oauth = is_claude_oauth_token(
+        model,
         base.api_key
             .as_ref()
             .map_or_default(secrecy::ExposeSecret::expose_secret),
@@ -534,24 +541,39 @@ pub fn build_request(
     assemble_request(
         model,
         base,
+        messages,
         &compat,
-        &betas.join(","),
-        params,
-        has_preferred_strict_tools,
-        effort_messages.then_some(active_effort),
+        BuiltParams {
+            betas: betas.join(","),
+            params,
+            has_preferred_strict_tools,
+            provider_thinking_level: effort_messages.then_some(active_effort),
+        },
     )
+}
+
+/// The completed `buildParams` result `assemble_request` finishes onto the wire.
+struct BuiltParams {
+    betas: String,
+    params: Map<String, Value>,
+    has_preferred_strict_tools: bool,
+    provider_thinking_level: Option<String>,
 }
 
 /// Serialize `params` and finish the request — `url`/`headers`/`body`.
 fn assemble_request(
     model: &Model,
     base: &StreamOptions,
+    messages: &[Message],
     compat: &AnthropicMessagesCompat,
-    betas: &str,
-    params: Map<String, Value>,
-    has_preferred_strict_tools: bool,
-    provider_thinking_level: Option<String>,
+    built: BuiltParams,
 ) -> Result<AnthropicRequest, String> {
+    let BuiltParams {
+        betas,
+        params,
+        has_preferred_strict_tools,
+        provider_thinking_level,
+    } = built;
     // `createThreadRequest`: `{ ...params, thread: { type: "create" } }` —
     // the field is appended to the body, after any `onPayload` result too.
     // Threads engage like `threadSessionId`: `supportsMessageThreads` with a
@@ -576,7 +598,7 @@ fn assemble_request(
         CacheRetention::None => None,
         _ => base.session_id.as_deref(),
     };
-    let headers = request_headers(model, base, betas, session_id, compat);
+    let headers = request_headers(model, base, messages, &betas, session_id, compat);
     Ok(AnthropicRequest {
         url,
         headers,
@@ -753,6 +775,7 @@ fn deferred_tool_placeholder() -> Value {
 fn request_headers(
     model: &Model,
     base: &StreamOptions,
+    messages: &[Message],
     betas: &str,
     session_id: Option<&str>,
     compat: &AnthropicMessagesCompat,
@@ -761,17 +784,20 @@ fn request_headers(
         .api_key
         .as_ref()
         .map_or_default(secrecy::ExposeSecret::expose_secret);
-    let oauth = is_oauth_token(api_key);
+    let copilot = model.provider.as_str() == "github-copilot";
+    let oauth = is_claude_oauth_token(model, api_key);
     let mut sdk = Map::new();
     sdk.insert("content-type".into(), Value::from("application/json"));
     sdk.insert("anthropic-version".into(), Value::from("2023-06-01"));
-    if oauth {
-        sdk.insert(
-            "authorization".into(),
-            Value::from(format!("Bearer {api_key}")),
-        );
-    } else if !api_key.is_empty() {
-        sdk.insert("x-api-key".into(), Value::from(api_key));
+    if !api_key.is_empty() {
+        if copilot || oauth {
+            sdk.insert(
+                "authorization".into(),
+                Value::from(format!("Bearer {api_key}")),
+            );
+        } else {
+            sdk.insert("x-api-key".into(), Value::from(api_key));
+        }
     }
     let mut defaults = Map::new();
     if !oauth {
@@ -797,7 +823,7 @@ fn request_headers(
         defaults.insert("x-app".into(), Value::from("cli"));
     }
     let mut affinity = Map::new();
-    if let (Some(id), true) = (session_id, compat.send_session_affinity_headers) {
+    if !copilot && let (Some(id), true) = (session_id, compat.send_session_affinity_headers) {
         let header = if compat.session_affinity_format.as_deref() == Some("openrouter") {
             "x-session-id"
         } else {
@@ -805,6 +831,7 @@ fn request_headers(
         };
         affinity.insert(header.into(), Value::from(id));
     }
+    let copilot_headers = copilot.then(|| crate::api::github_copilot::dynamic_headers(messages));
     let mut beta = Map::new();
     if !betas.is_empty() {
         beta.insert("anthropic-beta".into(), Value::from(betas));
@@ -814,6 +841,7 @@ fn request_headers(
         Some(&defaults),
         Some(&affinity),
         model.headers.as_ref(),
+        copilot_headers.as_ref(),
         base.headers.as_ref(),
         Some(&beta),
     ])

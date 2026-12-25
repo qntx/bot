@@ -31,6 +31,9 @@ use crate::stream::AssistantStream;
 use crate::transcript::TranscriptContext;
 use crate::types::model::Model;
 
+mod cloudflare;
+pub use cloudflare::{cloudflare_ai_gateway, cloudflare_workers_ai};
+
 /// Every built-in provider, in upstream's order.
 ///
 /// # Errors
@@ -46,8 +49,11 @@ pub fn builtin_providers(
         azure(http, env)?,
         baseten(http)?,
         cerebras(http)?,
+        cloudflare_ai_gateway(http)?,
+        cloudflare_workers_ai(http)?,
         deepseek(http)?,
         fireworks(http)?,
+        github_copilot(http)?,
         google(http)?,
         google_vertex(http, env, file_read)?,
         groq(http)?,
@@ -399,6 +405,25 @@ pub fn fireworks(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
         by_api([
             ("anthropic-messages", anthropic_messages_api(http)),
             ("openai-completions", completions_api(http)),
+        ]),
+    )
+}
+
+/// `githubCopilotProvider` (chat models over all three OpenAI/Anthropic
+/// protocols; classifiers and OAuth sign-in arrive with their own slices).
+///
+/// # Errors
+/// As [`builtin_providers`].
+pub fn github_copilot(http: &Arc<HttpClient>) -> Result<SpecProvider, ModelsError> {
+    provider(
+        "github-copilot",
+        "GitHub Copilot",
+        Some("https://api.individual.githubcopilot.com"),
+        ApiKeyAuth::env_api_key("GitHub Copilot token", &["COPILOT_GITHUB_TOKEN"]),
+        by_api([
+            ("anthropic-messages", anthropic_messages_api(http)),
+            ("openai-completions", completions_api(http)),
+            ("openai-responses", responses_api(http)),
         ]),
     )
 }
