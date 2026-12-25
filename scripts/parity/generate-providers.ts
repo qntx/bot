@@ -274,7 +274,12 @@ function federationFetch(
 
 type FederationScenario = {
   name: string;
-  driver: "sequential" | "advisory-renewal" | "simultaneous-expiry" | "late-config";
+  driver:
+    | "sequential"
+    | "advisory-renewal"
+    | "simultaneous-expiry"
+    | "late-config"
+    | "late-return-config";
   workspaces: string[];
   tokenResponses: FederationTokenResponses;
 };
@@ -355,11 +360,21 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
         { access_token: "current-token-b", expires_in: 3600 },
       ],
     },
+    {
+      name: "late-returned-configuration",
+      driver: "late-return-config",
+      workspaces: ["ws", "changed", "ws", "ws", "ws"],
+      tokenResponses: [
+        { access_token: "late-ws-token", expires_in: 3600 },
+        { access_token: "changed-token", expires_in: 3600 },
+        { access_token: "current-ws-token", expires_in: 3600 },
+      ],
+    },
   ];
 
   const captureScenario = async (scenario: FederationScenario): Promise<Json> => {
     const recorded: FederationRecorded = { exchanges: [], messages: [] };
-    const defer = scenario.driver === "late-config";
+    const defer = scenario.driver === "late-config" || scenario.driver === "late-return-config";
     const deferSecond = scenario.driver === "advisory-renewal";
     const { fetch, releaseFirstExchange, releaseSecondExchange } = federationFetch(
       recorded,
@@ -399,7 +414,7 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
       const second = start("ws");
       await Promise.all([first.result(), second.result()]);
       await flushFederationPromises();
-    } else {
+    } else if (scenario.driver === "late-config") {
       const old = start("ws");
       while (recorded.exchanges.length === 0) {
         // oxlint-disable-next-line no-await-in-loop -- waits for the recorded request edge
@@ -409,6 +424,18 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
       releaseFirstExchange();
       await old.result();
       await start("changed").result();
+      await flushFederationPromises();
+    } else {
+      const old = start("ws");
+      while (recorded.exchanges.length === 0) {
+        // oxlint-disable-next-line no-await-in-loop -- waits for the recorded request edge
+        await flushFederationPromises();
+      }
+      await start("changed").result();
+      await start("ws").result();
+      releaseFirstExchange();
+      await old.result();
+      await start("ws").result();
       await flushFederationPromises();
     }
     return {

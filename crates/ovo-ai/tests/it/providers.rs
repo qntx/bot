@@ -1073,28 +1073,33 @@ async fn late_old_federation_completion_does_not_replace_current() {
 }
 
 async fn late_returned_configuration_cannot_replace_current() {
+    let vectors = vector("vectors/ai/providers.json");
+    let federation_vectors = &vectors["anthropicFederation"];
+    let vector_assertion = federation_vectors["assertion"].as_str().unwrap_or_default();
+    let case = anthropic_federation_case(federation_vectors, "late-returned-configuration");
+    let tokens = anthropic_federation_vector_tokens(case);
     let server = MockServer::start().await;
     let ws_exchanges = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let respond_ws_exchanges = Arc::clone(&ws_exchanges);
+    let respond_tokens = tokens.clone();
     Mock::given(method("POST"))
         .and(path("/v1/oauth/token"))
         .respond_with(move |request: &wiremock::Request| {
             let body = String::from_utf8_lossy(&request.body);
             if body.contains(r#""workspace_id":"changed""#) {
+                let (token, expires_in) = &respond_tokens[1];
                 return ResponseTemplate::new(200)
                     .insert_header("content-type", "application/json")
-                    .set_body_string(r#"{"access_token":"changed-token","expires_in":3600}"#);
+                    .set_body_string(format!(
+                        "{{\"access_token\":\"{token}\",\"expires_in\":{expires_in}}}"
+                    ));
             }
             let index = respond_ws_exchanges.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let token = if index == 0 {
-                "old-ws-token"
-            } else {
-                "current-ws-token"
-            };
+            let (token, expires_in) = &respond_tokens[if index == 0 { 0 } else { 2 }];
             let response = ResponseTemplate::new(200)
                 .insert_header("content-type", "application/json")
                 .set_body_string(format!(
-                    "{{\"access_token\":\"{token}\",\"expires_in\":3600}}"
+                    "{{\"access_token\":\"{token}\",\"expires_in\":{expires_in}}}"
                 ));
             if index == 0 {
                 response.set_delay(std::time::Duration::from_millis(500))
@@ -1105,7 +1110,7 @@ async fn late_returned_configuration_cannot_replace_current() {
         .mount(&server)
         .await;
     mount_anthropic_messages(&server, std::time::Duration::ZERO).await;
-    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+    let models = builtin_models(anthropic_federation_options(vector_assertion), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
     let model = anthropic_federation_model(&server);
     let old = models.stream(&model, &anthropic_federation_context(), None);
@@ -1148,21 +1153,7 @@ async fn late_returned_configuration_cannot_replace_current() {
         final_message.error_message.unwrap_or_default()
     );
     let requests = server.received_requests().await.unwrap_or_default();
-    let bearers: Vec<Option<String>> = requests
-        .iter()
-        .filter(|request| request.url.path() == "/v1/messages")
-        .map(|request| request_header(request, "authorization"))
-        .collect();
-    assert_eq!(
-        bearers,
-        vec![
-            Some(String::from("Bearer changed-token")),
-            Some(String::from("Bearer current-ws-token")),
-            Some(String::from("Bearer old-ws-token")),
-            Some(String::from("Bearer current-ws-token")),
-        ],
-        "the late original exchange cannot replace the new returned configuration"
-    );
+    assert_anthropic_federation_vector(case, &requests);
 }
 
 async fn over_limit_assertion_sends_zero_requests() {
