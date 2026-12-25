@@ -238,7 +238,7 @@ async fn run(
     let body = crate::json::to_vec(&body_value).map_err(|error| error.to_string())?;
     let signal = base.signal.clone().unwrap_or_default();
     let response = send_interactions(http, &url, &body, &headers, model, base, &signal).await?;
-    if matches!(response.status().as_u16(), 101 | 204 | 205 | 304) {
+    if matches!(response.status().as_u16(), 204 | 205) {
         return Err(format!("{} response has no body", model.provider));
     }
     sender
