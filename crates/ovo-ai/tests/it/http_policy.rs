@@ -191,12 +191,6 @@ fn http_headers() {
         let sources: Vec<Option<&serde_json::Map<String, Value>>> =
             sources_value.iter().map(Value::as_object).collect();
         let got = provider_headers_to_record(&sources);
-        let got = got.map(|entries| {
-            entries
-                .into_iter()
-                .map(|(header, value)| (header, Value::String(value)))
-                .collect::<serde_json::Map<String, Value>>()
-        });
         assert_eq!(
             got.map_or(Value::Null, Value::Object),
             case["expected"],

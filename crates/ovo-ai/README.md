@@ -26,11 +26,11 @@ The crate ships 39 built-in providers — `ant-ling`, `anthropic`,
 `qwen-token-plan-cn`, `qwen-token-plan-individual`,
 `qwen-token-plan-individual-cn`, `together`, `vercel-ai-gateway`, `xai`,
 `xiaomi`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`,
-`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over eight streaming API
+`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over seven streaming API
 families: `anthropic-messages`, `azure-openai-responses`,
 `openai-completions`, `openai-responses`, `google-generative-ai`,
-`google-vertex`, `mistral-conversations` and `pi-messages`. Model catalogs
-for every provider are embedded at `catalog/<provider>.json`.
+`google-vertex` and `mistral-conversations`. Model catalogs for every provider
+are embedded at `catalog/<provider>.json`.
 
 GitHub Copilot chat models use `COPILOT_GITHUB_TOKEN` and dispatch the
 Anthropic Messages, OpenAI Completions and OpenAI Responses protocols. The
@@ -57,18 +57,18 @@ one POST, reports redirects as errors to keep credentials on the original
 host, and applies `timeout_ms` (default 60 seconds) to response headers only.
 The shared idle timeout and cancellation signal also cover the response body.
 
-The native adapter `api::pi_messages::PiMessagesApi` speaks pi's own message
-protocol for gateways such as Radius: one non-retried POST of the model id,
-normalized transcript and forwarded options, then a bounded SSE stream. It
-validates the stream's content indexes before folding events, treats the
-terminal tool call as authoritative over streamed argument fragments, and
-redacts echoed credentials from provider-controlled error text and diagnostics.
-An error body with more than 64 KiB received is never reproduced; its body
-text is fixed as `response body exceeded 65536 bytes`, and incomplete bodies
-are transport failures. When undoing JSON escapes over server-controlled text
-reveal a credential spelling, the whole string is withheld as `<redacted>`.
-pi-messages is an API family rather than a built-in provider; custom providers
-select it through `ApiDispatch::Single`.
+Custom providers can select `api::pi_messages::PiMessagesApi` through
+`ApiDispatch::Single` for gateways such as Radius. The adapter sends one POST
+with Fetch ByteString headers, the model ID, normalized transcript and
+forwarded options. It validates content indexes in the bounded SSE stream
+and uses the final tool call in place of streamed argument fragments.
+
+For HTTP errors, the adapter selects the original `error.message` and
+`error.code` before redacting credentials in diagnostic keys and text.
+It withholds a string as `<redacted>` if decoding JSON escapes reveals a
+credential or if the text still changes after eight levels, even with no
+credential headers. Incomplete bodies are transport failures. Once more
+than 64 KiB arrive, the adapter reports `response body exceeded 65536 bytes`.
 
 With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
 builds a Bedrock `ConverseStream` path and body offline, including transcript

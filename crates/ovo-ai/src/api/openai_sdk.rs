@@ -284,9 +284,6 @@ pub(crate) fn request_headers(
         Some(&body),
     ])
     .unwrap_or_default()
-    .into_iter()
-    .map(|(name, value)| (name, Value::String(value)))
-    .collect()
 }
 
 #[cfg(feature = "http")]

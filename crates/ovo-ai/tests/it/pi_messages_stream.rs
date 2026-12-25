@@ -426,6 +426,86 @@ async fn pi_messages_redacts_before_diagnostics_and_truncation() {
     );
 }
 
+#[tokio::test]
+async fn pi_error_selection_precedes_redaction() {
+    for key in ["error", "message", "code"] {
+        let response = ResponseTemplate::new(401).set_body_string(
+            r#"{"error":{"message":"permission denied","code":"perm","source":"validator"}}"#,
+        );
+        let server = serve(response).await;
+        let (api, model, context, mut options) = fixture(server.uri());
+        options.api_key = Some(secrecy::SecretString::from(key.to_owned()));
+        let message = api
+            .stream(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        let expected = "401 Unauthorized: permission denied (perm)";
+        assert_eq!(message.error_message.as_deref(), Some(expected), "{key}");
+        let diagnostic = &json!(message)["diagnostics"][0];
+        assert_eq!(diagnostic["error"]["message"], expected);
+        assert_eq!(diagnostic["error"]["code"], "perm");
+        let details = &diagnostic["details"];
+        assert!(details.get("body").is_none());
+        let mut error = json!({"message":"permission denied","code":"perm","source":"validator"});
+        if let Some(value) = error.as_object_mut().unwrap().shift_remove(key) {
+            error["<redacted>"] = value;
+        }
+        assert_eq!(details["error"], error, "{key}");
+    }
+}
+
+async fn depth_response(response: ResponseTemplate, delete: bool) -> AssistantMessage {
+    let server = serve(response).await;
+    let (api, model, context, mut options) = fixture(server.uri());
+    if delete {
+        options.headers = Some(Map::from_iter([("authorization".into(), Value::Null)]));
+    }
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    let requests = server.received_requests().await.unwrap();
+    let headers = &requests[0].headers;
+    assert_eq!(headers.contains_key("authorization"), !delete);
+    assert!(!headers.contains_key("api-key") && !headers.contains_key("x-api-key"));
+    message
+}
+
+#[tokio::test]
+async fn pi_escape_depth_is_independent_of_headers() {
+    for delete in [true, false] {
+        for count in [128, 256] {
+            let id = format!("{}u0041", "\\".repeat(count));
+            let body = format!("prefix {id} suffix");
+            let done = json!({
+                "type": "done", "reason": "stop", "responseId": id,
+                "usage": ovo_ai::types::usage::Usage::default()
+            });
+            let events = sse_records(&[r#"{"type":"start"}"#, &done.to_string()]);
+            let terminal = depth_response(
+                ResponseTemplate::new(200).set_body_raw(events, "text/event-stream"),
+                delete,
+            )
+            .await;
+            let error =
+                depth_response(ResponseTemplate::new(401).set_body_string(&body), delete).await;
+            let expected = if count == 128 {
+                (id.as_str(), body.as_str())
+            } else {
+                ("<redacted>", "<redacted>")
+            };
+            assert_eq!(
+                (
+                    terminal.response_id.as_deref().unwrap(),
+                    response_body_detail(&error)
+                ),
+                expected,
+                "delete={delete}, count={count}"
+            );
+        }
+    }
+}
+
 async fn unauthorized_message(body: String) -> AssistantMessage {
     let server = serve(ResponseTemplate::new(401).set_body_string(body)).await;
     let (api, model, context, options) = fixture(server.uri());
@@ -790,7 +870,7 @@ fn quoted_debug_strings(debug: &str) -> Vec<String> {
     strings
 }
 
-fn assert_message_secret_free(message: &AssistantMessage, secret: &str) {
+fn assert_secret_free(message: &(impl serde::Serialize + std::fmt::Debug), secret: &str) {
     let serialized = json!(message).to_string();
     assert!(
         !serialized.contains(secret),
@@ -809,6 +889,18 @@ fn assert_message_secret_free(message: &AssistantMessage, secret: &str) {
     }
 }
 
+async fn check_error_stream(mut stream: AssistantStream, secret: &str) -> AssistantMessage {
+    assert_secret_free(stream.partial(), secret);
+    while let Some(event) = stream.next().await {
+        assert_secret_free(&event, secret);
+        assert_secret_free(stream.partial(), secret);
+    }
+    let message = stream.result().await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    assert_secret_free(&message, secret);
+    message
+}
+
 async fn message_with_secret_response(
     secret: &str,
     response: ResponseTemplate,
@@ -816,9 +908,10 @@ async fn message_with_secret_response(
     let server = serve(response).await;
     let (api, model, context, mut options) = fixture(server.uri());
     options.api_key = Some(secrecy::SecretString::from(secret.to_owned()));
-    api.stream(&model, normalize_context(&context), options)
-        .result()
-        .await
+    let stream = api.stream(&model, normalize_context(&context), options);
+    let message = check_error_stream(stream, secret).await;
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    message
 }
 
 async fn message_with_secret_raw_response(secret: &str, response: &[u8]) -> AssistantMessage {
@@ -846,7 +939,7 @@ async fn message_with_secret_raw_response(secret: &str, response: &[u8]) -> Assi
             .write_all(response)
             .await
             .unwrap_or_else(|error| panic!("write local response: {error}"));
-        stream.result().await
+        check_error_stream(stream, secret).await
     })
     .await
     .unwrap_or_else(|error| panic!("raw response exchange timed out: {error}"))
@@ -878,12 +971,6 @@ async fn run_secret_property(secret: &str, escapes: &[bool]) {
         let message =
             message_with_secret_response(secret, ResponseTemplate::new(401).set_body_string(body))
                 .await;
-        assert_eq!(
-            message.stop_reason,
-            StopReason::Error,
-            "{}",
-            message.error_message.as_deref().unwrap_or_default()
-        );
         assert!(
             message
                 .error_message
@@ -892,7 +979,6 @@ async fn run_secret_property(secret: &str, escapes: &[bool]) {
             "{}",
             message.error_message.as_deref().unwrap_or_default()
         );
-        assert_message_secret_free(&message, secret);
     }
 
     let usage = r#"{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}"#;
@@ -917,40 +1003,41 @@ async fn run_secret_property(secret: &str, escapes: &[bool]) {
         Some("<redacted>"),
         "{terminal_message:?}"
     );
-    assert_message_secret_free(&terminal_message, secret);
 
-    let invalid_reason =
-        format!(r#"{{"type":"error","reason":"{spelling}","usage":{usage},"errorMessage":"x"}}"#);
-    let invalid_index =
-        format!(r#"{{"type":"text_delta","contentIndex":"{spelling}","delta":"x"}}"#);
-    for (body, expected) in [
-        (
-            sse_records(&[r#"{"type":"start"}"#, &invalid_reason]),
-            "unknown variant",
-        ),
-        (
-            sse_records(&[
-                r#"{"type":"start"}"#,
-                r#"{"type":"text_start","contentIndex":0}"#,
-                &invalid_index,
-            ]),
-            "Invalid contentIndex",
-        ),
-    ] {
-        let message = message_with_secret_response(
-            secret,
-            ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"),
-        )
-        .await;
-        assert!(
-            message
-                .error_message
-                .as_deref()
-                .is_some_and(|error| error.contains(expected)),
-            "{}",
-            message.error_message.as_deref().unwrap_or_default()
-        );
-        assert_message_secret_free(&message, secret);
+    let mut nested = format!(r#""{spelling}""#);
+    for wraps in 0..=3 {
+        let invalid_reason =
+            format!(r#"{{"type":"error","reason":{nested},"usage":{usage},"errorMessage":"x"}}"#);
+        let invalid_index =
+            format!(r#"{{"type":"text_delta","contentIndex":{nested},"delta":"x"}}"#);
+        for (body, expected) in [
+            (
+                sse_records(&[r#"{"type":"start"}"#, &invalid_reason]),
+                "unknown variant",
+            ),
+            (
+                sse_records(&[
+                    r#"{"type":"start"}"#,
+                    r#"{"type":"text_start","contentIndex":0}"#,
+                    &invalid_index,
+                ]),
+                "Invalid contentIndex",
+            ),
+        ] {
+            let message = message_with_secret_response(
+                secret,
+                ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"),
+            )
+            .await;
+            assert!(
+                message.error_message.as_deref().is_some_and(
+                    |error| error.contains(expected) || (wraps > 0 && error == "<redacted>")
+                ),
+                "{}",
+                message.error_message.as_deref().unwrap_or_default()
+            );
+        }
+        nested = Value::String(nested).to_string();
     }
 
     for phrase in [latin1_bytes(secret), {
@@ -971,7 +1058,6 @@ async fn run_secret_property(secret: &str, escapes: &[bool]) {
             "{}",
             message.error_message.as_deref().unwrap_or_default()
         );
-        assert_message_secret_free(&message, secret);
     }
 }
 

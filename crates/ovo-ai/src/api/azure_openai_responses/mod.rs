@@ -601,9 +601,6 @@ fn azure_request_headers(
         Some(&body),
     ])
     .unwrap_or_default()
-    .into_iter()
-    .map(|(name, value)| (name, Value::String(value)))
-    .collect()
 }
 
 /// Build a request from the target captured when the stream or prepare future was created.

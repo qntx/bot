@@ -6,11 +6,14 @@ use std::sync::{Arc, Mutex};
 
 use ovo_ai::api::pi_messages::{PiMessagesApi, PiMessagesOptions};
 use ovo_ai::auth::env::{Env, MapEnv};
-use ovo_ai::http::client::{HttpClient, HttpClientConfig};
+use ovo_ai::http::client::{HttpClient, HttpClientConfig, RequestPolicy};
 use ovo_ai::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
+use ovo_ai::provider::ChatApi;
 use ovo_ai::transcript::normalize_context;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
+use wiremock::{Mock, MockServer, ResponseTemplate, matchers::method};
 
 fn vectors() -> Vec<Value> {
     vector_cases("vectors/ai/pi-messages-request.json")
@@ -234,6 +237,43 @@ async fn pi_messages_request() {
             "{name}: headers"
         );
     }
+}
+
+#[tokio::test]
+async fn pi_header_bytes_are_local() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(204))
+        .mount(&server)
+        .await;
+    let client = http();
+    client
+        .post_json(
+            &server.uri(),
+            &bytes::Bytes::from_static(b"{}"),
+            &[("x-label", "café")],
+            &RequestPolicy::default(),
+            &CancellationToken::new(),
+            &|| 0.5,
+        )
+        .await
+        .unwrap();
+    let mut case = vectors()[0].clone();
+    case["model"]["baseUrl"] = Value::from(server.uri());
+    case["options"]["headers"] = serde_json::json!({"x-label": "café"});
+    let model = serde_json::from_value(case["model"].clone()).unwrap();
+    let context = serde_json::from_value(case["context"].clone()).unwrap();
+    let api = PiMessagesApi::new(client, ambient(&case));
+    api.stream(
+        &model,
+        normalize_context(&context),
+        stream_options(&case["options"]),
+    )
+    .result()
+    .await;
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests[0].headers["x-label"].as_bytes(), b"caf\xc3\xa9");
+    assert_eq!(requests[1].headers["x-label"].as_bytes(), b"caf\xe9");
 }
 
 #[tokio::test]

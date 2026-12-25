@@ -140,7 +140,7 @@ impl PiMessagesApi {
             .send_single(
                 &request.url,
                 &request.body.clone().into(),
-                &header_pairs(&request.headers),
+                &byte_string_headers(&request.headers),
                 Duration::from_millis(timeout),
                 signal,
             )
@@ -206,6 +206,22 @@ impl PiMessagesApi {
         )))
     }
 }
+
+/// Fetch sends one byte per UTF-16 code unit. Preparation has already
+/// rejected units above 255, so the low byte is the complete value.
+fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Vec<u8>)> {
+    header_pairs(headers)
+        .into_iter()
+        .map(|(name, value)| {
+            let bytes = value
+                .encode_utf16()
+                .map(|unit| unit.to_le_bytes()[0])
+                .collect();
+            (name, bytes)
+        })
+        .collect()
+}
+
 /// pi-messages reads an error body whole or not at all, a stricter rule
 /// than the shared capped reader: more than `MAX_ERROR_BODY_BYTES` received
 /// is over-cap and stops the read at once, a read error anywhere is a
@@ -390,27 +406,12 @@ fn truncate_diagnostic_string(value: &str) -> String {
 
 const ERROR_BODY_TOO_LARGE: &str = "response body exceeded 65536 bytes";
 
-/// Decode, redact and extract an HTTP error body in the settled order.
-fn redacted_error_body(
-    body: &str,
-    truncated: bool,
-    redactor: &CredentialRedactor,
-) -> (String, Option<Map<String, Value>>) {
-    if truncated {
-        return (String::from(ERROR_BODY_TOO_LARGE), None);
-    }
-    let Ok(mut parsed) = crate::json::from_str::<Value>(body) else {
-        return (redactor.redact_text(body), None);
-    };
-    redactor.redact_json(&mut parsed);
-    let error = match &parsed {
-        Value::Object(object) => match object.get("error") {
-            Some(Value::Object(error)) => Some(error.clone()),
-            _ => None,
-        },
-        _ => None,
-    };
-    (redactor.redact_text(body), error)
+/// Select by protocol field names before redaction can rename those keys.
+fn structured_error(body: &str) -> Option<Value> {
+    crate::json::from_str::<Map<String, Value>>(body)
+        .ok()?
+        .shift_remove("error")
+        .filter(Value::is_object)
 }
 
 /// The single post-prepare failure exit. Every server-controlled string in
@@ -435,7 +436,11 @@ fn local_failure(
         truncated,
     } = http;
     let status_text = redactor.redact_text(&reason);
-    let (body, error) = redacted_error_body(&body, truncated, redactor);
+    let (body, error) = if truncated {
+        (String::from(ERROR_BODY_TOO_LARGE), None)
+    } else {
+        (redactor.redact_text(&body), structured_error(&body))
+    };
     let error_message = error
         .as_ref()
         .and_then(|error| error.get("message"))
@@ -444,7 +449,7 @@ fn local_failure(
         .as_ref()
         .and_then(|error| error.get("code"))
         .and_then(Value::as_str)
-        .map(str::to_owned);
+        .map(|code| redactor.redact_text(code));
     let suffix = error_message.unwrap_or(&body);
     let code_suffix = code
         .as_deref()
@@ -468,8 +473,9 @@ fn local_failure(
     );
     details.insert(String::from("status"), Value::from(status));
     details.insert(String::from("statusText"), Value::from(status_text));
-    if let Some(error) = error {
-        details.insert(String::from("error"), Value::Object(error));
+    if let Some(mut error) = error {
+        redactor.redact_json(&mut error);
+        details.insert(String::from("error"), error);
     } else {
         details.insert(
             String::from("body"),
@@ -485,7 +491,7 @@ fn local_failure(
             name: Some(String::from("PiMessagesResponseError")),
             message: message.clone(),
             stack: None,
-            code: code.map(|code| DiagnosticCode::Text(redactor.redact_text(&code))),
+            code: code.map(DiagnosticCode::Text),
         }),
         details: Some(details),
     };

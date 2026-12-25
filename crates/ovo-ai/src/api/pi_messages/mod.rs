@@ -265,13 +265,13 @@ fn build_headers(
         provider_headers_to_record(&[Some(&identity), Some(&defaults), base.headers.as_ref()])
             .unwrap_or_default();
     let mut normalized = Vec::with_capacity(merged.len());
-    for (name, value) in merged {
-        if let Some(error) = byte_string_error(&name).or_else(|| byte_string_error(&value)) {
+    for (name, value) in crate::api::stream_support::header_pairs(&merged) {
+        if let Some(error) = byte_string_error(name).or_else(|| byte_string_error(value)) {
             return Err(error);
         }
-        validate_header_name("append", &name)?;
-        let value = normalized_header_value("append", &value)?;
-        normalized.push((name.to_lowercase(), value));
+        validate_header_name("append", name)?;
+        let value = normalized_header_value("append", value)?;
+        normalized.push((name.to_ascii_lowercase(), value));
     }
     if !normalized.iter().any(|(name, _)| name == "content-type") {
         // Fetch supplies this value for a string body when the merged

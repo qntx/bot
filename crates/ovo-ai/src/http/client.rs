@@ -263,7 +263,7 @@ impl HttpClient {
         &self,
         url: &str,
         body: &Bytes,
-        headers: &[(&str, &str)],
+        headers: &[(&str, impl AsRef<[u8]>)],
         timeout: Duration,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
@@ -465,7 +465,7 @@ async fn send_once(
     client: &reqwest::Client,
     url: &str,
     body: &Bytes,
-    headers: &[(&str, &str)],
+    headers: &[(&str, impl AsRef<[u8]>)],
     timeout: Duration,
     token: &CancellationToken,
 ) -> Result<Attempt, SendError> {
@@ -516,27 +516,13 @@ async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendErr
     }
 }
 
-/// Convert a JavaScript `ByteString` header value to bytes: code points up
-/// through U+00FF map to that single byte rather than to UTF-8. Wider values
-/// are left to the ASCII-only parser, which rejects them as before.
-fn byte_string_header_value(value: &str) -> Result<HeaderValue, InvalidHeaderValue> {
-    let bytes = value
-        .chars()
-        .map(|character| u8::try_from(character as u32))
-        .collect::<Result<Vec<_>, _>>();
-    match bytes {
-        Ok(bytes) if !value.is_ascii() => HeaderValue::from_bytes(&bytes),
-        _ => HeaderValue::from_str(value),
-    }
-}
-
 /// The POST with the caller's headers and a JSON content type unless the
 /// caller set one.
 fn request(
     client: &reqwest::Client,
     url: &str,
     body: &Bytes,
-    headers: &[(&str, &str)],
+    headers: &[(&str, impl AsRef<[u8]>)],
 ) -> Result<reqwest::RequestBuilder, SendError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
@@ -546,11 +532,12 @@ fn request(
                 source,
             }
         })?;
-        let header_value =
-            byte_string_header_value(value).map_err(|source| SendError::InvalidHeaderValue {
+        let header_value = HeaderValue::from_bytes(value.as_ref()).map_err(|source| {
+            SendError::InvalidHeaderValue {
                 name: (*name).to_owned(),
                 source,
-            })?;
+            }
+        })?;
         map.insert(header_name, header_value);
     }
     if !map.contains_key(CONTENT_TYPE) {

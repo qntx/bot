@@ -98,7 +98,7 @@ pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]
     for form in &forms {
         text = text.replace(form.as_str(), "<redacted>");
     }
-    if forms.is_empty() || !text.contains('\\') {
+    if !text.contains('\\') {
         return text;
     }
     let mut probe = text.clone();
@@ -112,7 +112,11 @@ pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]
             return String::from("<redacted>");
         }
     }
-    String::from("<redacted>")
+    if unescape_json_level(&probe) == probe {
+        text
+    } else {
+        String::from("<redacted>")
+    }
 }
 
 /// Undo one level of JSON string escapes over the whole text, wherever they
@@ -331,16 +335,11 @@ mod tests {
 
     #[cfg(feature = "http")]
     #[test]
-    fn text_still_changing_after_eight_levels_is_withheld() {
-        // Eight levels of escaping around an innocent letter: each of the
-        // first eight unescapings still changes the text.
-        let mut text = String::from("A");
-        for _ in 0..8 {
-            text = text.replace('\\', "\\\\").replace('A', "\\u0041");
-        }
-        assert!(text.contains("\\u"), "test input must be escaped: {text}");
-        let redacted = redact_secret_values(text, ["synthetic"]);
-        assert_eq!(redacted, "<redacted>");
+    fn escape_limit_allows_exactly_eight_levels() {
+        let stable = format!("{}u0041", "\\".repeat(128));
+        let deeper = format!("{}u0041", "\\".repeat(256));
+        assert_eq!(redact_secret_values(stable.clone(), ["synthetic"]), stable);
+        assert_eq!(redact_secret_values(deeper, ["synthetic"]), "<redacted>");
     }
 
     #[cfg(feature = "http")]
