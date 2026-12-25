@@ -1662,23 +1662,23 @@ async fn cloudflare_missing_ids_make_no_http() {
     );
 }
 
-async fn cloudflare_direct_call_keeps_placeholders() {
+async fn cloudflare_direct_call_keeps_placeholders(entry: &Value) {
     let provider = ovo_ai::providers::cloudflare_ai_gateway(&http())
         .unwrap_or_else(|e| panic!("cloudflare provider: {e}"));
     let provider_models = provider.get_models();
+    let model_id = entry["modelId"].as_str().unwrap_or_default();
     let catalog_model = provider_models
         .iter()
-        .find(|model| model.api.as_str() == "anthropic-messages")
-        .unwrap_or_else(|| panic!("cloudflare anthropic model"));
+        .find(|model| model.id == model_id)
+        .unwrap_or_else(|| panic!("cloudflare direct model {model_id}"));
     let server = serve_sse().await;
     let mut model = catalog_model.clone();
     model.base_url = local_model_base_url(&server, &model.base_url, "cloudflare-ai-gateway");
-    let context: Context = serde_json::from_value(json!({
-        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
-    }))
-    .unwrap_or_else(|e| panic!("context: {e}"));
+    let context: Context = serde_json::from_value(entry["context"].clone())
+        .unwrap_or_else(|e| panic!("direct context: {e}"));
     let mut options = StreamOptions::default();
-    options.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+    let api_key = entry["apiKey"].as_str().unwrap_or_default();
+    options.api_key = Some(secrecy::SecretString::from(String::from(api_key)));
     options.max_retries = Some(0);
     let _ = provider
         .stream(&model, normalize_context(&context), options)
@@ -1686,11 +1686,28 @@ async fn cloudflare_direct_call_keeps_placeholders() {
         .await;
     let requests = server.received_requests().await.unwrap_or_default();
     assert_eq!(requests.len(), 1, "direct unresolved request count");
-    let path = requests[0].url.path();
-    assert!(
-        path.contains("%7BCLOUDFLARE_ACCOUNT_ID%7D")
-            && path.contains("%7BCLOUDFLARE_GATEWAY_ID%7D"),
-        "direct call keeps unresolved placeholders in the original model: {path}"
+    let request = &requests[0];
+    assert_eq!(
+        request.method.as_str(),
+        entry["method"].as_str().unwrap_or_default(),
+        "direct unresolved method"
+    );
+    let path = request.url.query().map_or_else(
+        || request.url.path().to_owned(),
+        |query| format!("{}?{query}", request.url.path()),
+    );
+    assert_eq!(
+        path,
+        entry["path"].as_str().unwrap_or_default(),
+        "direct unresolved placeholders"
+    );
+    let expected_headers = entry["requestHeaders"]
+        .as_object()
+        .unwrap_or_else(|| panic!("direct unresolved requestHeaders"));
+    assert_eq!(
+        recorded_request_headers(request),
+        expected_headers.clone(),
+        "direct unresolved headers"
     );
 }
 
@@ -1759,7 +1776,7 @@ async fn cloudflare_routes() {
         replay_cloudflare_route(entry).await;
     }
     cloudflare_missing_ids_make_no_http().await;
-    cloudflare_direct_call_keeps_placeholders().await;
+    cloudflare_direct_call_keeps_placeholders(&case["cloudflareRoutes"]["directUnresolved"]).await;
     cloudflare_cancellation_reaches_adapter().await;
 }
 

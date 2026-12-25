@@ -1164,7 +1164,32 @@
               "content-type": "application/json"
             }
           }
-        ]
+        ],
+        "directUnresolved": {
+          "provider": "cloudflare-ai-gateway",
+          "api": "anthropic-messages",
+          "modelId": "claude-fable-5",
+          "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+          "context": {
+            "messages": [
+              {
+                "role": "user",
+                "content": "hi",
+                "timestamp": 0
+              }
+            ]
+          },
+          "apiKey": "sk-test",
+          "method": "POST",
+          "path": "/v1/%7BCLOUDFLARE_ACCOUNT_ID%7D/%7BCLOUDFLARE_GATEWAY_ID%7D/anthropic/v1/messages?beta=true",
+          "requestHeaders": {
+            "anthropic-version": "2023-06-01",
+            "x-api-key": "sk-test",
+            "accept": "application/json",
+            "anthropic-dangerous-direct-browser-access": "true",
+            "content-type": "application/json"
+          }
+        }
       }
     },
     {

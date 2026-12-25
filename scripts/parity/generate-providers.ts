@@ -644,7 +644,31 @@ async function captureCloudflareRoutes(gateway: Provider, workers: Provider): Pr
       requestHeaders: request.headers,
     });
   }
-  return { cases };
+  const directModel = gateway.getModels().find((entry) => entry.api === "anthropic-messages");
+  if (directModel === undefined) {
+    throw new Error("cloudflare-ai-gateway: no anthropic-messages direct model");
+  }
+  const directRequest = await captureWireRequest(async (origin) => {
+    const target = {
+      ...directModel,
+      baseUrl: loopbackBaseUrl(directModel.baseUrl, origin),
+    };
+    await gateway.stream(target, context, { apiKey: "sk-test", maxRetries: 0 }).result();
+  }, "cloudflare-ai-gateway/direct-unresolved");
+  return {
+    cases,
+    directUnresolved: {
+      provider: gateway.id,
+      api: "anthropic-messages",
+      modelId: directModel.id,
+      modelBaseUrl: directModel.baseUrl ?? null,
+      context,
+      apiKey: "sk-test",
+      method: directRequest.method,
+      path: directRequest.path,
+      requestHeaders: directRequest.headers,
+    },
+  };
 }
 
 /**
