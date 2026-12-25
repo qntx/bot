@@ -528,9 +528,16 @@ impl Listener {
         };
         {
             let mut state = self.shared.lock();
-            if state.steering_messages.front() == Some(user) {
+            // Equal content and timestamps do not identify a delivery. Only
+            // a prefix already taken by the driver can have started.
+            let (steering, follow_up) = compaction::agent(&self.shared)?.pending_queue_counts();
+            if state.steering_messages.len() > steering
+                && state.steering_messages.front() == Some(user)
+            {
                 state.steering_messages.pop_front();
-            } else if state.follow_up_messages.front() == Some(user) {
+            } else if state.follow_up_messages.len() > follow_up
+                && state.follow_up_messages.front() == Some(user)
+            {
                 state.follow_up_messages.pop_front();
             } else {
                 return None;
@@ -1921,8 +1928,8 @@ impl AgentSession {
 }
 
 impl AgentSession {
-    /// Number of queued messages across both queues
-    /// (`pendingMessageCount`).
+    /// Number of inputs awaiting delivery across both queues, including
+    /// claimed inputs until their `MessageStart` (`pendingMessageCount`).
     #[must_use]
     pub fn pending_message_count(&self) -> usize {
         let state = self.shared.lock();

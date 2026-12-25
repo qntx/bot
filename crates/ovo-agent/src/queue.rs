@@ -25,8 +25,8 @@ impl PendingMessageQueue {
     pub(crate) fn enqueue(&mut self, message: AgentMessage) {
         self.messages.push(message);
     }
-    pub(crate) const fn has_items(&self) -> bool {
-        !self.messages.is_empty()
+    pub(crate) const fn len(&self) -> usize {
+        self.messages.len()
     }
     pub(crate) fn peek(&self) -> Vec<AgentMessage> {
         match self.mode {
@@ -75,7 +75,7 @@ mod tests {
         assert_eq!(queue.peek().len(), 1);
         assert_eq!(queue.drain().len(), 1);
         assert_eq!(queue.drain().len(), 1);
-        assert!(!queue.has_items());
+        assert_eq!(queue.len(), 0);
     }
 
     #[test]

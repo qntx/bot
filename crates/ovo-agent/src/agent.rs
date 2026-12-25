@@ -676,14 +676,21 @@ impl Agent {
         )
     }
 
-    /// Whether either queue contains messages.
+    /// Full pending counts in steering, follow-up order, independent of
+    /// polling mode. Both counts exclude batches already claimed by the driver.
     #[must_use]
-    pub fn has_queued_messages(&self) -> bool {
+    pub fn pending_queue_counts(&self) -> (usize, usize) {
         let inner = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        inner.steering_queue.has_items() || inner.follow_up_queue.has_items()
+        (inner.steering_queue.len(), inner.follow_up_queue.len())
+    }
+
+    /// Whether either queue contains messages.
+    #[must_use]
+    pub fn has_queued_messages(&self) -> bool {
+        self.pending_queue_counts() != (0, 0)
     }
 
     /// Preview the messages selected for the next turn without consuming them.

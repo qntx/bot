@@ -24,8 +24,11 @@ including while the session saves shell output after `AgentEnd`. Steering
 runs first, with FIFO order within each queue. Direct `steer` and `follow_up`
 calls never start a run. Idle input waits for a later prompt or `clear_queue`.
 A prompt with a streaming behavior starts normally when idle.
-`clear_queue` returns only inputs it removed. An input the driver has
-already claimed stays in queue updates until its message starts.
+`Agent::pending_queue_counts` reports the full steering and follow-up counts
+in one snapshot, regardless of polling mode. Once the driver claims an input,
+it leaves those counts and `clear_queue` can no longer return it. The session
+keeps it in `pending_message_count` and queue updates until its message
+starts, even when another input has the same content and timestamp.
 
 The runtime compacts automatically when projected context crosses the
 model's threshold, and once compacts and retries after context-overflow

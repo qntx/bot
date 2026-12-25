@@ -1033,7 +1033,7 @@ struct TestSources {
 impl Sources for TestSources {
     fn now_ms(&self) -> i64 {
         self.enqueue.hit();
-        SystemSources.now_ms()
+        1_700_000_001_000
     }
 
     fn random_uuid(&self) -> String {
@@ -1636,4 +1636,94 @@ async fn clear_claimed(command: Command, mode: ovo_agent::QueueMode) {
         "pending after continuation"
     );
     session.close().await;
+}
+
+#[tokio::test]
+async fn identical_input_occurrences() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let input = "queued-X";
+        let claimed = identical_start(input, true).await;
+        let prompt = identical_start(input, false).await;
+        let steering = snapshot(&queued(Command::Steer, &[input]));
+        let empty = snapshot(&ovo_harness::ClearedQueues::default());
+        assert_eq!(
+            [claimed, prompt],
+            [
+                (vec![steering], empty.clone(), [1, 0]),
+                (vec![], empty, [1, 0])
+            ],
+            "delivery updates, clear snapshot and pending counts at start and settlement"
+        );
+    })
+    .await
+    .expect("identical inputs");
+}
+
+async fn identical_start(
+    input: &str,
+    claimed: bool,
+) -> (Vec<SessionEvent>, SessionEvent, [usize; 2]) {
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let (run, post_run) = scenario.held().await;
+    let (run, driver) = if claimed {
+        direct(session, Command::FollowUp, input.to_owned(), vec![]).await;
+        let mut driver = scenario.workers.hold_after(0);
+        post_run.release();
+        (&mut driver.entered).await.expect("follow-up claimed");
+        direct(session, Command::Steer, input.to_owned(), vec![]).await;
+        (run, driver)
+    } else {
+        post_run.release();
+        scenario.finish(run).await;
+        direct(session, Command::Steer, input.to_owned(), vec![]).await;
+        let driver = scenario.workers.hold_after(0);
+        let run = support::prompt_run(session, input.to_owned(), vec![]).await;
+        (run, driver)
+    };
+
+    // The initial steering poll precedes the provider call. Hold the user
+    // message append after MessageStart and before that poll.
+    let mut sub = session.subscribe();
+    let (entered, release) = scenario.sources.append.arm();
+    driver.release();
+    entered.await.expect("user append");
+    let mut updates = vec![];
+    loop {
+        match sub.next().await.expect("user start") {
+            event @ SessionEvent::QueueUpdate { .. } => updates.push(event),
+            SessionEvent::MessageStart {
+                message: ovo_agent::AgentMessage::User(_),
+            } => break,
+            _ => {}
+        }
+    }
+    let at_start = session.pending_message_count();
+    assert_eq!(
+        session.clear_queue().await,
+        queued(Command::Steer, &[input]),
+        "only steering is pending"
+    );
+    assert!(
+        matches!(
+            sub.next().await,
+            Some(SessionEvent::MessageEnd {
+                message: ovo_agent::AgentMessage::User(_)
+            })
+        ),
+        "user append must precede clear"
+    );
+    let cleared = sub.next().await.expect("clear snapshot");
+    release.send(()).expect("resume user append");
+    let events = scenario.finish(run).await;
+    assert_eq!(scenario.calls(), 2, "one call after warm-up");
+    assert_eq!(
+        scenario.inputs(),
+        [text_blocks(input)],
+        "one provider input"
+    );
+    assert_eq!(queued_starts(&events), [text_blocks(input)], "one delivery");
+    let at_settlement = session.pending_message_count();
+    session.close().await;
+    (updates, cleared, [at_start, at_settlement])
 }
