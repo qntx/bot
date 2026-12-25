@@ -200,17 +200,6 @@ function federationJsonResponse(body: FederationTokenResponse): Response {
   return Response.json(body, { status: 200 });
 }
 
-function deferredResponse(): {
-  promise: Promise<Response>;
-  resolve: (response: Response) => void;
-} {
-  let resolveDeferred!: (response: Response) => void;
-  const promise = new Promise<Response>((resolve) => {
-    resolveDeferred = resolve;
-  });
-  return { promise, resolve: resolveDeferred };
-}
-
 function jsonObject(value: unknown): value is Json {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -231,9 +220,15 @@ function federationFetch(
   recorded: FederationRecorded,
   tokenResponses: FederationTokenResponses,
   deferFirstExchange: boolean,
-): { fetch: typeof globalThis.fetch; releaseFirstExchange: () => void } {
+  deferSecondExchange: boolean,
+): {
+  fetch: typeof globalThis.fetch;
+  releaseFirstExchange: () => void;
+  releaseSecondExchange: () => void;
+} {
   let exchangeIndex = 0;
-  const firstExchange = deferredResponse();
+  let resolveFirstExchange: (() => void) | undefined;
+  let resolveSecondExchange: (() => void) | undefined;
   const fetch: typeof globalThis.fetch = async (url, init) => {
     const requestUrl = url instanceof URL ? url.href : typeof url === "string" ? url : url.url;
     const headers = frozenHeaders(init?.headers);
@@ -249,7 +244,14 @@ function federationFetch(
         return Response.json({ error: "unexpected token exchange" }, { status: 500 });
       }
       if (deferFirstExchange && exchangeIndex === 1) {
-        return firstExchange.promise;
+        return new Promise<Response>((resolve) => {
+          resolveFirstExchange = () => resolve(federationJsonResponse(response));
+        });
+      }
+      if (deferSecondExchange && exchangeIndex === 2) {
+        return new Promise<Response>((resolve) => {
+          resolveSecondExchange = () => resolve(federationJsonResponse(response));
+        });
       }
       return federationJsonResponse(response);
     }
@@ -261,13 +263,18 @@ function federationFetch(
   };
   return {
     fetch,
-    releaseFirstExchange: () => firstExchange.resolve(federationJsonResponse(tokenResponses[0])),
+    releaseFirstExchange: () => {
+      resolveFirstExchange?.();
+    },
+    releaseSecondExchange: () => {
+      resolveSecondExchange?.();
+    },
   };
 }
 
 type FederationScenario = {
   name: string;
-  driver: "sequential" | "simultaneous-expiry" | "late-config";
+  driver: "sequential" | "advisory-renewal" | "simultaneous-expiry" | "late-config";
   workspaces: string[];
   tokenResponses: FederationTokenResponses;
 };
@@ -313,7 +320,7 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
     },
     {
       name: "advisory-renewal",
-      driver: "sequential",
+      driver: "advisory-renewal",
       workspaces: ["ws", "ws", "ws"],
       tokenResponses: [
         { access_token: "advisory-token-1", expires_in: 119.9 },
@@ -353,10 +360,12 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
   const captureScenario = async (scenario: FederationScenario): Promise<Json> => {
     const recorded: FederationRecorded = { exchanges: [], messages: [] };
     const defer = scenario.driver === "late-config";
-    const { fetch, releaseFirstExchange } = federationFetch(
+    const deferSecond = scenario.driver === "advisory-renewal";
+    const { fetch, releaseFirstExchange, releaseSecondExchange } = federationFetch(
       recorded,
       scenario.tokenResponses,
       defer,
+      deferSecond,
     );
     const start = (workspace: string) =>
       provider.stream(model, context, {
@@ -371,6 +380,18 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
         // oxlint-disable-next-line no-await-in-loop -- the advisory exchange is part of the order
         await flushFederationPromises();
       }
+    } else if (scenario.driver === "advisory-renewal") {
+      await start("ws").result();
+      await flushFederationPromises();
+      await start("ws").result();
+      while (recorded.exchanges.length < 2) {
+        // oxlint-disable-next-line no-await-in-loop -- waits for the recorded request edge
+        await flushFederationPromises();
+      }
+      releaseSecondExchange();
+      await flushFederationPromises();
+      await start("ws").result();
+      await flushFederationPromises();
     } else if (scenario.driver === "simultaneous-expiry") {
       await start("ws").result();
       await flushFederationPromises();

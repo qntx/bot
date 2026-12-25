@@ -5264,7 +5264,7 @@
       },
       {
         "name": "advisory-renewal",
-        "driver": "sequential",
+        "driver": "advisory-renewal",
         "workspaces": [
           "ws",
           "ws",
@@ -5339,7 +5339,7 @@
               "anthropic-beta": "oauth-2025-04-20",
               "anthropic-dangerous-direct-browser-access": "true",
               "anthropic-version": "2023-06-01",
-              "authorization": "Bearer advisory-token-1",
+              "authorization": "Bearer advisory-token-2",
               "content-type": "application/json"
             }
           }
