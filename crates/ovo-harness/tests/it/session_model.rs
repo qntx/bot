@@ -846,7 +846,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
     )
     .await;
     let mut model = Model::new(&session, &gate, &faux, Phase::Idle);
-    let mut post_run = Some(workers.hold_post_run());
+    let mut post_run = Some(workers.hold_after(1));
     let mut sub = Some(session.subscribe());
     let mut run = support::prompt_run(&session, "start".to_owned(), vec![]).await;
     bounded(&session, gate.entered.notified()).await;
@@ -864,11 +864,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
             break;
         };
         if matches!(event, SessionEvent::AgentEnd { .. }) {
-            post_run
-                .take()
-                .expect("first end")
-                .send(())
-                .expect("post-run");
+            post_run.take().expect("first end").release();
             bounded(&session, workers.join()).await;
             model.phase = Phase::Settled;
         }
@@ -887,7 +883,7 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
         }
     }
     if let Some(release) = post_run {
-        release.send(()).expect("post-run");
+        release.release();
     }
     let check_fifo = model.phase == Phase::Streaming
         && !order
@@ -1110,14 +1106,14 @@ impl Scenario {
         }
     }
 
-    async fn held(&self) -> (PromptRun, oneshot::Sender<()>) {
-        let post_run = self.workers.hold_post_run();
+    async fn held(&self) -> (PromptRun, support::HeldTask) {
+        let post_run = self.workers.hold_after(1);
         let run = support::prompt_run(&self.session, "start".to_owned(), vec![]).await;
         self.workers.join_driver().await;
         (run, post_run)
     }
 
-    async fn flush(&self, post_run: oneshot::Sender<()>) -> mpsc::Sender<()> {
+    async fn flush(&self, post_run: support::HeldTask) -> mpsc::Sender<()> {
         self.session
             .execute_bash(
                 "shell".to_owned(),
@@ -1126,7 +1122,7 @@ impl Scenario {
             .await
             .expect("bash");
         let (entered, release) = self.sources.append.arm();
-        post_run.send(()).expect("post-run");
+        post_run.release();
         entered.await.expect("bash append");
         release
     }
@@ -1282,13 +1278,13 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
     let mut events = vec![];
     let mut model = Model::new(session, &scenario.gate, &scenario.faux, Phase::Streaming);
     let release: Box<dyn FnOnce()> = match cut {
-        Cut::BeforePostRun => Box::new(move || post_run.send(()).expect("post-run")),
+        Cut::BeforePostRun => Box::new(move || post_run.release()),
         Cut::Flush => {
             let writer = scenario.flush(post_run).await;
             Box::new(move || writer.send(()).expect("writer"))
         }
         Cut::SettledUnread | Cut::SettledRead => {
-            post_run.send(()).expect("post-run");
+            post_run.release();
             scenario.workers.join().await;
             model.phase = Phase::Settled;
             if matches!(cut, Cut::SettledRead) {
@@ -1464,7 +1460,7 @@ async fn enqueue_and_clear(command: Command, clear_first: bool) {
         assert_eq!(cleared.follow_up, listed.1);
         assert_eq!(updates, [full, empty]);
     }
-    post_run.send(()).expect("post-run");
+    post_run.release();
     let events = super::collect(&mut run).await;
     run.outcome().await.expect("outcome");
     scenario.workers.join().await;
@@ -1477,6 +1473,113 @@ async fn enqueue_and_clear(command: Command, clear_first: bool) {
     };
     assert_eq!(queued_starts(&events), expected);
     assert_eq!(scenario.inputs(), expected);
+    assert_eq!(session.pending_message_count(), 0);
+    assert_settled(&events, false);
+    session.close().await;
+}
+
+#[tokio::test]
+async fn clear_after_drain_before_message_start() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for command in QUEUES {
+            for mode in [ovo_agent::QueueMode::OneAtATime, ovo_agent::QueueMode::All] {
+                clear_claimed(command, mode).await;
+            }
+        }
+    })
+    .await
+    .expect("held continuation");
+}
+
+async fn clear_claimed(command: Command, mode: ovo_agent::QueueMode) {
+    let scenario = Scenario::new().await;
+    let session = &scenario.session;
+    let (mut run, post_run) = scenario.held().await;
+    session.set_steering_mode(mode);
+    session.set_follow_up_mode(mode);
+    let duplicate = "queued-image";
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+    direct(session, command, duplicate.to_owned(), vec![image("AQ==")]).await;
+    direct(session, command, duplicate.to_owned(), vec![image(png)]).await;
+    direct(session, command, "queued-last".to_owned(), vec![]).await;
+    let mut driver = scenario.workers.hold_after(0);
+    post_run.release();
+    (&mut driver.entered).await.expect("claimed batch");
+    for queue in QUEUES {
+        direct(session, queue, "queued-later".to_owned(), vec![]).await;
+    }
+    let mut sub = session.subscribe();
+    let count = if mode == ovo_agent::QueueMode::All {
+        3
+    } else {
+        1
+    };
+    let batch = [duplicate, duplicate, "queued-last"];
+    let mut pending = ovo_harness::ClearedQueues::default();
+    let mut removed = ovo_harness::ClearedQueues::default();
+    let (claimed, tail) = if command == Command::Steer {
+        (&mut pending.steering, &mut removed.steering)
+    } else {
+        (&mut pending.follow_up, &mut removed.follow_up)
+    };
+    claimed.extend(batch[..count].iter().map(|text| text.to_string()));
+    tail.extend(batch[count..].iter().map(|text| text.to_string()));
+    removed.steering.push("queued-later".to_owned());
+    removed.follow_up.push("queued-later".to_owned());
+    assert_eq!(session.clear_queue().await, removed);
+    assert_eq!(
+        session.clear_queue().await,
+        ovo_harness::ClearedQueues::default()
+    );
+    assert_eq!(session.steering_mode(), mode);
+    assert_eq!(session.follow_up_mode(), mode);
+    assert_eq!(session.steering_messages(), pending.steering);
+    assert_eq!(session.follow_up_messages(), pending.follow_up);
+    assert_eq!(session.pending_message_count(), count);
+    for _ in 0..2 {
+        assert_eq!(
+            sub.next().await,
+            Some(SessionEvent::QueueUpdate {
+                steering: pending.steering.clone(),
+                follow_up: pending.follow_up.clone()
+            })
+        );
+    }
+    driver.release();
+    let events = super::collect(&mut run).await;
+    run.outcome().await.expect("outcome");
+    scenario.workers.join().await;
+    let mut updates = vec![];
+    while let Some(Some(event)) = sub.next().now_or_never() {
+        if matches!(event, SessionEvent::QueueUpdate { .. }) {
+            updates.push(event);
+        }
+    }
+    assert_eq!(updates.len(), count);
+    for update in updates {
+        if command == Command::Steer {
+            pending.steering.remove(0);
+        } else {
+            pending.follow_up.remove(0);
+        }
+        assert_eq!(
+            update,
+            SessionEvent::QueueUpdate {
+                steering: pending.steering.clone(),
+                follow_up: pending.follow_up.clone()
+            }
+        );
+    }
+    let expected = [
+        text_blocks(
+            "queued-image\n\n[Image omitted: could not be resized below the inline image size limit.]",
+        ),
+        serde_json::json!([{"type":"text","text":duplicate},{"type":"image","data":png,"mimeType":"image/png"}]),
+        text_blocks("queued-last"),
+    ];
+    assert_eq!(scenario.calls(), 2);
+    assert_eq!(queued_starts(&events), expected[..count]);
+    assert_eq!(scenario.inputs(), expected[..count]);
     assert_eq!(session.pending_message_count(), 0);
     assert_settled(&events, false);
     session.close().await;

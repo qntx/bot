@@ -998,7 +998,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
                 prompt_options.images = vector_images(prompt_input.get("images"));
                 prompt_options.streaming_behavior =
                     vector_streaming_behavior(prompt_input.get("streamingBehavior"));
-                let mut release = at_end.then(|| workers.hold_post_run());
+                let mut release = at_end.then(|| workers.hold_after(1));
                 let prompt_result = runtime
                     .prompt(
                         prompt_input
@@ -1037,7 +1037,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
                                         if matches!(event, SessionEvent::AgentEnd { .. })
                                             && let Some(release) = release.take()
                                         {
-                                            release.send(()).expect("post-run");
+                                            release.release();
                                         }
                                     }
                                 }

@@ -46,6 +46,9 @@ impl PendingMessageQueue {
         messages.append(&mut self.messages);
         self.messages = messages;
     }
+    pub(crate) fn take_all(&mut self) -> Vec<AgentMessage> {
+        std::mem::take(&mut self.messages)
+    }
     pub(crate) fn clear(&mut self) {
         self.messages.clear();
     }

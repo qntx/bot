@@ -84,18 +84,38 @@ pub(super) async fn bounded<T>(session: &AgentSession, future: impl Future<Outpu
 #[derive(Default)]
 pub(super) struct Workers {
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
-    post_run: Mutex<Option<oneshot::Receiver<()>>>,
+    hold: Mutex<Option<Hold>>,
+}
+
+struct Hold {
+    index: usize,
+    entered: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
+pub(super) struct HeldTask {
+    pub(super) entered: oneshot::Receiver<()>,
+    release: oneshot::Sender<()>,
+}
+
+impl HeldTask {
+    pub(super) fn release(self) {
+        self.release.send(()).expect("release held task");
+    }
 }
 
 impl ovo_agent::Spawn for Workers {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
         let mut tasks = self.tasks.lock().expect("tasks");
-        // A prompt spawns its agent driver first and its post-run loop second.
-        let handle = if tasks.len() == 1
-            && let Some(release) = self.post_run.lock().expect("post-run").take()
-        {
+        let hold = self
+            .hold
+            .lock()
+            .expect("hold")
+            .take_if(|hold| hold.index == tasks.len());
+        let handle = if let Some(hold) = hold {
+            hold.entered.send(()).expect("held task");
             tokio::spawn(async move {
-                release.await.expect("release post-run");
+                hold.release.await.expect("release held task");
                 task.await;
             })
         } else {
@@ -106,10 +126,19 @@ impl ovo_agent::Spawn for Workers {
 }
 
 impl Workers {
-    pub(super) fn hold_post_run(&self) -> oneshot::Sender<()> {
-        let (release, wait) = oneshot::channel();
-        *self.post_run.lock().expect("post-run") = Some(wait);
-        release
+    pub(super) fn hold_after(&self, skip: usize) -> HeldTask {
+        let index = self.tasks.lock().expect("tasks").len() + skip;
+        let (entered, wait) = oneshot::channel();
+        let (release, resume) = oneshot::channel();
+        *self.hold.lock().expect("hold") = Some(Hold {
+            index,
+            entered,
+            release: resume,
+        });
+        HeldTask {
+            entered: wait,
+            release,
+        }
     }
 
     pub(super) async fn join_driver(&self) {

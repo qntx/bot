@@ -10,6 +10,7 @@ mod route;
 pub mod stats;
 pub mod tree;
 
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
@@ -253,13 +254,9 @@ pub(crate) struct MutableState {
     navigation_sender: Option<Route>,
     navigation_settled: Option<Settled>,
     subscribers: Vec<Route>,
-    /// Steering mirror texts (`_steeringMessages`), in queue order.
-    steering_messages: Vec<String>,
-    /// Follow-up mirror texts (`_followUpMessages`), in queue order.
-    follow_up_messages: Vec<String>,
-    /// Queued user messages carrying images, normalized at delivery
-    /// (`_queuedMessagesWithImages`).
-    queued_image_messages: Vec<AgentMessage>,
+    /// Undelivered inputs, including any batch claimed before `MessageStart`.
+    steering_messages: VecDeque<UserMessage>,
+    follow_up_messages: VecDeque<UserMessage>,
     /// `(original, normalized)` pairs substituted at `message_end` after
     /// the delivery-time image normalization of `message_start`. Request
     /// preparation uses them to rewrite the loop-local context; upstream's
@@ -346,8 +343,16 @@ pub(crate) struct Shared {
 impl MutableState {
     fn emit_queue_update(&mut self) {
         let event = SessionEvent::QueueUpdate {
-            steering: self.steering_messages.clone(),
-            follow_up: self.follow_up_messages.clone(),
+            steering: self
+                .steering_messages
+                .iter()
+                .map(user_content_text)
+                .collect(),
+            follow_up: self
+                .follow_up_messages
+                .iter()
+                .map(user_content_text)
+                .collect(),
         };
         self.push(&event, std::iter::empty());
     }
@@ -521,31 +526,20 @@ impl Listener {
         let AgentMessage::User(user) = message else {
             return None;
         };
-        let message_text = user_content_text(user);
-        let tracked = {
+        {
             let mut state = self.shared.lock();
-            if let Some(index) = state
-                .steering_messages
-                .iter()
-                .position(|t| *t == message_text)
-            {
-                state.steering_messages.remove(index);
-                state.emit_queue_update();
-            } else if let Some(index) = state
-                .follow_up_messages
-                .iter()
-                .position(|t| *t == message_text)
-            {
-                state.follow_up_messages.remove(index);
-                state.emit_queue_update();
+            if state.steering_messages.front() == Some(user) {
+                state.steering_messages.pop_front();
+            } else if state.follow_up_messages.front() == Some(user) {
+                state.follow_up_messages.pop_front();
+            } else {
+                return None;
             }
-            state
-                .queued_image_messages
-                .iter()
-                .position(|tracked| tracked == message)
-                .map(|index| state.queued_image_messages.remove(index))
-        };
-        let _tracked = tracked?;
+            state.emit_queue_update();
+        }
+        if matches!(&user.content, TextOrBlocksWithImages::Blocks(blocks) if blocks.len() == 1) {
+            return None;
+        }
         let normalized = normalize_queued_message_images(
             message,
             self.shared
@@ -870,6 +864,21 @@ fn normalize_prompt_images(
         }
     }
     (normalized, hints)
+}
+
+fn clear_pending(mirror: &mut VecDeque<UserMessage>, removed: &[AgentMessage]) -> Vec<String> {
+    // Polling claims a prefix. Only the suffix is still in the agent queue,
+    // even when a claimed image and a cleared image share the same text.
+    for _ in removed {
+        mirror.pop_back();
+    }
+    removed
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::User(user) => Some(user_content_text(user)),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `contentText(message.content, "")` over the typed user content: text
@@ -1829,19 +1838,13 @@ impl AgentSession {
     }
 
     fn enqueue(&self, state: &mut MutableState, behavior: StreamingBehavior, user: UserMessage) {
-        let text = user_content_text(&user);
-        if matches!(&user.content, TextOrBlocksWithImages::Blocks(blocks) if blocks.len() > 1) {
-            state
-                .queued_image_messages
-                .push(AgentMessage::User(user.clone()));
-        }
         match behavior {
             StreamingBehavior::Steer => {
-                state.steering_messages.push(text);
+                state.steering_messages.push_back(user.clone());
                 self.agent.steer(AgentMessage::User(user));
             }
             StreamingBehavior::FollowUp => {
-                state.follow_up_messages.push(text);
+                state.follow_up_messages.push_back(user.clone());
                 self.agent.follow_up(AgentMessage::User(user));
             }
         }
@@ -1914,17 +1917,15 @@ impl AgentSession {
         expansion_error
     }
 
-    /// `clearQueue` (agent-session.ts L2656-L2664): return the mirror
-    /// copies, clear both mirrors and both agent queues, and emit the
-    /// update.
+    /// Clear and return pending inputs in FIFO order. Inputs already
+    /// claimed by the driver stay visible until their message starts.
     pub async fn clear_queue(&self) -> ClearedQueues {
         let mut state = self.shared.lock();
+        let (steering, follow_up) = self.agent.clear_all_queues();
         let cleared = ClearedQueues {
-            steering: std::mem::take(&mut state.steering_messages),
-            follow_up: std::mem::take(&mut state.follow_up_messages),
+            steering: clear_pending(&mut state.steering_messages, &steering),
+            follow_up: clear_pending(&mut state.follow_up_messages, &follow_up),
         };
-        self.agent.clear_all_queues();
-        state.queued_image_messages.clear();
         state.emit_queue_update();
         cleared
     }
@@ -1942,13 +1943,23 @@ impl AgentSession {
     /// Queued steering texts in order (`getSteeringMessages`).
     #[must_use]
     pub fn steering_messages(&self) -> Vec<String> {
-        self.shared.lock().steering_messages.clone()
+        self.shared
+            .lock()
+            .steering_messages
+            .iter()
+            .map(user_content_text)
+            .collect()
     }
 
     /// Queued follow-up texts in order (`getFollowUpMessages`).
     #[must_use]
     pub fn follow_up_messages(&self) -> Vec<String> {
-        self.shared.lock().follow_up_messages.clone()
+        self.shared
+            .lock()
+            .follow_up_messages
+            .iter()
+            .map(user_content_text)
+            .collect()
     }
 
     /// Current steering queue mode (`steeringMode`).

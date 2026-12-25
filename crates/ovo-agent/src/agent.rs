@@ -662,10 +662,18 @@ impl Agent {
             .clear();
     }
 
-    /// Clear both queues.
-    pub fn clear_all_queues(&self) {
-        self.clear_steering_queue();
-        self.clear_follow_up_queue();
+    /// Atomically remove all pending messages, returning steering then
+    /// follow-up in FIFO order. A batch already claimed by the driver is
+    /// excluded. Both polling modes remain unchanged.
+    pub fn clear_all_queues(&self) -> (Vec<AgentMessage>, Vec<AgentMessage>) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            inner.steering_queue.take_all(),
+            inner.follow_up_queue.take_all(),
+        )
     }
 
     /// Whether either queue contains messages.
