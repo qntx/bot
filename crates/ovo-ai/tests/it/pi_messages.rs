@@ -79,9 +79,6 @@ fn install_payload_hook(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<
         return seen;
     }
     let replacement = case.get("payloadReplacement").cloned();
-    let has_replacement = case
-        .as_object()
-        .is_some_and(|case| case.contains_key("payloadReplacement"));
     let captured = Arc::clone(&seen);
     options.on_payload = Some(Arc::new(move |payload, _| {
         let replacement = replacement.clone();
@@ -92,7 +89,7 @@ fn install_payload_hook(case: &Value, options: &mut StreamOptions) -> Arc<Mutex<
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .push(payload.clone());
-            if has_replacement { replacement } else { None }
+            replacement
         })
     }));
     seen
@@ -242,7 +239,7 @@ async fn pi_messages_request() {
 #[tokio::test]
 async fn pi_messages_prepare_debug_hides_request_values() {
     let mut case = vectors()[0].clone();
-    case["model"]["baseUrl"] = serde_json::json!("https://user:password@example.test");
+    case["model"]["baseUrl"] = serde_json::json!("https://example.test?token=query-secret");
     case["options"]["headers"] = serde_json::json!({"x-api-key": "header-secret"});
     let model: ovo_ai::types::model::Model =
         serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
@@ -261,7 +258,7 @@ async fn pi_messages_prepare_debug_hides_request_values() {
     for hidden in [
         "radius-test-key",
         "header-secret",
-        "password",
+        "query-secret",
         "example.test",
         "hello",
     ] {

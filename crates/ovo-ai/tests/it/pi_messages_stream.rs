@@ -22,7 +22,7 @@ use ovo_ai::types::context::Context;
 use ovo_ai::types::message::Message;
 use ovo_ai::types::model::{AnyModel, Model, ThinkingLevel};
 use ovo_testkit::support::{js_value_eq, vector};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -146,6 +146,18 @@ fn engine_error_text(expected: &Value) -> bool {
 async fn collect_replay(mut stream: AssistantStream) -> (Vec<Value>, Value) {
     let mut events = Vec::new();
     while let Some(event) = stream.next().await {
+        let block_index = match &event {
+            AssistantMessageEvent::TextStart { content_index }
+            | AssistantMessageEvent::TextDelta { content_index, .. }
+            | AssistantMessageEvent::TextEnd { content_index, .. }
+            | AssistantMessageEvent::ThinkingStart { content_index }
+            | AssistantMessageEvent::ThinkingDelta { content_index, .. }
+            | AssistantMessageEvent::ThinkingEnd { content_index, .. }
+            | AssistantMessageEvent::ToolcallStart { content_index }
+            | AssistantMessageEvent::ToolcallDelta { content_index, .. }
+            | AssistantMessageEvent::ToolcallEnd { content_index, .. } => Some(*content_index),
+            _ => None,
+        };
         let mut value = json!(event);
         match event {
             AssistantMessageEvent::Error { .. } => {
@@ -181,13 +193,11 @@ async fn collect_replay(mut stream: AssistantStream) -> (Vec<Value>, Value) {
                     value["id"] = json!(block.id);
                     value["toolName"] = json!(block.name);
                 }
-                value["block"] = json!(stream.partial().content[content_index]);
-            }
-            AssistantMessageEvent::ToolcallDelta { content_index, .. }
-            | AssistantMessageEvent::ToolcallEnd { content_index, .. } => {
-                value["block"] = json!(stream.partial().content[content_index]);
             }
             _ => {}
+        }
+        if let Some(content_index) = block_index {
+            value["block"] = json!(stream.partial().content[content_index]);
         }
         events.push(value);
     }
@@ -494,6 +504,35 @@ async fn pi_messages_rejects_invalid_block_order() {
 }
 
 #[tokio::test]
+async fn pi_messages_rejects_toolcall_type_conflicts() {
+    for tool_call in [
+        r#"{"type":"text","id":"tc-1","name":"read","arguments":{}}"#,
+        r#"{"id":"tc-1","name":"read","arguments":{}}"#,
+    ] {
+        let end = format!(r#"{{"type":"toolcall_end","contentIndex":0,"toolCall":{tool_call}}}"#);
+        let body = sse_records(&[
+            r#"{"type":"start"}"#,
+            r#"{"type":"toolcall_start","contentIndex":0,"id":"tc-1","toolName":"read"}"#,
+            &end,
+            r#"{"type":"done","reason":"stop","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}}"#,
+        ]);
+        let server =
+            serve(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")).await;
+        let (api, model, context, options) = fixture(server.uri());
+        let message = api
+            .stream(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert_eq!(
+            message.error_message.as_deref(),
+            Some("data did not match any variant of untagged enum PiMessagesEvent")
+        );
+        assert_eq!(message.content, Vec::new());
+    }
+}
+
+#[tokio::test]
 async fn pi_messages_cancellation_replaces_open_partial() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -551,6 +590,145 @@ async fn pi_messages_cancellation_replaces_open_partial() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn pi_messages_deleted_content_type_uses_fetch_string_default() {
+    let body = sse_records(&[
+        r#"{"type":"start"}"#,
+        r#"{"type":"done","reason":"stop","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}}"#,
+    ]);
+    let server = serve(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")).await;
+    let (api, model, context, mut options) = fixture(server.uri());
+    let mut headers = Map::new();
+    headers.insert(String::from("content-type"), Value::Null);
+    options.headers = Some(headers);
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Stop);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests[0].headers["content-type"].to_str().unwrap(),
+        "text/plain;charset=UTF-8"
+    );
+}
+
+#[tokio::test]
+async fn pi_messages_rejects_credentialed_base_url() {
+    let (api, mut model, context, options) = fixture(String::from("http://127.0.0.1:0"));
+    model.base_url = String::from("https://user:password@radius.example.test");
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("pi-messages base URL must not contain credentials")
+    );
+}
+
+#[tokio::test]
+async fn pi_messages_redacts_diagnostic_url_components() {
+    let server = serve(ResponseTemplate::new(401).set_body_string("denied")).await;
+    let (api, mut model, context, options) = fixture(server.uri());
+    model.base_url = format!("{}/?token=query-secret#fragment-secret", server.uri());
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    let serialized = json!(message).to_string();
+    assert!(!serialized.contains("query-secret"), "{serialized}");
+    assert!(!serialized.contains("fragment-secret"), "{serialized}");
+}
+
+#[tokio::test]
+async fn pi_messages_redacts_decoded_structured_error_strings() {
+    let server = serve(ResponseTemplate::new(401).set_body_string(
+        r#"{"error":{"message":"synth\u0065tic","code":"denied","synth\u0065tic":"key-echo"}}"#,
+    ))
+    .await;
+    let (api, model, context, options) = fixture(server.uri());
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    let serialized = json!(message).to_string();
+    assert!(!serialized.contains("synthetic"), "{serialized}");
+    assert!(serialized.contains("<redacted>"), "{serialized}");
+}
+
+#[tokio::test]
+async fn pi_messages_redacts_terminal_echoes_and_rewrite_details() {
+    let body = sse_records(&[
+        r#"{"type":"start"}"#,
+        r#"{"type":"error","reason":"error","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}},"errorMessage":"Bearer bearer-secret and synthetic","rewrite":{"policyId":"bearer-secret","policyVersion":2,"changed":true,"tokenCountChange":0,"messageCountChange":0,"systemPromptChanged":false}}"#,
+    ]);
+    let server = serve(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")).await;
+    let (api, model, context, mut options) = fixture(server.uri());
+    options.headers = Some(
+        json!({"authorization": "Bearer bearer-secret", "x-api-key": "synthetic"})
+            .as_object()
+            .unwrap()
+            .clone(),
+    );
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    let serialized = json!(message).to_string();
+    assert!(!serialized.contains("synthetic"), "{serialized}");
+    assert!(!serialized.contains("bearer-secret"), "{serialized}");
+    assert!(serialized.contains("<redacted>"), "{serialized}");
+}
+
+#[tokio::test]
+async fn pi_messages_redacts_invalid_index_echoes() {
+    let body = sse_records(&[
+        r#"{"type":"start"}"#,
+        r#"{"type":"text_start","contentIndex":0}"#,
+        r#"{"type":"text_delta","contentIndex":"synthetic","delta":"x"}"#,
+    ]);
+    let server = serve(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")).await;
+    let (api, model, context, options) = fixture(server.uri());
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    let serialized = json!(message).to_string();
+    assert!(!serialized.contains("synthetic"), "{serialized}");
+    assert!(serialized.contains("<redacted>"), "{serialized}");
+}
+
+#[tokio::test]
+async fn pi_messages_enforces_aggregate_stream_budget() {
+    let delta = "a".repeat(4096);
+    let mut body = String::from(
+        "data: {\"type\":\"start\"}\r\n\r\ndata: {\"type\":\"text_start\",\"contentIndex\":0}\r\n\r\n",
+    );
+    for _ in 0..4100 {
+        body.push_str("data: {\"type\":\"text_delta\",\"contentIndex\":0,\"delta\":\"");
+        body.push_str(&delta);
+        body.push_str("\"}\r\n\r\n");
+    }
+    let server = serve(ResponseTemplate::new(200).set_body_raw(body, "text/event-stream")).await;
+    let (api, model, context, options) = fixture(server.uri());
+    let message = api
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("pi-messages response exceeded the 16777216 byte limit")
+    );
+    assert_eq!(message.content, Vec::new());
 }
 
 // A truncated error body is a transport failure, not a pi-messages HTTP

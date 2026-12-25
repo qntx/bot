@@ -41,7 +41,17 @@ pub(crate) fn form_encode(input: &str) -> String {
 /// secret values in text that came from a server or transport. Longest
 /// values first so overlapping credentials cannot partially survive.
 #[cfg(feature = "http")]
-pub(crate) fn redact_secret_values<I, S>(mut text: String, secrets: I) -> String
+pub(crate) fn redact_secret_values<I, S>(text: String, secrets: I) -> String
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let secrets = canonical_secret_values(secrets);
+    redact_with_canonical_secrets(text, &secrets)
+}
+
+#[cfg(feature = "http")]
+fn canonical_secret_values<I, S>(secrets: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -55,10 +65,15 @@ where
     secrets.dedup();
     secrets.sort_by_key(String::len);
     secrets.reverse();
+    secrets
+}
+
+#[cfg(feature = "http")]
+fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
     for secret in secrets {
-        let encoded = form_encode(&secret);
-        text = text.replace(&secret, "<redacted>");
-        if encoded != secret {
+        let encoded = form_encode(secret);
+        text = text.replace(secret, "<redacted>");
+        if encoded != *secret {
             text = text.replace(&encoded, "<redacted>");
         }
         if let Ok(json) = crate::json::to_string(&Value::String(secret.clone()))
@@ -100,6 +115,15 @@ pub(crate) fn redact_key_and_bearer_header_values(
     headers: &serde_json::Map<String, Value>,
     key_header_names: &[&str],
 ) -> String {
+    let secrets = key_and_bearer_header_secrets(headers, key_header_names);
+    redact_secret_values(error.to_owned(), secrets.iter().map(String::as_str))
+}
+
+#[cfg(feature = "http")]
+fn key_and_bearer_header_secrets(
+    headers: &serde_json::Map<String, Value>,
+    key_header_names: &[&str],
+) -> Vec<String> {
     let mut secrets = Vec::new();
     for (name, value) in headers {
         let Some(value) = value.as_str().filter(|value| !value.is_empty()) else {
@@ -113,7 +137,7 @@ pub(crate) fn redact_key_and_bearer_header_values(
             push_header_value_variants(value, &mut secrets);
         }
     }
-    redact_secret_values(error.to_owned(), secrets.iter().map(String::as_str))
+    secrets
 }
 
 /// Redact the common `api-key`/`x-api-key` headers and bearer credentials
@@ -124,6 +148,52 @@ pub(crate) fn redact_api_key_and_bearer_header_values(
     headers: &serde_json::Map<String, Value>,
 ) -> String {
     redact_key_and_bearer_header_values(error, headers, &["api-key", "x-api-key"])
+}
+
+/// Apply the same credential redaction to every string inside decoded
+/// provider JSON. Structured values are decoded after raw-body redaction,
+/// so escaped renderings can otherwise reconstitute a secret.
+#[cfg(feature = "http")]
+fn redact_json_values(value: &mut Value, secrets: &[String]) {
+    match value {
+        Value::String(text) => {
+            *text = redact_with_canonical_secrets(std::mem::take(text), secrets);
+        }
+        Value::Array(values) => {
+            for item in values {
+                redact_json_values(item, secrets);
+            }
+        }
+        Value::Object(values) => {
+            redact_json_object(values, secrets);
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+/// Redact every string and key directly inside a decoded provider JSON
+/// object, recursively.
+#[cfg(feature = "http")]
+pub(crate) fn redact_api_key_and_bearer_json_object(
+    values: &mut serde_json::Map<String, Value>,
+    headers: &serde_json::Map<String, Value>,
+) {
+    let secrets = canonical_secret_values(
+        key_and_bearer_header_secrets(headers, &["api-key", "x-api-key"])
+            .iter()
+            .map(String::as_str),
+    );
+    redact_json_object(values, &secrets);
+}
+
+#[cfg(feature = "http")]
+fn redact_json_object(values: &mut serde_json::Map<String, Value>, secrets: &[String]) {
+    let entries = std::mem::take(values);
+    for (key, mut item) in entries {
+        redact_json_values(&mut item, secrets);
+        let key = redact_with_canonical_secrets(key, secrets);
+        values.insert(key, item);
+    }
 }
 
 #[cfg(test)]

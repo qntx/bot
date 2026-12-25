@@ -5,6 +5,8 @@ import { normalizeContext } from "@earendil-works/pi-ai";
 import type { Context, Model, StreamOptions } from "@earendil-works/pi-ai";
 import { stream, streamSimple } from "@earendil-works/pi-ai/api/pi-messages";
 
+Reflect.deleteProperty(process.env, "PI_CACHE_RETENTION");
+
 const model: Model<"pi-messages"> = {
   id: "radius-large",
   name: "Radius Large",
@@ -123,6 +125,50 @@ type Case = {
   status?: number;
   statusText?: string;
 };
+const httpFailures: Case[] = [
+  {
+    name: "denied-structured",
+    status: 403,
+    statusText: "Forbidden",
+    body: JSON.stringify({
+      error: { message: "denied synthetic", code: "perm", retryable: false },
+    }),
+  },
+  {
+    name: "denied-unstructured-truncated",
+    status: 500,
+    statusText: "Server Broken",
+    body: longBody,
+  },
+];
+const invalidIndexes: Case[] = [
+  {
+    name: "invalid-start-index",
+    body: record({ type: "start", contentIndex: -1 }) + done("stop"),
+  },
+  {
+    name: "invalid-terminal-done-index",
+    body: start + done("stop", { contentIndex: -1 }),
+  },
+  {
+    name: "invalid-terminal-error-index",
+    body: start + serverError({ contentIndex: -1 }),
+  },
+  { name: "invalid-index-negative", body: invalidStart(-1) },
+  { name: "invalid-index-fractional", body: invalidStart(1.5) },
+  { name: "invalid-index-string", body: invalidStart("0") },
+  { name: "invalid-index-null", body: invalidStart(null) },
+  { name: "invalid-index-sparse", body: invalidStart(1) },
+  {
+    name: "invalid-index-oversized-delta",
+    body:
+      start +
+      textStart +
+      record({ type: "text_delta", contentIndex: 1, delta: "too far" }) +
+      done("stop"),
+  },
+];
+const httpAndIndexFailures = [...httpFailures, ...invalidIndexes];
 const cases: Case[] = [
   { name: "interleaved-final-tool-and-rewrite", body: interleaved },
   { name: "simple", simple: true, body: simple },
@@ -151,33 +197,17 @@ const cases: Case[] = [
   { name: "eof-without-terminal", body: start + textStart + textDelta },
   { name: "empty", body: "" },
   { name: "no-body", status: 204, body: "" },
-  {
-    name: "denied-structured",
-    status: 403,
-    statusText: "Forbidden",
-    body: JSON.stringify({
-      error: { message: "denied synthetic", code: "perm", retryable: false },
-    }),
-  },
-  {
-    name: "denied-unstructured-truncated",
-    status: 500,
-    statusText: "Server Broken",
-    body: longBody,
-  },
-  { name: "invalid-index-negative", body: invalidStart(-1) },
-  { name: "invalid-index-fractional", body: invalidStart(1.5) },
-  { name: "invalid-index-string", body: invalidStart("0") },
-  { name: "invalid-index-null", body: invalidStart(null) },
-  { name: "invalid-index-sparse", body: invalidStart(1) },
-  {
-    name: "invalid-index-oversized-delta",
-    body:
-      start +
-      textStart +
-      record({ type: "text_delta", contentIndex: 1, delta: "too far" }) +
-      done("stop"),
-  },
+  ...httpAndIndexFailures,
+  ...httpAndIndexFailures.map((test) => {
+    const simpleTest: Case = { name: `simple-${test.name}`, body: test.body, simple: true };
+    if (test.status !== undefined) {
+      simpleTest.status = test.status;
+    }
+    if (test.statusText !== undefined) {
+      simpleTest.statusText = test.statusText;
+    }
+    return simpleTest;
+  }),
 ];
 
 async function capture(test: Case) {
@@ -198,7 +228,7 @@ async function capture(test: Case) {
     },
     async fetch(input, init) {
       const url = new URL(input instanceof Request ? input.url : input);
-      const headers = new Headers(init?.headers);
+      const headers = new Headers(new Request(input, init).headers);
       headers.delete("authorization");
       headers.delete("user-agent");
       requests.push({
@@ -231,13 +261,13 @@ async function capture(test: Case) {
       ? streamSimple(model, transcript, { ...options, reasoning: "high", toolChoice: "auto" })
       : stream(model, transcript, options);
   const events: unknown[] = [];
-  // pi mutates the same partial after push, so record tool arguments at emission.
+  // pi mutates the same partial after push, so snapshot the emitted block.
   const push = result.push.bind(result);
   result.push = (event) => {
     if ("partial" in event) {
       const { partial: snapshot, ...fields } = event;
       events.push(
-        "contentIndex" in event && event.type.startsWith("toolcall_")
+        "contentIndex" in event
           ? { ...fields, block: structuredClone(snapshot.content[event.contentIndex]) }
           : fields,
       );

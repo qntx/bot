@@ -13,8 +13,7 @@ use serde_json::{Map, Value};
 use crate::auth::env::{Env, env_value};
 use crate::http::client::HttpClient;
 use crate::http::headers::{
-    ProviderHeaders, byte_string_error, normalized_header_value, provider_headers_to_record,
-    validate_header_name,
+    byte_string_error, normalized_header_value, provider_headers_to_record, validate_header_name,
 };
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
 use crate::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
@@ -145,6 +144,11 @@ impl PiMessagesApi {
 fn messages_url(base_url: &str, debug: bool) -> Result<String, String> {
     let mut url = url::Url::parse(&format!("{}/messages", base_url.trim_end_matches('/')))
         .map_err(|_| String::from("Invalid URL"))?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(String::from(
+            "pi-messages base URL must not contain credentials",
+        ));
+    }
     if debug {
         set_query_parameter(&mut url, "debug", "1");
     }
@@ -257,20 +261,25 @@ fn build_headers(
     defaults.insert("accept".into(), Value::from("text/event-stream"));
     defaults.insert("content-type".into(), Value::from("application/json"));
 
-    let merged: ProviderHeaders =
+    let merged =
         provider_headers_to_record(&[Some(&identity), Some(&defaults), base.headers.as_ref()])
             .unwrap_or_default();
     let mut normalized = Vec::with_capacity(merged.len());
-    for (name, value) in &merged {
-        let Some(value) = value.as_str() else {
-            continue;
-        };
-        if let Some(error) = byte_string_error(name).or_else(|| byte_string_error(value)) {
+    for (name, value) in merged {
+        if let Some(error) = byte_string_error(&name).or_else(|| byte_string_error(&value)) {
             return Err(error);
         }
-        validate_header_name("append", name)?;
-        let value = normalized_header_value("append", value)?;
+        validate_header_name("append", &name)?;
+        let value = normalized_header_value("append", &value)?;
         normalized.push((name.to_lowercase(), value));
+    }
+    if !normalized.iter().any(|(name, _)| name == "content-type") {
+        // Fetch supplies this value for a string body when the merged
+        // headers have no content type (notably after `null` deletion).
+        normalized.push((
+            String::from("content-type"),
+            String::from("text/plain;charset=UTF-8"),
+        ));
     }
     normalized.sort_by(|(left, _), (right, _)| left.cmp(right));
     let mut headers = Map::new();

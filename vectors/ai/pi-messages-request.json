@@ -208,6 +208,7 @@
 				"url": "https://radius.example.test/messages",
 				"headers": {
 					"accept": "application/x-ndjson",
+					"content-type": "text/plain;charset=UTF-8",
 					"x-space": "padded"
 				},
 				"body": "{\"model\":\"radius-large\",\"context\":{\"messages\":[{\"role\":\"user\",\"content\":\"hello\",\"timestamp\":0}]},\"options\":{}}"
@@ -693,7 +694,6 @@
 				"temperature": 0.25
 			},
 			"captureHook": true,
-			"payloadUndefined": true,
 			"hookSeen": [
 				{
 					"model": "radius-large",

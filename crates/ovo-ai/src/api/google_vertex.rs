@@ -375,12 +375,15 @@ fn request_headers(
     ) {
         identity.insert(name, Value::from(value));
     }
-    let mut merged = crate::http::headers::provider_headers_to_record(&[
+    let mut merged: Map<String, Value> = crate::http::headers::provider_headers_to_record(&[
         Some(&identity),
         model.headers.as_ref(),
         base.headers.as_ref(),
     ])
-    .unwrap_or_default();
+    .unwrap_or_default()
+    .into_iter()
+    .map(|(name, value)| (name, Value::String(value)))
+    .collect();
     merged.insert("content-type".into(), Value::from("application/json"));
     if let Some(key) = api_key {
         let key_present = merged

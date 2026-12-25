@@ -818,4 +818,7 @@ fn request_headers(
         Some(&beta),
     ])
     .unwrap_or_default()
+    .into_iter()
+    .map(|(name, value)| (name, Value::String(value)))
+    .collect()
 }

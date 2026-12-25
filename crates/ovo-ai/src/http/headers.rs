@@ -118,13 +118,16 @@ pub(crate) fn normalized_header_value(operation: &str, value: &str) -> Result<St
 /// suppresses a provider default header of the same name.
 pub type ProviderHeaders = Map<String, Value>;
 
-/// `providerHeadersToRecord`: later sources override; a `null` removes
-/// the name; the surviving entry keeps its last-written display case.
-/// `undefined` when nothing is left.
+/// `providerHeadersToRecord`: merge header sources.
+///
+/// Later sources override; a `null` removes the name; the surviving entry
+/// keeps its last-written display case. The result is the surviving string
+/// pairs after `null` suppression, so consumers do not re-check JSON values
+/// the merge itself produced. `undefined` when nothing is left.
 #[must_use]
 pub fn provider_headers_to_record(
     sources: &[Option<&ProviderHeaders>],
-) -> Option<Map<String, Value>> {
+) -> Option<Vec<(String, String)>> {
     let mut merged: Vec<(String, (String, String))> = Vec::new();
     for source in sources.iter().copied().flatten() {
         for (name, value) in source {
@@ -138,9 +141,10 @@ pub fn provider_headers_to_record(
     if merged.is_empty() {
         return None;
     }
-    let mut out = Map::new();
-    for (_, (display, value)) in merged {
-        out.insert(display, Value::String(value));
-    }
-    Some(out)
+    Some(
+        merged
+            .into_iter()
+            .map(|(_, (display, value))| (display, value))
+            .collect(),
+    )
 }

@@ -12,9 +12,12 @@ use crate::api::stream_support::{
     STREAM_CAPACITY, closed, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
-use crate::auth::redact::redact_api_key_and_bearer_header_values;
+use crate::auth::redact::{
+    redact_api_key_and_bearer_header_values, redact_api_key_and_bearer_json_object,
+};
 use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError, read_capped_body};
 use crate::http::sse::{EndOfStream, SseEventStream};
+use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::accumulator::wall_ms;
@@ -25,6 +28,11 @@ use crate::types::content::{StopReason, TextContent, ThinkingContent, ToolCall};
 use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticCode, DiagnosticErrorInfo};
 use crate::types::model::Model;
 use crate::types::usage::Usage;
+
+/// Total bytes of SSE record lines accepted from one pi-messages response.
+/// Per-line and per-record caps leave multi-record growth unbounded; this
+/// aggregate budget keeps converter state, partials and queued events bounded.
+const MAX_PI_MESSAGES_STREAM_BYTES: usize = 16 * 1024 * 1024;
 
 impl ChatApi for PiMessagesApi {
     fn stream(
@@ -128,8 +136,21 @@ impl PiMessagesApi {
 
         let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
         let mut converter = EventConverter::default();
+        let mut stream_bytes = 0usize;
         while let Some(sse_event) = events.next().await {
             let sse_event = sse_event.map_err(|error| LocalFailure::new(error.to_string()))?;
+            stream_bytes = stream_bytes.saturating_add(
+                sse_event
+                    .raw
+                    .iter()
+                    .map(String::len)
+                    .fold(0usize, usize::saturating_add),
+            );
+            if stream_bytes > MAX_PI_MESSAGES_STREAM_BYTES {
+                return Err(LocalFailure::new(format!(
+                    "pi-messages response exceeded the {MAX_PI_MESSAGES_STREAM_BYTES} byte limit"
+                )));
+            }
             let data = match js_trim(&sse_event.data) {
                 "" | "[DONE]" => continue,
                 data => data,
@@ -140,9 +161,14 @@ impl PiMessagesApi {
             let wire_event: PiMessagesEvent = serde_json::from_value(raw)
                 .map_err(|error| LocalFailure::new(error.to_string()))?;
             if let Some(terminal) = converter
-                .apply(wire_event, sender)
+                .apply(wire_event, sender, &request.headers)
                 .await
-                .map_err(LocalFailure::new)?
+                .map_err(|error| {
+                    LocalFailure::new(redact_api_key_and_bearer_header_values(
+                        &error,
+                        &request.headers,
+                    ))
+                })?
             {
                 return Ok(terminal);
             }
@@ -275,7 +301,10 @@ fn response_failure(
     let body = redact_api_key_and_bearer_header_values(body, headers);
     let status_text =
         redact_api_key_and_bearer_header_values(&response_status_text(response), headers);
-    let error = parse_error_body(&body);
+    let error = parse_error_body(&body).map(|mut error| {
+        redact_api_key_and_bearer_json_object(&mut error, headers);
+        error
+    });
     let error_message = error
         .as_ref()
         .and_then(|error| error.get("message"))
@@ -303,7 +332,10 @@ fn response_failure(
         Value::from(model.provider.as_str()),
     );
     details.insert(String::from("model"), Value::from(model.id.clone()));
-    details.insert(String::from("url"), Value::from(url.to_owned()));
+    details.insert(
+        String::from("url"),
+        Value::from(redact_url_for_diagnostics(url)),
+    );
     details.insert(
         String::from("status"),
         Value::from(response.status().as_u16()),
@@ -352,6 +384,49 @@ impl From<PiDoneReason> for DoneReason {
             PiDoneReason::Stop => Self::Stop,
             PiDoneReason::Length => Self::Length,
             PiDoneReason::ToolUse => Self::ToolUse,
+        }
+    }
+}
+
+/// The terminal `toolCall` object. Its discriminator is part of the wire
+/// type even though the accumulator stores the block under its own tag.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WireToolCall {
+    #[serde(rename = "type")]
+    kind: WireToolCallKind,
+    id: String,
+    name: String,
+    arguments: Map<String, Value>,
+    thought_signature: Option<String>,
+    namespace: Option<String>,
+    arguments_error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+enum WireToolCallKind {
+    #[serde(rename = "toolCall")]
+    ToolCall,
+}
+
+impl From<WireToolCall> for ToolCall {
+    fn from(call: WireToolCall) -> Self {
+        let WireToolCall {
+            kind: WireToolCallKind::ToolCall,
+            id,
+            name,
+            arguments,
+            thought_signature,
+            namespace,
+            arguments_error,
+        } = call;
+        Self {
+            id,
+            name,
+            arguments,
+            thought_signature,
+            namespace,
+            arguments_error,
         }
     }
 }
@@ -450,7 +525,11 @@ enum PiMessagesEvent {
 #[serde(tag = "type")]
 enum IndexedEvent {
     #[serde(rename = "start")]
-    Start,
+    Start {
+        #[serde(rename = "contentIndex")]
+        #[serde(default)]
+        content_index: WireContentIndex,
+    },
     #[serde(rename = "text_start")]
     TextStart {
         #[serde(rename = "contentIndex")]
@@ -518,7 +597,7 @@ enum IndexedEvent {
         #[serde(default)]
         content_index: WireContentIndex,
         #[serde(rename = "toolCall")]
-        tool_call: ToolCall,
+        tool_call: WireToolCall,
     },
 }
 
@@ -528,12 +607,18 @@ enum TerminalEvent {
     #[serde(rename = "done")]
     Done {
         reason: PiDoneReason,
+        #[serde(rename = "contentIndex")]
+        #[serde(default)]
+        content_index: WireContentIndex,
         #[serde(flatten)]
         fields: TerminalFields,
     },
     #[serde(rename = "error")]
     Error {
         reason: ErrorReason,
+        #[serde(rename = "contentIndex")]
+        #[serde(default)]
+        content_index: WireContentIndex,
         #[serde(flatten)]
         fields: ErrorTerminalFields,
     },
@@ -542,7 +627,7 @@ enum TerminalEvent {
 impl IndexedEvent {
     const fn type_name(&self) -> &'static str {
         match self {
-            Self::Start => "start",
+            Self::Start { .. } => "start",
             Self::TextStart { .. } => "text_start",
             Self::TextDelta { .. } => "text_delta",
             Self::TextEnd { .. } => "text_end",
@@ -554,6 +639,13 @@ impl IndexedEvent {
             Self::ToolcallEnd { .. } => "toolcall_end",
         }
     }
+
+    const fn extra_content_index(&self) -> Option<&WireContentIndex> {
+        match self {
+            Self::Start { content_index } => Some(content_index),
+            _ => None,
+        }
+    }
 }
 
 impl TerminalEvent {
@@ -563,6 +655,12 @@ impl TerminalEvent {
             Self::Error { .. } => "error",
         }
     }
+
+    const fn extra_content_index(&self) -> &WireContentIndex {
+        match self {
+            Self::Done { content_index, .. } | Self::Error { content_index, .. } => content_index,
+        }
+    }
 }
 
 impl PiMessagesEvent {
@@ -570,6 +668,15 @@ impl PiMessagesEvent {
         match self {
             Self::Indexed(event) => event.type_name(),
             Self::Terminal(event) => event.type_name(),
+        }
+    }
+
+    /// `contentIndex` is not part of start/done/error, but upstream still
+    /// validates one when present because its check keys only off presence.
+    const fn extra_content_index(&self) -> Option<&WireContentIndex> {
+        match self {
+            Self::Indexed(event) => event.extra_content_index(),
+            Self::Terminal(event) => Some(event.extra_content_index()),
         }
     }
 }
@@ -609,9 +716,13 @@ impl EventConverter {
         &mut self,
         event: PiMessagesEvent,
         sender: &mut AssistantStreamSender,
+        headers: &Map<String, Value>,
     ) -> Result<Option<ServerTerminal>, String> {
-        let stream_start = matches!(event, PiMessagesEvent::Indexed(IndexedEvent::Start));
+        let stream_start = matches!(event, PiMessagesEvent::Indexed(IndexedEvent::Start { .. }));
         let type_name = event.type_name();
+        if let Some(raw_index) = event.extra_content_index() {
+            self.validate_extra_content_index(raw_index, type_name)?;
+        }
         if !stream_start && !self.started {
             return Err(format!(
                 "pi-messages {type_name} event before the start event"
@@ -622,30 +733,36 @@ impl EventConverter {
                 self.indexed(sender, event).await?;
                 Ok(None)
             }
-            PiMessagesEvent::Terminal(event) => Self::terminal(sender, event).await.map(Some),
+            PiMessagesEvent::Terminal(event) => {
+                Self::terminal(sender, event, headers).await.map(Some)
+            }
         }
     }
 
     async fn terminal(
         sender: &mut AssistantStreamSender,
         event: TerminalEvent,
+        headers: &Map<String, Value>,
     ) -> Result<ServerTerminal, String> {
         match event {
-            TerminalEvent::Done { reason, fields } => {
-                terminal_metadata(sender, fields).await?;
+            TerminalEvent::Done { reason, fields, .. } => {
+                terminal_metadata(sender, fields, headers).await?;
                 Ok(ServerTerminal::Done {
                     reason: DoneReason::from(reason),
                 })
             }
-            TerminalEvent::Error { reason, fields } => {
+            TerminalEvent::Error { reason, fields, .. } => {
                 let ErrorTerminalFields {
                     terminal,
                     error_message,
                 } = fields;
-                terminal_metadata(sender, terminal).await?;
+                terminal_metadata(sender, terminal, headers).await?;
                 Ok(ServerTerminal::Error {
                     reason,
-                    error_message: error_message.unwrap_or_default(),
+                    error_message: redact_api_key_and_bearer_header_values(
+                        &error_message.unwrap_or_default(),
+                        headers,
+                    ),
                 })
             }
         }
@@ -657,7 +774,7 @@ impl EventConverter {
         event: IndexedEvent,
     ) -> Result<(), String> {
         match event {
-            IndexedEvent::Start => self.start(sender).await?,
+            IndexedEvent::Start { .. } => self.start(sender).await?,
             IndexedEvent::TextStart { content_index } => {
                 self.start_block(sender, StartBlock::Text, &content_index, "text_start")
                     .await?;
@@ -868,34 +985,32 @@ impl EventConverter {
                     )
                     .await
             }
-            EndBlock::ToolCall(call) => sender.toolcall_end_direct(index, call).await,
+            EndBlock::ToolCall(call) => sender.toolcall_end_direct(index, call.into()).await,
         }
         .map_err(|_| closed())
+    }
+
+    fn validate_extra_content_index(
+        &self,
+        raw: &WireContentIndex,
+        event_type: &str,
+    ) -> Result<(), String> {
+        if matches!(raw, WireContentIndex::Undefined) {
+            return Ok(());
+        }
+        self.content_index(raw, false, event_type).map(|_| ())
     }
 
     /// pi's range rule: a start may add the next block; every other indexed
     /// record must address an existing one. Non-numbers, fractions, negative
     /// numbers, sparse starts and oversized indexes keep upstream's text.
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "number is checked as a nonnegative integer no greater than the block count before conversion"
-    )]
     fn content_index(
         &self,
         raw: &WireContentIndex,
         start: bool,
         event_type: &str,
     ) -> Result<usize, String> {
-        let WireContentIndex::Value(value) = raw else {
-            return invalid_content_index(raw, event_type);
-        };
-        let number = value
-            .as_f64()
-            .filter(|index| index.is_finite() && index.fract() == 0.0 && *index >= 0.0);
-        let Some(number) = number else {
-            return invalid_content_index(raw, event_type);
-        };
+        let number = Self::content_index_number(raw, event_type)?;
         let length = self.blocks.len() as f64;
         let out_of_range = if start {
             number > length
@@ -905,7 +1020,7 @@ impl EventConverter {
         if out_of_range {
             return invalid_content_index(raw, event_type);
         }
-        let index = number as usize;
+        let index = content_index_as_usize(number);
         if start && index != self.blocks.len() {
             return Err(format!(
                 "pi-messages {event_type} event repeats contentIndex {index}"
@@ -914,13 +1029,30 @@ impl EventConverter {
         Ok(index)
     }
 
+    /// The numeric part of pi's content-index rule. JSON numbers cannot be
+    /// non-finite; fractions, negative numbers and non-numbers keep
+    /// upstream's invalid-index text.
+    fn content_index_number(raw: &WireContentIndex, event_type: &str) -> Result<f64, String> {
+        let WireContentIndex::Value(value) = raw else {
+            return invalid_content_index(raw, event_type);
+        };
+        let Some(number) = value
+            .as_f64()
+            .filter(|index| index.fract() == 0.0 && *index >= 0.0)
+        else {
+            return invalid_content_index(raw, event_type);
+        };
+        Ok(number)
+    }
+
     fn open_index(
         &self,
         raw: &WireContentIndex,
         kind: WireBlockKind,
         event_type: &str,
     ) -> Result<usize, String> {
-        let index = self.content_index(raw, false, event_type)?;
+        let number = Self::content_index_number(raw, event_type)?;
+        let index = content_index_as_usize(number);
         let Some(block) = self.blocks.get(index) else {
             return invalid_content_index(raw, event_type);
         };
@@ -936,7 +1068,8 @@ impl EventConverter {
         kind: WireBlockKind,
         event_type: &str,
     ) -> Result<usize, String> {
-        let index = self.content_index(raw, false, event_type)?;
+        let number = Self::content_index_number(raw, event_type)?;
+        let index = content_index_as_usize(number);
         let Some(block) = self.blocks.get_mut(index) else {
             return invalid_content_index(raw, event_type);
         };
@@ -944,6 +1077,15 @@ impl EventConverter {
         block.open = false;
         Ok(index)
     }
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the number is already nonnegative and integral; an oversized value cannot index the bounded block vector, so the checked range or lookup rejects it"
+)]
+const fn content_index_as_usize(number: f64) -> usize {
+    number as usize
 }
 
 fn validate_open(
@@ -993,7 +1135,7 @@ enum EndBlock {
         content_signature: Option<String>,
         redacted: Option<bool>,
     },
-    ToolCall(ToolCall),
+    ToolCall(WireToolCall),
 }
 
 impl EndBlock {
@@ -1021,6 +1163,7 @@ fn invalid_content_index<T>(raw: &WireContentIndex, event_type: &str) -> Result<
 async fn terminal_metadata(
     sender: &mut AssistantStreamSender,
     fields: TerminalFields,
+    headers: &Map<String, Value>,
 ) -> Result<(), String> {
     send(sender, Metadata::Usage(fields.usage)).await?;
     if let Some(response_id) = fields.response_id {
@@ -1033,13 +1176,15 @@ async fn terminal_metadata(
         send(sender, Metadata::ProviderThinkingLevel(level)).await?;
     }
     if let Some(rewrite) = fields.rewrite {
+        let mut details = rewrite.details();
+        redact_api_key_and_bearer_json_object(&mut details, headers);
         send(
             sender,
             Metadata::Diagnostic(AssistantMessageDiagnostic {
                 kind: String::from("pi_messages_rewrite"),
                 timestamp: wall_ms(),
                 error: None,
-                details: Some(rewrite.details()),
+                details: Some(details),
             }),
         )
         .await?;

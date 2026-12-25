@@ -20,6 +20,7 @@ use crate::api::openai_responses::convert::{
 use crate::api::openai_responses::{PromptCacheKeyMode, ReasoningSummary, mapped_effort};
 use crate::api::openai_sdk::tool_choice_value;
 use crate::auth::env::{Env, env_value};
+use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions, build_base_options};
 use crate::simple_options::resolve_sampling_params;
 use crate::text::js_trim;
@@ -151,26 +152,6 @@ impl std::fmt::Debug for AzureRequest {
             )
             .finish()
     }
-}
-
-/// Remove URL components commonly used for credentials before a target is
-/// written to Debug output or a stored diagnostic. The transport URL itself
-/// is never rewritten here.
-fn redact_url_for_diagnostics(raw: &str) -> String {
-    if let Ok(mut url) = url::Url::parse(raw)
-        && url.host_str().is_some()
-    {
-        url.set_query(None);
-        url.set_fragment(None);
-        let _username_result = url.set_username("");
-        let _password_result = url.set_password(None);
-        return url.to_string();
-    }
-    if raw.contains('@') {
-        return String::from("[redacted URL]");
-    }
-    let end = raw.find(['?', '#']).unwrap_or(raw.len());
-    raw[..end].to_owned()
 }
 
 /// The endpoint and deployment captured as one request snapshot. Keeping
@@ -620,6 +601,9 @@ fn azure_request_headers(
         Some(&body),
     ])
     .unwrap_or_default()
+    .into_iter()
+    .map(|(name, value)| (name, Value::String(value)))
+    .collect()
 }
 
 /// Build a request from the target captured when the stream or prepare future was created.

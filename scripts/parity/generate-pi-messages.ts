@@ -8,41 +8,28 @@
  * the one upstream call, while `env` remains the request-scoped override.
  */
 import { writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { join } from "node:path";
 
 import { normalizeContext } from "@earendil-works/pi-ai";
-import type { Context } from "@earendil-works/pi-ai";
+import type {
+  AssistantMessage,
+  Context,
+  Message,
+  Model,
+  SimpleStreamOptions,
+  SystemMessage,
+  TextContent,
+  ThinkingContent,
+  Tool,
+  ToolCall,
+  ToolResultMessage,
+  Usage,
+  UserMessage,
+} from "@earendil-works/pi-ai";
+import { stream, streamSimple } from "@earendil-works/pi-ai/api/pi-messages";
+import type { PiMessagesOptions } from "@earendil-works/pi-ai/api/pi-messages";
 
-for (const key of ["PI_CACHE_RETENTION"]) {
-  Reflect.deleteProperty(process.env, key);
-}
-
-const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
-type StreamResult = { result: () => Promise<unknown> };
-type StreamFn = (
-  model: unknown,
-  context: unknown,
-  options: Record<string, unknown>,
-) => StreamResult;
-
-function isStreamModule(value: unknown): value is { stream: StreamFn; streamSimple: StreamFn } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    "stream" in value &&
-    typeof value.stream === "function" &&
-    "streamSimple" in value &&
-    typeof value.streamSimple === "function"
-  );
-}
-
-const piMessagesModule: unknown = await import(
-  pathToFileURL(join(piAiDir, "dist/api/pi-messages.js")).href
-);
-if (!isStreamModule(piMessagesModule)) {
-  throw new Error("pi-messages dist module has no stream export");
-}
+Reflect.deleteProperty(process.env, "PI_CACHE_RETENTION");
 
 const SSE = [
   'data: {"type":"start"}',
@@ -62,7 +49,7 @@ type CapturedRequest = {
 function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
   return async (url: string | URL | Request, init?: RequestInit) => {
     const headers: Record<string, string> = {};
-    for (const [key, value] of new Headers(init?.headers)) {
+    for (const [key, value] of new Request(url, init).headers) {
       // pi's default user-agent embeds the host platform and Node version. Freezing it would
       // make the vectors machine-dependent; explicit overrides do not start with `pi/` and stay.
       if (!(key === "user-agent" && value.startsWith("pi/"))) {
@@ -79,9 +66,7 @@ function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
   };
 }
 
-type Json = Record<string, unknown>;
-
-const model = (overrides: Json = {}): Json => ({
+const model = (overrides: Partial<Model<"pi-messages">> = {}): Model<"pi-messages"> => ({
   id: "radius-large",
   name: "Radius Large",
   api: "pi-messages",
@@ -95,9 +80,12 @@ const model = (overrides: Json = {}): Json => ({
   ...overrides,
 });
 
-const options = (extra: Json = {}): Json => ({ apiKey: "radius-test-key", ...extra });
+const options = (extra: PiMessagesOptions = {}): PiMessagesOptions => ({
+  apiKey: "radius-test-key",
+  ...extra,
+});
 
-const USAGE = {
+const USAGE: Usage = {
   input: 0,
   output: 0,
   cacheRead: 0,
@@ -105,14 +93,28 @@ const USAGE = {
   totalTokens: 0,
   cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 };
-const user = (content: unknown, timestamp = 0) => ({ role: "user", content, timestamp });
-const system = (content: string, extra: Json = {}) => ({
+const user = (content: UserMessage["content"], timestamp = 0): UserMessage => ({
+  role: "user",
+  content,
+  timestamp,
+});
+type SystemOverrides = Partial<Omit<SystemMessage, "role" | "content" | "timestamp">>;
+const system = (content: string, extra: SystemOverrides = {}): SystemMessage => ({
   role: "system",
   content,
   ...extra,
   timestamp: 0,
 });
-const assistant = (content: unknown[], extra: Json = {}) => ({
+type AssistantOverrides = Partial<
+  Omit<
+    AssistantMessage,
+    "role" | "content" | "api" | "provider" | "model" | "usage" | "stopReason" | "timestamp"
+  >
+>;
+const assistant = (
+  content: AssistantMessage["content"],
+  extra: AssistantOverrides = {},
+): AssistantMessage => ({
   role: "assistant",
   content,
   api: "pi-messages",
@@ -123,7 +125,14 @@ const assistant = (content: unknown[], extra: Json = {}) => ({
   timestamp: 0,
   ...extra,
 });
-const toolResult = (toolCallId: string, content: unknown[], extra: Json = {}) => ({
+type ToolResultOverrides = Partial<
+  Omit<ToolResultMessage, "role" | "toolCallId" | "toolName" | "content" | "isError" | "timestamp">
+>;
+const toolResult = (
+  toolCallId: string,
+  content: ToolResultMessage["content"],
+  extra: ToolResultOverrides = {},
+): ToolResultMessage => ({
   role: "toolResult",
   toolCallId,
   toolName: "read",
@@ -132,20 +141,20 @@ const toolResult = (toolCallId: string, content: unknown[], extra: Json = {}) =>
   isError: false,
   timestamp: 0,
 });
-const text = (value: string) => ({ type: "text", text: value });
-const thinking = (value: string) => ({ type: "thinking", thinking: value });
-const call = (id: string) => ({
+const text = (value: string): TextContent => ({ type: "text", text: value });
+const thinking = (value: string): ThinkingContent => ({ type: "thinking", thinking: value });
+const call = (id: string): ToolCall => ({
   type: "toolCall",
   id,
   name: "read",
   arguments: { path: "a" },
 });
-const ctx = (messages: unknown[], systemPrompt?: string, tools?: unknown[]) => ({
+const ctx = (messages: Message[], systemPrompt?: string, tools?: Tool[]): Context => ({
   ...(systemPrompt === undefined ? {} : { systemPrompt }),
   messages,
   ...(tools === undefined ? {} : { tools }),
 });
-const tool = (name = "read") => ({
+const tool = (name = "read"): Tool => ({
   name,
   description: `${name} tool`,
   parameters: {
@@ -155,17 +164,16 @@ const tool = (name = "read") => ({
   },
 });
 
-type Case = {
+type CaseBase = {
   name: string;
-  simple?: boolean;
-  model: Json;
-  context: unknown;
-  options: Json;
+  model: Model<"pi-messages">;
+  context: Context;
   ambientEnv?: Record<string, string>;
   captureHook?: boolean;
   payloadReplacement?: unknown;
-  payloadUndefined?: boolean;
 };
+type Case = CaseBase &
+  ({ simple: true; options: SimpleStreamOptions } | { simple?: false; options: PiMessagesOptions });
 
 const BASIC: Case[] = [
   {
@@ -272,12 +280,13 @@ const SIMPLE: Case[] = [
     simple: true,
     model: model({ reasoning: false, maxTokens: 10 }),
     context: ctx([user("hello")]),
-    options: options({
+    options: {
+      apiKey: "radius-test-key",
       temperature: 2,
       maxTokens: 999_999,
       reasoning: "xhigh",
       toolChoice: "auto",
-    }),
+    },
   },
 ];
 
@@ -288,7 +297,6 @@ const HOOKS: Case[] = [
     context: ctx([user("hello")]),
     options: options({ temperature: 0.25 }),
     captureHook: true,
-    payloadUndefined: true,
   },
   {
     name: "payload-replacement-direct",
@@ -356,8 +364,8 @@ function errorOf(message: unknown): string | undefined {
 
 function onPayloadOption(testCase: Case, hookSeen: unknown[]) {
   return {
-    onPayload: (params: Record<string, unknown>) => {
-      hookSeen.push(structuredClone(params));
+    onPayload: (payload: unknown) => {
+      hookSeen.push(structuredClone(payload));
       if ("payloadReplacement" in testCase) {
         return testCase.payloadReplacement;
       }
@@ -370,24 +378,28 @@ const results: Array<
   Case & { request: CapturedRequest | { error: string }; hookSeen?: unknown[] }
 > = [];
 for (const testCase of CASES) {
-  for (const key of ["PI_CACHE_RETENTION"]) {
-    Reflect.deleteProperty(process.env, key);
-  }
+  Reflect.deleteProperty(process.env, "PI_CACHE_RETENTION");
   Object.assign(process.env, testCase.ambientEnv ?? {});
   const recorded: CapturedRequest[] = [];
   const hookSeen: unknown[] = [];
-  const run = testCase.simple === true ? piMessagesModule.streamSimple : piMessagesModule.stream;
   let failure: string | undefined;
   try {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- case contexts are handwritten Context literals
-    const transcript = normalizeContext(testCase.context as Context);
-    const stream = run(testCase.model, transcript, {
-      ...testCase.options,
-      fetch: captureFetch(recorded),
-      ...(testCase.captureHook === true ? onPayloadOption(testCase, hookSeen) : {}),
-    });
+    const transcript = normalizeContext(testCase.context);
+    const hook = testCase.captureHook === true ? onPayloadOption(testCase, hookSeen) : {};
+    const result =
+      testCase.simple === true
+        ? streamSimple(testCase.model, transcript, {
+            ...testCase.options,
+            fetch: captureFetch(recorded),
+            ...hook,
+          })
+        : stream(testCase.model, transcript, {
+            ...testCase.options,
+            fetch: captureFetch(recorded),
+            ...hook,
+          });
     // oxlint-disable-next-line no-await-in-loop -- one recorded request per case, in order
-    failure = errorOf(await stream.result());
+    failure = errorOf(await result.result());
   } catch (error) {
     failure = error instanceof Error ? error.message : String(error);
   }

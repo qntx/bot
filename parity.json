@@ -678,7 +678,12 @@
         "header-error-values",
         "error-stacks",
         "credential-redaction"
-      ]
+      ],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "AI-MODELS-REGISTRY",
@@ -1576,7 +1581,7 @@
     "header-error-values": "Node's invalid header value TypeError quotes the value; ovo reports the invalid shape without copying it because values can carry credentials.",
     "terminal-error-message": "OVO-019: AssistantMessageEvent::Error carries a String, so a terminal pi-messages error without errorMessage surfaces as empty text instead of an absent property.",
     "error-stacks": "JavaScript Error.stack strings embed engine and installation paths; frozen vectors omit them and ovo does not synthesize them.",
-    "credential-redaction": "Provider-controlled error text is redacted for echoed request credentials before storage or truncation; upstream reproduces the server's text unchanged.",
+    "credential-redaction": "Provider-controlled error text and diagnostic data are redacted for echoed request credentials before storage or truncation; upstream reproduces the server's text unchanged.",
     "no-migrations": "Session files of version 1 or 2 (or without version) are rejected with an unsupported-version error; upstream migrates them in memory and rewrites the file. Likewise legacy oauth.json credentials are not migrated into auth.json; ovo only warns about the legacy layout.",
     "missing-cwd": "Opening a session without a usable cwd (header without a string cwd, empty or missing file) needs an explicit cwd; upstream falls back to process.cwd().",
     "js-date-legacy": "Date strings outside the ECMAScript date-time format that V8's legacy parser accepts (e.g. \"Jan 1 2025\", \"2025/01/01\") are NaN in ovo.",

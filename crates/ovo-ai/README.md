@@ -45,9 +45,9 @@ protocol for gateways such as Radius: one non-retried POST of the model id,
 normalized transcript and forwarded options, then a bounded SSE stream. It
 validates the stream's content indexes before folding events, treats the
 terminal tool call as authoritative over streamed argument fragments, and
-redacts echoed credentials from HTTP error diagnostics. pi-messages is an API
-family rather than a built-in provider; custom providers select it through
-`ApiDispatch::Single`.
+redacts echoed credentials from provider-controlled error text and diagnostics.
+pi-messages is an API family rather than a built-in provider; custom providers
+select it through `ApiDispatch::Single`.
 
 With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
 builds a Bedrock `ConverseStream` path and body offline, including transcript
