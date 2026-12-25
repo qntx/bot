@@ -219,8 +219,7 @@ pub trait Provider: Send + Sync + 'static {
     fn supports_cancel_deferred(&self) -> bool {
         false
     }
-    /// `fetchDeferred` — providers without deferred support return
-    /// the error stream upstream produces at dispatch.
+    /// `fetchDeferred` — `None` = not supported by this provider.
     fn fetch_deferred(
         &self,
         model: &Model,
@@ -230,7 +229,7 @@ pub trait Provider: Send + Sync + 'static {
         let _ = (model, handle, options);
         None
     }
-    /// `cancelDeferred`.
+    /// `cancelDeferred` — `None` = not supported by this provider.
     fn cancel_deferred(
         &self,
         model: &Model,

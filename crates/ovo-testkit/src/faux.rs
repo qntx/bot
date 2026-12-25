@@ -10,7 +10,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Wall-clock milliseconds — ovo-ai keeps its own `pub(crate)` copy;
 /// a timestamp for tests needs no shared implementation.
@@ -164,6 +164,111 @@ pub struct FauxMessageOptions {
     pub timestamp: Option<i64>,
 }
 
+/// The shared final slot of one deferred response. Resolution is spawned
+/// independently of any fetch stream, matching pi's uncancellable promise:
+/// dropping or aborting a fetch cannot drop the initialization and replay
+/// the scripted step on a later fetch.
+struct DeferredFinal {
+    state: Mutex<DeferredFinalState>,
+    notify: tokio::sync::Notify,
+}
+
+enum DeferredFinalState {
+    Empty,
+    Resolving,
+    Ready(SharedFinalMessage),
+}
+
+type SharedFinalMessage = Arc<Mutex<AssistantMessage>>;
+
+impl DeferredFinal {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(DeferredFinalState::Empty),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    /// Start resolution at most once. The spawned task is the response's
+    /// owner: it ends immediately after publishing the one final message.
+    fn start_resolution(
+        self: &Arc<Self>,
+        resolution: impl Future<Output = AssistantMessage> + Send + 'static,
+    ) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !matches!(*state, DeferredFinalState::Empty) {
+            return;
+        }
+        *state = DeferredFinalState::Resolving;
+        drop(state);
+        let this = Arc::clone(self);
+        tokio::spawn(async move {
+            let message = resolution.await;
+            *this
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                DeferredFinalState::Ready(Arc::new(Mutex::new(message)));
+            this.notify.notify_waiters();
+        });
+    }
+
+    /// Wait for the one resolved message. `Notified::enable` registers the
+    /// waiter before the state check; `notify_waiters` therefore cannot be
+    /// missed if publication happens between the check and the await.
+    async fn wait_ready(self: &Arc<Self>) -> DeferredReady {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            let shared = {
+                let state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                match &*state {
+                    DeferredFinalState::Ready(message) => Some(Arc::clone(message)),
+                    DeferredFinalState::Empty | DeferredFinalState::Resolving => None,
+                }
+            };
+            if let Some(shared) = shared {
+                let message = shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                return DeferredReady { shared, message };
+            }
+            notified.await;
+        }
+    }
+}
+
+/// Proof that the shared final slot is ready, plus the message snapshot this
+/// fetch streams. Terminal timing mutates the shared message so a later
+/// fetch sees the duration pi's first terminal wrote onto the shared object.
+struct DeferredReady {
+    shared: SharedFinalMessage,
+    message: AssistantMessage,
+}
+
+impl DeferredReady {
+    /// Apply pi's object-mutating `durationMs` rule once. Concurrent fetch
+    /// streams race here rather than cloning different durations: the first
+    /// terminal writes the shared message and later terminals reuse it.
+    fn terminal(&self, timing: StreamTiming, frozen_now_ms: Option<i64>) -> AssistantMessage {
+        let mut shared = self
+            .shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let terminal = stamp_terminal(shared.clone(), timing, frozen_now_ms);
+        *shared = terminal.clone();
+        terminal
+    }
+}
+
 /// One deferred response slot — the submission snapshot, lifecycle flags
 /// and its single resolved final message.
 struct DeferredEntry {
@@ -182,7 +287,7 @@ struct DeferredEntry {
     /// Whether cancellation observed this id.
     cancelled: bool,
     /// The one resolution shared by every completed fetch.
-    final_response: Arc<tokio::sync::OnceCell<AssistantMessage>>,
+    final_response: Arc<DeferredFinal>,
 }
 
 impl std::fmt::Debug for DeferredEntry {
@@ -207,7 +312,7 @@ struct DeferredResolution {
     /// The effective submission model.
     model: Model,
     /// The one resolution shared by every completed fetch.
-    final_response: Arc<tokio::sync::OnceCell<AssistantMessage>>,
+    final_response: Arc<DeferredFinal>,
 }
 
 /// One fetch's atomic state transition.
@@ -414,9 +519,52 @@ fn next_random() -> u64 {
     value ^ (value >> 31)
 }
 
+fn base36(mut value: u64) -> String {
+    if value == 0 {
+        return String::from("0");
+    }
+    let mut digits = Vec::new();
+    while value > 0 {
+        let digit = u8::try_from(value % 36).unwrap_or(0);
+        digits.push(if digit < 10 {
+            b'0' + digit
+        } else {
+            b'a' + (digit - 10)
+        });
+        value /= 36;
+    }
+    digits.reverse();
+    digits.iter().map(|byte| char::from(*byte)).collect()
+}
+
 /// `randomId(prefix)` — `${prefix}:${Date.now()}:${base36 random}`.
 fn random_id(prefix: &str) -> String {
-    format!("{prefix}:{}:{:x}", wall_ms(), next_random())
+    format!("{prefix}:{}:{}", wall_ms(), base36(next_random()))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn random_ids_are_unique_and_keep_the_upstream_shape() {
+        let first = super::random_id("deferred");
+        let second = super::random_id("deferred");
+        assert_ne!(first, second, "same-millisecond ids remain unique");
+        for id in [first, second] {
+            let mut parts = id.splitn(3, ':');
+            assert_eq!(parts.next(), Some("deferred"), "prefix");
+            assert!(
+                parts.next().is_some_and(|part| !part.is_empty()),
+                "milliseconds"
+            );
+            assert!(
+                parts.next().is_some_and(|part| !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())),
+                "base36 random suffix"
+            );
+        }
+    }
 }
 
 /// `estimateTokens` — `Math.ceil(text.length / 4)`; `.length` is
@@ -675,6 +823,59 @@ fn create_error_message(
     message
 }
 
+/// The wall/monotonic pair `AssistantMessageEventStream` captures at
+/// creation; terminal duration uses the monotonic half.
+#[derive(Clone, Copy)]
+struct StreamTiming {
+    wall_ms: i64,
+    started: Instant,
+}
+
+impl StreamTiming {
+    fn now() -> Self {
+        Self {
+            wall_ms: wall_ms(),
+            started: Instant::now(),
+        }
+    }
+
+    fn elapsed_ms(self) -> u64 {
+        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
+    }
+}
+
+/// The fixed shape of one faux stream: chunk bounds, optional pacing,
+/// terminal timing and the deterministic clock override.
+#[derive(Clone, Copy)]
+struct StreamShape {
+    min_token_size: u32,
+    max_token_size: u32,
+    tokens_per_second: Option<f64>,
+    timing: StreamTiming,
+    frozen_now_ms: Option<i64>,
+}
+
+/// `stampTerminal` — pi's stream timing rule. `frozen_now_ms` is the
+/// deterministic harness clock used by vector replay; otherwise a response
+/// timestamped after stream creation receives the elapsed terminal time.
+fn stamp_terminal(
+    mut terminal: AssistantMessage,
+    timing: StreamTiming,
+    frozen_now_ms: Option<i64>,
+) -> AssistantMessage {
+    if terminal.duration_ms.is_some() {
+        return terminal;
+    }
+    if let Some(frozen) = frozen_now_ms {
+        if terminal.timestamp >= frozen {
+            terminal.duration_ms = Some(0);
+        }
+    } else if terminal.timestamp >= timing.wall_ms {
+        terminal.duration_ms = Some(timing.elapsed_ms());
+    }
+    terminal
+}
+
 /// `scheduleChunk` — `estimateTokens(chunk) / tokensPerSecond` seconds,
 /// or a yield upstream's `queueMicrotask` stands in for.
 async fn schedule_chunk(chunk: &str, tokens_per_second: Option<f64>) {
@@ -697,11 +898,9 @@ fn is_aborted(signal: Option<&tokio_util::sync::CancellationToken>) -> bool {
 async fn stream_with_deltas(
     mut sender: ovo_ai::stream::AssistantStreamSender,
     message: &AssistantMessage,
-    min_token_size: u32,
-    max_token_size: u32,
-    tokens_per_second: Option<f64>,
+    shape: StreamShape,
     signal: Option<tokio_util::sync::CancellationToken>,
-    frozen_now_ms: Option<i64>,
+    deferred_ready: Option<&DeferredReady>,
 ) {
     let mut template = message.clone();
     template.content.clear();
@@ -722,9 +921,9 @@ async fn stream_with_deltas(
                 emit_thinking(
                     &mut sender,
                     thinking,
-                    min_token_size,
-                    max_token_size,
-                    tokens_per_second,
+                    shape.min_token_size,
+                    shape.max_token_size,
+                    shape.tokens_per_second,
                     signal.as_ref(),
                 )
                 .await
@@ -733,9 +932,9 @@ async fn stream_with_deltas(
                 emit_text(
                     &mut sender,
                     text,
-                    min_token_size,
-                    max_token_size,
-                    tokens_per_second,
+                    shape.min_token_size,
+                    shape.max_token_size,
+                    shape.tokens_per_second,
                     signal.as_ref(),
                 )
                 .await
@@ -744,9 +943,9 @@ async fn stream_with_deltas(
                 emit_tool_call(
                     &mut sender,
                     call,
-                    min_token_size,
-                    max_token_size,
-                    tokens_per_second,
+                    shape.min_token_size,
+                    shape.max_token_size,
+                    shape.tokens_per_second,
                     signal.as_ref(),
                 )
                 .await
@@ -771,7 +970,11 @@ async fn stream_with_deltas(
         .await;
         return;
     }
-    finish_message(sender, message.clone(), frozen_now_ms).await;
+    let terminal = deferred_ready.map_or_else(
+        || stamp_terminal(message.clone(), shape.timing, shape.frozen_now_ms),
+        |ready| ready.terminal(shape.timing, shape.frozen_now_ms),
+    );
+    finish_message(sender, terminal).await;
 }
 
 /// One thinking block: `thinking_start`, paced chunks, `thinking_end`.
@@ -944,6 +1147,7 @@ impl ChatApi for FauxChatApi {
         let fallback = base.clone();
         let request_model = model.clone();
         let handle = handle.clone();
+        let timing = StreamTiming::now();
         Some(
             AssistantStream::spawn(base, 16, move |sender| async move {
                 if let Some(on_response) = &options.base.on_response {
@@ -966,74 +1170,40 @@ impl ChatApi for FauxChatApi {
                         stream_with_deltas(
                             sender,
                             &message,
-                            min_token_size,
-                            max_token_size,
-                            tokens_per_second,
+                            StreamShape {
+                                min_token_size,
+                                max_token_size,
+                                tokens_per_second,
+                                timing,
+                                frozen_now_ms,
+                            },
                             options.base.signal.clone(),
-                            frozen_now_ms,
+                            None,
                         )
                         .await;
                     }
                     Ok(DeferredFetch::Resolve(resolution)) => {
-                        let cell = Arc::clone(&resolution.final_response);
-                        let mut submission_options = resolution.options.clone();
-                        submission_options.deferred = None;
-                        submission_options.base.signal = None;
-                        submission_options.base.on_response = None;
-                        let resolution_state = Arc::clone(&state);
-                        let resolution_cache = Arc::clone(&prompt_cache);
-                        let resolution_api = api.clone();
-                        let resolution_provider = provider.clone();
-                        let final_message = cell
-                            .get_or_init(move || {
-                                let resolution = *resolution;
-                                async move {
-                                    let snapshot = resolution_state
-                                        .lock()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                        .clone();
-                                    match resolve_step(
-                                        &resolution.step,
-                                        &resolution.context,
-                                        &submission_options,
-                                        &snapshot,
-                                        &resolution.model,
-                                    )
-                                    .await
-                                    {
-                                        Ok(message) => {
-                                            let cloned = clone_message(
-                                                &message,
-                                                &resolution_api,
-                                                &resolution_provider,
-                                                &resolution.model.id,
-                                            );
-                                            with_usage_estimate(
-                                                cloned,
-                                                &resolution.context,
-                                                &submission_options.base,
-                                                &resolution_cache,
-                                            )
-                                        }
-                                        Err(error) => create_error_message(
-                                            &error,
-                                            &resolution_api,
-                                            &resolution_provider,
-                                            &resolution.model.id,
-                                        ),
-                                    }
-                                }
-                            })
-                            .await
-                            .clone();
+                        let final_response = Arc::clone(&resolution.final_response);
+                        let environment = DeferredResolutionEnvironment {
+                            state: Arc::clone(&state),
+                            prompt_cache: Arc::clone(&prompt_cache),
+                            api: api.clone(),
+                            provider: provider.clone(),
+                        };
+                        start_deferred_resolution(&final_response, resolution, environment);
+                        let ready = final_response.wait_ready().await;
                         stream_with_deltas(
                             sender,
-                            &final_message,
-                            min_token_size,
-                            max_token_size,
-                            tokens_per_second,
+                            &ready.message,
+                            StreamShape {
+                                min_token_size,
+                                max_token_size,
+                                tokens_per_second,
+                                timing,
+                                frozen_now_ms,
+                            },
                             options.base.signal.clone(),
-                            frozen_now_ms,
+                            Some(&ready),
                         )
                         .await;
                     }
@@ -1117,6 +1287,7 @@ impl ChatApi for FauxChatApi {
         let frozen_now_ms = self.frozen_now_ms;
         let base = base_message(&model);
         let fallback = base.clone();
+        let timing = StreamTiming::now();
         AssistantStream::spawn(base, 16, move |sender| async move {
             if let Some(on_response) = &options.base.on_response {
                 let metadata = ovo_ai::options::ResponseMetadata {
@@ -1164,18 +1335,22 @@ impl ChatApi for FauxChatApi {
                             model: model.clone(),
                             pending_fetches: deferred_options.map_or(0, |d| d.pending_fetches),
                             cancelled: false,
-                            final_response: Arc::new(tokio::sync::OnceCell::new()),
+                            final_response: Arc::new(DeferredFinal::new()),
                         },
                     );
                 let message = create_deferred_message(&model, &handle);
                 stream_with_deltas(
                     sender,
                     &message,
-                    min_token_size,
-                    max_token_size,
-                    tokens_per_second,
+                    StreamShape {
+                        min_token_size,
+                        max_token_size,
+                        tokens_per_second,
+                        timing,
+                        frozen_now_ms,
+                    },
                     signal,
-                    frozen_now_ms,
+                    None,
                 )
                 .await;
                 return;
@@ -1196,11 +1371,15 @@ impl ChatApi for FauxChatApi {
             stream_with_deltas(
                 sender,
                 &message,
-                min_token_size,
-                max_token_size,
-                tokens_per_second,
+                StreamShape {
+                    min_token_size,
+                    max_token_size,
+                    tokens_per_second,
+                    timing,
+                    frozen_now_ms,
+                },
                 signal,
-                frozen_now_ms,
+                None,
             )
             .await;
         })
@@ -1215,6 +1394,20 @@ impl ChatApi for FauxChatApi {
 /// Returns `create_provider`'s error; the spec always supplies `api`, so it
 /// does not occur in practice.
 pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> {
+    let auth = faux_auth(options.auth.unwrap_or(true));
+    faux_provider_with_auth(options, auth)
+}
+
+/// `fauxProvider` with caller-supplied auth resolution. The response
+/// lifecycle is identical; only the credential decision differs.
+///
+/// # Errors
+/// Returns `create_provider`'s error; the spec always supplies `api`, so it
+/// does not occur in practice.
+pub fn faux_provider_with_auth(
+    options: FauxOptions,
+    auth: ProviderAuth,
+) -> Result<FauxProvider, ModelsError> {
     let api = options.api.unwrap_or_else(|| String::from(DEFAULT_API));
     let provider = options
         .provider
@@ -1257,7 +1450,7 @@ pub fn faux_provider(options: FauxOptions) -> Result<FauxProvider, ModelsError> 
         name: None,
         base_url: Some(String::from(DEFAULT_BASE_URL)),
         headers: None,
-        auth: faux_auth(options.auth.unwrap_or(true)),
+        auth,
         models,
         api: Some(ApiDispatch::Single(chat)),
         images: BTreeMap::new(),
@@ -1350,6 +1543,75 @@ fn base_message(model: &Model) -> AssistantMessage {
     AssistantMessage::empty(model, wall_ms())
 }
 
+type PromptCache = std::collections::HashMap<String, Vec<String>>;
+
+/// The provider-owned environment one deferred resolution needs after its
+/// fetch streams can have been dropped.
+struct DeferredResolutionEnvironment {
+    state: Arc<Mutex<FauxState>>,
+    prompt_cache: Arc<Mutex<PromptCache>>,
+    api: String,
+    provider: String,
+}
+
+/// Start the shared resolution outside the fetch stream's deeply nested
+/// dispatch path; [`DeferredFinal`] itself deduplicates concurrent starts.
+fn start_deferred_resolution(
+    final_response: &Arc<DeferredFinal>,
+    resolution: Box<DeferredResolution>,
+    environment: DeferredResolutionEnvironment,
+) {
+    final_response
+        .start_resolution(async move { resolve_deferred_message(*resolution, environment).await });
+}
+
+/// Resolve the stored submission once, with pi's submission-only fields
+/// stripped. Factory errors become the cached error message instead of
+/// escaping the independent resolution task.
+async fn resolve_deferred_message(
+    mut resolution: DeferredResolution,
+    environment: DeferredResolutionEnvironment,
+) -> AssistantMessage {
+    resolution.options.deferred = None;
+    resolution.options.base.signal = None;
+    resolution.options.base.on_response = None;
+    let snapshot = environment
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    match resolve_step(
+        &resolution.step,
+        &resolution.context,
+        &resolution.options,
+        &snapshot,
+        &resolution.model,
+    )
+    .await
+    {
+        Ok(message) => {
+            let cloned = clone_message(
+                &message,
+                &environment.api,
+                &environment.provider,
+                &resolution.model.id,
+            );
+            with_usage_estimate(
+                cloned,
+                &resolution.context,
+                &resolution.options.base,
+                &environment.prompt_cache,
+            )
+        }
+        Err(error) => create_error_message(
+            &error,
+            &environment.api,
+            &environment.provider,
+            &resolution.model.id,
+        ),
+    }
+}
+
 /// `createDeferredMessage` — empty content, zero usage, the durable
 /// handle and the deferred terminal.
 fn create_deferred_message(model: &Model, handle: &DeferredHandle) -> AssistantMessage {
@@ -1388,13 +1650,15 @@ fn take_fetch(
         entry.pending_fetches -= 1;
         return Ok(DeferredFetch::Pending(entry.handle.clone()));
     }
-    Ok(DeferredFetch::Resolve(Box::new(DeferredResolution {
+    let resolution = DeferredResolution {
         step: Arc::clone(&entry.step),
         context: entry.context.clone(),
         options: entry.options.clone(),
         model: entry.model.clone(),
         final_response: Arc::clone(&entry.final_response),
-    })))
+    };
+    drop(deferred);
+    Ok(DeferredFetch::Resolve(Box::new(resolution)))
 }
 
 /// `streamWithDeltas`'s terminal event — the message's usage and deferred
@@ -1402,16 +1666,8 @@ fn take_fetch(
 async fn finish_message(
     mut sender: ovo_ai::stream::AssistantStreamSender,
     message: AssistantMessage,
-    frozen_now_ms: Option<i64>,
 ) {
-    let mut terminal = message.clone();
-    if let Some(frozen) = frozen_now_ms
-        && terminal.duration_ms.is_none()
-        && terminal.timestamp >= frozen
-    {
-        terminal.duration_ms = Some(0);
-    }
-    sender.replace(terminal).await.ok();
+    sender.replace(message.clone()).await.ok();
     sender
         .metadata(ovo_ai::stream::Metadata::Usage(message.usage))
         .await

@@ -1970,8 +1970,6 @@ async fn store_api_key_account(
         .modify(
             provider_id,
             Box::new(move |_| {
-                let account = account.clone();
-                let key = key.clone();
                 Box::pin(async move {
                     Some(Credential::ApiKey(ApiKeyCredential {
                         key: Some(secrecy::SecretString::from(key)),
@@ -1989,6 +1987,87 @@ async fn store_api_key_account(
         .unwrap_or_else(|error| panic!("store credential: {error}"));
 }
 
+/// Poll a response through its two scripted pending fetches and count each
+/// stream's terminal events, proving the pending state emits one terminal.
+async fn pending_terminal_counts(
+    models: &Arc<Models>,
+    model: &Model,
+    handle: &DeferredHandle,
+) -> Vec<usize> {
+    let mut terminal_counts = Vec::new();
+    for _ in 0..2 {
+        let mut stream = models.stream_deferred(
+            model,
+            handle,
+            Some(DeferredFetchOptions {
+                base: RequestOptions::default(),
+                wait: Some(0),
+            }),
+        );
+        let mut terminals = 0usize;
+        while let Some(event) = stream.next().await {
+            if matches!(
+                event,
+                ovo_ai::stream::AssistantMessageEvent::Done { .. }
+                    | ovo_ai::stream::AssistantMessageEvent::Error { .. }
+            ) {
+                terminals += 1;
+            }
+        }
+        terminal_counts.push(terminals);
+        let pending = stream.result().await;
+        assert_eq!(pending.stop_reason, StopReason::Deferred, "{pending:?}");
+        assert_eq!(
+            pending.deferred.as_ref(),
+            Some(handle),
+            "pending fetch retains the durable handle"
+        );
+    }
+    terminal_counts
+}
+
+/// A handle whose id is absent, or whose routing fields do not match the
+/// stored id, is pi's unknown-response error rather than a cancelled one.
+async fn assert_unknown_deferred_fetch(
+    models: &Arc<Models>,
+    model: &Model,
+    handle: &DeferredHandle,
+) {
+    let unknown = models.fetch_deferred(model, handle, None).await;
+    assert_eq!(unknown.stop_reason, StopReason::Error, "{unknown:?}");
+    assert_eq!(
+        unknown.error_message.as_deref(),
+        Some(format!("Unknown faux deferred response: {}", handle.id).as_str()),
+        "unknown and mismatched handles stay distinct from cancellation"
+    );
+}
+
+/// Empty and provider/model/api-mismatched handles are all the same
+/// unknown-response failure, distinct from cancellation.
+async fn assert_unknown_and_mismatched_deferred_fetches(
+    models: &Arc<Models>,
+    model: &Model,
+    handle: &DeferredHandle,
+) {
+    assert_unknown_deferred_fetch(
+        models,
+        model,
+        &DeferredHandle::new("faux", "faux-1", "faux", ""),
+    )
+    .await;
+    for field in ["provider", "model", "api"] {
+        let mut mismatched = handle.clone();
+        match field {
+            "provider" => "other-provider".clone_into(&mut mismatched.provider),
+            "model" => "other-model".clone_into(&mut mismatched.model_id),
+            _ => "other-api".clone_into(&mut mismatched.api),
+        }
+        assert_unknown_deferred_fetch(models, model, &mismatched).await;
+    }
+}
+
+/// parity: AI-DEFERRED
+///
 /// `AI-DEFERRED` — option-triggered submission, pending polls, one
 /// cached resolution, repeated cancellation and the cancelled terminal.
 #[tokio::test]
@@ -2004,7 +2083,14 @@ async fn deferred_lifecycle() {
     let models = create_models(CreateModelsOptions::default());
     models.set_provider(Arc::clone(&faux.provider));
     faux.set_responses(vec![
-        FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text("ready")]))),
+        FauxResponseStep::Factory(Box::new(|_context, _options, _state, _model| {
+            Box::pin(async move {
+                // The first fetch's duration includes resolution time; an
+                // independently timed repeat could not equal it exactly.
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                Ok(faux_assistant_message(vec![faux_text("ready")]))
+            })
+        })),
         FauxResponseStep::Message(Box::new(faux_assistant_message(vec![faux_text(
             "cancelled",
         )]))),
@@ -2032,31 +2118,7 @@ async fn deferred_lifecycle() {
         .unwrap_or_else(|| panic!("submission handle"));
     assert_eq!(handle.poll_after_ms, Some(25));
 
-    let mut terminal_counts = Vec::new();
-    for _ in 0..2 {
-        let mut stream = models.stream_deferred(
-            &model,
-            &handle,
-            Some(DeferredFetchOptions {
-                base: RequestOptions::default(),
-                wait: Some(0),
-            }),
-        );
-        let mut terminals = 0usize;
-        while let Some(event) = stream.next().await {
-            if matches!(
-                event,
-                ovo_ai::stream::AssistantMessageEvent::Done { .. }
-                    | ovo_ai::stream::AssistantMessageEvent::Error { .. }
-            ) {
-                terminals += 1;
-            }
-        }
-        terminal_counts.push(terminals);
-        let pending = stream.result().await;
-        assert_eq!(pending.stop_reason, StopReason::Deferred, "{pending:?}");
-        assert_eq!(pending.deferred.as_ref(), Some(&handle));
-    }
+    let terminal_counts = pending_terminal_counts(&models, &model, &handle).await;
     assert_eq!(
         terminal_counts,
         vec![1, 1],
@@ -2074,8 +2136,15 @@ async fn deferred_lifecycle() {
         )
         .await;
     assert_eq!(first.stop_reason, StopReason::Stop, "{first:?}");
+    assert!(
+        first.duration_ms.is_some(),
+        "the resolution-time timestamp lets the first terminal write durationMs"
+    );
     let second = models.fetch_deferred(&model, &handle, None).await;
-    assert_eq!(second, first, "the completed response is cached stably");
+    assert_eq!(
+        second, first,
+        "the completed response is cached stably, including the first terminal's durationMs"
+    );
     assert_eq!(
         faux.state
             .lock()
@@ -2083,6 +2152,8 @@ async fn deferred_lifecycle() {
             .deferred_fetch_count,
         4
     );
+
+    assert_unknown_and_mismatched_deferred_fetches(&models, &model, &handle).await;
 
     let mut submit_cancel = SimpleStreamOptions::default();
     submit_cancel.deferred = Some(DeferredRequest::Enabled(true));
@@ -2121,29 +2192,236 @@ async fn deferred_lifecycle() {
     );
 }
 
-/// Deferred requests receive the fully authenticated request model and
-/// options, and every operation resolves the current credential again.
+/// Deferred resolution reuses the submission context/options except pi's
+/// three submission-only fields: `deferred`, its signal and its response hook.
 #[tokio::test]
-async fn deferred_requests_forward_authenticated_options_and_reresolve_accounts() {
-    const PROVIDER: &str = "deferred-auth";
-    let credentials = Arc::new(InMemoryCredentialStore::new());
-    let store: Arc<dyn CredentialStore> = credentials.clone();
-    let mut create = CreateModelsOptions::default();
-    create.credentials = Some(store);
-    create.identity = Some(ClientIdentity {
-        version: Some(String::from("registry-version")),
-        ..ClientIdentity::default()
+async fn deferred_resolution_strips_submission_only_options() {
+    let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("faux: {e}"));
+    let models = create_models(CreateModelsOptions::default());
+    models.set_provider(Arc::clone(&faux.provider));
+    let observed = Arc::new(Mutex::new(Vec::<(bool, bool, bool, bool)>::new()));
+    faux.set_responses(vec![FauxResponseStep::Factory(Box::new({
+        let observed = Arc::clone(&observed);
+        move |context, options, _state, model| {
+            let observed = Arc::clone(&observed);
+            let observation = (
+                context.messages().is_empty(),
+                options.deferred.is_some(),
+                options.base.signal.is_some(),
+                options.base.on_response.is_some(),
+            );
+            let model_id = model.id.clone();
+            Box::pin(async move {
+                observed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(observation);
+                assert_eq!(model_id, "faux-1", "submission model");
+                Ok(faux_assistant_message(vec![faux_text("stripped")]))
+            })
+        }
+    }))]);
+    let response_calls = Arc::new(Mutex::new(0usize));
+    let mut submit = SimpleStreamOptions::default();
+    submit.deferred = Some(DeferredRequest::Enabled(true));
+    submit.base.signal = Some(CancellationToken::new());
+    submit.base.on_response = Some({
+        let response_calls = Arc::clone(&response_calls);
+        Arc::new(move |_metadata, _model| {
+            let response_calls = Arc::clone(&response_calls);
+            Box::pin(async move {
+                *response_calls
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+            })
+        })
     });
-    let models = create_models(create);
-    let recorder = Arc::new(RecordingDeferredApi::new());
-    let mut model = test_model(PROVIDER, "deferred-model");
-    model.headers = Some(
-        json!({"x-model": "model", "x-shared": "model"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
+    let model = faux.get_model().clone();
+    let submitted = models
+        .stream_simple(&model, &text_context("hi"), Some(submit))
+        .result()
+        .await;
+    let handle = submitted
+        .deferred
+        .clone()
+        .unwrap_or_else(|| panic!("submission handle"));
+    assert_eq!(
+        *response_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        1,
+        "submission invokes its response hook once"
     );
-    let auth = ApiKeyAuth::custom(
+
+    let fetched = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(fetched.stop_reason, StopReason::Stop, "{fetched:?}");
+    assert_eq!(
+        observed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        &[(false, false, false, false)],
+        "context/model stay intact while deferred, signal and onResponse are stripped"
+    );
+    assert_eq!(
+        *response_calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        1,
+        "resolution does not invoke the submission response hook again"
+    );
+}
+
+/// A fetch dropped while its scripted response is resolving cannot cancel
+/// pi's shared resolution promise; a concurrent fetch uses that same resolution.
+#[tokio::test(flavor = "current_thread")]
+async fn deferred_dropped_fetch_does_not_replay_resolution() {
+    let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("faux: {e}"));
+    let models = create_models(CreateModelsOptions::default());
+    models.set_provider(Arc::clone(&faux.provider));
+    let executions = Arc::new(Mutex::new(0usize));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    faux.set_responses(vec![FauxResponseStep::Factory(Box::new({
+        let executions = Arc::clone(&executions);
+        let started = Arc::clone(&started);
+        let release = Arc::clone(&release);
+        move |_context, _options, _state, _model| {
+            let executions = Arc::clone(&executions);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            Box::pin(async move {
+                *executions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+                started.notify_one();
+                release.notified().await;
+                Ok(faux_assistant_message(vec![faux_text("resolved once")]))
+            })
+        }
+    }))]);
+    let model = faux.get_model();
+    let mut submit = SimpleStreamOptions::default();
+    submit.deferred = Some(DeferredRequest::Enabled(true));
+    let submitted = models
+        .stream_simple(model, &text_context("hi"), Some(submit))
+        .result()
+        .await;
+    let handle = submitted
+        .deferred
+        .clone()
+        .unwrap_or_else(|| panic!("submission handle"));
+
+    let first = models.stream_deferred(model, &handle, None);
+    let first_task = tokio::spawn(async move { first.result().await });
+    let second_models = Arc::clone(&models);
+    let second_model = model.clone();
+    let second_handle = handle.clone();
+    let second_task = tokio::spawn(async move {
+        second_models
+            .fetch_deferred(&second_model, &second_handle, None)
+            .await
+    });
+    started.notified().await;
+    first_task.abort();
+    let joined = first_task.await;
+    assert!(
+        joined.is_err_and(|error| error.is_cancelled()),
+        "the gated first fetch cannot finish before its release"
+    );
+    release.notify_one();
+
+    let second = second_task
+        .await
+        .unwrap_or_else(|error| panic!("second fetch task: {error}"));
+    assert_eq!(second.stop_reason, StopReason::Stop, "{second:?}");
+    assert_eq!(
+        *executions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        1,
+        "dropping the first fetch must not replay the scripted response"
+    );
+}
+
+/// Cancelling a fetch's signal while its scripted response resolves does not
+/// cancel pi's shared resolution promise; later fetches reuse that one result.
+#[tokio::test(flavor = "current_thread")]
+async fn deferred_aborted_fetch_does_not_replay_resolution() {
+    let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("faux: {e}"));
+    let models = create_models(CreateModelsOptions::default());
+    models.set_provider(Arc::clone(&faux.provider));
+    let executions = Arc::new(Mutex::new(0usize));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    faux.set_responses(vec![FauxResponseStep::Factory(Box::new({
+        let executions = Arc::clone(&executions);
+        let started = Arc::clone(&started);
+        let release = Arc::clone(&release);
+        move |_context, _options, _state, _model| {
+            let executions = Arc::clone(&executions);
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            Box::pin(async move {
+                *executions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+                started.notify_one();
+                release.notified().await;
+                Ok(faux_assistant_message(vec![faux_text("aborted once")]))
+            })
+        }
+    }))]);
+    let model = faux.get_model();
+    let mut submit = SimpleStreamOptions::default();
+    submit.deferred = Some(DeferredRequest::Enabled(true));
+    let submitted = models
+        .stream_simple(model, &text_context("hi"), Some(submit))
+        .result()
+        .await;
+    let handle = submitted
+        .deferred
+        .clone()
+        .unwrap_or_else(|| panic!("submission handle"));
+
+    let signal = CancellationToken::new();
+    let mut fetch_options = DeferredFetchOptions::default();
+    fetch_options.base.signal = Some(signal.clone());
+    let first = models.stream_deferred(model, &handle, Some(fetch_options));
+    let first_task = tokio::spawn(async move { first.result().await });
+    started.notified().await;
+    signal.cancel();
+    release.notify_one();
+    let aborted = first_task
+        .await
+        .unwrap_or_else(|error| panic!("aborted fetch task: {error}"));
+    assert_eq!(aborted.stop_reason, StopReason::Aborted, "{aborted:?}");
+    assert_eq!(
+        aborted.error_message.as_deref(),
+        Some("Request was aborted")
+    );
+
+    let first_retry = models.fetch_deferred(model, &handle, None).await;
+    let second_retry = models.fetch_deferred(model, &handle, None).await;
+    assert_eq!(first_retry.stop_reason, StopReason::Stop, "{first_retry:?}");
+    assert_eq!(second_retry, first_retry, "cached after the aborted fetch");
+    assert_eq!(
+        *executions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        1,
+        "aborting the fetch must not replay the scripted response"
+    );
+}
+
+fn recording_chat_api(recorder: &Arc<RecordingDeferredApi>) -> Arc<dyn ChatApi> {
+    Arc::<RecordingDeferredApi>::clone(recorder)
+}
+
+/// Account-aware API-key auth used to prove each deferred operation
+/// re-resolves the credential current at that operation.
+fn deferred_account_auth() -> ApiKeyAuth {
+    ApiKeyAuth::custom(
         "Deferred account",
         Arc::new(|input| {
             let key = input
@@ -2178,120 +2456,188 @@ async fn deferred_requests_forward_authenticated_options_and_reresolve_accounts(
                 }))
             })
         }),
-    );
-    let provider = create_provider(ProviderSpec {
-        id: PROVIDER.to_owned(),
-        name: None,
-        base_url: None,
-        headers: None,
-        auth: ProviderAuth {
-            api_key: Some(auth),
-            oauth: None,
-        },
-        models: vec![AnyModel::Chat(Box::new(model.clone()))],
-        api: Some(ApiDispatch::Single(recorder.clone())),
-        images: std::collections::BTreeMap::new(),
-        classifiers: std::collections::BTreeMap::new(),
-        fetch_models: None,
-        filter_models: None,
-        filter_all_models: None,
-    })
-    .unwrap_or_else(|error| panic!("provider: {error}"));
-    models.set_provider(Arc::new(provider));
-    store_api_key_account(&credentials, PROVIDER, "first", "first-key").await;
+    )
+}
 
-    let response_calls = Arc::new(Mutex::new(Vec::<(u16, String)>::new()));
-    let signal = CancellationToken::new();
-    let mut base = RequestOptions::default();
-    base.headers = Some(
-        json!({"x-request": "request", "x-shared": "request"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-    );
-    base.env = Some(
-        json!({"REQUEST_ENV": "request"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-    );
-    base.identity = Some(ClientIdentity {
-        version: Some(String::from("request-version")),
-        ..ClientIdentity::default()
-    });
-    base.session_id = Some(String::from("session-1"));
-    base.signal = Some(signal.clone());
-    base.transform_headers = Some(Arc::new(|mut headers| {
-        Box::pin(async move {
-            headers.insert(String::from("x-transformed"), json!("transformed"));
-            headers
+/// Registry, account store and recording API for the authenticated
+/// deferred forwarding test.
+struct DeferredAuthFixture {
+    credentials: Arc<InMemoryCredentialStore>,
+    models: Arc<Models>,
+    model: Model,
+    recorder: Arc<RecordingDeferredApi>,
+    response_calls: Arc<Mutex<Vec<(u16, String)>>>,
+    signal: CancellationToken,
+}
+
+impl DeferredAuthFixture {
+    async fn new(provider: &'static str) -> Self {
+        let credentials = Arc::new(InMemoryCredentialStore::new());
+        let store: Arc<dyn CredentialStore> = Arc::<InMemoryCredentialStore>::clone(&credentials);
+        let mut create = CreateModelsOptions::default();
+        create.credentials = Some(store);
+        create.identity = Some(ClientIdentity {
+            version: Some(String::from("registry-version")),
+            ..ClientIdentity::default()
+        });
+        let models = create_models(create);
+        let recorder = Arc::new(RecordingDeferredApi::new());
+        let mut model = test_model(provider, "deferred-model");
+        model.headers = Some(
+            json!({"x-model": "model", "x-shared": "model"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        let provider_impl = create_provider(ProviderSpec {
+            id: provider.to_owned(),
+            name: None,
+            base_url: None,
+            headers: None,
+            auth: ProviderAuth {
+                api_key: Some(deferred_account_auth()),
+                oauth: None,
+            },
+            models: vec![AnyModel::Chat(Box::new(model.clone()))],
+            api: Some(ApiDispatch::Single(recording_chat_api(&recorder))),
+            images: std::collections::BTreeMap::new(),
+            classifiers: std::collections::BTreeMap::new(),
+            fetch_models: None,
+            filter_models: None,
+            filter_all_models: None,
         })
-    }));
-    base.on_response = Some({
-        let response_calls = Arc::clone(&response_calls);
-        Arc::new(move |metadata, model| {
-            let response_calls = Arc::clone(&response_calls);
-            let status = metadata.status;
-            let base_url = model.base_url.clone();
+        .unwrap_or_else(|error| panic!("provider: {error}"));
+        models.set_provider(Arc::new(provider_impl));
+        store_api_key_account(&credentials, provider, "first", "first-key").await;
+        Self {
+            credentials,
+            models,
+            model,
+            recorder,
+            response_calls: Arc::new(Mutex::new(Vec::new())),
+            signal: CancellationToken::new(),
+        }
+    }
+
+    fn request_options(&self) -> RequestOptions {
+        let mut base = RequestOptions::default();
+        base.headers = Some(
+            json!({"x-request": "request", "x-shared": "request"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        base.env = Some(
+            json!({"REQUEST_ENV": "request"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        base.identity = Some(ClientIdentity {
+            version: Some(String::from("request-version")),
+            ..ClientIdentity::default()
+        });
+        base.session_id = Some(String::from("session-1"));
+        base.signal = Some(self.signal.clone());
+        base.transform_headers = Some(Arc::new(|mut headers| {
             Box::pin(async move {
-                response_calls
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push((status, base_url));
+                headers.insert(String::from("x-transformed"), json!("transformed"));
+                headers
             })
-        })
-    });
-    let handle = DeferredHandle::new(PROVIDER, "deferred-model", "test-api", "response-1");
-    let fetched = models
-        .fetch_deferred(
-            &model,
-            &handle,
-            Some(DeferredFetchOptions {
-                base,
-                wait: Some(7),
-            }),
-        )
-        .await;
-    assert_eq!(fetched.stop_reason, StopReason::Stop, "{fetched:?}");
+        }));
+        base.on_response = Some(recorded_response_hook(&self.response_calls));
+        base
+    }
+}
 
-    let fetch_calls = recorder.fetch_calls.lock().unwrap().clone();
-    assert_eq!(fetch_calls.len(), 1);
-    let (request_model, options) = &fetch_calls[0];
-    assert_eq!(request_model.base_url, "https://deferred.test/first");
+/// Assert the first fetch received the authenticated model and every
+/// request-side field after the same merge order as normal streaming.
+fn assert_forwarded_fetch(call: &(Model, DeferredFetchOptions), signal: &CancellationToken) {
+    let (request_model, options) = call;
+    assert_eq!(
+        request_model.base_url, "https://deferred.test/first",
+        "authenticated model base URL"
+    );
     assert_eq!(
         options
             .base
             .api_key
             .as_ref()
             .map(ExposeSecret::expose_secret),
-        Some("first-key")
+        Some("first-key"),
+        "resolved account key"
     );
-    let headers = options.base.headers.as_ref().expect("merged headers");
-    assert_eq!(headers.get("x-auth-account"), Some(&json!("first")));
-    assert_eq!(headers.get("x-model"), Some(&json!("model")));
-    assert_eq!(headers.get("x-request"), Some(&json!("request")));
-    assert_eq!(headers.get("x-transformed"), Some(&json!("transformed")));
-    assert_eq!(headers.get("x-shared"), Some(&json!("request")));
-    let env = options.base.env.as_ref().expect("merged env");
-    assert_eq!(env.get("RESOLVED_ACCOUNT"), Some(&json!("first")));
-    assert_eq!(env.get("REQUEST_ENV"), Some(&json!("request")));
+    let headers = options
+        .base
+        .headers
+        .as_ref()
+        .unwrap_or_else(|| panic!("merged headers"));
+    assert_eq!(
+        headers.get("x-auth-account"),
+        Some(&json!("first")),
+        "auth header"
+    );
+    assert_eq!(
+        headers.get("x-model"),
+        Some(&json!("model")),
+        "model header"
+    );
+    assert_eq!(
+        headers.get("x-request"),
+        Some(&json!("request")),
+        "request header"
+    );
+    assert_eq!(
+        headers.get("x-transformed"),
+        Some(&json!("transformed")),
+        "transformed header"
+    );
+    assert_eq!(
+        headers.get("x-shared"),
+        Some(&json!("request")),
+        "request headers win over auth and model headers"
+    );
+    let env = options
+        .base
+        .env
+        .as_ref()
+        .unwrap_or_else(|| panic!("merged env"));
+    assert_eq!(
+        env.get("RESOLVED_ACCOUNT"),
+        Some(&json!("first")),
+        "auth env"
+    );
+    assert_eq!(
+        env.get("REQUEST_ENV"),
+        Some(&json!("request")),
+        "request env"
+    );
     assert_eq!(
         options
             .base
             .identity
             .as_ref()
-            .and_then(|i| i.version.as_deref()),
-        Some("request-version")
+            .and_then(|identity| identity.version.as_deref()),
+        Some("request-version"),
+        "request identity overrides registry identity"
     );
-    assert_eq!(options.base.session_id.as_deref(), Some("session-1"));
-    assert_eq!(options.wait, Some(7));
-    assert!(options.base.transform_headers.is_none());
+    assert_eq!(
+        options.base.session_id.as_deref(),
+        Some("session-1"),
+        "session id"
+    );
+    assert_eq!(options.wait, Some(7), "fetch wait");
+    assert!(
+        options.base.transform_headers.is_none(),
+        "transformHeaders is applied once and then removed"
+    );
     assert!(
         options
             .base
             .signal
             .as_ref()
-            .is_some_and(|token| !token.is_cancelled())
+            .is_some_and(|token| !token.is_cancelled()),
+        "the same live signal token is forwarded"
     );
     signal.cancel();
     assert!(
@@ -2299,23 +2645,50 @@ async fn deferred_requests_forward_authenticated_options_and_reresolve_accounts(
             .base
             .signal
             .as_ref()
-            .is_some_and(CancellationToken::is_cancelled)
+            .is_some_and(CancellationToken::is_cancelled),
+        "cancelling the caller token is visible through the forwarded clone"
     );
     let debug = format!("{options:?}");
     assert!(!debug.contains("first-key"), "{debug}");
     assert!(debug.contains("<redacted>"), "{debug}");
+}
+
+/// Deferred requests receive the fully authenticated request model and
+/// options, and every operation resolves the current credential again.
+#[tokio::test]
+async fn deferred_requests_forward_authenticated_options_and_reresolve_accounts() {
+    const PROVIDER: &str = "deferred-auth";
+    let fixture = DeferredAuthFixture::new(PROVIDER).await;
+    let handle = DeferredHandle::new(PROVIDER, "deferred-model", "test-api", "response-1");
+    let fetched = fixture
+        .models
+        .fetch_deferred(
+            &fixture.model,
+            &handle,
+            Some(DeferredFetchOptions {
+                base: fixture.request_options(),
+                wait: Some(7),
+            }),
+        )
+        .await;
+    assert_eq!(fetched.stop_reason, StopReason::Stop, "{fetched:?}");
+
+    let fetch_calls = fixture.recorder.fetch_calls.lock().unwrap().clone();
+    assert_eq!(fetch_calls.len(), 1);
+    assert_forwarded_fetch(&fetch_calls[0], &fixture.signal);
     assert_eq!(
-        response_calls.lock().unwrap().as_slice(),
+        fixture.response_calls.lock().unwrap().as_slice(),
         &[(200, String::from("https://deferred.test/first"))]
     );
 
     let mut cancel_options = RequestOptions::default();
-    cancel_options.on_response = Some(base_on_response_clone(&response_calls));
-    models
-        .cancel_deferred(&model, &handle, Some(cancel_options))
+    cancel_options.on_response = Some(recorded_response_hook(&fixture.response_calls));
+    fixture
+        .models
+        .cancel_deferred(&fixture.model, &handle, Some(cancel_options))
         .await
         .unwrap_or_else(|error| panic!("cancel: {error}"));
-    let cancel_calls = recorder.cancel_calls.lock().unwrap().clone();
+    let cancel_calls = fixture.recorder.cancel_calls.lock().unwrap().clone();
     assert_eq!(cancel_calls.len(), 1);
     assert_eq!(cancel_calls[0].0.base_url, "https://deferred.test/first");
     assert_eq!(
@@ -2327,14 +2700,17 @@ async fn deferred_requests_forward_authenticated_options_and_reresolve_accounts(
         Some("first-key")
     );
 
-    store_api_key_account(&credentials, PROVIDER, "second", "second-key").await;
-    let refetched = models.fetch_deferred(&model, &handle, None).await;
+    store_api_key_account(&fixture.credentials, PROVIDER, "second", "second-key").await;
+    let refetched = fixture
+        .models
+        .fetch_deferred(&fixture.model, &handle, None)
+        .await;
     assert_eq!(refetched.stop_reason, StopReason::Stop, "{refetched:?}");
-    let fetch_calls = recorder.fetch_calls.lock().unwrap().clone();
-    assert_eq!(fetch_calls.len(), 2);
-    assert_eq!(fetch_calls[1].0.base_url, "https://deferred.test/second");
+    let refetch_calls = fixture.recorder.fetch_calls.lock().unwrap().clone();
+    assert_eq!(refetch_calls.len(), 2);
+    assert_eq!(refetch_calls[1].0.base_url, "https://deferred.test/second");
     assert_eq!(
-        fetch_calls[1]
+        refetch_calls[1]
             .1
             .base
             .api_key
@@ -2342,14 +2718,33 @@ async fn deferred_requests_forward_authenticated_options_and_reresolve_accounts(
             .map(ExposeSecret::expose_secret),
         Some("second-key")
     );
+    fixture
+        .models
+        .cancel_deferred(&fixture.model, &handle, None)
+        .await
+        .unwrap_or_else(|error| panic!("second cancel: {error}"));
+    let second_cancel_calls = fixture.recorder.cancel_calls.lock().unwrap().clone();
+    assert_eq!(second_cancel_calls.len(), 2);
     assert_eq!(
-        response_calls.lock().unwrap().len(),
+        second_cancel_calls[1].0.base_url, "https://deferred.test/second",
+        "cancellation re-resolves the current account"
+    );
+    assert_eq!(
+        second_cancel_calls[1]
+            .1
+            .api_key
+            .as_ref()
+            .map(ExposeSecret::expose_secret),
+        Some("second-key")
+    );
+    assert_eq!(
+        fixture.response_calls.lock().unwrap().len(),
         2,
         "the fetch and cancel hooks that were supplied each report a response"
     );
 }
 
-fn base_on_response_clone(
+fn recorded_response_hook(
     response_calls: &Arc<Mutex<Vec<(u16, String)>>>,
 ) -> ovo_ai::options::OnResponse {
     let response_calls = Arc::clone(response_calls);
@@ -2429,6 +2824,82 @@ async fn deferred_capability_errors_precede_auth() {
     );
 }
 
+/// A capable provider still uses the ordinary auth/abort dispatch path:
+/// fetch reports the setup failure in-band and cancel returns it typed.
+#[tokio::test]
+async fn deferred_auth_and_abort_errors_use_ordinary_dispatch_paths() {
+    const PROVIDER: &str = "deferred-unconfigured";
+    let models = models();
+    let recorder = Arc::new(RecordingDeferredApi::new());
+    let model = test_model(PROVIDER, "model-a");
+    let provider = create_provider(ProviderSpec {
+        id: PROVIDER.to_owned(),
+        name: None,
+        base_url: None,
+        headers: None,
+        auth: ProviderAuth {
+            api_key: Some(env_key_auth(None)),
+            oauth: None,
+        },
+        models: vec![AnyModel::Chat(Box::new(model.clone()))],
+        api: Some(ApiDispatch::Single(recording_chat_api(&recorder))),
+        images: std::collections::BTreeMap::new(),
+        classifiers: std::collections::BTreeMap::new(),
+        fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
+    })
+    .unwrap_or_else(|error| panic!("provider: {error}"));
+    models.set_provider(Arc::new(provider));
+    let handle = DeferredHandle::new(PROVIDER, "model-a", "test-api", "response-1");
+
+    let unconfigured = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(
+        unconfigured.stop_reason,
+        StopReason::Error,
+        "{unconfigured:?}"
+    );
+    assert_eq!(
+        unconfigured.error_message.as_deref(),
+        Some(format!("Provider is not configured: {PROVIDER}").as_str())
+    );
+    let unconfigured_cancel = models
+        .cancel_deferred(&model, &handle, None)
+        .await
+        .unwrap_err();
+    assert_eq!(unconfigured_cancel.code, ModelsErrorCode::Auth);
+    assert_eq!(
+        unconfigured_cancel.to_string(),
+        format!("Provider is not configured: {PROVIDER}")
+    );
+
+    let signal = CancellationToken::new();
+    signal.cancel();
+    let mut fetch_options = DeferredFetchOptions::default();
+    fetch_options.base.signal = Some(signal.clone());
+    let aborted = models
+        .fetch_deferred(&model, &handle, Some(fetch_options))
+        .await;
+    assert_eq!(aborted.stop_reason, StopReason::Aborted, "{aborted:?}");
+    assert_eq!(
+        aborted.error_message.as_deref(),
+        Some("This operation was aborted")
+    );
+    let mut cancel_options = RequestOptions::default();
+    cancel_options.signal = Some(signal);
+    let aborted_cancel = models
+        .cancel_deferred(&model, &handle, Some(cancel_options))
+        .await
+        .unwrap_err();
+    assert_eq!(aborted_cancel.code, ModelsErrorCode::Auth);
+    assert_eq!(aborted_cancel.to_string(), "This operation was aborted");
+    assert!(
+        recorder.fetch_calls.lock().unwrap().is_empty()
+            && recorder.cancel_calls.lock().unwrap().is_empty(),
+        "auth/abort setup failures happen before provider dispatch"
+    );
+}
+
 /// `createProvider` capability detection is any-API, while dispatch keeps
 /// pi's per-API error for a missing or incapable implementation.
 #[tokio::test]
@@ -2437,7 +2908,7 @@ async fn deferred_by_api_capability_detection_and_per_api_errors() {
     let models = models();
     let recorder = Arc::new(RecordingDeferredApi::new());
     let mut apis = std::collections::BTreeMap::new();
-    let supported_api: Arc<dyn ChatApi> = recorder.clone();
+    let supported_api = recording_chat_api(&recorder);
     let plain_api: Arc<dyn ChatApi> = Arc::new(NoopChat);
     apis.insert(String::from("supported-api"), supported_api);
     apis.insert(String::from("plain-api"), plain_api);
@@ -2479,10 +2950,14 @@ async fn deferred_by_api_capability_detection_and_per_api_errors() {
     assert_eq!(recorder.fetch_calls.lock().unwrap().len(), 1);
 
     for (model, api) in [(&plain, "plain-api"), (&missing, "missing-api")] {
-        let fetched = models.fetch_deferred(model, &handle, None).await;
-        assert_eq!(fetched.stop_reason, StopReason::Error, "{fetched:?}");
+        let per_api_fetched = models.fetch_deferred(model, &handle, None).await;
         assert_eq!(
-            fetched.error_message.as_deref(),
+            per_api_fetched.stop_reason,
+            StopReason::Error,
+            "{per_api_fetched:?}"
+        );
+        assert_eq!(
+            per_api_fetched.error_message.as_deref(),
             Some(
                 format!("Provider {PROVIDER} does not support deferred responses for \"{api}\"")
                     .as_str()
@@ -3494,6 +3969,50 @@ async fn overlay_provider_replaces_the_catalog_and_delegates_requests() {
     let stream = models.stream(&model, &context(), None);
     let result = stream.result().await;
     assert_eq!(result.stop_reason, StopReason::Stop);
+}
+
+#[tokio::test]
+async fn overlay_provider_forwards_deferred_requests() {
+    let faux = faux_provider(FauxOptions::default()).unwrap_or_else(|error| panic!("{error}"));
+    let mut overlaid = faux.models()[0].clone();
+    overlaid.id = String::from("overridden");
+    let provider = overlay_models(
+        Arc::clone(&faux.provider),
+        ModelOverlay::new(vec![AnyModel::Chat(Box::new(overlaid))]),
+    );
+    assert!(provider.supports_fetch_deferred());
+    assert!(provider.supports_cancel_deferred());
+    let models = models();
+    models.set_provider(provider);
+    let model = models
+        .get_model("faux", "overridden")
+        .unwrap_or_else(|| panic!("overridden model"));
+    faux.set_responses(vec![FauxResponseStep::Message(Box::new(
+        faux_assistant_message(vec![faux_text("deferred through overlay")]),
+    ))]);
+    let mut submit = SimpleStreamOptions::default();
+    submit.deferred = Some(DeferredRequest::Enabled(true));
+    let submitted = models
+        .stream_simple(&model, &context(), Some(submit))
+        .result()
+        .await;
+    let handle = submitted
+        .deferred
+        .clone()
+        .unwrap_or_else(|| panic!("submission handle"));
+    let fetched = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(fetched.stop_reason, StopReason::Stop, "{fetched:?}");
+    models
+        .cancel_deferred(&model, &handle, None)
+        .await
+        .unwrap_or_else(|error| panic!("cancel through overlay: {error}"));
+    assert_eq!(
+        faux.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cancelled_deferred,
+        vec![handle]
+    );
 }
 
 struct CodexRecorder(TestProvider);

@@ -20,19 +20,28 @@
     reason = "integration test files are test modules"
 )]
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures::StreamExt;
+use ovo_ai::auth::resolve::ApiKeyAuth;
+use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
+use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, Credential, ModelAuth};
 use ovo_ai::models::{CreateModelsOptions, Models, create_models};
-use ovo_ai::options::{CacheRetention, StreamOptions};
+use ovo_ai::options::{
+    CacheRetention, DeferredFetchOptions, DeferredRequest, DeferredWindow, RequestOptions,
+    SimpleStreamOptions, StreamOptions,
+};
+use ovo_ai::provider::ProviderAuth;
 use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
 use ovo_ai::types::content::{AssistantContentBlock, StopReason};
 use ovo_ai::types::context::Context;
+use ovo_ai::types::deferred::DeferredHandle;
 use ovo_ai::types::message::{AssistantMessage, Message};
+use ovo_ai::types::model::Model;
 use ovo_testkit::faux::{
-    FauxMessageOptions, FauxModelDefinition, FauxOptions, FauxProvider, FauxResponseStep,
-    FauxTokenSize, faux_assistant_message, faux_assistant_message_with, faux_provider, faux_text,
-    faux_thinking, faux_tool_call,
+    FauxDeferredOptions, FauxMessageOptions, FauxModelDefinition, FauxOptions, FauxProvider,
+    FauxResponseStep, FauxTokenSize, faux_assistant_message, faux_assistant_message_with,
+    faux_provider, faux_provider_with_auth, faux_text, faux_thinking, faux_tool_call,
 };
 use ovo_testkit::support::{js_value_eq, vector};
 use serde_json::{Map, Value, json};
@@ -180,6 +189,527 @@ async fn faux_replays_upstream_stream_vectors() {
         assert!(
             js_value_eq(&message, &want_message),
             "{name}: message\n  got:  {message}\n  want: {want_message}"
+        );
+    }
+}
+
+fn normalize_deferred_ids(value: &Value, key: &str, ids: &[(String, String)]) -> Value {
+    if key == "durationMs" && value.is_number() {
+        return json!(0);
+    }
+    if key == "timestamp"
+        && value
+            .as_i64()
+            .is_some_and(|number| number >= 1_000_000_000_000)
+    {
+        return json!(0);
+    }
+    match value {
+        Value::String(text) => {
+            let mut replaced = text.clone();
+            for (actual, alias) in ids {
+                replaced = replaced.replace(actual, &format!("handle:{alias}"));
+            }
+            Value::String(replaced)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| normalize_deferred_ids(item, "", ids))
+                .collect(),
+        ),
+        Value::Object(object) => Value::Object(
+            object
+                .iter()
+                .map(|(name, child)| (name.clone(), normalize_deferred_ids(child, name, ids)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn vector_account_auth() -> ProviderAuth {
+    ProviderAuth {
+        api_key: Some(ApiKeyAuth::custom(
+            "Vector account",
+            Arc::new(|input| {
+                let key = input
+                    .credential
+                    .and_then(|credential| credential.key.clone());
+                let account = input
+                    .credential
+                    .and_then(|credential| credential.env.as_ref())
+                    .and_then(|env| env.get("ACCOUNT_ID"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned);
+                Box::pin(async move {
+                    let auth = match (key, account) {
+                        (Some(key), Some(account)) => {
+                            let base_url = format!("https://account.test/{account}");
+                            (
+                                ModelAuth {
+                                    api_key: Some(key),
+                                    headers: None,
+                                    base_url: Some(base_url),
+                                },
+                                Some(
+                                    json!({"ACCOUNT_ID": account})
+                                        .as_object()
+                                        .cloned()
+                                        .unwrap_or_default(),
+                                ),
+                            )
+                        }
+                        (Some(key), None) => (
+                            ModelAuth {
+                                api_key: Some(key),
+                                headers: None,
+                                base_url: None,
+                            },
+                            None,
+                        ),
+                        (None, _) => (ModelAuth::default(), None),
+                    };
+                    Ok(Some(AuthResult {
+                        auth: auth.0,
+                        env: auth.1,
+                        source: None,
+                    }))
+                })
+            }),
+        )),
+        oauth: None,
+    }
+}
+
+async fn write_vector_account(credentials: &Arc<InMemoryCredentialStore>, account: &str) {
+    let account = account.to_owned();
+    credentials
+        .modify(
+            "faux",
+            Box::new(move |_| {
+                let key = format!("{account}-key");
+                let env = json!({"ACCOUNT_ID": account})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default();
+                Box::pin(async move {
+                    Some(Credential::ApiKey(ApiKeyCredential {
+                        key: Some(key.into()),
+                        env: Some(env),
+                    }))
+                })
+            }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("write vector account: {error}"));
+}
+
+fn deferred_vector_faux(case: &Value) -> FauxProvider {
+    let deferred = case.get("deferred").map(|options| FauxDeferredOptions {
+        pending_fetches: options
+            .get("pendingFetches")
+            .and_then(Value::as_u64)
+            .map_or(0, |count| {
+                usize::try_from(count).unwrap_or_else(|_| panic!("pendingFetches too large"))
+            }),
+        poll_after_ms: options.get("pollAfterMs").and_then(Value::as_u64),
+    });
+    let models = case
+        .get("models")
+        .and_then(Value::as_array)
+        .map_or_default(|definitions| {
+            definitions
+                .iter()
+                .map(|definition| FauxModelDefinition {
+                    id: definition["id"].as_str().unwrap_or("faux-1").to_owned(),
+                    name: definition
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    reasoning: false,
+                    context_window: 128_000,
+                    max_tokens: 16_384,
+                    input: None,
+                    rank: None,
+                    label: None,
+                })
+                .collect()
+        });
+    faux_provider_with_auth(
+        FauxOptions {
+            api: Some(String::from("faux")),
+            models,
+            deferred,
+            token_size: Some(FauxTokenSize {
+                min: Some(2),
+                max: Some(2),
+            }),
+            ..FauxOptions::default()
+        },
+        vector_account_auth(),
+    )
+    .unwrap_or_else(|error| panic!("deferred vector faux: {error}"))
+}
+
+fn deferred_state_value(faux: &FauxProvider) -> Value {
+    let state = faux
+        .state
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    json!({
+        "callCount": state.call_count,
+        "deferredFetchCount": state.deferred_fetch_count,
+        "cancelledDeferred": state.cancelled_deferred,
+    })
+}
+
+fn deferred_operation_output(
+    operation: &Value,
+    extra: Vec<(&str, Value)>,
+    faux: &FauxProvider,
+    ids: &[(String, String)],
+) -> Value {
+    let mut output = operation
+        .as_object()
+        .cloned()
+        .unwrap_or_else(|| panic!("operation object"));
+    for (key, value) in extra {
+        output.insert(key.to_owned(), value);
+    }
+    output.insert(String::from("state"), deferred_state_value(faux));
+    normalize_deferred_ids(&Value::Object(output), "", ids)
+}
+
+fn deferred_request(value: &Value) -> Option<DeferredRequest> {
+    match value {
+        Value::Bool(enabled) => Some(DeferredRequest::Enabled(*enabled)),
+        Value::Object(options) => Some(DeferredRequest::Options {
+            window: options
+                .get("window")
+                .and_then(Value::as_str)
+                .map(|window| match window {
+                    "15m" => DeferredWindow::Minutes15,
+                    "1h" => DeferredWindow::Hour1,
+                    "24h" => DeferredWindow::Hours24,
+                    other => panic!("unknown deferred window {other}"),
+                }),
+        }),
+        _ => None,
+    }
+}
+
+fn vector_model<'a>(faux: &'a FauxProvider, operation: &Value) -> &'a Model {
+    match operation.get("model").and_then(Value::as_str) {
+        Some(id) => faux
+            .model_by_id(id)
+            .unwrap_or_else(|| panic!("vector model {id}")),
+        None => faux.get_model(),
+    }
+}
+
+fn vector_handle(
+    request: &Value,
+    handles: &std::collections::HashMap<String, DeferredHandle>,
+    model: &Model,
+) -> DeferredHandle {
+    let reference = if let Some(reference) = request.as_str() {
+        reference
+    } else {
+        request["ref"]
+            .as_str()
+            .unwrap_or_else(|| panic!("handle ref"))
+    };
+    let mut handle = handles.get(reference).cloned().unwrap_or_else(|| {
+        DeferredHandle::new(
+            model.provider.as_str(),
+            model.id.clone(),
+            model.api.as_str(),
+            reference,
+        )
+    });
+    if let Some(set) = request.get("set").and_then(Value::as_object) {
+        if let Some(provider) = set.get("provider").and_then(Value::as_str) {
+            provider.clone_into(&mut handle.provider);
+        }
+        if let Some(model_id) = set.get("modelId").and_then(Value::as_str) {
+            model_id.clone_into(&mut handle.model_id);
+        }
+        if let Some(api) = set.get("api").and_then(Value::as_str) {
+            api.clone_into(&mut handle.api);
+        }
+        if let Some(id) = set.get("id").and_then(Value::as_str) {
+            id.clone_into(&mut handle.id);
+        }
+    }
+    handle
+}
+
+fn response_recorder(responses: &Arc<Mutex<Vec<Value>>>) -> ovo_ai::options::OnResponse {
+    let responses = Arc::clone(responses);
+    Arc::new(move |metadata, model| {
+        let responses = Arc::clone(&responses);
+        let record = json!({
+            "status": metadata.status,
+            "model": model.id,
+            "baseUrl": model.base_url,
+        });
+        Box::pin(async move {
+            responses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(record);
+        })
+    })
+}
+
+async fn drain_deferred_stream(mut stream: AssistantStream) -> (Vec<Value>, AssistantMessage) {
+    let mut terminals = Vec::new();
+    while let Some(event) = stream.next().await {
+        if matches!(
+            event,
+            AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. }
+        ) {
+            terminals.push(recorded_faux_event(&event, stream.partial()));
+        }
+    }
+    (terminals, stream.result().await)
+}
+
+/// One deferred vector case's replay state: the credential store, registry,
+/// current faux incarnation, handle aliases and recorded operation outputs.
+struct DeferredVectorReplay {
+    credentials: Arc<InMemoryCredentialStore>,
+    models: Arc<Models>,
+    faux: FauxProvider,
+    ctx: Context,
+    handles: std::collections::HashMap<String, DeferredHandle>,
+    handle_ids: Vec<(String, String)>,
+    operations: Vec<Value>,
+}
+
+impl DeferredVectorReplay {
+    async fn new(case: &Value, ctx: Context) -> Self {
+        let credentials = Arc::new(InMemoryCredentialStore::new());
+        write_vector_account(&credentials, "default").await;
+        let store: Arc<dyn CredentialStore> = Arc::<InMemoryCredentialStore>::clone(&credentials);
+        let mut create = CreateModelsOptions::default();
+        create.credentials = Some(store);
+        let models = create_models(create);
+        let faux = deferred_vector_faux(case);
+        models.set_provider(Arc::clone(&faux.provider));
+        Self {
+            credentials,
+            models,
+            faux,
+            ctx,
+            handles: std::collections::HashMap::new(),
+            handle_ids: Vec::new(),
+            operations: Vec::new(),
+        }
+    }
+
+    fn observe(&mut self, operation: &Value, extra: Vec<(&str, Value)>) {
+        let output = deferred_operation_output(operation, extra, &self.faux, &self.handle_ids);
+        self.operations.push(output);
+    }
+
+    fn queue(&mut self, operation: &Value) {
+        let count = Arc::new(Mutex::new(0usize));
+        let text = operation["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("queue text"))
+            .to_owned();
+        let count_factory = operation
+            .get("countFactory")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        self.faux
+            .append_responses(vec![FauxResponseStep::Factory(Box::new(
+                move |_context, _options, _state, _model| {
+                    let count = Arc::clone(&count);
+                    let text = text.clone();
+                    Box::pin(async move {
+                        let mut executions = count
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        *executions += 1;
+                        let suffix = if count_factory {
+                            format!("-{executions}")
+                        } else {
+                            String::new()
+                        };
+                        drop(executions);
+                        Ok(faux_assistant_message_with(
+                            vec![faux_text(&format!("{text}{suffix}"))],
+                            &FauxMessageOptions {
+                                timestamp: Some(1234),
+                                ..FauxMessageOptions::default()
+                            },
+                        ))
+                    })
+                },
+            ))]);
+        self.observe(operation, Vec::new());
+    }
+
+    async fn account(&mut self, operation: &Value) {
+        write_vector_account(
+            &self.credentials,
+            operation["account"]
+                .as_str()
+                .unwrap_or_else(|| panic!("account")),
+        )
+        .await;
+        self.observe(operation, Vec::new());
+    }
+
+    fn restart(&mut self, case: &Value, operation: &Value) {
+        self.faux = deferred_vector_faux(case);
+        self.models.set_provider(Arc::clone(&self.faux.provider));
+        self.observe(operation, Vec::new());
+    }
+
+    async fn submit(&mut self, operation: &Value) {
+        let model = vector_model(&self.faux, operation).clone();
+        let mut options = SimpleStreamOptions::default();
+        options.deferred = operation.get("deferred").and_then(deferred_request);
+        options.base.signal = aborted_signal(operation);
+        let stream = self.models.stream_simple(&model, &self.ctx, Some(options));
+        let (terminals, message) = drain_deferred_stream(stream).await;
+        if let Some(handle) = message.deferred.clone() {
+            let alias = operation["as"]
+                .as_str()
+                .unwrap_or_else(|| panic!("submit alias"))
+                .to_owned();
+            if !self
+                .handle_ids
+                .iter()
+                .any(|(actual, _)| actual == &handle.id)
+            {
+                self.handle_ids.push((handle.id.clone(), alias.clone()));
+            }
+            self.handles.insert(alias, handle);
+        }
+        self.observe(
+            operation,
+            vec![
+                ("terminals", Value::Array(terminals)),
+                ("message", message_value(message)),
+            ],
+        );
+    }
+
+    async fn fetch(&mut self, operation: &Value) {
+        let model = vector_model(&self.faux, operation).clone();
+        let handle = vector_handle(&operation["handle"], &self.handles, &model);
+        let mut options = DeferredFetchOptions {
+            wait: operation.get("wait").and_then(Value::as_u64),
+            ..DeferredFetchOptions::default()
+        };
+        options.base.signal = aborted_signal(operation);
+        let responses = Arc::new(Mutex::new(Vec::new()));
+        if vector_flag(operation, "onResponse") {
+            options.base.on_response = Some(response_recorder(&responses));
+        }
+        let stream = self.models.stream_deferred(&model, &handle, Some(options));
+        let (terminals, message) = drain_deferred_stream(stream).await;
+        let mut extra = vec![
+            ("terminals", Value::Array(terminals)),
+            ("message", message_value(message)),
+        ];
+        if vector_flag(operation, "onResponse") {
+            extra.push(("onResponse", recorded_responses(&responses)));
+        }
+        self.observe(operation, extra);
+    }
+
+    async fn cancel(&mut self, operation: &Value) {
+        let model = vector_model(&self.faux, operation).clone();
+        let handle = vector_handle(&operation["handle"], &self.handles, &model);
+        let responses = Arc::new(Mutex::new(Vec::new()));
+        let times = operation.get("times").and_then(Value::as_u64).unwrap_or(1);
+        let mut results = Vec::new();
+        for _ in 0..times {
+            let mut options = RequestOptions::default();
+            if vector_flag(operation, "onResponse") {
+                options.on_response = Some(response_recorder(&responses));
+            }
+            match self
+                .models
+                .cancel_deferred(&model, &handle, Some(options))
+                .await
+            {
+                Ok(()) => results.push(json!({"ok": true})),
+                Err(error) => results.push(json!({
+                    "error": {
+                        "code": error.code.as_str(),
+                        "message": error.to_string(),
+                    }
+                })),
+            }
+        }
+        let mut extra = vec![("results", Value::Array(results))];
+        if vector_flag(operation, "onResponse") {
+            extra.push(("onResponse", recorded_responses(&responses)));
+        }
+        self.observe(operation, extra);
+    }
+
+    async fn run(mut self, case: &Value) -> Vec<Value> {
+        for operation in case["operations"].as_array().cloned().unwrap_or_default() {
+            match operation["op"].as_str().unwrap_or_else(|| panic!("op")) {
+                "queue" => self.queue(&operation),
+                "account" => self.account(&operation).await,
+                "restart" => self.restart(case, &operation),
+                "submit" => self.submit(&operation).await,
+                "fetch" => self.fetch(&operation).await,
+                "cancel" => self.cancel(&operation).await,
+                other => panic!("unknown deferred vector op {other}"),
+            }
+        }
+        self.operations
+    }
+}
+
+fn vector_flag(operation: &Value, name: &str) -> bool {
+    operation.get(name).and_then(Value::as_bool) == Some(true)
+}
+
+fn aborted_signal(operation: &Value) -> Option<CancellationToken> {
+    if !vector_flag(operation, "abort") {
+        return None;
+    }
+    let signal = CancellationToken::new();
+    signal.cancel();
+    Some(signal)
+}
+
+fn recorded_responses(responses: &Arc<Mutex<Vec<Value>>>) -> Value {
+    Value::Array(
+        responses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone(),
+    )
+}
+
+/// parity: AI-DEFERRED
+#[tokio::test]
+async fn faux_replays_upstream_deferred_vectors() {
+    let vectors = vector("vectors/ai/deferred.json");
+    let ctx = context(vectors["context"].clone());
+    let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
+    assert!(!cases.is_empty(), "no deferred cases");
+    for case in &cases {
+        let name = case["name"].as_str().unwrap_or("?");
+        let replay = DeferredVectorReplay::new(case, ctx.clone()).await;
+        let got = Value::Array(replay.run(case).await);
+        let want = case["operations"].clone();
+        assert!(
+            js_value_eq(&got, &want),
+            "{name}: operations\n  got:  {got}\n  want: {want}"
         );
     }
 }
@@ -1186,7 +1716,7 @@ async fn factory_sees_the_simple_reasoning_option() {
     use ovo_ai::types::model::ThinkingLevel;
 
     let (models, faux) = seeded();
-    let seen = Arc::new(std::sync::Mutex::new(None));
+    let seen = Arc::new(Mutex::new(None));
     let recorder = Arc::clone(&seen);
     faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
         move |_context, options, _state, _model| {

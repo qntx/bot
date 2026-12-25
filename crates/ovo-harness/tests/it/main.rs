@@ -68,6 +68,53 @@ fn provider() -> FauxProvider {
     faux_provider(FauxOptions::default()).expect("faux provider")
 }
 
+#[tokio::test]
+async fn harness_provider_composition_forwards_deferred_requests() {
+    let faux = provider();
+    let models = create_models(CreateModelsOptions::default());
+    models.set_provider(Arc::clone(&faux.provider));
+    let load = ovo_config::ModelsConfig::parse(
+        r#"{"providers":{"faux":{"baseUrl":"https://configured.test"}}}"#,
+        std::path::Path::new("models.json"),
+    );
+    assert!(load.error.is_none(), "{:?}", load.error);
+    let runner: Arc<dyn ovo_ai::auth::config_value::CommandRunner> = Arc::new(catalog::NoCommands);
+    let cache = Arc::new(ovo_ai::auth::config_value::CommandCache::default());
+    let apis = std::collections::BTreeMap::new();
+    let diagnostics =
+        ovo_harness::providers::compose_providers(&models, &load, &runner, &cache, &apis);
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+
+    let model = models
+        .get_model("faux", "faux-1")
+        .expect("composed faux model");
+    faux.set_responses(vec![text_message("deferred through harness composition")]);
+    let mut submit = ovo_ai::options::SimpleStreamOptions::default();
+    submit.deferred = Some(ovo_ai::options::DeferredRequest::Enabled(true));
+    let submitted = models
+        .stream_simple(
+            &model,
+            &ovo_ai::types::context::Context::default(),
+            Some(submit),
+        )
+        .result()
+        .await;
+    let handle = submitted.deferred.clone().expect("submission handle");
+    let fetched = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(
+        fetched.stop_reason,
+        ovo_ai::types::content::StopReason::Stop
+    );
+    models
+        .cancel_deferred(&model, &handle, None)
+        .await
+        .expect("cancel through harness composition");
+    assert_eq!(
+        faux.state.lock().expect("faux state").cancelled_deferred,
+        vec![handle]
+    );
+}
+
 fn text_message(text: &str) -> FauxResponseStep {
     FauxResponseStep::Message(Box::new(faux_assistant_message_with(
         vec![faux_text(text)],

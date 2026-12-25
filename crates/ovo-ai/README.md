@@ -77,6 +77,30 @@ uncompressed JSON bytes, grammar map and current provider effort. The token
 claim selects the account for routing only. Preparation performs no login,
 network request or credential write.
 
+## Deferred responses
+
+Providers can expose pi 1.10.0's deferred-response methods through optional
+`fetch_deferred` and `cancel_deferred` implementations. At this pin only the
+faux test provider implements them. A caller opts in to deferred submission
+with `SimpleStreamOptions::deferred`; `DeferredRequest` is either a boolean or
+an options object whose window is exactly `15m`, `1h` or `24h`. A deferred
+terminal carries a `DeferredHandle`.
+
+`Models::stream_deferred` resumes a handle as an `AssistantStream`,
+`Models::fetch_deferred` awaits the same stream's terminal message, and
+`Models::cancel_deferred` cancels it. Dispatch routes by the supplied `Model`,
+not by fields stored in the handle, checks provider capability before
+authentication, then reports a missing or incapable per-API implementation in
+the operation-specific stream or typed error, and forwards the effective
+model plus the authenticated headers, identity, environment, signal and
+response callback.
+`DeferredFetchOptions` adds an optional `wait` in milliseconds to the shared
+request options; the default, like explicit zero, performs one status check.
+There is no automatic polling. Faux keeps the completed scripted response in
+memory, so repeated fetches return the same terminal message until the faux
+provider instance is recreated or the process restarts; repeated cancellation is
+still recorded and invokes the response callback.
+
 ## Quick start
 
 ```rust,no_run
