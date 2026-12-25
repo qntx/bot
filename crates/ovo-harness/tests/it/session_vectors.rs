@@ -22,7 +22,7 @@ use ovo_tools::{LocalExecutor, UserBashResult};
 use serde_json::{Map, Value, json};
 
 use super::support::{
-    TokioSpawn, VectorSources, align_duration_presence, assert_json_equal, faux_for,
+    VectorSources, Workers, align_duration_presence, assert_json_equal, bounded, faux_for,
     has_masked_field, mask_wall_clock, normalize_root, normalize_root_text, padded_root, pi_to_ovo,
     record_event, request_recorder, session_lines, sorted_session_files, strings, thinking,
     thinking_wire,
@@ -868,12 +868,13 @@ pub(super) async fn run_case(case: &Value) -> usize {
                 SettingsManager::load(&ovo_config::AgentDir::new(agent.clone()), &work, true)
             },
         );
+        let workers = Arc::new(Workers::default());
         let mut options = AgentSessionOptions::new(
             work.clone(),
             Arc::clone(&models),
             settings_manager,
             Arc::new(LocalExecutor::new()),
-            Arc::new(TokioSpawn),
+            workers.clone(),
             sources.clone(),
             PathBuf::from(
                 input
@@ -942,6 +943,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
                 .and_then(Value::as_array)
                 .cloned()
                 .unwrap_or_default();
+            let at_end = actions.iter().any(|action| action["on"] == "agent_end");
             let after_idle = prompt_input
                 .get("afterIdle")
                 .and_then(Value::as_array)
@@ -996,6 +998,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
                 prompt_options.images = vector_images(prompt_input.get("images"));
                 prompt_options.streaming_behavior =
                     vector_streaming_behavior(prompt_input.get("streamingBehavior"));
+                let mut release = at_end.then(|| workers.hold_post_run());
                 let prompt_result = runtime
                     .prompt(
                         prompt_input
@@ -1013,7 +1016,13 @@ pub(super) async fn run_case(case: &Value) -> usize {
                         loop {
                             tokio::select! {
                                 biased;
-                                event = subscription.next() => {
+                                event = async {
+                                    if release.is_some() {
+                                        bounded(&runtime, subscription.next()).await
+                                    } else {
+                                        subscription.next().await
+                                    }
+                                } => {
                                     if let Some(event) = event {
                                         handle_prompt_event(
                                             &runtime,
@@ -1025,6 +1034,11 @@ pub(super) async fn run_case(case: &Value) -> usize {
                                             &mut events,
                                         )
                                         .await;
+                                        if matches!(event, SessionEvent::AgentEnd { .. })
+                                            && let Some(release) = release.take()
+                                        {
+                                            release.send(()).expect("post-run");
+                                        }
                                     }
                                 }
                                 next = run.next() => {
@@ -1123,6 +1137,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
                     }
                 }
             }
+            workers.join().await;
             let print = error.as_ref().map_or_else(
                 || print_outcome(&runtime),
                 |error| json!({"stdout":"","stderr":format!("{error}\n"),"exitCode":1}),

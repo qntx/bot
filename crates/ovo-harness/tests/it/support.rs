@@ -4,8 +4,8 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use futures::StreamExt as _;
 use futures::future::BoxFuture;
+use futures::{FutureExt as _, StreamExt as _};
 use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::model::{ModelThinkingLevel, ThinkingLevel};
 use ovo_harness::{
@@ -16,6 +16,7 @@ use ovo_testkit::faux::{
 };
 use ovo_testkit::support::js_value_eq;
 use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
 
 /// `scenarioRoot` in generate-harness.ts: the scenario root is exactly 128
 /// characters long on every machine (a padding directory inside the mkdtemp
@@ -56,6 +57,71 @@ pub(super) async fn prompt_run(
     images: Vec<ovo_ai::types::content::ImageContent>,
 ) -> PromptRun {
     prompt_started(session, text, images).await.expect("prompt")
+}
+
+pub(super) async fn step(session: &AgentSession) {
+    assert!(
+        matches!(
+            session.read_session(|_| ()).await,
+            Ok(()) | Err(ovo_harness::WriteError::Closed)
+        ),
+        "writer fence failed"
+    );
+    tokio::time::advance(std::time::Duration::from_millis(1)).await;
+}
+
+pub(super) async fn bounded<T>(session: &AgentSession, future: impl Future<Output = T>) -> T {
+    tokio::pin!(future);
+    for _ in 0..4096 {
+        if let Some(value) = future.as_mut().now_or_never() {
+            return value;
+        }
+        step(session).await;
+    }
+    panic!("exceeded 4096 steps");
+}
+
+#[derive(Default)]
+pub(super) struct Workers {
+    tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
+    post_run: Mutex<Option<oneshot::Receiver<()>>>,
+}
+
+impl ovo_agent::Spawn for Workers {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        let mut tasks = self.tasks.lock().expect("tasks");
+        // A prompt spawns its agent driver first and its post-run loop second.
+        let handle = if tasks.len() == 1
+            && let Some(release) = self.post_run.lock().expect("post-run").take()
+        {
+            tokio::spawn(async move {
+                release.await.expect("release post-run");
+                task.await;
+            })
+        } else {
+            tokio::spawn(task)
+        };
+        tasks.push(handle);
+    }
+}
+
+impl Workers {
+    pub(super) fn hold_post_run(&self) -> oneshot::Sender<()> {
+        let (release, wait) = oneshot::channel();
+        *self.post_run.lock().expect("post-run") = Some(wait);
+        release
+    }
+
+    pub(super) async fn join(&self) {
+        let handles = std::mem::take(&mut *self.tasks.lock().expect("tasks"));
+        for task in handles {
+            task.await.expect("worker");
+        }
+        assert!(
+            self.tasks.lock().expect("tasks").is_empty(),
+            "outstanding workers"
+        );
+    }
 }
 
 pub(super) struct TokioSpawn;

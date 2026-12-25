@@ -1,8 +1,8 @@
 //! Public session traces under event backpressure.
 
 use std::fmt::Write;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures::{FutureExt, Stream, StreamExt};
@@ -16,29 +16,8 @@ use proptest::prelude::*;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
+use super::support::{Workers, bounded, step};
 use super::{provider, runtime, support, text_message, waiting_step};
-
-async fn step(session: &AgentSession) {
-    assert!(
-        matches!(
-            session.read_session(|_| ()).await,
-            Ok(()) | Err(ovo_harness::WriteError::Closed)
-        ),
-        "writer fence failed"
-    );
-    tokio::time::advance(Duration::from_millis(1)).await;
-}
-
-async fn bounded<T>(session: &AgentSession, future: impl Future<Output = T>) -> T {
-    tokio::pin!(future);
-    for _ in 0..4096 {
-        if let Some(value) = future.as_mut().now_or_never() {
-            return value;
-        }
-        step(session).await;
-    }
-    panic!("exceeded 4096 steps");
-}
 
 type Events = Box<dyn Stream<Item = SessionEvent> + Send + Unpin>;
 
@@ -446,29 +425,6 @@ async fn compaction_end_is_last_during_shell_output() {
     })
     .await
     .expect("compaction retirement timed out");
-}
-
-#[derive(Default)]
-struct Workers(Mutex<Vec<tokio::task::JoinHandle<()>>>);
-
-impl ovo_agent::Spawn for Workers {
-    fn spawn(&self, task: futures::future::BoxFuture<'static, ()>) {
-        self.0.lock().expect("tasks").push(tokio::spawn(task));
-    }
-}
-
-impl Workers {
-    async fn join(&self) {
-        let handles = std::mem::take(&mut *self.0.lock().expect("tasks"));
-        for task in handles {
-            task.await.expect("worker");
-        }
-        assert_eq!(
-            self.0.lock().expect("tasks").len(),
-            0,
-            "outstanding workers"
-        );
-    }
 }
 
 async fn full_commands(close: bool) {
