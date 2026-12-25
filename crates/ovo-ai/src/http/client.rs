@@ -631,7 +631,8 @@ pub(crate) async fn read_capped_body(
                 let remaining = cap - out.len();
                 out.extend(chunk.iter().copied().take(remaining));
             }
-            Ok(None) | Err(_) => break,
+            Ok(None) => break,
+            Err(error) => return Err(SendError::Request(error)),
         }
     }
     Ok(String::from_utf8_lossy(&out).into_owned())
