@@ -1579,9 +1579,7 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
         .find(|detail| {
             detail
                 .get("@type")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .ends_with("google.rpc.ErrorInfo")
+                .is_some_and(|value| js_string_conversion_ends_with(value, "google.rpc.ErrorInfo"))
         })
         .and_then(|detail| detail.get("reason"))
         .and_then(Value::as_str)
@@ -1589,11 +1587,9 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
     let violations = details
         .iter()
         .find(|detail| {
-            detail
-                .get("@type")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .ends_with("google.rpc.QuotaFailure")
+            detail.get("@type").is_some_and(|value| {
+                js_string_conversion_ends_with(value, "google.rpc.QuotaFailure")
+            })
         })
         .and_then(|detail| detail.get("violations"))
         .and_then(Value::as_array);
@@ -1623,6 +1619,20 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
         false,
         message_len,
     )
+}
+
+/// Whether JavaScript `String(value)` ends with `suffix` for a JSON value.
+/// Arrays join their elements with commas, so only their last element can
+/// determine the suffix; plain objects, numbers, booleans and null cannot
+/// end in the alphabetic detail-type suffixes used upstream.
+fn js_string_conversion_ends_with(value: &Value, suffix: &str) -> bool {
+    match value {
+        Value::String(text) => text.ends_with(suffix),
+        Value::Array(items) => items
+            .last()
+            .is_some_and(|last| js_string_conversion_ends_with(last, suffix)),
+        _ => false,
+    }
 }
 
 fn is_allowance_violation(violation: &Value) -> bool {

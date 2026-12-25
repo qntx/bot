@@ -1,5 +1,12 @@
 //! Bounded streaming extraction of the Google RPC error fields used by
 //! the Interactions error classifier.
+//!
+//! The complete wire body must influence classification, while display and
+//! retained facts remain bounded. This is deliberately a fact extractor
+//! rather than a tokenizing JSON parser: tokenizing parsers materialize a
+//! whole string before reporting it, which would again make one long
+//! `message` or `quotaValue` the memory bound. The slice boundary also
+//! rules out a new third-party parser dependency.
 
 use std::collections::VecDeque;
 use std::sync::LazyLock;
@@ -11,7 +18,7 @@ use crate::http::client::SendError;
 use crate::http::error_body::MAX_PROVIDER_ERROR_BODY_CHARS;
 use crate::text::is_js_whitespace;
 
-const MAX_DEPTH: usize = 64;
+const MAX_DEPTH: usize = 128;
 const KEY_CAP: usize = 256;
 const FACT_CAP: usize = 1024;
 const MESSAGE_CAP: usize = MAX_PROVIDER_ERROR_BODY_CHARS * 3 + 3;
@@ -435,6 +442,20 @@ impl Key {
             _ => Self::Other,
         }
     }
+
+    const fn bit(self) -> u16 {
+        match self {
+            Self::Error => 1 << 0,
+            Self::Details => 1 << 1,
+            Self::Violations => 1 << 2,
+            Self::Message => 1 << 3,
+            Self::Type => 1 << 4,
+            Self::Reason => 1 << 5,
+            Self::QuotaId => 1 << 6,
+            Self::QuotaValue => 1 << 7,
+            Self::Other => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -449,8 +470,15 @@ struct Container {
     segment: Option<Key>,
     /// Direct array values completed before the current one.
     next_index: usize,
+    /// Relevant keys already seen in this object. JSON.parse keeps the
+    /// last duplicate member, so a repeated extraction key resets the
+    /// earlier value before the new one is read.
+    seen_keys: u16,
     detail: Option<DetailScan>,
     violation: Option<ViolationScan>,
+    /// Recursive `String(array)` suffix state when this array is the
+    /// `@type` value or a direct element of such an array.
+    type_tail: Option<ArrayTypeTail>,
 }
 
 #[derive(Default)]
@@ -468,6 +496,18 @@ struct DetailScan {
 struct ViolationScan {
     quota_id_allowance: bool,
     quota_limit_zero: bool,
+}
+
+/// Whether the conversion of the last completed array element ends with
+/// each upstream detail-type suffix. `String(array)` joins elements with
+/// commas, so only the final element can determine either suffix; nested
+/// arrays recurse by the same rule. Empty and non-string scalar conversions
+/// cannot end in either alphabetic suffix.
+#[derive(Default)]
+struct ArrayTypeTail {
+    root: bool,
+    error_info: bool,
+    quota_failure: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1792,6 +1832,16 @@ impl ErrorJsonScanner {
         });
         let path = self.path_segments();
         let extraction_active = self.extraction_active();
+        let capture = self.capture_for_value();
+        let parent_type_tail = self.stack.last().is_some_and(|parent| {
+            parent.kind == ContainerKind::Array && parent.type_tail.is_some()
+        });
+        let type_tail = (kind == ContainerKind::Array
+            && (capture == Capture::DetailType || parent_type_tail))
+            .then(|| ArrayTypeTail {
+                root: capture == Capture::DetailType,
+                ..ArrayTypeTail::default()
+            });
         let detail = (extraction_active
             && kind == ContainerKind::Object
             && self
@@ -1813,8 +1863,10 @@ impl ErrorJsonScanner {
             key: None,
             segment,
             next_index: 0,
+            seen_keys: 0,
             detail,
             violation,
+            type_tail,
         });
     }
 
@@ -1823,12 +1875,24 @@ impl ErrorJsonScanner {
             self.invalid = true;
             return;
         };
+        let type_tail = container
+            .type_tail
+            .as_ref()
+            .map_or((false, false, false), |tail| {
+                (tail.root, tail.error_info, tail.quota_failure)
+            });
         if let Some(violation) = container.violation {
             self.complete_violation(violation);
         }
         if let Some(detail) = container.detail {
             self.complete_detail(detail);
         }
+        let (root, error_info, quota_failure) = type_tail;
+        if root && let Some(detail) = self.nearest_detail() {
+            detail.error_info_type = error_info;
+            detail.quota_failure_type = quota_failure;
+        }
+        self.record_type_tail_value(error_info, quota_failure);
         self.after_value();
     }
 
@@ -1960,15 +2024,25 @@ impl ErrorJsonScanner {
             } else {
                 Key::parse(&text.text)
             };
+            let mut duplicate = false;
             if let Some(container) = self.stack.last_mut() {
+                let bit = parsed.bit();
+                duplicate = bit != 0 && container.seen_keys & bit != 0;
+                container.seen_keys |= bit;
                 container.key = Some(parsed);
                 self.state = State::ObjectColon;
             } else {
                 self.invalid = true;
             }
+            if duplicate {
+                self.reset_duplicate_key(parsed);
+            }
             return;
         }
+        let type_error_info = text.tail.ends_with(b"google.rpc.ErrorInfo", false);
+        let type_quota_failure = text.tail.ends_with(b"google.rpc.QuotaFailure", false);
         self.record_text(capture, text, message_facts);
+        self.record_type_tail_value(type_error_info, type_quota_failure);
         self.after_value();
     }
 
@@ -1997,7 +2071,75 @@ impl ErrorJsonScanner {
         if primitive.capture == Capture::ViolationQuotaValue {
             self.record_quota_value_zero(zero);
         }
+        self.record_type_tail_value(false, false);
         self.after_value();
+    }
+
+    fn record_type_tail_value(&mut self, error_info: bool, quota_failure: bool) {
+        let Some(parent) = self.stack.last_mut() else {
+            return;
+        };
+        if parent.kind == ContainerKind::Array
+            && let Some(tail) = parent.type_tail.as_mut()
+        {
+            tail.error_info = error_info;
+            tail.quota_failure = quota_failure;
+        }
+    }
+
+    fn reset_duplicate_key(&mut self, key: Key) {
+        let path = self.path_segments();
+        if key == Key::Error && path.is_empty() && self.extraction_active() {
+            self.reset_error_extraction();
+        }
+        if path == [Key::Error] {
+            match key {
+                Key::Message => {
+                    self.facts.message = None;
+                    self.facts.message_facts = MessageFacts::default();
+                }
+                Key::Details => self.reset_details_extraction(),
+                _ => {}
+            }
+        }
+        let Some(container) = self.stack.last_mut() else {
+            return;
+        };
+        if let Some(detail) = container.detail.as_mut() {
+            match key {
+                Key::Type => {
+                    detail.error_info_type = false;
+                    detail.quota_failure_type = false;
+                }
+                Key::Reason => detail.reason = None,
+                Key::Violations => {
+                    detail.selected_violation = None;
+                    detail.selected_is_allowance = false;
+                }
+                _ => {}
+            }
+        }
+        if let Some(violation) = container.violation.as_mut() {
+            match key {
+                Key::QuotaId => violation.quota_id_allowance = false,
+                Key::QuotaValue => violation.quota_limit_zero = false,
+                _ => {}
+            }
+        }
+    }
+
+    fn reset_error_extraction(&mut self) {
+        self.facts.message = None;
+        self.facts.message_facts = MessageFacts::default();
+        self.reset_details_extraction();
+    }
+
+    fn reset_details_extraction(&mut self) {
+        self.facts.reason = None;
+        self.facts.quota_allowance = false;
+        self.facts.quota_limit_zero = false;
+        self.error_info_detail_seen = false;
+        self.quota_detail_seen = false;
     }
 
     fn record_text(
@@ -2013,8 +2155,8 @@ impl ErrorJsonScanner {
             }
             Capture::DetailType => {
                 if let Some(detail) = self.nearest_detail() {
-                    detail.error_info_type |= text.tail.ends_with(b"google.rpc.ErrorInfo", false);
-                    detail.quota_failure_type |=
+                    detail.error_info_type = text.tail.ends_with(b"google.rpc.ErrorInfo", false);
+                    detail.quota_failure_type =
                         text.tail.ends_with(b"google.rpc.QuotaFailure", false);
                 }
             }
@@ -2027,7 +2169,7 @@ impl ErrorJsonScanner {
             }
             Capture::ViolationQuotaId => {
                 if let Some(violation) = self.nearest_violation() {
-                    violation.quota_id_allowance |= text.quota_id_allowance;
+                    violation.quota_id_allowance = text.quota_id_allowance;
                 }
             }
             Capture::ViolationQuotaValue => {
@@ -2061,9 +2203,16 @@ impl ErrorJsonScanner {
 
     fn complete_violation(&mut self, violation: ViolationScan) {
         let allowance = violation.quota_id_allowance;
+        let first_element = self
+            .stack
+            .last()
+            .is_some_and(|parent| parent.next_index == 0);
         if let Some(detail) = self.nearest_detail() {
-            let replace =
-                detail.selected_violation.is_none() || (!detail.selected_is_allowance && allowance);
+            let replace = if allowance {
+                detail.selected_violation.is_none() || !detail.selected_is_allowance
+            } else {
+                detail.selected_violation.is_none() && first_element
+            };
             if replace {
                 detail.selected_violation = Some(violation);
                 detail.selected_is_allowance = allowance;
@@ -2392,6 +2541,120 @@ mod tests {
             }
             assert_eq!(scan.finish(), (valid, zero), "{text:?}");
         }
+    }
+
+    #[test]
+    fn scanner_type_arrays_use_javascript_string_conversion() {
+        let direct = concat!(
+            "{\"error\":{\"message\":\"denied\",\"details\":[",
+            "{\"@type\":[\"type.googleapis.com/google.rpc.ErrorInfo\"],\"reason\":\"SERVICE_DISABLED\"}",
+            "]}}"
+        );
+        let direct_facts = scan_chunks(direct, 2);
+        assert!(direct_facts.valid);
+        assert_eq!(direct_facts.reason.as_deref(), Some("SERVICE_DISABLED"));
+
+        let nested = concat!(
+            "{\"error\":{\"message\":\"denied\",\"details\":[",
+            "{\"@type\":[null,[\"type.googleapis.com/google.rpc.ErrorInfo\"]],\"reason\":\"SERVICE_DISABLED\"}",
+            "]}}"
+        );
+        let nested_facts = scan_chunks(nested, 2);
+        assert!(nested_facts.valid);
+        assert_eq!(nested_facts.reason.as_deref(), Some("SERVICE_DISABLED"));
+
+        let trailing_null = concat!(
+            "{\"error\":{\"message\":\"denied\",\"details\":[",
+            "{\"@type\":[\"type.googleapis.com/google.rpc.ErrorInfo\",null],\"reason\":\"SERVICE_DISABLED\"}",
+            "]}}"
+        );
+        let trailing_facts = scan_chunks(trailing_null, 2);
+        assert!(trailing_facts.valid);
+        assert!(trailing_facts.reason.is_none());
+    }
+
+    #[test]
+    fn scanner_nonobject_first_violation_is_selected() {
+        let body = concat!(
+            "{\"error\":{\"message\":\"quota\",\"details\":[",
+            "{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",",
+            "\"violations\":[false,{\"quotaId\":\"OtherQuota\",\"quotaValue\":\"0\"}]}",
+            "]}}"
+        );
+        let facts = scan_chunks(body, 2);
+        assert!(facts.valid);
+        assert!(!facts.quota_limit_zero);
+    }
+
+    #[test]
+    fn scanner_uses_the_documented_json_depth_limit() {
+        let mut padding = String::from("1");
+        for _ in 0..100 {
+            padding = format!("[{padding}]");
+        }
+        let body = format!("{{\"error\":{{\"message\":\"edge\",\"padding\":{padding}}}}}");
+        let facts = scan_chunks(&body, 3);
+        assert!(facts.valid);
+    }
+
+    #[test]
+    fn scanner_duplicate_leaf_keys_use_the_last_value() {
+        let quota_body = concat!(
+            "{\"error\":{\"message\":\"quota\",\"details\":[",
+            "{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[",
+            "{\"quotaId\":\"GenerateRequestsPerDayPerUserPerProject\",\"quotaId\":\"OtherQuota\",\"quotaValue\":\"7\"}",
+            "]}]}}"
+        );
+        let quota_facts = scan_chunks(quota_body, 2);
+        assert!(quota_facts.valid);
+        assert!(!quota_facts.quota_allowance);
+
+        let type_body = concat!(
+            "{\"error\":{\"message\":\"denied\",\"details\":[",
+            "{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\",\"@type\":\"type.googleapis.com/other\"}",
+            "]}}"
+        );
+        let type_facts = scan_chunks(type_body, 2);
+        assert!(type_facts.valid);
+        assert!(type_facts.reason.is_none());
+    }
+
+    #[test]
+    fn scanner_duplicate_container_keys_use_the_last_value() {
+        let violations_body = concat!(
+            "{\"error\":{\"message\":\"quota\",\"details\":[",
+            "{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",",
+            "\"violations\":[{\"quotaId\":\"GenerateRequestsPerDayPerUserPerProject\",\"quotaValue\":\"7\"}],",
+            "\"violations\":[]}",
+            "]}}"
+        );
+        let violation_facts = scan_chunks(violations_body, 2);
+        assert!(violation_facts.valid);
+        assert!(!violation_facts.quota_allowance);
+
+        let details_body = concat!(
+            "{\"error\":{\"message\":\"quota\",",
+            "\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerDayPerUserPerProject\",\"quotaValue\":\"7\"}]}],",
+            "\"details\":[]}}"
+        );
+        let detail_facts = scan_chunks(details_body, 2);
+        assert!(detail_facts.valid);
+        assert!(!detail_facts.quota_allowance);
+
+        let error_body = concat!(
+            "{\"error\":{\"message\":\"first\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{\"quotaId\":\"GenerateRequestsPerDayPerUserPerProject\",\"quotaValue\":\"7\"}]}]},",
+            "\"error\":{\"message\":\"second\"}}"
+        );
+        let error_facts = scan_chunks(error_body, 2);
+        assert!(error_facts.valid);
+        assert_eq!(
+            error_facts
+                .message
+                .as_ref()
+                .map(|message| message.text.as_str()),
+            Some("second")
+        );
+        assert!(!error_facts.quota_allowance);
     }
 
     #[test]

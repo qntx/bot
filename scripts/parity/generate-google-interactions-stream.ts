@@ -407,6 +407,21 @@ const longQuotaValueBody = (quotaValue: string): string =>
 const longZeroStringQuotaBody = longQuotaValueBody(longQuotaValue);
 const longNonzeroStringQuotaBody = longQuotaValueBody(longNonzeroQuotaValue);
 const longZeroPrimitiveQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"OtherQuota","quotaValue":0.${"0".repeat(180)}e12}]}]}}`;
+const arrayTypeErrorInfoBody = JSON.stringify({
+  error: {
+    message: "Permission denied.",
+    details: [
+      {
+        "@type": ["type.googleapis.com/google.rpc.ErrorInfo"],
+        reason: "SERVICE_DISABLED",
+      },
+    ],
+  },
+});
+const largeArrayTypeQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":["type.googleapis.com/google.rpc.QuotaFailure"],"violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"9"}]}]}}`;
+const largeFirstNonobjectViolationBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[false,{"quotaId":"OtherQuota","quotaValue":"0"}]}]}}`;
+const duplicateDetailsLastWinsBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"9"}]}],"details":[]}}`;
+const duplicateQuotaIdLastWinsBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaId":"OtherQuota","quotaValue":"9"}]}]}}`;
 
 const chunksEvery = (text: string, size: number): string[] => {
   const bytes = Buffer.from(text, "utf8");
@@ -738,6 +753,10 @@ const CASES: Case[] = [
     responses: [failure(403, largeSseErrorInfoBody)],
   },
   {
+    name: "http-403-array-type-errorinfo",
+    responses: [failure(403, arrayTypeErrorInfoBody)],
+  },
+  {
     name: "http-429-large-sse-quota-envelope-is-monthly-reset",
     responses: [failure(429, largeSseQuotaBody), success(textFrames("unreachable", "completed"))],
     maxRetries: 1,
@@ -859,6 +878,38 @@ const CASES: Case[] = [
     name: "http-429-large-json-long-nonzero-quota-string-retries",
     responses: [
       failure(429, longNonzeroStringQuotaBody),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-array-type-quota-is-monthly-reset",
+    responses: [
+      failure(429, largeArrayTypeQuotaBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-first-nonobject-violation-retries",
+    responses: [
+      failure(429, largeFirstNonobjectViolationBody, { "retry-after": "0" }),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-duplicate-details-last-wins-retries",
+    responses: [
+      failure(429, duplicateDetailsLastWinsBody, { "retry-after": "0" }),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-duplicate-quota-id-last-wins-retries",
+    responses: [
+      failure(429, duplicateQuotaIdLastWinsBody, { "retry-after": "0" }),
       success(textFrames("retried", "completed")),
     ],
     maxRetries: 1,
