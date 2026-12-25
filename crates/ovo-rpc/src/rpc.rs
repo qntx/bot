@@ -4,9 +4,10 @@ use std::io::Write;
 use std::sync::Arc;
 
 use futures::{Stream, StreamExt as _};
-use ovo_harness::AgentSessionRuntime;
+use ovo_harness::{AgentSession, AgentSessionRuntime};
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
+use tokio::task::JoinSet;
 
 use crate::jsonl::{JsonlEncoder, JsonlLines};
 use crate::output::{StdoutWriteError, StdoutWriter};
@@ -51,6 +52,8 @@ pub fn shutdown_signals() -> std::io::Result<impl Stream<Item = ShutdownSignal> 
 enum RpcError {
     #[error("stdin read failed: {0}")]
     Read(#[from] std::io::Error),
+    #[error("RPC task failed: {0}")]
+    Task(#[from] tokio::task::JoinError),
     #[error(transparent)]
     Encode(#[from] ovo_ai::json::JsonError),
     #[error(transparent)]
@@ -60,34 +63,59 @@ enum RpcError {
 struct Dispatcher {
     runtime: AgentSessionRuntime,
     writer: StdoutWriter,
+    handle: tokio::runtime::Handle,
+    pending: JoinSet<Result<Option<String>, RpcError>>,
+}
+
+async fn dispatch(session: &AgentSession, line: &str) -> Result<Option<String>, RpcError> {
+    let value = ovo_ai::json::from_str(line);
+    let command = value
+        .as_ref()
+        .map_err(ToString::to_string)
+        .and_then(|value| RpcCommand::parse(value).map_err(String::from));
+    let state;
+    let response = match command {
+        Ok(RpcCommand::ExtensionUiResponse) => return Ok(None),
+        Ok(RpcCommand::GetState(id)) => {
+            state = RpcSessionState::read(session).await;
+            RpcResponse::State { id, data: &state }
+        }
+        Ok(RpcCommand::Unknown { id, name }) => RpcResponse::Failure {
+            id,
+            command: name,
+            error: format!("Unknown command: {name}"),
+        },
+        Err(detail) => RpcResponse::Failure {
+            id: None,
+            command: "parse",
+            error: format!("Failed to parse command: {detail}"),
+        },
+    };
+    Ok(Some(JsonlEncoder::encode(&response)?))
 }
 
 impl Dispatcher {
-    async fn dispatch(&mut self, line: &str) -> Result<(), RpcError> {
-        let value = ovo_ai::json::from_str(line);
-        let command = value
-            .as_ref()
-            .map_err(ToString::to_string)
-            .and_then(|value| RpcCommand::parse(value).map_err(String::from));
-        let state;
-        let response = match command {
-            Ok(RpcCommand::ExtensionUiResponse) => return Ok(()),
-            Ok(RpcCommand::GetState(id)) => {
-                state = RpcSessionState::read(self.runtime.session()).await;
-                RpcResponse::State { id, data: &state }
-            }
-            Ok(RpcCommand::Unknown { id, name }) => RpcResponse::Failure {
-                id,
-                command: name,
-                error: format!("Unknown command: {name}"),
-            },
-            Err(detail) => RpcResponse::Failure {
-                id: None,
-                command: "parse",
-                error: format!("Failed to parse command: {detail}"),
-            },
-        };
-        self.writer.write(JsonlEncoder::encode(&response)?).await?;
+    fn start(&mut self, line: String) {
+        let session = Arc::clone(self.runtime.session());
+        self.pending
+            .spawn_on(async move { dispatch(&session, &line).await }, &self.handle);
+    }
+
+    async fn emit(&mut self, record: Option<String>) -> Result<(), RpcError> {
+        if let Some(record) = record {
+            self.writer.write(record).await?;
+            self.writer.drain().await?;
+        }
+        Ok(())
+    }
+
+    async fn finish(&mut self, tail: Option<String>) -> Result<(), RpcError> {
+        if let Some(line) = tail {
+            self.start(line);
+        }
+        while let Some(result) = self.pending.join_next().await {
+            self.emit(result??).await?;
+        }
         Ok(())
     }
 
@@ -98,13 +126,20 @@ impl Dispatcher {
         let mut lines = JsonlLines::default();
         let mut bytes = [0; 8192];
         loop {
-            let count = input.read(&mut bytes).await?;
+            let count = tokio::select! {
+                result = input.read(&mut bytes) => result?,
+                Some(result) = self.pending.join_next() => { self.emit(result??).await?; continue; }
+            };
             if count == 0 {
                 return Ok(lines.finish());
             }
             for line in lines.push(bytes.split_at(count).0) {
-                self.dispatch(&line).await?;
-                self.writer.drain().await?;
+                self.start(line);
+                if self.pending.len() == 256
+                    && let Some(result) = self.pending.join_next().await
+                {
+                    self.emit(result??).await?;
+                }
             }
         }
     }
@@ -124,6 +159,8 @@ pub async fn run_rpc_mode(
     let mut dispatcher = Dispatcher {
         runtime,
         writer: StdoutWriter::spawn(output, &handle),
+        handle,
+        pending: JoinSet::new(),
     };
     let mut signals = signals.fuse().inspect(|_| executor.kill_all());
     let (initiator, tail) = tokio::select! {
@@ -133,10 +170,11 @@ pub async fn run_rpc_mode(
     };
     let cleanup = async {
         let result = match tail {
-            Ok(Some(line)) => dispatcher.dispatch(&line).await,
-            Ok(None) => Ok(()),
+            Ok(tail) if initiator.is_none() => dispatcher.finish(tail).await,
+            Ok(_) => Ok(()),
             Err(error) => Err(error),
         };
+        dispatcher.pending.shutdown().await;
         dispatcher.runtime.dispose().await;
         drop(input);
         if initiator != Some(ShutdownSignal::Term) {

@@ -53,7 +53,9 @@ stdout continuously. There is no greeting or session header. A successful
 response has `type: "response"`, `command: "get_state"`, `success: true` and
 a `data` object containing the selected model, thinking level, session identity,
 streaming and compaction status, queue modes and message counts. The optional
-string `id` is echoed. Failures carry `success: false` and `error`. Malformed
+string `id` is echoed exactly, including the empty string. Queries may finish
+out of order. To correlate overlapping queries, give each a distinct id
+and match it in the response. Failures carry `success: false` and `error`. Malformed
 records use command `parse` without an id. The server ignores
 `extension_ui_response` records. Diagnostics go to stderr.
 

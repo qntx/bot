@@ -1,0 +1,230 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-harness.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-coding-agent@1.10.0"
+  },
+  "cases": [
+    {
+      "name": "responses",
+      "input": {
+        "argv": [
+          "--mode",
+          "rpc",
+          "--model",
+          "faux/faux-1",
+          "--no-session"
+        ],
+        "script": {
+          "models": [
+            {
+              "id": "faux-1"
+            }
+          ],
+          "responses": []
+        },
+        "t0": 1767323045678,
+        "steps": [
+          {
+            "send": [
+              "{\"type\":\"extension_ui_response\",\"id\":\"ignored\"}",
+              "{\"type\":\"get_state\",\"extra\":true}\r"
+            ],
+            "waitFor": {
+              "kind": "responseSuccess"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": ""
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"unknown\",\"id\":\"雪\"}"
+            ],
+            "waitFor": {
+              "kind": "responseError",
+              "id": "雪"
+            }
+          },
+          {
+            "send": [
+              "{"
+            ],
+            "waitFor": {
+              "kind": "lines",
+              "count": 4
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"unknown\"}"
+            ],
+            "waitFor": {
+              "kind": "responseError"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"after\"}"
+            ],
+            "waitFor": {
+              "kind": "responseSuccess",
+              "id": "after"
+            }
+          },
+          {
+            "send": [],
+            "waitFor": {
+              "kind": "quiet"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "stdout": [
+          {
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "autoCompactionEnabled": true,
+              "messageCount": 0,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "autoCompactionEnabled": true,
+              "messageCount": 0,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "雪",
+            "type": "response",
+            "command": "unknown",
+            "success": false,
+            "error": "Unknown command: unknown"
+          },
+          {
+            "type": "response",
+            "command": "parse",
+            "success": false,
+            "error": "Failed to parse command: Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+          },
+          {
+            "type": "response",
+            "command": "unknown",
+            "success": false,
+            "error": "Unknown command: unknown"
+          },
+          {
+            "id": "after",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "autoCompactionEnabled": true,
+              "messageCount": 0,
+              "pendingMessageCount": 0
+            }
+          }
+        ],
+        "stderr": "",
+        "exitCode": 0,
+        "files": {}
+      },
+      "classes": [
+        "engine-error-text"
+      ]
+    }
+  ]
+}

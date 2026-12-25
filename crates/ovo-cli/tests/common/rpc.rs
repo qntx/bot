@@ -1,0 +1,159 @@
+use std::io;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::process::{Child, Command};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Step {
+    send: Vec<String>,
+    wait_for: Wait,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Wait {
+    Response { id: Option<String> },
+    ResponseSuccess { id: Option<String> },
+    ResponseError { id: Option<String> },
+    Event { r#type: String },
+    Lines { count: usize },
+    Quiet,
+}
+
+impl Wait {
+    fn reached(&self, line: &Value, total: usize) -> bool {
+        let id = match self {
+            Self::Event { r#type } => return line["type"] == *r#type,
+            Self::Lines { count } => return total >= *count,
+            Self::Quiet => return false,
+            Self::Response { id } | Self::ResponseSuccess { id } | Self::ResponseError { id } => id,
+        };
+        line["type"] == "response"
+            && line.get("id").and_then(Value::as_str) == id.as_deref()
+            && (matches!(self, Self::Response { .. })
+                || line["success"] == matches!(self, Self::ResponseSuccess { .. }))
+    }
+}
+
+async fn exchange(child: &mut Child, steps: Vec<Step>) -> io::Result<Value> {
+    let mut input = child.stdin.take().expect("stdin");
+    let mut output = BufReader::new(child.stdout.take().expect("stdout")).lines();
+    let mut errors = child.stderr.take().expect("stderr");
+    let mut stderr = String::new();
+    let mut stdout = Vec::new();
+    let dialogue = async {
+        for step in steps {
+            for line in step.send {
+                input.write_all(format!("{line}\n").as_bytes()).await?;
+            }
+            if matches!(step.wait_for, Wait::Quiet) {
+                drop(input);
+                while let Some(line) = output.next_line().await? {
+                    stdout.push(serde_json::from_str(&line)?);
+                }
+                break;
+            }
+            loop {
+                let Some(line) = output.next_line().await? else {
+                    return Err(io::Error::other(format!("premature EOF: {stdout:?}")));
+                };
+                let record: Value = serde_json::from_str(&line)?;
+                let reached = step.wait_for.reached(&record, stdout.len() + 1);
+                stdout.push(record);
+                if reached {
+                    break;
+                }
+            }
+        }
+        child.wait().await
+    };
+    let (status, _) = tokio::try_join!(dialogue, errors.read_to_string(&mut stderr))?;
+    Ok(json!({"stdout":stdout,"stderr":stderr,"exitCode":status.code()}))
+}
+
+async fn run(mut command: Command, steps: Vec<Step>) -> Value {
+    let mut child = command
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .expect("ovo");
+    let result = tokio::time::timeout(Duration::from_secs(120), exchange(&mut child, steps)).await;
+    if !matches!(result, Ok(Ok(_)))
+        && let Some(pid) = child.id()
+    {
+        Command::new("kill")
+            .args(["-KILL", &format!("-{pid}")])
+            .status()
+            .await
+            .expect("kill");
+        child.wait().await.expect("reap");
+    }
+    result.expect("RPC timeout").expect("RPC exchange")
+}
+
+fn execute(root: &Path, input: &Value) -> Value {
+    let script = root.join("script.json");
+    std::fs::write(&script, input["script"].to_string()).expect("script");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ovo"));
+    command
+        .args(
+            input["argv"]
+                .as_array()
+                .expect("args")
+                .iter()
+                .map(|arg| arg.as_str().expect("arg")),
+        )
+        .current_dir(root.join("work"))
+        .env_clear()
+        .env("HOME", root.join("home"))
+        .env("TMPDIR", root.join("tmp"))
+        .env("TZ", "UTC")
+        .env("OVO_CODING_AGENT_DIR", root.join("agent"))
+        .env("OVO_TEST_FAUX_SCRIPT", script)
+        .env("OVO_TEST_CLOCK_MS", input["t0"].to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let steps = serde_json::from_value(input["steps"].clone()).expect("steps");
+    let mut result = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime")
+        .block_on(run(command, steps));
+    let mut files = serde_json::Map::new();
+    super::common::collect_jsonl(root, root, &mut files);
+    result["files"] = files.into();
+    super::common::normalize_root(&mut result, root, &super::common::encoded_cwd(root));
+    result
+}
+
+pub(super) fn replay(case: &Value) {
+    let name = &case["name"];
+    let temp = tempfile::tempdir().expect("temp");
+    let root = super::common::padded_root(&temp.path().canonicalize().expect("path"));
+    for dir in ["work", "home", "tmp", "agent"] {
+        std::fs::create_dir(root.join(dir)).expect("dir");
+    }
+    let mut actual = execute(&root, &case["input"]);
+    let mut expected = case["expected"].clone();
+    for result in [&mut actual, &mut expected] {
+        for record in result["stdout"].as_array_mut().expect("records") {
+            if record["command"] == "parse" {
+                let detail = record["error"]
+                    .as_str()
+                    .expect("error")
+                    .strip_prefix("Failed to parse command: ")
+                    .expect("parse template");
+                assert!(!detail.is_empty());
+                record["error"] = Value::from("Failed to parse command: <engine>");
+            }
+        }
+    }
+    assert_eq!(actual, expected, "{name}");
+}

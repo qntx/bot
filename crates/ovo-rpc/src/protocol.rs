@@ -9,6 +9,7 @@ use serde::Serialize;
 use serde::ser::SerializeMap as _;
 use serde_json::Value;
 
+#[non_exhaustive]
 pub(crate) enum RpcCommand<'a> {
     GetState(Option<&'a str>),
     ExtensionUiResponse,
@@ -71,6 +72,7 @@ impl RpcSessionState {
     }
 }
 
+#[non_exhaustive]
 pub(crate) enum RpcResponse<'a> {
     State {
         id: Option<&'a str>,

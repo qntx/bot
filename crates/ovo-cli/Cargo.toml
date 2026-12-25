@@ -65,6 +65,11 @@ path              = "tests/print_invalid_settings.rs"
 required-features = ["test-faux"]
 
 [[test]]
+name              = "rpc_vectors"
+path              = "tests/rpc_vectors.rs"
+required-features = ["test-faux"]
+
+[[test]]
 name              = "rpc_shutdown"
 path              = "tests/rpc_shutdown.rs"
 required-features = ["test-faux"]
