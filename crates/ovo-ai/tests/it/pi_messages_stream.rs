@@ -464,10 +464,20 @@ async fn depth_response(response: ResponseTemplate, delete: bool) -> AssistantMe
         .stream(&model, normalize_context(&context), options)
         .result()
         .await;
-    let requests = server.received_requests().await.unwrap();
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("missing request capture"));
     let headers = &requests[0].headers;
-    assert_eq!(headers.contains_key("authorization"), !delete);
-    assert!(!headers.contains_key("api-key") && !headers.contains_key("x-api-key"));
+    assert_eq!(
+        headers.contains_key("authorization"),
+        !delete,
+        "authorization deletion on the wire"
+    );
+    assert!(
+        !headers.contains_key("api-key") && !headers.contains_key("x-api-key"),
+        "unexpected additional key header"
+    );
     message
 }
 
@@ -896,7 +906,11 @@ async fn check_error_stream(mut stream: AssistantStream, secret: &str) -> Assist
         assert_secret_free(stream.partial(), secret);
     }
     let message = stream.result().await;
-    assert_eq!(message.stop_reason, StopReason::Error);
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "provider failure classification"
+    );
     assert_secret_free(&message, secret);
     message
 }
@@ -910,7 +924,11 @@ async fn message_with_secret_response(
     options.api_key = Some(secrecy::SecretString::from(secret.to_owned()));
     let stream = api.stream(&model, normalize_context(&context), options);
     let message = check_error_stream(stream, secret).await;
-    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    let requests = server
+        .received_requests()
+        .await
+        .unwrap_or_else(|| panic!("missing request capture"));
+    assert_eq!(requests.len(), 1, "gateway failures must not retry");
     message
 }
 

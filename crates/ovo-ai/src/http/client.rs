@@ -263,7 +263,7 @@ impl HttpClient {
         &self,
         url: &str,
         body: &Bytes,
-        headers: &[(&str, impl AsRef<[u8]>)],
+        headers: &[(&str, impl AsRef<[u8]> + Sync)],
         timeout: Duration,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
@@ -465,7 +465,7 @@ async fn send_once(
     client: &reqwest::Client,
     url: &str,
     body: &Bytes,
-    headers: &[(&str, impl AsRef<[u8]>)],
+    headers: &[(&str, impl AsRef<[u8]> + Sync)],
     timeout: Duration,
     token: &CancellationToken,
 ) -> Result<Attempt, SendError> {
