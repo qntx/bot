@@ -407,6 +407,30 @@ const longQuotaValueBody = (quotaValue: string): string =>
 const longZeroStringQuotaBody = longQuotaValueBody(longQuotaValue);
 const longNonzeroStringQuotaBody = longQuotaValueBody(longNonzeroQuotaValue);
 const longZeroPrimitiveQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"OtherQuota","quotaValue":0.${"0".repeat(180)}e12}]}]}}`;
+const nullDetailErrorBody = JSON.stringify({
+  error: {
+    message: "Denied.",
+    details: [
+      null,
+      { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "SERVICE_DISABLED" },
+    ],
+  },
+});
+const nullViolationErrorBody = JSON.stringify({
+  error: {
+    message: "Too many requests.",
+    details: [
+      {
+        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+        violations: [null, { quotaId: "OtherQuota", quotaValue: "0" }],
+      },
+    ],
+  },
+});
+const largeNullDetailErrorBody = `{"error":${largePadding}{"message":"Denied.","details":[null,{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED"}]}}`;
+const largeNullViolationErrorBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[null,{"quotaId":"OtherQuota","quotaValue":"0"}]}]}}`;
+const largeNestedDetailErrorBody = `{"error":${largePadding}{"message":"Permission denied.","details":[[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"SERVICE_DISABLED"}]]}}`;
+const largeNestedViolationErrorBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[[{"quotaId":"OtherQuota","quotaValue":"0"}]]}]}}`;
 const arrayTypeErrorInfoBody = JSON.stringify({
   error: {
     message: "Permission denied.",
@@ -755,6 +779,50 @@ const CASES: Case[] = [
   {
     name: "http-403-array-type-errorinfo",
     responses: [failure(403, arrayTypeErrorInfoBody)],
+  },
+  {
+    name: "http-429-null-detail-throws-type-error",
+    responses: [
+      failure(429, nullDetailErrorBody, { "retry-after": "0" }),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-null-violation-throws-type-error",
+    responses: [
+      failure(429, nullViolationErrorBody, { "retry-after": "0" }),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-null-detail-throws-type-error",
+    responses: [
+      failure(429, largeNullDetailErrorBody, { "retry-after": "0" }),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-null-violation-throws-type-error",
+    responses: [
+      failure(429, largeNullViolationErrorBody, { "retry-after": "0" }),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-403-large-json-nested-detail-is-not-errorinfo",
+    responses: [failure(403, largeNestedDetailErrorBody)],
+  },
+  {
+    name: "http-429-large-json-nested-violation-retries",
+    responses: [
+      failure(429, largeNestedViolationErrorBody, { "retry-after": "0" }),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
   },
   {
     name: "http-429-large-sse-quota-envelope-is-monthly-reset",

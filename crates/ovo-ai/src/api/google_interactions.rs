@@ -17,7 +17,9 @@ use futures::StreamExt;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::google_interactions_error_scan::{quota_id_is_allowance, read_error_body_scan};
+use super::google_interactions_error_scan::{
+    ErrorShapeError, quota_id_is_allowance, read_error_body_scan,
+};
 use super::stream_support::{
     STREAM_CAPACITY, byte_string_headers, finish, initial_message, on_provider_stream_event,
     validate_fetch_headers,
@@ -1301,6 +1303,9 @@ struct ParsedProviderError {
     reason: Option<String>,
     quota_limit_zero: bool,
     quota_allowance: bool,
+    /// A null property access upstream does not catch while reading the
+    /// provider error shape.
+    shape_error: Option<ErrorShapeError>,
     /// Whether `message` is the prefix of a longer wire string rather than
     /// the complete provider text.
     message_incomplete: bool,
@@ -1341,9 +1346,18 @@ impl ParsedProviderError {
             reason,
             quota_limit_zero,
             quota_allowance,
+            shape_error: None,
             message_incomplete,
             message_utf16_len,
         }
+    }
+
+    fn shape_error(shape: ErrorShapeError) -> Self {
+        let message = shape.text().to_owned();
+        let len = crate::text::js_len(&message);
+        let mut parsed = Self::new(message, None, false, false, false, len);
+        parsed.shape_error = Some(shape);
+        parsed
     }
 
     /// Scrub before the classifier composes or truncates display text.
@@ -1388,6 +1402,12 @@ fn classify_interactions_error(
 ) -> ClassifiedError {
     let mut error = parse_error_body_scan(body);
     error.redact(redactor);
+    if error.shape_error.is_some() {
+        return ClassifiedError {
+            message: error.display_message,
+            final_error: true,
+        };
+    }
     let message = |hint: Option<String>| {
         [
             status.to_string(),
@@ -1522,6 +1542,9 @@ fn parse_error_body_scan(
     if scan.facts.valid
         && let Some(message) = &scan.facts.message
     {
+        if let Some(shape) = scan.facts.shape_error {
+            return ParsedProviderError::shape_error(shape);
+        }
         let mut parsed = ParsedProviderError::new(
             message.text.clone(),
             scan.facts.reason.clone(),
@@ -1574,6 +1597,9 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
         .get("details")
         .and_then(Value::as_array)
         .unwrap_or(&empty);
+    if detail_type_scan_throws(details, "google.rpc.ErrorInfo") {
+        return ParsedProviderError::shape_error(ErrorShapeError::DetailType);
+    }
     let reason = details
         .iter()
         .find(|detail| {
@@ -1584,6 +1610,9 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
         .and_then(|detail| detail.get("reason"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    if detail_type_scan_throws(details, "google.rpc.QuotaFailure") {
+        return ParsedProviderError::shape_error(ErrorShapeError::DetailType);
+    }
     let violations = details
         .iter()
         .find(|detail| {
@@ -1593,6 +1622,11 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
         })
         .and_then(|detail| detail.get("violations"))
         .and_then(Value::as_array);
+    if let Some(list) = violations
+        && violation_scan_throws(list)
+    {
+        return ParsedProviderError::shape_error(ErrorShapeError::QuotaId);
+    }
     let violation = violations.and_then(|list| {
         list.iter()
             .find(|violation| is_allowance_violation(violation))
@@ -1619,6 +1653,38 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
         false,
         message_len,
     )
+}
+
+/// Whether upstream's detail `.find` reaches a null before the first type
+/// match. Property access on numbers, strings, arrays and objects is safe;
+/// null is the only JSON value that throws here.
+fn detail_type_scan_throws(details: &[Value], suffix: &str) -> bool {
+    for detail in details {
+        if detail.is_null() {
+            return true;
+        }
+        if detail
+            .get("@type")
+            .is_some_and(|value| js_string_conversion_ends_with(value, suffix))
+        {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether upstream's allowance `.find` reaches a null violation before
+/// the first allowance match.
+fn violation_scan_throws(violations: &[Value]) -> bool {
+    for violation in violations {
+        if violation.is_null() {
+            return true;
+        }
+        if is_allowance_violation(violation) {
+            return false;
+        }
+    }
+    false
 }
 
 /// Whether JavaScript `String(value)` ends with `suffix` for a JSON value.

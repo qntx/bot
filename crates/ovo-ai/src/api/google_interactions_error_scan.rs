@@ -346,6 +346,24 @@ pub(crate) struct ErrorBodyScan {
     pub(crate) facts: ErrorJsonFacts,
 }
 
+/// Provider-shape property access errors upstream exposes before its
+/// classified HTTP error exists. Their text is V8's `Error.message`, so no
+/// status prefix or provider body is added.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ErrorShapeError {
+    DetailType,
+    QuotaId,
+}
+
+impl ErrorShapeError {
+    pub(crate) const fn text(self) -> &'static str {
+        match self {
+            Self::DetailType => "Cannot read properties of null (reading '@type')",
+            Self::QuotaId => "Cannot read properties of null (reading 'quotaId')",
+        }
+    }
+}
+
 /// Facts of the first `error` object in a JSON object or array body.
 #[derive(Default)]
 pub(crate) struct ErrorJsonFacts {
@@ -359,6 +377,8 @@ pub(crate) struct ErrorJsonFacts {
     pub(crate) quota_allowance: bool,
     /// The selected quota value is exactly zero under JavaScript `Number()`.
     pub(crate) quota_limit_zero: bool,
+    /// Null-shaped detail or violation access upstream does not survive.
+    pub(crate) shape_error: Option<ErrorShapeError>,
     /// Classification facts for the decoded `error.message`, scanned over
     /// its complete contents even when only a prefix is retained.
     pub(crate) message_facts: MessageFacts,
@@ -464,6 +484,12 @@ enum ContainerKind {
     Array,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ArrayRole {
+    Details,
+    Violations,
+}
+
 struct Container {
     kind: ContainerKind,
     key: Option<Key>,
@@ -474,6 +500,9 @@ struct Container {
     /// last duplicate member, so a repeated extraction key resets the
     /// earlier value before the new one is read.
     seen_keys: u16,
+    /// Whether this array is the direct `error.details` or violations
+    /// list whose immediate elements upstream inspects.
+    array_role: Option<ArrayRole>,
     detail: Option<DetailScan>,
     violation: Option<ViolationScan>,
     /// Recursive `String(array)` suffix state when this array is the
@@ -490,6 +519,8 @@ struct DetailScan {
     /// one occurs anywhere in the list, otherwise the first violation.
     selected_violation: Option<ViolationScan>,
     selected_is_allowance: bool,
+    /// A direct null occurred before the first allowance violation.
+    null_before_allowance: bool,
 }
 
 #[derive(Default)]
@@ -701,6 +732,7 @@ struct JsonPrimitiveScan {
     state: JsonPrimitiveState,
     numeric: bool,
     significand_nonzero: bool,
+    null_literal: bool,
 }
 
 impl JsonPrimitiveScan {
@@ -711,6 +743,7 @@ impl JsonPrimitiveScan {
             state: JsonPrimitiveState::Start,
             numeric: false,
             significand_nonzero: false,
+            null_literal: false,
         }
     }
 
@@ -722,7 +755,10 @@ impl JsonPrimitiveScan {
             JsonPrimitiveState::Start => match byte {
                 b't' => Self::literal(0),
                 b'f' => Self::literal(1),
-                b'n' => Self::literal(2),
+                b'n' => {
+                    self.null_literal = true;
+                    Self::literal(2)
+                }
                 b'-' => {
                     self.numeric = true;
                     JsonPrimitiveState::NumberStart
@@ -1623,6 +1659,8 @@ struct ErrorJsonScanner {
     facts: ErrorJsonFacts,
     error_info_detail_seen: bool,
     quota_detail_seen: bool,
+    details_null_type_error: bool,
+    violation_null_type_error: bool,
     edge_whitespace: [u8; 3],
     edge_whitespace_len: u8,
 }
@@ -1641,11 +1679,14 @@ impl ErrorJsonScanner {
                 reason: None,
                 quota_allowance: false,
                 quota_limit_zero: false,
+                shape_error: None,
                 message_facts: MessageFacts::default(),
                 body_facts: MessageFacts::default(),
             },
             error_info_detail_seen: false,
             quota_detail_seen: false,
+            details_null_type_error: false,
+            violation_null_type_error: false,
             edge_whitespace: [0; 3],
             edge_whitespace_len: 0,
         }
@@ -1675,6 +1716,13 @@ impl ErrorJsonScanner {
             self.finish_primitive();
         }
         self.facts.valid = !self.invalid && self.state == State::End;
+        self.facts.shape_error = if self.details_null_type_error {
+            Some(ErrorShapeError::DetailType)
+        } else if self.violation_null_type_error {
+            Some(ErrorShapeError::QuotaId)
+        } else {
+            None
+        };
         self.facts
     }
 
@@ -1842,28 +1890,46 @@ impl ErrorJsonScanner {
                 root: capture == Capture::DetailType,
                 ..ArrayTypeTail::default()
             });
-        let detail = (extraction_active
-            && kind == ContainerKind::Object
-            && self
-                .stack
-                .last()
-                .is_some_and(|parent| parent.kind == ContainerKind::Array)
-            && path == [Key::Error, Key::Details])
-        .then(DetailScan::default);
-        let violation = (extraction_active
-            && kind == ContainerKind::Object
-            && self
-                .stack
-                .last()
-                .is_some_and(|parent| parent.kind == ContainerKind::Array)
-            && path == [Key::Error, Key::Details, Key::Violations])
-        .then(ViolationScan::default);
+        let array_role = if kind == ContainerKind::Array && extraction_active {
+            let parent = self.stack.last();
+            match (
+                parent.map(|container| container.kind),
+                parent.and_then(|container| container.key),
+                path.as_slice(),
+            ) {
+                (Some(ContainerKind::Object), Some(Key::Details), [Key::Error]) => {
+                    Some(ArrayRole::Details)
+                }
+                (
+                    Some(ContainerKind::Object),
+                    Some(Key::Violations),
+                    [Key::Error, Key::Details],
+                ) => Some(ArrayRole::Violations),
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let direct_detail_element = self
+            .stack
+            .last()
+            .is_some_and(|parent| parent.array_role == Some(ArrayRole::Details));
+        let direct_violation_element = self
+            .stack
+            .last()
+            .is_some_and(|parent| parent.array_role == Some(ArrayRole::Violations));
+        let detail = (extraction_active && kind == ContainerKind::Object && direct_detail_element)
+            .then(DetailScan::default);
+        let violation =
+            (extraction_active && kind == ContainerKind::Object && direct_violation_element)
+                .then(ViolationScan::default);
         self.stack.push(Container {
             kind,
             key: None,
             segment,
             next_index: 0,
             seen_keys: 0,
+            array_role,
             detail,
             violation,
             type_tail,
@@ -2063,16 +2129,42 @@ impl ErrorJsonScanner {
         let Some(primitive) = self.primitive.take() else {
             return;
         };
+        let null_literal = primitive.scan.null_literal;
         let (valid, zero) = primitive.scan.finish();
         if !valid {
             self.invalid = true;
             return;
+        }
+        if null_literal {
+            self.record_null_array_element();
         }
         if primitive.capture == Capture::ViolationQuotaValue {
             self.record_quota_value_zero(zero);
         }
         self.record_type_tail_value(false, false);
         self.after_value();
+    }
+
+    fn record_null_array_element(&mut self) {
+        if !self.extraction_active() {
+            return;
+        }
+        let role = self.stack.last().and_then(|parent| parent.array_role);
+        match role {
+            Some(ArrayRole::Details) => {
+                if !self.error_info_detail_seen || !self.quota_detail_seen {
+                    self.details_null_type_error = true;
+                }
+            }
+            Some(ArrayRole::Violations) => {
+                if let Some(detail) = self.nearest_detail()
+                    && !detail.selected_is_allowance
+                {
+                    detail.null_before_allowance = true;
+                }
+            }
+            None => {}
+        }
     }
 
     fn record_type_tail_value(&mut self, error_info: bool, quota_failure: bool) {
@@ -2115,6 +2207,7 @@ impl ErrorJsonScanner {
                 Key::Violations => {
                     detail.selected_violation = None;
                     detail.selected_is_allowance = false;
+                    detail.null_before_allowance = false;
                 }
                 _ => {}
             }
@@ -2140,6 +2233,8 @@ impl ErrorJsonScanner {
         self.facts.quota_limit_zero = false;
         self.error_info_detail_seen = false;
         self.quota_detail_seen = false;
+        self.details_null_type_error = false;
+        self.violation_null_type_error = false;
     }
 
     fn record_text(
@@ -2231,6 +2326,7 @@ impl ErrorJsonScanner {
             return;
         }
         self.quota_detail_seen = true;
+        self.violation_null_type_error = detail.null_before_allowance;
         let Some(violation) = detail.selected_violation else {
             return;
         };
@@ -2584,6 +2680,79 @@ mod tests {
         let facts = scan_chunks(body, 2);
         assert!(facts.valid);
         assert!(!facts.quota_limit_zero);
+    }
+
+    #[test]
+    fn scanner_null_details_and_violations_are_shape_errors() {
+        let detail_body = concat!(
+            "{\"error\":{\"message\":\"denied\",\"details\":[",
+            "null,{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"}",
+            "]}}"
+        );
+        let detail_facts = scan_chunks(detail_body, 2);
+        assert!(detail_facts.valid);
+        assert_eq!(detail_facts.shape_error, Some(ErrorShapeError::DetailType));
+
+        let mut padded_detail_body = String::from("{\"error\":");
+        padded_detail_body.push_str(&" ".repeat(65_536));
+        padded_detail_body.push_str(
+            "{\"message\":\"denied\",\"details\":[null,{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"}]}",
+        );
+        padded_detail_body.push('}');
+        let padded_detail_facts = scan_chunks(&padded_detail_body, 17);
+        assert!(padded_detail_facts.valid);
+        assert_eq!(
+            padded_detail_facts.shape_error,
+            Some(ErrorShapeError::DetailType),
+            "padded detail scan"
+        );
+
+        let violation_body = concat!(
+            "{\"error\":{\"message\":\"quota\",\"details\":[",
+            "{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",",
+            "\"violations\":[null,{\"quotaId\":\"OtherQuota\",\"quotaValue\":\"0\"}]}",
+            "]}}"
+        );
+        let violation_facts = scan_chunks(violation_body, 2);
+        assert!(violation_facts.valid);
+        assert_eq!(violation_facts.shape_error, Some(ErrorShapeError::QuotaId));
+    }
+
+    #[test]
+    fn scanner_null_after_matching_details_is_not_an_error() {
+        let body = concat!(
+            "{\"error\":{\"message\":\"denied\",\"details\":[",
+            "{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"},",
+            "{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[]},",
+            "null]}}"
+        );
+        let facts = scan_chunks(body, 2);
+        assert!(facts.valid);
+        assert_eq!(facts.shape_error, None);
+        assert_eq!(facts.reason.as_deref(), Some("SERVICE_DISABLED"));
+    }
+
+    #[test]
+    fn scanner_nested_array_elements_are_not_direct_details_or_violations() {
+        let detail_body = concat!(
+            "{\"error\":{\"message\":\"denied\",\"details\":[",
+            "[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"}]",
+            "]}}"
+        );
+        let detail_facts = scan_chunks(detail_body, 2);
+        assert!(detail_facts.valid);
+        assert!(detail_facts.reason.is_none());
+        assert_eq!(detail_facts.shape_error, None);
+
+        let violation_body = concat!(
+            "{\"error\":{\"message\":\"quota\",\"details\":[",
+            "{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",",
+            "\"violations\":[[{\"quotaId\":\"OtherQuota\",\"quotaValue\":\"0\"}]]}",
+            "]}}"
+        );
+        let violation_facts = scan_chunks(violation_body, 2);
+        assert!(violation_facts.valid);
+        assert!(!violation_facts.quota_limit_zero);
     }
 
     #[test]
