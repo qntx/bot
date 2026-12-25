@@ -12,6 +12,13 @@ resource loading — project context files, system-prompt discovery,
 skills, and prompt templates with `/skill:`/template expansion at prompt
 time — and context compaction.
 
+Each prompt, manual compaction, tree navigation and `AgentSession::subscribe()`
+stream receives complete events in the same order. At 256 unread agent or
+shell events on any stream, that producer waits. Read or drop the stream,
+call the run's `outcome()`, or cancel the operation to release it. Commands,
+queue updates and settlement never wait for readers. Cancellation delivers
+remaining events even when the stream is full.
+
 The runtime compacts automatically when projected context crosses the
 model's threshold, and once compacts and retries after context-overflow
 or recoverable truncated responses. Embedders can also drive manual

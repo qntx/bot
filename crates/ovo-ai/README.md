@@ -13,27 +13,52 @@ vectors.
 | `runtime` | yes     | Everything that needs an async runtime (tokio, futures): streams, providers, models registry, auth resolution, retries, HTTP. Without it only the runtime-free half remains: `types`, `json`, `text`, `transcript`, `cost`, `estimate`, `hash`, `identity`, `models_error`.               |
 | `http`    | yes     | Implies `runtime`. HTTP adapters and the built-in providers (`reqwest`). Without it the crate keeps the non-network surface: models registry, auth, streaming fold, JSON, catalogs.                                                                                                       |
 | `host`    | yes     | Implies `runtime`. Host-side capabilities: `ProcessFileExists`/`FileRead` for credential files and `ProcessCommandRunner` for `!command` config values. Without it there is no process filesystem or command implementation — `!command` values resolve exactly as a failed command does. |
+| `bedrock` | no      | Implies `http`. Adds offline Amazon Bedrock `ConverseStream` request preparation plus the opt-in AWS signing/credential dependency graph. No AWS crate is enabled by default.                                                                                                             |
 
 ## Providers and protocols
 
-The crate ships 35 built-in providers — `ant-ling`, `anthropic`,
+The crate ships 36 built-in providers — `ant-ling`, `anthropic`,
 `azure`, `baseten`, `cerebras`, `deepseek`, `fireworks`, `google`,
 `google-vertex`, `groq`, `huggingface`, `kimi-coding`, `meta`, `minimax`,
-`minimax-cn`, `moonshotai`, `moonshotai-cn`, `nvidia`, `openai`,
+`minimax-cn`, `mistral`, `moonshotai`, `moonshotai-cn`, `nvidia`, `openai`,
 `opencode`, `opencode-go`, `openrouter`, `qwen-token-plan`,
 `qwen-token-plan-cn`, `qwen-token-plan-individual`,
 `qwen-token-plan-individual-cn`, `together`, `vercel-ai-gateway`, `xai`,
 `xiaomi`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`,
-`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over six streaming API
+`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over seven streaming API
 families: `anthropic-messages`, `azure-openai-responses`,
-`openai-completions`, `openai-responses`, `google-generative-ai` and
-`google-vertex`. Model catalogs for every provider are embedded at
-`catalog/<provider>.json`.
+`openai-completions`, `openai-responses`, `google-generative-ai`,
+`google-vertex` and `mistral-conversations`. Model catalogs for every provider
+are embedded at `catalog/<provider>.json`.
 
-`api::mistral_conversations::MistralConversationsApi` prepares native Mistral
-chat-completions requests offline: it returns the resolved URL, merged headers
-and exact request-body bytes for a typed transcript, including multimodal
-history, tools, reasoning controls, payload hooks and prompt-cache affinity.
+The `mistral` provider resolves the request key, stored credential or
+`MISTRAL_API_KEY` in that order. It streams text, thinking, interleaved tool
+calls and usage with cache-adjusted costs. The native adapter
+`api::mistral_conversations::MistralConversationsApi` exposes `prepare` for
+offline inspection and `stream_with` for Mistral-specific options. It sends
+one POST, reports redirects as errors to keep credentials on the original
+host, and applies `timeout_ms` (default 60 seconds) to response headers only.
+The shared idle timeout and cancellation signal also cover the response body.
+
+With the `bedrock` feature, `api::bedrock_converse_stream::prepare_payload`
+builds a Bedrock `ConverseStream` path and body offline, including transcript
+conversion, reasoning controls, cache points, tool configuration and the
+payload hook. Request metadata is an insertion-ordered string map validated
+against pi's documented limits. Transport, signing and provider registration
+are separate surfaces.
+
+For offline Codex requests, configure a provider with only
+`auth::resolve::openai_codex_oauth()`. Each `Models::get_auth` reads the current
+stored credential. An empty access token or five minutes or less of remaining
+validity returns an OAuth error without attempting refresh. `check_auth` checks
+presence only. Pass the resolved `auth.api_key` to the base stream options of
+`api::openai_codex_responses::OpenAiCodexResponsesOptions`. Its optional
+`CodexReasoningSummary`, `CodexTextVerbosity` and `CodexToolChoice` enums
+restrict each setting to the values Codex accepts. With `http` enabled,
+`OpenAiCodexResponsesApi::prepare` returns the URL, sensitive SSE headers,
+uncompressed JSON bytes, grammar map and current provider effort. The token
+claim selects the account for routing only. Preparation performs no login,
+network request or credential write.
 
 ## Quick start
 

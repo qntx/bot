@@ -49,7 +49,6 @@ use ovo_session::{
     latest_compaction,
 };
 use serde_json::Value;
-use tokio::sync::mpsc;
 
 use super::events::CompactionReason;
 use super::{PromptError, SessionEvent, Shared, compaction, finish_post_run};
@@ -293,7 +292,6 @@ fn retry_delay(attempt: u32, retry: RetryConfig) -> u64 {
 pub(super) async fn post_run_loop(
     agent: Arc<Agent>,
     shared: Arc<Shared>,
-    sender: mpsc::Sender<SessionEvent>,
     mut handle: ovo_agent::RunHandle,
     context_window: u64,
     settled: oneshot::Sender<()>,
@@ -313,7 +311,7 @@ pub(super) async fn post_run_loop(
             }
         }
     }
-    finish_post_run(&shared, sender, settled).await;
+    finish_post_run(&shared, settled).await;
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the prompt stream may be dropped before outcome() is awaited"
@@ -335,12 +333,12 @@ async fn compaction_or_queue_continue(
     if let Some(assistant) = assistant
         && check_compaction(shared, assistant, true).await?
     {
-        if shared.lock().abort_requested {
+        if shared.lock().run_token.is_cancelled() {
             return Ok(None);
         }
         return Ok(agent.continue_run().ok());
     }
-    if !shared.lock().abort_requested && agent.has_queued_messages() {
+    if !shared.lock().run_token.is_cancelled() && agent.has_queued_messages() {
         return Ok(agent.continue_run().ok());
     }
     Ok(None)
@@ -357,7 +355,7 @@ async fn post_run_step(
     context_window: u64,
 ) -> Result<Option<ovo_agent::RunHandle>, SettingsValueError> {
     handle.await;
-    let aborted = shared.lock().abort_requested;
+    let aborted = shared.lock().run_token.is_cancelled();
     if aborted {
         let cancelled_attempt = {
             let mut state = shared.lock();
@@ -367,13 +365,11 @@ async fn post_run_step(
             cancelled_attempt
         };
         if cancelled_attempt > 0 {
-            shared
-                .emit(SessionEvent::AutoRetryEnd {
-                    success: false,
-                    attempt: cancelled_attempt,
-                    final_error: Some("Retry cancelled".to_owned()),
-                })
-                .await;
+            shared.emit(&SessionEvent::AutoRetryEnd {
+                success: false,
+                attempt: cancelled_attempt,
+                final_error: Some("Retry cancelled".to_owned()),
+            });
         }
         return Ok(None);
     }
@@ -408,13 +404,11 @@ async fn post_run_step(
             }
         };
         if failed_attempt > 0 {
-            shared
-                .emit(SessionEvent::AutoRetryEnd {
-                    success: false,
-                    attempt: failed_attempt,
-                    final_error,
-                })
-                .await;
+            shared.emit(&SessionEvent::AutoRetryEnd {
+                success: false,
+                attempt: failed_attempt,
+                final_error,
+            });
         }
         return compaction_or_queue_continue(agent, shared, assistant.as_ref()).await;
     }
@@ -448,26 +442,22 @@ async fn post_run_step(
             drop(state);
             result
         };
-        shared
-            .emit(SessionEvent::AutoRetryEnd {
-                success: false,
-                attempt: completed_attempt,
-                final_error,
-            })
-            .await;
+        shared.emit(&SessionEvent::AutoRetryEnd {
+            success: false,
+            attempt: completed_attempt,
+            final_error,
+        });
         return compaction_or_queue_continue(agent, shared, assistant.as_ref()).await;
     }
     let delay_ms = retry_delay(retry_attempt, retry);
     let cancel = Arc::new(tokio::sync::Notify::new());
     shared.lock().retry_cancel = Some(Arc::clone(&cancel));
-    shared
-        .emit(SessionEvent::AutoRetryStart {
-            attempt: retry_attempt,
-            max_attempts: retry.max_retries,
-            delay_ms,
-            error_message,
-        })
-        .await;
+    shared.emit(&SessionEvent::AutoRetryStart {
+        attempt: retry_attempt,
+        max_attempts: retry.max_retries,
+        delay_ms,
+        error_message,
+    });
     if let Some(assistant) = assistant.as_ref() {
         omit_recovery_attempt(shared, assistant).await;
     }
@@ -492,7 +482,7 @@ async fn retry_backoff(
 ) -> bool {
     // An abort that landed before the cancel was stored never reaches
     // the `Notify`; re-check the flag before sleeping.
-    let pre_aborted = shared.lock().abort_requested;
+    let pre_aborted = shared.lock().run_token.is_cancelled();
     let delay_ms = retry_delay(attempt, retry);
     let sleep = tokio::time::sleep(std::time::Duration::from_millis(delay_ms));
     tokio::pin!(sleep);
@@ -504,19 +494,17 @@ async fn retry_backoff(
     shared.lock().retry_cancel = None;
     // An abort that lands after the backoff completes must still cancel
     // the retry rather than continue the run.
-    cancelled = cancelled || shared.lock().abort_requested;
+    cancelled = cancelled || shared.lock().run_token.is_cancelled();
     if cancelled {
         {
             let mut state = shared.lock();
             state.retry_attempt = 0;
         }
-        shared
-            .emit(SessionEvent::AutoRetryEnd {
-                success: false,
-                attempt,
-                final_error: Some("Retry cancelled".to_owned()),
-            })
-            .await;
+        shared.emit(&SessionEvent::AutoRetryEnd {
+            success: false,
+            attempt,
+            final_error: Some("Retry cancelled".to_owned()),
+        });
     }
     cancelled
 }
@@ -598,7 +586,7 @@ pub(crate) async fn omit_recovery_attempt(shared: &Arc<Shared>, assistant: &Assi
             .await
         {
             for entry in appended {
-                shared.emit(SessionEvent::EntryAppended { entry }).await;
+                shared.emit(&SessionEvent::EntryAppended { entry });
             }
         }
     }
@@ -665,15 +653,13 @@ pub(crate) async fn check_compaction(
             compaction::run_auto_compaction(shared, CompactionReason::Overflow, true).await
         }
         CompactionDecision::RecoveryExhausted(message) => {
-            shared
-                .emit(SessionEvent::CompactionEnd {
-                    reason: CompactionReason::Overflow,
-                    result: None,
-                    aborted: false,
-                    will_retry: false,
-                    error_message: Some(message),
-                })
-                .await;
+            shared.emit(&SessionEvent::CompactionEnd {
+                reason: CompactionReason::Overflow,
+                result: None,
+                aborted: false,
+                will_retry: false,
+                error_message: Some(message),
+            });
             Ok(false)
         }
     }

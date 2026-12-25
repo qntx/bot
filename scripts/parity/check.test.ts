@@ -19,6 +19,7 @@ function fsWithDirs(files: Record<string, string>, listings: Record<string, stri
 
 const CAPABILITY = {
   id: "AI-JSON-JS",
+  audit: { round: 1, status: "proven", issues: [] },
   upstream: ["packages/coding-agent/src/core/session-manager.ts"],
   vectors: ["vectors/ai/js-json.json"],
   rust: ["crates/ovo-ai/tests/it/json.rs"],
@@ -55,6 +56,29 @@ function parity(overrides: Record<string, unknown> = {}) {
 describe("checkParity", () => {
   test("accepts a valid parity.json", () => {
     expect(checkParity(parity(), fsWith(FILES))).toStrictEqual([]);
+  });
+
+  test.each(["missing", "divergent", "partial"])("accepts a tracked %s gap", (status) => {
+    const audit = { round: 1, status, issues: [215, 241] };
+    expect(
+      checkParity(parity({ capabilities: [{ ...CAPABILITY, audit }] }), fsWith(FILES)),
+    ).toStrictEqual([]);
+  });
+
+  test.each([
+    undefined,
+    { round: 0, status: "proven", issues: [] },
+    { round: 1, status: "passed", issues: [215] },
+    { round: 1, status: "proven", issues: [215] },
+    { round: 1, status: "partial", issues: [] },
+    { round: 1, status: "partial", issues: [215, 215] },
+    { round: 1, status: "missing", issues: ["215"] },
+    { round: 1, status: "divergent", issues: [0] },
+    { round: 1, status: "proven" },
+  ])("rejects an invalid audit %j", (audit) => {
+    expect(
+      checkParity(parity({ capabilities: [{ ...CAPABILITY, audit }] }), fsWith(FILES)),
+    ).toStrictEqual([expect.stringContaining("AI-JSON-JS: audit")]);
   });
 
   test("rejects bad and duplicate ids", () => {
@@ -435,6 +459,7 @@ describe("checkParity vector cross-checks", () => {
 describe("checkParity upstreamPackage", () => {
   const SESSION_CAPABILITY = {
     id: "SESSION-MANAGER",
+    audit: CAPABILITY.audit,
     upstream: ["packages/coding-agent/src/core/session-manager.ts"],
     vectors: ["vectors/session/manager.json"],
     rust: ["crates/ovo-session/tests/it/manager_vectors.rs"],
