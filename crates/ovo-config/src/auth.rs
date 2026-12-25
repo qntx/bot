@@ -873,6 +873,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn lock_path(path: &Path) -> PathBuf {
         let real = std::fs::canonicalize(path).unwrap();
         let mut lock = real.as_os_str().to_os_string();

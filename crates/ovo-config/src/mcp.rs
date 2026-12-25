@@ -1643,7 +1643,7 @@ fn validate_edit_entry(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(clippy::unwrap_used, reason = "tests unwrap fixture setup")]
 mod tests {
     use super::*;
@@ -1654,7 +1654,6 @@ mod tests {
         PathBuf::from(lock)
     }
 
-    #[cfg(unix)]
     #[test]
     fn writer_that_lost_its_lock_keeps_the_new_bytes() {
         let temp = tempfile::tempdir().unwrap();
