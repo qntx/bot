@@ -189,6 +189,14 @@ const malformedNullTerminal = [
   frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
 ].join("");
 
+const malformedNestedArrayTerminal = [
+  frame({
+    event_type: "interaction.completed",
+    interaction: { status: [["alpha", null], ["beta"]] },
+  }),
+  frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
+].join("");
+
 const malformedMissingInteraction = [
   frame({ event_type: "interaction.completed" }),
   frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
@@ -1046,6 +1054,10 @@ const CASES: Case[] = [
   {
     name: "malformed-null-terminal-status-errors",
     responses: [success(malformedNullTerminal)],
+  },
+  {
+    name: "malformed-nested-array-terminal-status-errors",
+    responses: [success(malformedNestedArrayTerminal)],
   },
   {
     name: "malformed-missing-interaction-errors",

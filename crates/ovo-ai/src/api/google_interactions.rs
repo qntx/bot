@@ -869,22 +869,29 @@ impl TerminalStatus {
             Self::Null => String::from("null"),
             Self::Bool(value) => value.to_string(),
             Self::Number(value) => crate::text::js_number_to_string(*value),
-            Self::Array(values) => values
-                .iter()
-                .map(|value| match value {
-                    Value::Null => String::new(),
-                    Value::Bool(value) => value.to_string(),
-                    Value::Number(value) => {
-                        crate::text::js_number_to_string(value.as_f64().unwrap_or(f64::NAN))
-                    }
-                    Value::String(value) => value.clone(),
-                    Value::Array(_) | Value::Object(_) => String::from("[object Object]"),
-                })
-                .collect::<Vec<_>>()
-                .join(","),
+            Self::Array(values) => js_array_display(values),
             Self::Object => String::from("[object Object]"),
         }
     }
+}
+
+/// JavaScript array-to-string conversion over plain JSON values. Nested
+/// arrays recurse rather than becoming objects; null elements are empty.
+fn js_array_display(values: &[Value]) -> String {
+    values
+        .iter()
+        .map(|value| match value {
+            Value::Null => String::new(),
+            Value::Bool(value) => value.to_string(),
+            Value::Number(value) => {
+                crate::text::js_number_to_string(value.as_f64().unwrap_or(f64::NAN))
+            }
+            Value::String(value) => value.clone(),
+            Value::Array(values) => js_array_display(values),
+            Value::Object(_) => String::from("[object Object]"),
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn number_key(value: f64) -> u64 {
