@@ -18,9 +18,9 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::http::error_body::{format_provider_error, normalize_provider_error};
-use crate::http::headers::HeaderRecord;
+use crate::http::headers::{HeaderRecord, byte_string_bytes, header_record, headers_to_record};
 use crate::http::proxy::resolve_http_proxy_url_for_target;
-use crate::http::retry::{RetryDecision, provider_retry_decision};
+use crate::http::retry::{RetryDecision, now_ms, provider_retry_decision};
 
 /// Transport settings shared by every request.
 #[derive(Clone)]
@@ -85,15 +85,27 @@ impl Default for RequestPolicy {
 /// retry decision consumes or drops it. The owned status and headers match
 /// the metadata shape of `onResponse`.
 pub type ErrorResponseObserver = Arc<
-    dyn Fn(u16, HeaderRecord) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
+    dyn Fn(u16, Map<String, Value>) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
+        + Send
+        + Sync,
 >;
+
+/// Redirect handling of a pooled client. SDK uses the transport default;
+/// manual reports redirects as responses; plain-fetch is undici's
+/// twenty-hop policy without an invented referer.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+enum RedirectMode {
+    Sdk,
+    Manual,
+    PlainFetch,
+}
 
 /// Pooled HTTP clients, one per proxy decision, so connections are reused
 /// across requests.
 #[derive(Default)]
 pub struct HttpClient {
     config: HttpClientConfig,
-    clients: Mutex<HashMap<(Option<String>, bool), reqwest::Client>>,
+    clients: Mutex<HashMap<(Option<String>, RedirectMode), reqwest::Client>>,
 }
 
 /// A server-requested retry delay rejected by `maxRetryDelayMs`.
@@ -186,6 +198,13 @@ pub enum SendError {
         #[source]
         source: InvalidHeaderValue,
     },
+    /// A caller header value contains a UTF-16 code unit outside fetch's
+    /// `ByteString` range.
+    #[error("invalid request header value for {name}")]
+    InvalidHeaderByteString {
+        /// The header name.
+        name: String,
+    },
     /// The configured proxy URL is invalid.
     #[error("invalid proxy url {url:?}")]
     InvalidProxy {
@@ -257,17 +276,46 @@ impl HttpClient {
         }
     }
 
-    /// One POST without redirects or retries. The deadline covers headers only.
-    /// All statuses leave the body unread for the adapter's response hook.
-    pub(crate) async fn send_single(
+    /// One POST with plain-fetch redirect handling and no retries. The
+    /// deadline covers headers only. All statuses leave the body unread for
+    /// the adapter's response hook.
+    pub(crate) async fn send_single_plain_fetch(
         &self,
         url: &str,
         body: &Bytes,
         headers: &[(&str, &str)],
-        timeout: Duration,
+        timeout: Option<Duration>,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
-        let client = self.client_for(url, true)?;
+        self.send_single_inner(url, body, headers, timeout, token, RedirectMode::PlainFetch)
+            .await
+    }
+
+    /// [`send_single_plain_fetch`](Self::send_single_plain_fetch) without
+    /// redirects, for adapters whose registered transport contract reports
+    /// them as responses.
+    pub(crate) async fn send_single_no_redirects(
+        &self,
+        url: &str,
+        body: &Bytes,
+        headers: &[(&str, &str)],
+        timeout: Option<Duration>,
+        token: &CancellationToken,
+    ) -> Result<reqwest::Response, SendError> {
+        self.send_single_inner(url, body, headers, timeout, token, RedirectMode::Manual)
+            .await
+    }
+
+    async fn send_single_inner(
+        &self,
+        url: &str,
+        body: &Bytes,
+        headers: &[(&str, &str)],
+        timeout: Option<Duration>,
+        token: &CancellationToken,
+        redirect_mode: RedirectMode,
+    ) -> Result<reqwest::Response, SendError> {
+        let client = self.client_for(url, redirect_mode)?;
         let sent = send_once(&client, url, body, headers, timeout, token).await?;
         match sent.response {
             Some(response) => Ok(response),
@@ -339,25 +387,31 @@ impl HttpClient {
     ) -> Result<reqwest::Response, SendError> {
         // Credentialed key requests use `redirect: manual`: a redirect must
         // never forward the key. Cloudflare AI Gateway's bearer is such a key.
-        let disable_redirects = headers.iter().any(|(name, _)| {
+        let redirect_mode = if headers.iter().any(|(name, _)| {
             name.eq_ignore_ascii_case("api-key")
                 || name.eq_ignore_ascii_case("cf-aig-authorization")
-        });
-        let client = self.client_for(url, disable_redirects)?;
+        }) {
+            RedirectMode::Manual
+        } else {
+            RedirectMode::Sdk
+        };
+        let client = self.client_for(url, redirect_mode)?;
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
-            let sent = send_once(&client, url, body, headers, policy.timeout, token).await?;
+            let sent = send_once(&client, url, body, headers, Some(policy.timeout), token).await?;
             let response = match sent.response {
                 Some(response) if response.status().is_success() => return Ok(response),
                 response => response,
             };
             // Successful responses returned above; every remaining response is
             // an error response upstream's retry loop observes.
-            if let (Some(status), Some(observer)) = (sent.status, error_observer) {
+            if let (Some(status), Some(observer), Some(response)) =
+                (sent.status, error_observer, response.as_ref())
+            {
                 observer(
                     u16::try_from(status).unwrap_or(u16::MAX),
-                    sent.headers.clone(),
+                    headers_to_record(response.headers()),
                 )
                 .await;
             }
@@ -385,21 +439,33 @@ impl HttpClient {
 
     /// The pooled client for `url`'s proxy decision and redirect mode,
     /// built on first use.
-    fn client_for(&self, url: &str, disable_redirects: bool) -> Result<reqwest::Client, SendError> {
+    fn client_for(
+        &self,
+        url: &str,
+        redirect_mode: RedirectMode,
+    ) -> Result<reqwest::Client, SendError> {
         let proxy = match &self.config.env {
             Some(env) => resolve_http_proxy_url_for_target(url, env)
                 .map_err(SendError::ProxyResolution)?
                 .map(|proxy| proxy.to_string()),
             None => None,
         };
-        let key = (proxy.clone(), disable_redirects);
+        let key = (proxy.clone(), redirect_mode);
         let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(client) = clients.get(&key) {
             return Ok(client.clone());
         }
         let mut builder = reqwest::Client::builder().http1_only();
-        if disable_redirects {
-            builder = builder.redirect(reqwest::redirect::Policy::none());
+        match redirect_mode {
+            RedirectMode::Sdk => {}
+            RedirectMode::Manual => {
+                builder = builder.redirect(reqwest::redirect::Policy::none());
+            }
+            RedirectMode::PlainFetch => {
+                builder = builder
+                    .redirect(reqwest::redirect::Policy::limited(20))
+                    .referer(false);
+            }
         }
         if let Some(timeout) = self.config.idle_timeout {
             builder = builder.read_timeout(timeout);
@@ -466,14 +532,22 @@ async fn send_once(
     url: &str,
     body: &Bytes,
     headers: &[(&str, &str)],
-    timeout: Duration,
+    timeout: Option<Duration>,
     token: &CancellationToken,
 ) -> Result<Attempt, SendError> {
     let builder = request(client, url, body, headers)?;
-    let send = tokio::time::timeout(timeout, builder.send());
-    let outcome = tokio::select! {
-        outcome = send => outcome,
-        () = token.cancelled() => return Err(SendError::Aborted),
+    let send = builder.send();
+    tokio::pin!(send);
+    let outcome = if let Some(timeout) = timeout {
+        tokio::select! {
+            outcome = tokio::time::timeout(timeout, &mut send) => outcome,
+            () = token.cancelled() => return Err(SendError::Aborted),
+        }
+    } else {
+        tokio::select! {
+            outcome = &mut send => Ok(outcome),
+            () = token.cancelled() => return Err(SendError::Aborted),
+        }
     };
     match outcome {
         Ok(Ok(response)) => Ok(Attempt {
@@ -505,7 +579,7 @@ async fn send_once(
 }
 
 /// The backoff sleep, cancelled by `token`.
-async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendError> {
+pub(crate) async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendError> {
     let delay = delay_ms.max(0.0);
     if !delay.is_finite() {
         return Ok(());
@@ -532,8 +606,13 @@ fn request(
                 source,
             }
         })?;
+        let Some(bytes) = byte_string_bytes(value) else {
+            return Err(SendError::InvalidHeaderByteString {
+                name: (*name).to_owned(),
+            });
+        };
         let header_value =
-            HeaderValue::from_str(value).map_err(|source| SendError::InvalidHeaderValue {
+            HeaderValue::from_bytes(&bytes).map_err(|source| SendError::InvalidHeaderValue {
                 name: (*name).to_owned(),
                 source,
             })?;
@@ -543,29 +622,6 @@ fn request(
         map.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     }
     Ok(client.post(url).headers(map).body(body.clone()))
-}
-
-fn header_record(headers: &HeaderMap) -> HeaderRecord {
-    let map: Map<String, Value> = headers
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|v| (name.as_str().to_owned(), Value::from(v)))
-        })
-        .collect();
-    HeaderRecord::from_record(&map)
-}
-
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "milliseconds since the epoch stay below 2^53"
-)]
-fn now_ms() -> f64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or_default(|elapsed| elapsed.as_millis() as f64)
 }
 
 /// `MAX_ERROR_BODY_BYTES`: cap on the bytes read of an error response
@@ -578,6 +634,14 @@ pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
 /// Read at most `cap` bytes of the response body, lossy-decoded.
 pub(crate) async fn read_capped_body(
+    response: &mut reqwest::Response,
+    cap: usize,
+    token: &CancellationToken,
+) -> Result<String, SendError> {
+    read_body_limited(response, cap, token).await
+}
+
+async fn read_body_limited(
     response: &mut reqwest::Response,
     cap: usize,
     token: &CancellationToken,
@@ -597,7 +661,8 @@ pub(crate) async fn read_capped_body(
                 let remaining = cap - out.len();
                 out.extend(chunk.iter().copied().take(remaining));
             }
-            Ok(None) | Err(_) => break,
+            Ok(None) => break,
+            Err(error) => return Err(SendError::Request(error)),
         }
     }
     Ok(String::from_utf8_lossy(&out).into_owned())

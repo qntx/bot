@@ -48,6 +48,16 @@ them. Request dispatch materializes account and gateway placeholders in each
 catalog URL from the effective request environment without mutating the
 catalog model.
 
+The `google-interactions` protocol adapter is exposed as
+`api::google_interactions::GoogleInteractionsApi` without registering a
+built-in provider. It is the Google AI Ultra Interactions API: callers supply
+`Authorization` in each request's headers (there is no API-key substitution or
+retained credential state), and the adapter POSTs a stateless `store: false`
+SSE request to `<baseUrl>/interactions:createPerUserQuota`. It reproduces
+step/signature replay, per-minute versus monthly quota classification,
+header-only `timeout_ms` (zero disables it), and the `completed` /
+`requires_action` / `incomplete` terminal mapping.
+
 The `mistral` provider resolves the request key, stored credential or
 `MISTRAL_API_KEY` in that order. It streams text, thinking, interleaved tool
 calls and usage with cache-adjusted costs. The native adapter

@@ -1,0 +1,1317 @@
+//! `google-interactions` — the Google AI Ultra Interactions API adapter.
+//!
+//! Upstream: `api/google-interactions.ts` and
+//! `api/google-interactions-errors.ts`.
+//!
+//! Authorization is entirely caller-supplied through `options.headers`:
+//! this adapter neither substitutes an API key nor registers a provider.
+//! The request is one POST to `<baseUrl>/interactions:createPerUserQuota`;
+//! the stream is pi's step/event fold over SSE.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures::StreamExt;
+use regex::Regex;
+use serde_json::{Map, Value};
+use tokio_util::sync::CancellationToken;
+
+use super::stream_support::{
+    STREAM_CAPACITY, finish, header_pairs, initial_message, notify_response,
+    on_provider_stream_event,
+};
+use crate::api::constrained_sampling::json_schema_tool_parameters;
+use crate::api::google_shared::resolve_google_thinking_level;
+use crate::cost::{calculate_cost, clamp_thinking_level};
+use crate::http::client::{HttpClient, MAX_ERROR_BODY_BYTES, SendError, backoff, read_capped_body};
+use crate::http::headers::{HeaderRecord, header_record, provider_headers_to_record};
+use crate::http::retry::{RetryDecision, now_ms, provider_retry_decision};
+use crate::http::sse::{EndOfStream, SseEventStream};
+use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
+use crate::json::is_truthy;
+use crate::options::{SimpleStreamOptions, StreamOptions};
+use crate::provider::ChatApi;
+use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
+use crate::text::{get_system_message_text, js_trim, sanitize_surrogates};
+use crate::transcript::{
+    TranscriptContext, collapse_system_messages, get_current_tools, get_initial_system_message,
+    without_initial_system_message,
+};
+use crate::types::content::{
+    AssistantContentBlock, TextContent, ThinkingContent, ToolCall, UserContentBlock,
+};
+use crate::types::message::Message;
+use crate::types::model::Model;
+use crate::types::tool::ToolChoice;
+use crate::types::usage::Usage;
+
+/// `InteractionsToolChoice` — the closed enum the Interactions API accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[non_exhaustive]
+pub enum InteractionsToolChoice {
+    /// The model decides when to call tools.
+    #[serde(rename = "auto")]
+    Auto,
+    /// Tool calls are disabled.
+    #[serde(rename = "none")]
+    None,
+    /// A tool call is required.
+    #[serde(rename = "any")]
+    Any,
+}
+
+impl InteractionsToolChoice {
+    /// The wire value.
+    #[must_use]
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::None => "none",
+            Self::Any => "any",
+        }
+    }
+}
+
+/// `GoogleInteractionsOptions`: `StreamOptions` plus the native controls.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct GoogleInteractionsOptions {
+    /// The base stream options.
+    pub base: StreamOptions,
+    /// The resolved provider-native thinking level (`minimal` through `xhigh`).
+    pub thinking_level: Option<String>,
+    /// Native tool-choice control, sent only when tools exist.
+    pub tool_choice: Option<InteractionsToolChoice>,
+}
+
+impl std::fmt::Debug for GoogleInteractionsOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleInteractionsOptions")
+            .field("base", &self.base)
+            .field("thinking_level", &self.thinking_level)
+            .field("tool_choice", &self.tool_choice)
+            .finish()
+    }
+}
+
+impl GoogleInteractionsOptions {
+    /// `streamSimple` option resolution: base options plus clamped
+    /// reasoning and the simple tool choice.
+    fn from_simple(
+        model: &Model,
+        context: &TranscriptContext,
+        options: &SimpleStreamOptions,
+    ) -> Result<Self, String> {
+        let base = crate::options::build_base_options(model, context, Some(options), None);
+        let tool_choice = options.tool_choice.map(|choice| match choice {
+            ToolChoice::Auto => InteractionsToolChoice::Auto,
+            ToolChoice::None => InteractionsToolChoice::None,
+        });
+        let level = clamp_thinking_level(
+            model,
+            options
+                .reasoning
+                .map_or(crate::types::model::ModelThinkingLevel::Off, Into::into),
+        );
+        let Some(level) = level.thinking() else {
+            return Ok(Self {
+                base,
+                thinking_level: None,
+                tool_choice,
+            });
+        };
+        let resolved = resolve_google_thinking_level(model, level)?;
+        Ok(Self {
+            base,
+            thinking_level: Some(resolved.as_str().to_owned()),
+            tool_choice,
+        })
+    }
+}
+
+/// The `google-interactions` adapter. Construction stores no credentials;
+/// every request reads only the headers of that request's options.
+pub struct GoogleInteractionsApi {
+    http: Arc<HttpClient>,
+}
+
+impl std::fmt::Debug for GoogleInteractionsApi {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleInteractionsApi")
+            .finish_non_exhaustive()
+    }
+}
+
+impl GoogleInteractionsApi {
+    /// An adapter sending requests through the shared `http` pool.
+    #[must_use]
+    pub const fn new(http: Arc<HttpClient>) -> Self {
+        Self { http }
+    }
+
+    /// `stream` with the interactions-specific options.
+    #[must_use]
+    pub fn stream_with(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: GoogleInteractionsOptions,
+    ) -> AssistantStream {
+        let base_message = initial_message(model);
+        let model = model.clone();
+        let http = Arc::clone(&self.http);
+        let fallback = base_message.clone();
+        AssistantStream::spawn(
+            base_message,
+            STREAM_CAPACITY,
+            move |mut sender| async move {
+                let signal = options.base.signal.clone().unwrap_or_default();
+                let outcome = run(&http, &model, &context, &options, &mut sender).await;
+                finish(sender, outcome, signal.is_cancelled()).await;
+            },
+        )
+        .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
+    }
+}
+
+impl ChatApi for GoogleInteractionsApi {
+    fn stream(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: StreamOptions,
+    ) -> AssistantStream {
+        self.stream_with(
+            model,
+            context,
+            GoogleInteractionsOptions {
+                base: options,
+                ..GoogleInteractionsOptions::default()
+            },
+        )
+    }
+
+    fn stream_simple(
+        &self,
+        model: &Model,
+        context: TranscriptContext,
+        options: SimpleStreamOptions,
+    ) -> AssistantStream {
+        let options = match GoogleInteractionsOptions::from_simple(model, &context, &options) {
+            Ok(options) => options,
+            Err(error) => return AssistantStream::failed(initial_message(model), error),
+        };
+        self.stream_with(model, context, options)
+    }
+}
+
+/// Build the payload once, apply the payload hook once, then run pi's
+/// interactions-specific retry classification and step fold.
+async fn run(
+    http: &Arc<HttpClient>,
+    model: &Model,
+    context: &TranscriptContext,
+    options: &GoogleInteractionsOptions,
+    sender: &mut AssistantStreamSender,
+) -> Result<DoneReason, String> {
+    let base = &options.base;
+    let caller_headers = base.headers.as_ref();
+    let has_authorization = caller_headers.is_some_and(|headers| {
+        headers
+            .keys()
+            .any(|name| name.to_lowercase() == "authorization")
+    });
+    if !has_authorization {
+        return Err(format!("No credentials for provider: {}", model.provider));
+    }
+    let url = format!(
+        "{}/interactions:createPerUserQuota",
+        model.base_url.trim_end_matches('/')
+    );
+    let headers = request_headers(model, base);
+    let params = build_request(model, context, options)?;
+    let body_value = match &base.on_payload {
+        Some(hook) => hook(&params, model).await.unwrap_or(params),
+        None => params,
+    };
+    let body = crate::json::to_vec(&body_value).map_err(|error| error.to_string())?;
+    let signal = base.signal.clone().unwrap_or_default();
+    let response = send_interactions(http, &url, &body, &headers, model, base, &signal).await?;
+    if matches!(response.status().as_u16(), 101 | 204 | 205 | 304) {
+        return Err(format!("{} response has no body", model.provider));
+    }
+    sender
+        .start()
+        .await
+        .map_err(|_| super::stream_support::closed())?;
+    fold_response(response, model, base, &signal, sender)
+        .await
+        .map_err(|error| redact_error(&error, &headers))
+}
+
+/// pi's `providerHeadersToRecord(getIdentityHeaders(...), defaults, options.headers)`.
+/// Unlike the Gemini adapter there is no key substitution and no `model.headers` layer.
+fn request_headers(model: &Model, base: &StreamOptions) -> Map<String, Value> {
+    let target = ClientIdentityTarget {
+        provider: model.provider.as_str().to_owned(),
+        base_url: model.base_url.clone(),
+    };
+    let mut identity = Map::new();
+    for (name, value) in
+        get_identity_headers(&target, base.identity.as_ref(), OVO_PRODUCT, OVO_VERSION)
+    {
+        identity.insert(name, Value::from(value));
+    }
+    let mut defaults = Map::new();
+    defaults.insert("accept".into(), Value::from("text/event-stream"));
+    defaults.insert("content-type".into(), Value::from("application/json"));
+    provider_headers_to_record(&[Some(&identity), Some(&defaults), base.headers.as_ref()])
+        .unwrap_or_default()
+}
+
+/// `buildRequest`: system instruction, tools, generation config and
+/// converted transcript in upstream key order.
+fn build_request(
+    model: &Model,
+    context: &TranscriptContext,
+    options: &GoogleInteractionsOptions,
+) -> Result<Value, String> {
+    let normalized = collapse_system_messages(context);
+    let messages = normalized.messages();
+    let system_instruction =
+        get_initial_system_message(messages).map_or_default(get_system_message_text);
+    let tools = get_current_tools(messages);
+    let mut request = Map::new();
+    request.insert("model".into(), Value::from(model.id.clone()));
+    request.insert("store".into(), Value::from(false));
+    request.insert("stream".into(), Value::from(true));
+    if !system_instruction.is_empty() {
+        request.insert(
+            "system_instruction".into(),
+            Value::from(sanitize_surrogates(&system_instruction)),
+        );
+    }
+    if !tools.is_empty() {
+        let mut converted = Vec::with_capacity(tools.len());
+        for tool in &tools {
+            let parameters = json_schema_tool_parameters(tool, Some(false))
+                .map_err(|error| error.to_string())?;
+            let mut declaration = Map::new();
+            declaration.insert("type".into(), Value::from("function"));
+            declaration.insert("name".into(), Value::from(tool.name.clone()));
+            declaration.insert("description".into(), Value::from(tool.description.clone()));
+            declaration.insert("parameters".into(), Value::Object(parameters));
+            converted.push(Value::Object(declaration));
+        }
+        request.insert("tools".into(), Value::Array(converted));
+    }
+    let generation_config = generation_config(options, !tools.is_empty());
+    if !generation_config.is_empty() {
+        request.insert("generation_config".into(), Value::Object(generation_config));
+    }
+    request.insert(
+        "input".into(),
+        Value::Array(convert_messages(model, &normalized)),
+    );
+    Ok(Value::Object(request))
+}
+
+fn generation_config(options: &GoogleInteractionsOptions, has_tools: bool) -> Map<String, Value> {
+    let mut config = Map::new();
+    if let Some(level) = options
+        .thinking_level
+        .as_deref()
+        .filter(|level| !level.is_empty())
+    {
+        config.insert("thinking_level".into(), Value::from(level));
+        config.insert("thinking_summaries".into(), Value::from("auto"));
+    }
+    if let Some(max_tokens) = options.base.max_tokens {
+        config.insert("max_output_tokens".into(), Value::from(max_tokens));
+    }
+    if has_tools && let Some(choice) = options.tool_choice {
+        config.insert("tool_choice".into(), Value::from(choice.as_str()));
+    }
+    config
+}
+
+/// Signature value Google documents for replaying function calls the model
+/// did not sign.
+const SKIP_THOUGHT_SIGNATURE: &str = "skip_thought_signature_validator";
+
+/// Convert the transcript to Interactions steps. Signed thought steps are
+/// kept only for the same model by `transformMessages`.
+fn convert_messages(model: &Model, context: &TranscriptContext) -> Vec<Value> {
+    let messages = crate::transform::transform_messages(
+        without_initial_system_message(context.messages()),
+        model,
+        None,
+    );
+    let mut steps = Vec::new();
+    for message in messages {
+        match message {
+            Message::User(message) => {
+                let content = match &message.content {
+                    crate::types::content::TextOrBlocksWithImages::Text(text) => {
+                        vec![text_content(text)]
+                    }
+                    crate::types::content::TextOrBlocksWithImages::Blocks(blocks) => {
+                        blocks.iter().map(convert_content).collect()
+                    }
+                };
+                if !content.is_empty() {
+                    let mut step = Map::new();
+                    step.insert("type".into(), Value::from("user_input"));
+                    step.insert("content".into(), Value::Array(content));
+                    steps.push(Value::Object(step));
+                }
+            }
+            Message::Assistant(message) => {
+                convert_assistant(&message.content, &mut steps);
+            }
+            Message::ToolResult(message) => {
+                let result = convert_tool_result_content(&message.content);
+                let mut step = Map::new();
+                step.insert("type".into(), Value::from("function_result"));
+                step.insert("call_id".into(), Value::from(message.tool_call_id));
+                step.insert("name".into(), Value::from(message.tool_name));
+                step.insert("result".into(), result);
+                if message.is_error {
+                    step.insert("is_error".into(), Value::from(true));
+                }
+                steps.push(Value::Object(step));
+            }
+            Message::System(_) => {}
+        }
+    }
+    steps
+}
+
+fn convert_tool_result_content(content: &[UserContentBlock]) -> Value {
+    let images: Vec<_> = content
+        .iter()
+        .filter(|block| matches!(block, UserContentBlock::Image(_)))
+        .collect();
+    let text = content
+        .iter()
+        .filter_map(|block| match block {
+            UserContentBlock::Text(text) => Some(text.text.as_str()),
+            UserContentBlock::Image(_) => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    if images.is_empty() {
+        return Value::from(sanitize_surrogates(&text));
+    }
+    let mut parts = Vec::new();
+    if !text.is_empty() {
+        parts.push(text_content(&text));
+    }
+    for image in images {
+        parts.push(convert_content(image));
+    }
+    Value::Array(parts)
+}
+
+fn convert_assistant(content: &[AssistantContentBlock], steps: &mut Vec<Value>) {
+    let mut signed = false;
+    for block in content {
+        match block {
+            AssistantContentBlock::Thinking(thinking) => {
+                signed |= thinking
+                    .thinking_signature
+                    .as_deref()
+                    .is_some_and(|signature| !signature.is_empty());
+                let mut step = Map::new();
+                step.insert("type".into(), Value::from("thought"));
+                if let Some(signature) = &thinking.thinking_signature
+                    && !signature.is_empty()
+                {
+                    step.insert("signature".into(), Value::from(signature.clone()));
+                }
+                if !js_trim(&thinking.thinking).is_empty() {
+                    step.insert(
+                        "summary".into(),
+                        Value::Array(vec![text_content(&thinking.thinking)]),
+                    );
+                }
+                steps.push(Value::Object(step));
+            }
+            AssistantContentBlock::Text(text) => {
+                if text.text.is_empty() {
+                    continue;
+                }
+                let text_value = text_content(&text.text);
+                push_model_output_text(steps, text_value);
+            }
+            AssistantContentBlock::ToolCall(call) => {
+                if !signed {
+                    let mut thought = Map::new();
+                    thought.insert("type".into(), Value::from("thought"));
+                    thought.insert("signature".into(), Value::from(SKIP_THOUGHT_SIGNATURE));
+                    steps.push(Value::Object(thought));
+                    signed = true;
+                }
+                let mut step = Map::new();
+                step.insert("type".into(), Value::from("function_call"));
+                step.insert("id".into(), Value::from(call.id.clone()));
+                step.insert("name".into(), Value::from(call.name.clone()));
+                step.insert("arguments".into(), Value::Object(call.arguments.clone()));
+                steps.push(Value::Object(step));
+            }
+        }
+    }
+}
+
+fn push_model_output_text(steps: &mut Vec<Value>, text_value: Value) {
+    let previous_items = steps
+        .last_mut()
+        .and_then(Value::as_object_mut)
+        .filter(|previous| previous.get("type").and_then(Value::as_str) == Some("model_output"))
+        .and_then(|previous| previous.get_mut("content"))
+        .and_then(Value::as_array_mut);
+    if let Some(items) = previous_items {
+        items.push(text_value);
+        return;
+    }
+    let mut step = Map::new();
+    step.insert("type".into(), Value::from("model_output"));
+    step.insert("content".into(), Value::Array(vec![text_value]));
+    steps.push(Value::Object(step));
+}
+
+fn text_content(text: &str) -> Value {
+    let mut object = Map::new();
+    object.insert("type".into(), Value::from("text"));
+    object.insert("text".into(), Value::from(sanitize_surrogates(text)));
+    Value::Object(object)
+}
+
+fn convert_content(content: &UserContentBlock) -> Value {
+    match content {
+        UserContentBlock::Text(text) => text_content(&text.text),
+        UserContentBlock::Image(image) => {
+            let mut object = Map::new();
+            object.insert("type".into(), Value::from("image"));
+            object.insert("mime_type".into(), Value::from(image.mime_type.clone()));
+            object.insert("data".into(), Value::from(image.data.clone()));
+            Value::Object(object)
+        }
+    }
+}
+
+/// One response attempt under the interactions-specific error contract.
+/// Final classified 429s carry no status upstream and therefore do not retry;
+/// transport failures of plain `fetch` do not retry either.
+async fn send_interactions(
+    http: &Arc<HttpClient>,
+    url: &str,
+    body: &[u8],
+    headers: &Map<String, Value>,
+    model: &Model,
+    base: &StreamOptions,
+    signal: &CancellationToken,
+) -> Result<reqwest::Response, String> {
+    let timeout = base
+        .timeout_ms
+        .filter(|timeout| *timeout > 0)
+        .map(Duration::from_millis);
+    let mut retries_remaining = base.max_retries.unwrap_or(0);
+    let mut retry_index = 0u32;
+    let body = bytes::Bytes::copy_from_slice(body);
+    loop {
+        let pairs = header_pairs(headers);
+        let attempt = http
+            .send_single_plain_fetch(url, &body, &pairs, timeout, signal)
+            .await;
+        let mut response = match attempt {
+            Ok(response) => response,
+            Err(_) if signal.is_cancelled() => return Err(String::from("Request aborted")),
+            Err(SendError::Timeout { source: None }) if timeout.is_some() => {
+                return Err(format!(
+                    "Google response headers timed out after {}ms",
+                    base.timeout_ms.unwrap_or_default()
+                ));
+            }
+            Err(error @ (SendError::Connect(_) | SendError::Request(_))) => {
+                return Err(redact_error(&plain_fetch_transport_error(&error), headers));
+            }
+            Err(error) => {
+                return Err(redact_error(
+                    &crate::http::error_body::with_cause_detail(&error),
+                    headers,
+                ));
+            }
+        };
+        notify_response(base, &response, model).await;
+        if response.status().is_success() {
+            return Ok(response);
+        }
+        let status = response.status().as_u16();
+        let response_headers = header_record(response.headers());
+        let body_text = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
+            .await
+            .map_err(|error| {
+                if signal.is_cancelled() || matches!(error, SendError::Aborted) {
+                    String::from("Request aborted")
+                } else {
+                    redact_error(&crate::http::error_body::with_cause_detail(&error), headers)
+                }
+            })?;
+        let classified =
+            classify_interactions_error(status, &response_headers, &body_text, &model.id);
+        let message = redact_error(&classified.message, headers);
+        if signal.is_cancelled() {
+            return Err(String::from("Request aborted"));
+        }
+        if classified.final_error {
+            return Err(message);
+        }
+        let decision = provider_retry_decision(
+            Some(u32::from(status)),
+            &response_headers,
+            retry_index,
+            retries_remaining,
+            &[],
+            base.max_retry_delay_ms,
+            now_ms(),
+            &crate::http::retry::jitter,
+        );
+        match decision {
+            RetryDecision::GiveUp => return Err(message),
+            RetryDecision::FailOverCap {
+                requested_ms,
+                max_ms,
+            } => {
+                return Err(crate::http::retry::retry_delay_cap_message(
+                    requested_ms,
+                    max_ms,
+                    &message,
+                ));
+            }
+            RetryDecision::Retry { delay_ms } => {
+                retries_remaining = retries_remaining.saturating_sub(1);
+                drop(response);
+                backoff(delay_ms, signal)
+                    .await
+                    .map_err(|_| String::from("Request aborted"))?;
+                retry_index = retry_index.saturating_add(1);
+            }
+        }
+    }
+}
+
+/// Plain fetch reports request-phase transport failures as a `TypeError`
+/// whose top text is `fetch failed`; `normalizeProviderError` keeps the
+/// deepest cause after it.
+fn plain_fetch_transport_error(error: &SendError) -> String {
+    crate::http::error_body::cause_detail(error).map_or_else(
+        || String::from("fetch failed"),
+        |detail| {
+            if detail.is_empty() {
+                String::from("fetch failed")
+            } else {
+                format!("fetch failed: {detail}")
+            }
+        },
+    )
+}
+
+fn redact_error(error: &str, headers: &Map<String, Value>) -> String {
+    crate::auth::redact::redact_key_and_bearer_header_values(error, headers, &[])
+}
+
+/// Fold one successful SSE response through pi's `StepConverter`.
+async fn fold_response(
+    response: reqwest::Response,
+    model: &Model,
+    base: &StreamOptions,
+    signal: &CancellationToken,
+    sender: &mut AssistantStreamSender,
+) -> Result<DoneReason, String> {
+    let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
+    let mut converter = StepConverter::default();
+    loop {
+        let next = tokio::select! {
+            biased;
+            () = signal.cancelled() => return Err(String::from("Request was aborted")),
+            next = events.next() => next,
+        };
+        let Some(event) = next else { break };
+        let event = event.map_err(|error| error.to_string())?;
+        if event.data.is_empty() || event.data == "[DONE]" {
+            continue;
+        }
+        let parsed: Value =
+            crate::json::from_str(&event.data).map_err(|error| error.to_string())?;
+        on_provider_stream_event(base, &parsed, model).await;
+        converter.handle(&parsed, model, sender).await?;
+        if converter.status.is_some() {
+            break;
+        }
+    }
+    if signal.is_cancelled() {
+        return Err(String::from("Request was aborted"));
+    }
+    let Some(status) = converter.status else {
+        return Err(String::from(
+            "Google stream ended before interaction.completed",
+        ));
+    };
+    sender
+        .metadata(Metadata::RawStopReason(status.clone()))
+        .await
+        .map_err(|_| super::stream_support::closed())?;
+    match status.as_str() {
+        "completed" => Ok(DoneReason::Stop),
+        "requires_action" => Ok(DoneReason::ToolUse),
+        "incomplete" => Ok(DoneReason::Length),
+        _ => Err(format!("Interaction ended with status {status}")),
+    }
+}
+
+/// The fold state upstream keeps in `StepConverter`.
+#[derive(Default)]
+struct StepConverter {
+    blocks: HashMap<u64, OpenBlock>,
+    status: Option<String>,
+}
+
+enum OpenBlock {
+    Text {
+        index: usize,
+        text: String,
+    },
+    Thinking {
+        index: usize,
+        thinking: String,
+        signature: Option<String>,
+    },
+    ToolCall {
+        index: usize,
+    },
+}
+
+impl StepConverter {
+    async fn handle(
+        &mut self,
+        event: &Value,
+        model: &Model,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), String> {
+        match event.get("event_type").and_then(Value::as_str) {
+            Some("step.start") => {
+                self.start(
+                    event
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default(),
+                    event.get("step"),
+                    sender,
+                )
+                .await?;
+            }
+            Some("step.delta") => {
+                self.delta(
+                    event
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default(),
+                    event.get("delta"),
+                    sender,
+                )
+                .await?;
+            }
+            Some("step.stop") => {
+                self.stop(
+                    event
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or_default(),
+                    sender,
+                )
+                .await?;
+            }
+            Some("interaction.completed") => {
+                self.complete(event.get("interaction"), model, sender)
+                    .await?;
+            }
+            Some("error") => {
+                let message = event
+                    .get("error")
+                    .and_then(|error| error.get("message"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("Google stream error");
+                return Err(message.to_owned());
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn start(
+        &mut self,
+        wire_index: u64,
+        step: Option<&Value>,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), String> {
+        let Some(step_type) = step
+            .and_then(|step| step.get("type"))
+            .and_then(Value::as_str)
+        else {
+            return Ok(());
+        };
+        match step_type {
+            "thought" => {
+                let signature = step
+                    .and_then(|step| step.get("signature"))
+                    .and_then(Value::as_str)
+                    .filter(|signature| !signature.is_empty())
+                    .map(str::to_owned);
+                let index = sender
+                    .thinking_start_with(ThinkingContent {
+                        thinking: String::new(),
+                        thinking_signature: signature.clone(),
+                        redacted: None,
+                    })
+                    .await
+                    .map_err(|_| super::stream_support::closed())?;
+                self.blocks.insert(
+                    wire_index,
+                    OpenBlock::Thinking {
+                        index,
+                        thinking: String::new(),
+                        signature,
+                    },
+                );
+            }
+            "model_output" => {
+                let index = sender
+                    .text_start()
+                    .await
+                    .map_err(|_| super::stream_support::closed())?;
+                self.blocks.insert(
+                    wire_index,
+                    OpenBlock::Text {
+                        index,
+                        text: String::new(),
+                    },
+                );
+            }
+            "function_call" => {
+                let call = ToolCall {
+                    id: step
+                        .and_then(|step| step.get("id"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    name: step
+                        .and_then(|step| step.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_owned(),
+                    arguments: Map::new(),
+                    thought_signature: None,
+                    namespace: None,
+                    arguments_error: None,
+                };
+                let index = sender
+                    .toolcall_start(call)
+                    .await
+                    .map_err(|_| super::stream_support::closed())?;
+                self.blocks
+                    .insert(wire_index, OpenBlock::ToolCall { index });
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn delta(
+        &mut self,
+        wire_index: u64,
+        delta: Option<&Value>,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), String> {
+        let Some(block) = self.blocks.get_mut(&wire_index) else {
+            return Ok(());
+        };
+        let Some(delta_type) = delta
+            .and_then(|delta| delta.get("type"))
+            .and_then(Value::as_str)
+        else {
+            return Ok(());
+        };
+        match (block, delta_type) {
+            (OpenBlock::Text { index, text }, "text") => {
+                let piece = delta
+                    .and_then(|delta| delta.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                text.push_str(piece);
+                sender
+                    .text_delta(*index, piece)
+                    .await
+                    .map_err(|_| super::stream_support::closed())?;
+            }
+            (
+                OpenBlock::Thinking {
+                    index, thinking, ..
+                },
+                "thought_summary",
+            ) => {
+                let piece = delta
+                    .and_then(|delta| delta.get("content"))
+                    .filter(|content| content.get("type").and_then(Value::as_str) == Some("text"))
+                    .and_then(|content| content.get("text"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if piece.is_empty() {
+                    return Ok(());
+                }
+                thinking.push_str(piece);
+                sender
+                    .thinking_delta(*index, piece)
+                    .await
+                    .map_err(|_| super::stream_support::closed())?;
+            }
+            (
+                OpenBlock::Thinking {
+                    index,
+                    thinking,
+                    signature,
+                },
+                "thought_signature",
+            ) => {
+                let signature = signature.get_or_insert_with(String::new);
+                signature.push_str(
+                    delta
+                        .and_then(|delta| delta.get("signature"))
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                );
+                sender
+                    .patch(
+                        *index,
+                        AssistantContentBlock::Thinking(ThinkingContent {
+                            thinking: thinking.clone(),
+                            thinking_signature: Some(signature.clone()),
+                            redacted: None,
+                        }),
+                    )
+                    .await
+                    .map_err(|_| super::stream_support::closed())?;
+            }
+            (OpenBlock::ToolCall { index }, "arguments_delta") => {
+                let piece = delta
+                    .and_then(|delta| delta.get("arguments"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if piece.is_empty() {
+                    return Ok(());
+                }
+                sender
+                    .toolcall_delta(*index, piece)
+                    .await
+                    .map_err(|_| super::stream_support::closed())?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    async fn stop(
+        &mut self,
+        wire_index: u64,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), String> {
+        let Some(block) = self.blocks.remove(&wire_index) else {
+            return Ok(());
+        };
+        match block {
+            OpenBlock::Text { index, text } => {
+                sender
+                    .text_end(
+                        index,
+                        TextContent {
+                            text,
+                            text_signature: None,
+                        },
+                    )
+                    .await
+                    .map_err(|_| super::stream_support::closed())?;
+            }
+            OpenBlock::Thinking {
+                index,
+                thinking,
+                signature,
+            } => {
+                sender
+                    .thinking_end(
+                        index,
+                        ThinkingContent {
+                            thinking,
+                            thinking_signature: signature,
+                            redacted: None,
+                        },
+                    )
+                    .await
+                    .map_err(|_| super::stream_support::closed())?;
+            }
+            OpenBlock::ToolCall { index } => {
+                sender
+                    .toolcall_end(index)
+                    .await
+                    .map_err(|_| super::stream_support::closed())?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn complete(
+        &mut self,
+        interaction: Option<&Value>,
+        model: &Model,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), String> {
+        if let Some(id) = interaction
+            .and_then(|interaction| interaction.get("id"))
+            .and_then(Value::as_str)
+        {
+            sender
+                .metadata(Metadata::ResponseId(id.to_owned()))
+                .await
+                .map_err(|_| super::stream_support::closed())?;
+        }
+        if let Some(usage) = interaction
+            .and_then(|interaction| interaction.get("usage"))
+            .filter(|usage| is_truthy(usage))
+        {
+            let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or_default();
+            let cached = count("total_cached_tokens");
+            let thought = count("total_thought_tokens");
+            let mut usage_out = Usage {
+                input: count("total_input_tokens").saturating_sub(cached),
+                output: count("total_output_tokens").saturating_add(thought),
+                cache_read: cached,
+                cache_write: 0,
+                reasoning: Some(thought),
+                total_tokens: count("total_tokens"),
+                ..Usage::default()
+            };
+            calculate_cost(model, &mut usage_out);
+            sender
+                .metadata(Metadata::Usage(usage_out))
+                .await
+                .map_err(|_| super::stream_support::closed())?;
+        }
+        self.status = interaction
+            .and_then(|interaction| interaction.get("status"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Ok(())
+    }
+}
+
+/// The classified provider error: `final_error` is upstream's `final`,
+/// which makes the thrown error carry no status and therefore no retry.
+struct ClassifiedError {
+    message: String,
+    final_error: bool,
+}
+
+struct ParsedProviderError {
+    message: String,
+    reason: Option<String>,
+    quota_limit: Option<f64>,
+    quota_allowance: bool,
+}
+
+enum RateLimit {
+    PerMinute,
+    NotOnPlan,
+    Allowance {
+        explained: bool,
+        reset_seconds: Option<f64>,
+    },
+}
+
+const UPGRADE_URL: &str = "https://ai.dev/ultra";
+const GUIDE_URL: &str = "https://ai.dev/connect";
+const SIGN_IN_AGAIN: &str = "Run /login to sign in again.";
+const MIN_RESET_SECONDS: f64 = 300.0;
+
+fn classify_interactions_error(
+    status: u16,
+    headers: &HeaderRecord,
+    body: &str,
+    model_id: &str,
+) -> ClassifiedError {
+    let error = parse_error_body(body);
+    let message = |hint: Option<String>| {
+        [
+            status.to_string(),
+            error.message.clone(),
+            hint.unwrap_or_default(),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+    };
+    if status == 429 {
+        match classify_rate_limit(&error, headers) {
+            RateLimit::PerMinute => {
+                return ClassifiedError {
+                    message: message(None),
+                    final_error: false,
+                };
+            }
+            RateLimit::NotOnPlan => {
+                return ClassifiedError {
+                    message: message(Some(not_on_plan(model_id))),
+                    final_error: true,
+                };
+            }
+            RateLimit::Allowance {
+                explained,
+                reset_seconds,
+            } => {
+                let resets_in = reset_seconds.map(format_quota_duration);
+                let learn_more = format!("Learn more: {GUIDE_URL}");
+                let hint = if explained {
+                    [
+                        resets_in.map(|reset| format!("Resets in {reset}.")),
+                        Some(learn_more),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                } else {
+                    let reset =
+                        resets_in.map_or_else(String::new, |reset| format!(" (resets in {reset})"));
+                    format!(
+                        "Monthly Google AI Ultra allowance reached{reset}. Use a Gemini API key until then. {learn_more}"
+                    )
+                };
+                return ClassifiedError {
+                    message: message(Some(hint)),
+                    final_error: true,
+                };
+            }
+        }
+    }
+    ClassifiedError {
+        message: message(hint_for(status, &error, model_id)),
+        final_error: false,
+    }
+}
+
+fn classify_rate_limit(error: &ParsedProviderError, headers: &HeaderRecord) -> RateLimit {
+    let retry_after = headers
+        .get("retry-after")
+        .map_or(f64::NAN, crate::text::js_number_from_str);
+    let wait = (retry_after.is_finite() && retry_after >= 0.0).then_some(retry_after);
+    let allowance_message = regex_is_match(&ALLOWANCE_MESSAGE, &error.message);
+    let sanitized = sanitized_rate_limit(&error.message);
+    // A tier-upgrade text with no retry time is Google's zero-limit answer
+    // for a model or feature outside the plan.
+    let upgrade_only = error.message.contains("Please upgrade your tier")
+        && !error.message.contains("Please retry in")
+        && wait.is_none();
+    if sanitized_limit(&error.message) == Some("0")
+        || (!allowance_message && (error.quota_limit == Some(0.0) || upgrade_only))
+    {
+        return RateLimit::NotOnPlan;
+    }
+    if allowance_message
+        || sanitized
+        || error.quota_allowance
+        || wait.is_some_and(|wait| wait >= MIN_RESET_SECONDS)
+    {
+        return RateLimit::Allowance {
+            explained: allowance_message,
+            reset_seconds: wait.filter(|wait| *wait >= MIN_RESET_SECONDS),
+        };
+    }
+    RateLimit::PerMinute
+}
+
+fn hint_for(status: u16, error: &ParsedProviderError, model_id: &str) -> Option<String> {
+    if status == 400 && regex_is_match(&NOT_SUPPORTED_FOR_QUOTA, &error.message) {
+        return Some(not_on_plan(model_id));
+    }
+    if status == 401 {
+        return Some(SIGN_IN_AGAIN.to_owned());
+    }
+    if status == 403
+        && (error.reason.as_deref() == Some("ACCESS_TOKEN_SCOPE_INSUFFICIENT")
+            || regex_is_match(&INSUFFICIENT_AUTHENTICATION_SCOPES, &error.message))
+    {
+        return Some(SIGN_IN_AGAIN.to_owned());
+    }
+    if status == 403
+        && (error.reason.as_deref() == Some("SERVICE_DISABLED")
+            || regex_is_match(&OAUTH_CLIENT_NOT_AUTHORIZED, &error.message))
+    {
+        return Some(String::from(
+            "The Google AI Ultra plan is currently unavailable in Pi.",
+        ));
+    }
+    if status == 402 || status == 403 {
+        return Some(format!(
+            "Your Google account does not have an eligible Google AI Ultra plan. Upgrade at {UPGRADE_URL}, or use a Gemini API key."
+        ));
+    }
+    None
+}
+
+fn not_on_plan(model_id: &str) -> String {
+    format!("{model_id} is not available on the Google AI Ultra plan. Choose another model.")
+}
+
+fn parse_error_body(body: &str) -> ParsedProviderError {
+    let trimmed = js_trim(body);
+    let json_text = if trimmed.starts_with('{') || trimmed.starts_with('[') {
+        Some(trimmed.to_owned())
+    } else {
+        trimmed
+            .split('\n')
+            .find_map(|line| line.strip_prefix("data:").map(js_trim))
+            .map(str::to_owned)
+    };
+    let fallback = || ParsedProviderError {
+        message: trimmed.to_owned(),
+        reason: None,
+        quota_limit: None,
+        quota_allowance: false,
+    };
+    let Ok(parsed) = crate::json::from_str::<Value>(&json_text.unwrap_or_default()) else {
+        return fallback();
+    };
+    let first = match &parsed {
+        Value::Array(items) => items.first().unwrap_or(&parsed),
+        other => other,
+    };
+    let Some(error) = first.get("error") else {
+        return fallback();
+    };
+    let Some(message) = error.get("message").and_then(Value::as_str) else {
+        return fallback();
+    };
+    let empty = Vec::new();
+    let details = error
+        .get("details")
+        .and_then(Value::as_array)
+        .unwrap_or(&empty);
+    let reason = details
+        .iter()
+        .find(|detail| {
+            detail
+                .get("@type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .ends_with("google.rpc.ErrorInfo")
+        })
+        .and_then(|detail| detail.get("reason"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let violations = details
+        .iter()
+        .find(|detail| {
+            detail
+                .get("@type")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .ends_with("google.rpc.QuotaFailure")
+        })
+        .and_then(|detail| detail.get("violations"))
+        .and_then(Value::as_array);
+    let violation = violations.and_then(|list| {
+        list.iter()
+            .find(|violation| is_allowance_violation(violation))
+            .or_else(|| list.first())
+    });
+    let limit = violation
+        .and_then(|violation| violation.get("quotaValue"))
+        .and_then(|value| match value {
+            Value::Number(number) => number.as_f64(),
+            Value::String(text) if !js_trim(text).is_empty() => {
+                Some(crate::text::js_number_from_str(text))
+            }
+            _ => None,
+        })
+        .filter(|value| value.is_finite());
+    ParsedProviderError {
+        message: message.to_owned(),
+        reason,
+        quota_limit: limit,
+        quota_allowance: violation.is_some_and(is_allowance_violation),
+    }
+}
+
+fn is_allowance_violation(violation: &Value) -> bool {
+    violation
+        .get("quotaId")
+        .and_then(Value::as_str)
+        .is_some_and(|quota_id| regex_is_match(&QUOTA_ID_ALLOWANCE, quota_id))
+}
+
+fn sanitized_rate_limit(text: &str) -> bool {
+    SANITIZED_RATE_LIMIT
+        .as_ref()
+        .is_some_and(|regex| regex.is_match(text))
+}
+
+fn sanitized_limit(text: &str) -> Option<&str> {
+    SANITIZED_RATE_LIMIT
+        .as_ref()
+        .and_then(|regex| regex.captures(text))
+        .and_then(|captures| captures.get(1).map(|capture| capture.as_str()))
+}
+
+fn format_quota_duration(seconds: f64) -> String {
+    let total_minutes = (seconds / 60.0).ceil();
+    let days = (total_minutes / 1_440.0).floor();
+    let hours = ((total_minutes % 1_440.0) / 60.0).floor();
+    let minutes = total_minutes % 60.0;
+    let days_text = crate::text::js_number_to_string(days);
+    let hours_text = crate::text::js_number_to_string(hours);
+    let minutes_text = crate::text::js_number_to_string(minutes);
+    if days > 0.0 {
+        return format!("{days_text}d {hours_text}h");
+    }
+    if hours > 0.0 {
+        return format!("{hours_text}h {minutes_text}m");
+    }
+    format!("{minutes_text}m")
+}
+
+fn regex_is_match(regex: &std::sync::LazyLock<Option<Regex>>, text: &str) -> bool {
+    regex.as_ref().is_some_and(|regex| regex.is_match(text))
+}
+
+static ALLOWANCE_MESSAGE: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
+    Regex::new(r"(?i)reached (?:your monthly|today's) .*?(?:allowance|limit)").ok()
+});
+static SANITIZED_RATE_LIMIT: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
+    Regex::new(
+        r"(?i)rate limit exceeded(?: for model \S+)? \((?:limit: ([0-9]+) )?(?:tokens|requests|usage|allowance) per (?:month|day)\)",
+    )
+    .ok()
+});
+static QUOTA_ID_ALLOWANCE: std::sync::LazyLock<Option<Regex>> =
+    std::sync::LazyLock::new(|| Regex::new(r"Month|Per30Days|Week|PerDay").ok());
+static NOT_SUPPORTED_FOR_QUOTA: std::sync::LazyLock<Option<Regex>> =
+    std::sync::LazyLock::new(|| {
+        Regex::new(
+            r"(?i)not supported for per-user quota|(?:isn't|aren't) supported for this request",
+        )
+        .ok()
+    });
+static INSUFFICIENT_AUTHENTICATION_SCOPES: std::sync::LazyLock<Option<Regex>> =
+    std::sync::LazyLock::new(|| Regex::new(r"(?i)insufficient authentication scopes").ok());
+static OAUTH_CLIENT_NOT_AUTHORIZED: std::sync::LazyLock<Option<Regex>> =
+    std::sync::LazyLock::new(|| Regex::new(r"(?i)oauth client is not authorized").ok());

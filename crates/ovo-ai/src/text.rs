@@ -258,6 +258,122 @@ pub fn js_number_to_string(n: f64) -> String {
     crate::json::to_string(&serde_json::json!(n)).unwrap_or_default()
 }
 
+/// Convert a non-decimal integer literal with round-to-nearest-even precision.
+///
+/// `Number()` evaluates the full integer mathematically before converting it
+/// to a double. Accumulating directly in `f64` rounds at every digit and can
+/// drift by one bit long before the value overflows to `Infinity`.
+fn radix_digits_to_f64(digits: &str, radix: u32) -> f64 {
+    if digits.is_empty() {
+        return f64::NAN;
+    }
+    let radix_bits = radix.trailing_zeros();
+    let mut head = 0u64;
+    let mut significant_bits = 0usize;
+    let mut sticky = false;
+    for &byte in digits.as_bytes() {
+        let digit = match byte {
+            b'0'..=b'9' => u32::from(byte - b'0'),
+            b'a'..=b'f' => u32::from(byte - b'a') + 10,
+            b'A'..=b'F' => u32::from(byte - b'A') + 10,
+            _ => u32::MAX,
+        };
+        if digit >= radix {
+            return f64::NAN;
+        }
+        for shift in (0..radix_bits).rev() {
+            let bit = (digit >> shift) & 1;
+            if significant_bits == 0 && bit == 0 {
+                continue;
+            }
+            if significant_bits < 54 {
+                head = (head << 1) | u64::from(bit);
+            } else {
+                sticky |= bit != 0;
+            }
+            significant_bits += 1;
+        }
+    }
+    if significant_bits == 0 {
+        return 0.0;
+    }
+    if significant_bits <= 53 {
+        return head as f64;
+    }
+    let mut mantissa = head >> 1;
+    if head & 1 == 1 && (sticky || mantissa & 1 == 1) {
+        mantissa += 1;
+    }
+    let exponent = significant_bits - 1;
+    if exponent > 1023 {
+        return f64::INFINITY;
+    }
+    let Ok(scale) = i32::try_from(exponent - 52) else {
+        return f64::INFINITY;
+    };
+    (mantissa as f64) * 2.0_f64.powi(scale)
+}
+
+/// `parseFloat(string)`: trim leading JS whitespace, then consume the
+/// longest decimal or `Infinity` prefix.
+///
+/// Unlike `Number(string)`, trailing text does not invalidate the number and
+/// hexadecimal text stops after its leading zero.
+#[must_use]
+pub fn js_parse_float(text: &str) -> f64 {
+    let trimmed = js_trim_start(text);
+    let (sign, unsigned) = trimmed.strip_prefix('-').map_or_else(
+        || {
+            trimmed
+                .strip_prefix('+')
+                .map_or((1f64, trimmed), |rest| (1f64, rest))
+        },
+        |rest| (-1f64, rest),
+    );
+    if unsigned.starts_with("Infinity") {
+        return sign * f64::INFINITY;
+    }
+    let bytes = unsigned.as_bytes();
+    let mut end = 0usize;
+    while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+        end += 1;
+    }
+    let integer_digits = end;
+    let fraction_digits = if bytes.get(end).copied() == Some(b'.') {
+        end += 1;
+        let fraction_start = end;
+        while bytes.get(end).is_some_and(u8::is_ascii_digit) {
+            end += 1;
+        }
+        end - fraction_start
+    } else {
+        0
+    };
+    if integer_digits + fraction_digits == 0 {
+        return f64::NAN;
+    }
+    if matches!(bytes.get(end).copied(), Some(b'e' | b'E')) {
+        let exponent_marker = end;
+        let mut cursor = end + 1;
+        if matches!(bytes.get(cursor).copied(), Some(b'+' | b'-')) {
+            cursor += 1;
+        }
+        let exponent_start = cursor;
+        while bytes.get(cursor).is_some_and(u8::is_ascii_digit) {
+            cursor += 1;
+        }
+        end = if cursor == exponent_start {
+            exponent_marker
+        } else {
+            cursor
+        };
+    }
+    unsigned
+        .get(..end)
+        .and_then(|literal| literal.parse::<f64>().ok())
+        .map_or(f64::NAN, |value| sign * value)
+}
+
 /// `jsNumberFromStr`: ECMAScript `Number(string)` — JS-whitespace trim,
 /// empty → 0, `0x`/`0o`/`0b` prefixes, `Infinity`/`+Infinity`/
 /// `-Infinity`, decimal literal grammar, anything else → `NaN`.
@@ -272,43 +388,28 @@ pub fn js_number_from_str(text: &str) -> f64 {
         "-Infinity" => return f64::NEG_INFINITY,
         _ => {}
     }
-    let (sign, digits) = trimmed.strip_prefix('-').map_or_else(
-        || {
-            trimmed
-                .strip_prefix('+')
-                .map_or((1f64, trimmed), |rest| (1f64, rest))
-        },
-        |rest| (-1f64, rest),
-    );
-    if let Some(hex) = digits
-        .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
-    {
-        if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return sign * u64::from_str_radix(hex, 16).map_or(f64::INFINITY, |v| v as f64);
+    if !trimmed.starts_with('+') && !trimmed.starts_with('-') {
+        if let Some(hex) = trimmed
+            .strip_prefix("0x")
+            .or_else(|| trimmed.strip_prefix("0X"))
+        {
+            return radix_digits_to_f64(hex, 16);
         }
-        return f64::NAN;
-    }
-    if let Some(oct) = digits
-        .strip_prefix("0o")
-        .or_else(|| digits.strip_prefix("0O"))
-    {
-        if !oct.is_empty() && oct.chars().all(|c| c.is_digit(8)) {
-            return sign * u64::from_str_radix(oct, 8).map_or(f64::INFINITY, |v| v as f64);
+        if let Some(oct) = trimmed
+            .strip_prefix("0o")
+            .or_else(|| trimmed.strip_prefix("0O"))
+        {
+            return radix_digits_to_f64(oct, 8);
         }
-        return f64::NAN;
-    }
-    if let Some(bin) = digits
-        .strip_prefix("0b")
-        .or_else(|| digits.strip_prefix("0B"))
-    {
-        if !bin.is_empty() && bin.chars().all(|c| c == '0' || c == '1') {
-            return sign * u64::from_str_radix(bin, 2).map_or(f64::INFINITY, |v| v as f64);
+        if let Some(bin) = trimmed
+            .strip_prefix("0b")
+            .or_else(|| trimmed.strip_prefix("0B"))
+        {
+            return radix_digits_to_f64(bin, 2);
         }
-        return f64::NAN;
     }
     // Decimal grammar: digits[.digits][e[+-]digits], .digits, or digits.
-    let decimal = r"^-?\d*\.?\d*(?:[eE][+-]?\d+)?$";
+    let decimal = r"^[+-]?[0-9]*\.?[0-9]*(?:[eE][+-]?[0-9]+)?$";
     if let Ok(re) = regex::Regex::new(decimal)
         && re.is_match(trimmed)
         && trimmed.chars().any(|c| c.is_ascii_digit())
@@ -327,5 +428,29 @@ mod tests {
         assert_eq!(js_trim("\n\r\t x \r\n"), "x");
         assert!(is_js_whitespace('\n'));
         assert!(is_js_whitespace('\r'));
+    }
+
+    #[test]
+    fn number_and_parse_float_keep_their_distinct_grammars() {
+        assert_eq!(js_number_from_str("+5"), 5.0);
+        assert!(js_number_from_str("++5").is_nan());
+        assert_eq!(js_number_from_str("0x10"), 16.0);
+        assert!(js_number_from_str("+0x10").is_nan());
+        assert_eq!(
+            js_number_from_str("0x10000000000000000"),
+            1.844_674_407_370_955_2e19
+        );
+        assert_eq!(
+            js_number_from_str("0x52e9414b1ea9ca7"),
+            3.733_986_357_235_294e17
+        );
+        assert_eq!(
+            js_number_from_str(concat!("0x", "ffffffffffffffffffffffffffffffff")),
+            3.402_823_669_209_385e38
+        );
+        assert_eq!(js_parse_float("0x10"), 0.0);
+        assert_eq!(js_parse_float("2.5 seconds"), 2.5);
+        assert_eq!(js_parse_float(".5e2x"), 50.0);
+        assert!(js_parse_float("infinity").is_nan());
     }
 }

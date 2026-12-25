@@ -143,6 +143,18 @@ pub fn truncate_error_text(text: &str, max_chars: usize) -> String {
 /// sources, unless the detail is empty or already contained.
 pub fn with_cause_detail(error: &dyn std::error::Error) -> String {
     let top = error.to_string();
+    let Some(detail) = cause_detail(error) else {
+        return top;
+    };
+    if detail.is_empty() || top.contains(&detail) {
+        return top;
+    }
+    format!("{top}: {detail}")
+}
+
+/// The trimmed deepest source in upstream `withCauseDetail`'s five-level
+/// walk, without composing it with a top-level message.
+pub(crate) fn cause_detail(error: &dyn std::error::Error) -> Option<String> {
     let mut deepest: Option<String> = None;
     let mut current = error.source();
     let mut depth = 0;
@@ -154,12 +166,5 @@ pub fn with_cause_detail(error: &dyn std::error::Error) -> String {
         current = source.source();
         depth += 1;
     }
-    let Some(detail) = deepest else {
-        return top;
-    };
-    let detail = detail.trim();
-    if detail.is_empty() || top.contains(detail) {
-        return top;
-    }
-    format!("{top}: {detail}")
+    deepest.map(|detail| detail.trim().to_owned())
 }

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::http::client::{ErrorResponseObserver, HttpClient, RequestPolicy, SendError};
+use crate::http::headers::{headers_to_record, trim_http_whitespace};
 use crate::http::retry::jitter;
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
@@ -39,7 +40,11 @@ pub(super) fn request_policy(options: &StreamOptions) -> RequestPolicy {
 pub(super) fn header_pairs(headers: &Map<String, Value>) -> Vec<(&str, &str)> {
     headers
         .iter()
-        .filter_map(|(name, value)| value.as_str().map(|v| (name.as_str(), v)))
+        .filter_map(|(name, value)| {
+            value
+                .as_str()
+                .map(|v| (name.as_str(), trim_http_whitespace(v)))
+        })
         .collect()
 }
 
@@ -67,13 +72,7 @@ pub(super) fn error_response_observer(
     let hook = options.on_response.clone()?;
     let model = model.clone();
     Some(Arc::new(move |status, headers| {
-        let metadata = ResponseMetadata {
-            status,
-            headers: headers
-                .iter()
-                .map(|(name, value)| (name.to_owned(), Value::from(value)))
-                .collect(),
-        };
+        let metadata = ResponseMetadata { status, headers };
         let hook = Arc::clone(&hook);
         let model = model.clone();
         Box::pin(async move {
@@ -104,19 +103,6 @@ pub(super) async fn post_json(
         http.post_json(url, body, &headers, &policy, signal, &jitter)
             .await
     }
-}
-
-/// `headersToRecord`: response headers with lowercase names.
-fn headers_to_record(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
-    headers
-        .iter()
-        .filter_map(|(name, value)| {
-            value
-                .to_str()
-                .ok()
-                .map(|v| (name.as_str().to_owned(), Value::from(v)))
-        })
-        .collect()
 }
 
 /// Emit the terminal event for `outcome` (upstream's `done` or the `catch`

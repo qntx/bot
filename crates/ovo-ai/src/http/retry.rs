@@ -4,6 +4,19 @@
 
 use crate::http::headers::HeaderRecord;
 
+/// Milliseconds since the Unix epoch (`Date.now()`), for HTTP-date
+/// `retry-after` values.
+#[cfg(feature = "http")]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "milliseconds since the epoch stay below 2^53"
+)]
+pub(crate) fn now_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or_default(|elapsed| elapsed.as_millis() as f64)
+}
+
 /// `DEFAULT_MAX_RETRY_DELAY_MS`: upstream's server-delay cap.
 pub const DEFAULT_MAX_RETRY_DELAY_MS: f64 = 60_000.0;
 
@@ -51,19 +64,23 @@ pub fn is_retryable_status(status: Option<u32>, headers: &HeaderRecord) -> bool 
 /// exponential default — shared header parsing across all three
 /// policies. `now_ms` stands in for `Date.now()`.
 fn server_delay_ms(headers: &HeaderRecord, now_ms: f64) -> Option<f64> {
-    if let Some(v) = headers.get("retry-after-ms")
-        && let Ok(n) = v.parse::<f64>()
-        && n.is_finite()
-    {
-        return Some(n);
+    if let Some(v) = headers.get("retry-after-ms") {
+        let milliseconds = crate::text::js_parse_float(v);
+        if milliseconds.is_finite() {
+            return Some(milliseconds);
+        }
     }
     if let Some(v) = headers.get("retry-after") {
-        if let Ok(n) = v.parse::<f64>() {
-            return Some(n * 1000.0);
-        }
-        let parsed = httpdate_ms(v);
-        if let Some(date) = parsed {
-            return Some(date - now_ms);
+        let seconds = crate::text::js_parse_float(v);
+        let delay = if seconds.is_nan() {
+            httpdate_ms(v).map(|date| date - now_ms)
+        } else {
+            Some(seconds * 1000.0)
+        };
+        if let Some(delay) = delay
+            && delay.is_finite()
+        {
+            return Some(delay);
         }
     }
     None

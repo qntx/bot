@@ -97,11 +97,11 @@ impl MistralConversationsApi {
         let timeout = options.base.timeout_ms.unwrap_or(60_000);
         let mut response = self
             .http
-            .send_single(
+            .send_single_no_redirects(
                 &request.url,
                 &request.body.into(),
                 &header_pairs(&request.headers),
-                Duration::from_millis(timeout),
+                Some(Duration::from_millis(timeout)),
                 signal,
             )
             .await

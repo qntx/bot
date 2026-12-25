@@ -1,0 +1,1205 @@
+//! parity: AI-PROVIDERS-ALL
+//! parity: AI-API-GOOGLE-ULTRA
+//!
+//! `AI-PROVIDERS-ALL` — Google Interactions request and stream parity
+//! against the upstream dist, including terminal-status mapping.
+
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::StreamExt;
+use ovo_ai::api::google_interactions::{
+    GoogleInteractionsApi, GoogleInteractionsOptions, InteractionsToolChoice,
+};
+use ovo_ai::http::client::{HttpClient, HttpClientConfig};
+use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
+use ovo_ai::provider::ChatApi;
+use ovo_ai::stream::AssistantMessageEvent;
+use ovo_ai::transcript::normalize_context;
+use ovo_ai::types::content::StopReason;
+use ovo_ai::types::context::Context;
+use ovo_ai::types::message::Message;
+use ovo_ai::types::model::Model;
+use ovo_testkit::support::{js_value_eq, vector, vector_cases};
+use serde_json::Value;
+use tokio::io::AsyncWriteExt;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::raw_http::read_request;
+
+const COMPLETED_SSE: &str = concat!(
+    "event: step.start\n",
+    "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n",
+    "event: step.delta\n",
+    "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"answer\"}}\n\n",
+    "event: step.stop\n",
+    "data: {\"event_type\":\"step.stop\",\"index\":0}\n\n",
+    "event: interaction.completed\n",
+    "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"status\":\"completed\"}}\n\n"
+);
+
+fn stream_options(case: &Value) -> StreamOptions {
+    let options = &case["options"];
+    let mut value = StreamOptions::default();
+    value.temperature = options["temperature"].as_f64();
+    value.max_tokens = options["maxTokens"].as_u64();
+    value.headers = options["headers"].as_object().cloned();
+    value.identity = options
+        .get("identity")
+        .map(|identity| serde_json::from_value(identity.clone()))
+        .transpose()
+        .unwrap_or_else(|e| panic!("identity: {e}"));
+    value.timeout_ms = options["timeoutMs"].as_u64();
+    value.max_retries = options["maxRetries"]
+        .as_u64()
+        .map(|v| u32::try_from(v).unwrap_or(u32::MAX));
+    value.max_retry_delay_ms = options["maxRetryDelayMs"].as_f64();
+    if case["payloadUndefined"].as_bool() == Some(true) {
+        value.on_payload = Some(Arc::new(|_params, _model| Box::pin(async move { None })));
+    } else if case["payloadNull"].as_bool() == Some(true) {
+        value.on_payload = Some(Arc::new(|_params, _model| {
+            Box::pin(async move { Some(Value::Null) })
+        }));
+    } else if let Some(patch) = case.get("payloadPatch").filter(|patch| patch.is_object()) {
+        let delete: Vec<String> = patch["delete"]
+            .as_array()
+            .unwrap_or(&Vec::new())
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        let set = patch["set"].as_object().cloned().unwrap_or_default();
+        value.on_payload = Some(Arc::new(move |params, _model| {
+            let delete = delete.clone();
+            let set = set.clone();
+            let mut object = params.as_object().cloned().unwrap_or_default();
+            Box::pin(async move {
+                for key in &delete {
+                    object.shift_remove(key);
+                }
+                for (key, entry) in &set {
+                    object.insert(key.clone(), entry.clone());
+                }
+                Some(Value::Object(object))
+            })
+        }));
+    }
+    value
+}
+
+fn interactions_options(case: &Value) -> GoogleInteractionsOptions {
+    let mut value = GoogleInteractionsOptions::default();
+    value.base = stream_options(case);
+    value.thinking_level = case["options"]["thinkingLevel"].as_str().map(str::to_owned);
+    value.tool_choice = case["options"]["toolChoice"]
+        .as_str()
+        .and_then(|choice| match choice {
+            "auto" => Some(InteractionsToolChoice::Auto),
+            "none" => Some(InteractionsToolChoice::None),
+            "any" => Some(InteractionsToolChoice::Any),
+            _ => None,
+        });
+    value
+}
+
+fn simple_options(case: &Value) -> SimpleStreamOptions {
+    let mut value = SimpleStreamOptions::default();
+    value.base = stream_options(case);
+    value.reasoning = case["options"]
+        .get("reasoning")
+        .and_then(|level| serde_json::from_value(level.clone()).ok());
+    value.tool_choice = case["options"]
+        .get("toolChoice")
+        .and_then(|choice| serde_json::from_value(choice.clone()).ok());
+    value
+}
+
+async fn serve_completed() -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(COMPLETED_SSE, "text/event-stream"))
+        .mount(&server)
+        .await;
+    server
+}
+
+/// Replay one generated request vector through the public stream API and
+/// compare the exact bytes a local server receives.
+async fn check_request_case(case: &Value) {
+    let name = case["name"].as_str().unwrap_or("?");
+    let server = serve_completed().await;
+    let mut model: Model = serde_json::from_value(case["model"].clone())
+        .unwrap_or_else(|e| panic!("{name}: model: {e}"));
+    let suffix = if name == "custom-base-url-trailing-slashes" {
+        "/v1beta////"
+    } else {
+        "/v1beta"
+    };
+    model.base_url = format!("{}{suffix}", server.uri());
+    let context: Context = serde_json::from_value(case["context"].clone())
+        .unwrap_or_else(|e| panic!("{name}: context: {e}"));
+    let transcript = normalize_context(&context);
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let api = GoogleInteractionsApi::new(http);
+    let stream = if case["simple"].as_bool() == Some(true) {
+        api.stream_simple(&model, transcript, simple_options(case))
+    } else {
+        api.stream_with(&model, transcript, interactions_options(case))
+    };
+    let message = stream.result().await;
+    let requests = server.received_requests().await.unwrap_or_default();
+    if let Some(expected_error) = case["request"]["error"].as_str() {
+        assert!(
+            requests.is_empty(),
+            "{name}: dispatched without credentials"
+        );
+        assert_eq!(
+            message.error_message.as_deref(),
+            Some(expected_error),
+            "{name}: credential error"
+        );
+        return;
+    }
+    assert_eq!(requests.len(), 1, "{name}: request count");
+    let request = &requests[0];
+    let expected_url = reqwest::Url::parse(case["request"]["url"].as_str().unwrap_or_default())
+        .unwrap_or_else(|e| panic!("{name}: expected url: {e}"));
+    assert_eq!(request.method.as_str(), "POST", "{name}: method");
+    assert_eq!(request.url.path(), expected_url.path(), "{name}: path");
+    let expected_body = case["request"]["body"].as_str().unwrap_or_default();
+    assert_eq!(
+        String::from_utf8_lossy(&request.body),
+        expected_body,
+        "{name}: body\n  got: {}\n  want: {expected_body}",
+        String::from_utf8_lossy(&request.body)
+    );
+
+    let expected_headers = case["request"]["headers"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    for (key, expected) in &expected_headers {
+        let actual = request
+            .headers
+            .get(key.to_ascii_lowercase().as_str())
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default();
+        assert_eq!(
+            actual,
+            expected.as_str().unwrap_or_default(),
+            "{name}: header {key}"
+        );
+    }
+    let mut expected_names: Vec<String> = expected_headers
+        .keys()
+        .map(|key| key.to_ascii_lowercase())
+        .collect();
+    expected_names.sort();
+    let transport_accept = !expected_names.iter().any(|key| key == "accept")
+        && request
+            .headers
+            .get("accept")
+            .and_then(|value| value.to_str().ok())
+            == Some("*/*");
+    let mut actual_names: Vec<String> = request
+        .headers
+        .keys()
+        .map(|key| key.as_str().to_owned())
+        .filter(|key| {
+            !(matches!(key.as_str(), "host" | "content-length" | "connection")
+                || (transport_accept && key == "accept"))
+        })
+        .collect();
+    actual_names.sort();
+    assert_eq!(
+        actual_names, expected_names,
+        "{name}: exact adapter header set"
+    );
+}
+
+/// An event as the generator records it: terminal events keep type and reason.
+fn recorded(
+    event: &AssistantMessageEvent,
+    partial: &ovo_ai::types::message::AssistantMessage,
+) -> Value {
+    let mut value: Value = ovo_ai::json::to_string(event)
+        .and_then(|text| ovo_ai::json::from_str(&text))
+        .unwrap_or_else(|e| panic!("event: {e}"));
+    match event {
+        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
+            serde_json::json!({ "type": value["type"], "reason": value["reason"] })
+        }
+        AssistantMessageEvent::ToolcallStart { .. } => {
+            let mut partial: Value =
+                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
+                    .and_then(|text| ovo_ai::json::from_str(&text))
+                    .unwrap_or_else(|e| panic!("partial: {e}"));
+            if let Some(object) = partial.as_object_mut() {
+                object.shift_remove("timestamp");
+            }
+            if let Some(object) = value.as_object_mut() {
+                object.insert(String::from("partial"), partial);
+            }
+            value
+        }
+        _ => value,
+    }
+}
+
+fn engine_error_text(text: &str) -> bool {
+    text.contains("is not valid JSON")
+        || text.contains("in JSON at position")
+        || text.starts_with("Expected property name")
+        || text.starts_with("Unexpected token")
+        || text.starts_with("Expected ','")
+        || (text.starts_with("expected ") && text.contains(" line ") && text.contains(" column "))
+        || (text.contains(" at line ") && text.contains(" column "))
+}
+
+/// `engine-error-text`: V8 and `serde_json` phrase JSON syntax failures
+/// differently; mask only strings carrying those engine details.
+fn mask_engine_errors(value: &Value) -> Value {
+    match value {
+        Value::Array(entries) => Value::Array(entries.iter().map(mask_engine_errors).collect()),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, entry)| (key.clone(), mask_engine_errors(entry)))
+                .collect(),
+        ),
+        Value::String(text) if engine_error_text(text) => Value::from("<engine-error-text>"),
+        other => other.clone(),
+    }
+}
+
+fn decode_hex(hex: &str) -> Vec<u8> {
+    let bytes = hex.as_bytes();
+    assert_eq!(bytes.len() % 2, 0, "odd hex length");
+    bytes
+        .chunks(2)
+        .map(|pair| {
+            let text = std::str::from_utf8(pair).unwrap_or_default();
+            u8::from_str_radix(text, 16).unwrap_or_else(|e| panic!("hex {text}: {e}"))
+        })
+        .collect()
+}
+
+const fn reason_phrase(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        402 => "Payment Required",
+        403 => "Forbidden",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        _ => "Status",
+    }
+}
+
+async fn write_scripted_response(socket: &mut tokio::net::TcpStream, script: &Value) {
+    let status = u16::try_from(script["status"].as_u64().unwrap_or(500)).unwrap_or(500);
+    let mut head = format!("HTTP/1.1 {status} {}\r\n", reason_phrase(status));
+    if let Some(headers) = script["headers"].as_object() {
+        for (name, value) in headers {
+            if let Some(value) = value.as_str() {
+                write!(head, "{name}: {value}\r\n").unwrap_or_else(|e| panic!("header write: {e}"));
+            }
+        }
+    }
+    if script["nullBody"].as_bool() == Some(true) {
+        head.push_str("\r\n");
+        socket.write_all(head.as_bytes()).await.unwrap_or_default();
+        return;
+    }
+    head.push_str("transfer-encoding: chunked\r\n\r\n");
+    socket.write_all(head.as_bytes()).await.unwrap_or_default();
+    if let Some(chunks) = script["chunks"].as_array() {
+        for chunk in chunks {
+            let bytes = decode_hex(chunk.as_str().unwrap_or_default());
+            socket
+                .write_all(format!("{:x}\r\n", bytes.len()).as_bytes())
+                .await
+                .unwrap_or_default();
+            socket.write_all(&bytes).await.unwrap_or_default();
+            socket.write_all(b"\r\n").await.unwrap_or_default();
+            socket.flush().await.unwrap_or_default();
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    }
+    socket.write_all(b"0\r\n\r\n").await.unwrap_or_default();
+    socket.flush().await.unwrap_or_default();
+}
+
+/// Serve the case's response sequence over raw TCP. HTTP chunk boundaries
+/// reproduce the generator's `ReadableStream` enqueue boundaries, including
+/// splits inside SSE frames and UTF-8 sequences.
+async fn serve_stream_case(case: &Value) -> (String, Arc<AtomicUsize>) {
+    let scripts = case["responses"].as_array().cloned().unwrap_or_default();
+    assert!(!scripts.is_empty(), "stream case has no responses");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind stream server: {e}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("stream server address: {e}"));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::clone(&calls);
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let index = counting.fetch_add(1, Ordering::SeqCst);
+            let script = scripts[index.min(scripts.len() - 1)].clone();
+            tokio::spawn(async move {
+                read_request(&mut socket).await;
+                write_scripted_response(&mut socket, &script).await;
+            });
+        }
+    });
+    (format!("http://{address}"), calls)
+}
+
+/// Replay one generated stream vector and compare events, raw provider
+/// events, response-hook statuses, call count and the final message.
+async fn check_stream_case(case: &Value) {
+    let name = case["name"].as_str().unwrap_or("?");
+    let vectors = vector("vectors/ai/google-interactions-stream.json");
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("{name}: context: {e}"));
+    let (base_url, calls) = serve_stream_case(case).await;
+    let mut model: Model = serde_json::from_value(vectors["model"].clone())
+        .unwrap_or_else(|e| panic!("{name}: model: {e}"));
+    model.base_url = base_url;
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let api = GoogleInteractionsApi::new(http);
+    let mut options = GoogleInteractionsOptions::default();
+    options.base.headers = serde_json::from_value(serde_json::json!({
+        "Authorization": "Bearer interactions-test-token"
+    }))
+    .ok();
+    options.base.identity = serde_json::from_value(serde_json::json!({
+        "userAgent": { "custom": "parity-agent/1.0" }
+    }))
+    .ok();
+    options.base.max_retries = case["maxRetries"]
+        .as_u64()
+        .map_or(Some(0), |v| u32::try_from(v).ok());
+    options.base.max_retry_delay_ms = case["maxRetryDelayMs"].as_f64();
+    let signal = tokio_util::sync::CancellationToken::new();
+    options.base.signal = Some(signal.clone());
+    if case["abort"].as_str() == Some("before") {
+        signal.cancel();
+    }
+    let response_statuses = Arc::new(Mutex::new(Vec::<u16>::new()));
+    {
+        let captured = Arc::clone(&response_statuses);
+        let signal = signal.clone();
+        let abort_on_response = case["abort"].as_str() == Some("on-first-response");
+        options.base.on_response = Some(Arc::new(move |metadata, _model| {
+            let captured = Arc::clone(&captured);
+            let signal = signal.clone();
+            let status = metadata.status;
+            Box::pin(async move {
+                captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(status);
+                if abort_on_response {
+                    signal.cancel();
+                }
+            })
+        }));
+    }
+    let provider_events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    {
+        let captured = Arc::clone(&provider_events);
+        options.base.on_provider_stream_event = Some(Arc::new(move |data, _model| {
+            let captured = Arc::clone(&captured);
+            let data = data.clone();
+            Box::pin(async move {
+                captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(data);
+            })
+        }));
+    }
+    let mut stream = api.stream_with(&model, normalize_context(&context), options);
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(recorded(&event, stream.partial()));
+    }
+    let message = Message::Assistant(Box::new(stream.result().await));
+    let mut message: Value = ovo_ai::json::to_string(&message)
+        .and_then(|text| ovo_ai::json::from_str(&text))
+        .unwrap_or_else(|e| panic!("{name}: message serialization: {e}"));
+    if let Some(object) = message.as_object_mut() {
+        object.shift_remove("timestamp");
+        object.shift_remove("durationMs");
+    }
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        case["calls"].as_u64().unwrap_or_default() as usize,
+        "{name}: call count"
+    );
+    let response_statuses = response_statuses
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let response_statuses = Value::Array(
+        response_statuses
+            .iter()
+            .map(|status| Value::from(*status))
+            .collect(),
+    );
+    assert!(
+        js_value_eq(&response_statuses, &case["responseStatuses"]),
+        "{name}: response statuses\n  got:  {response_statuses}\n  want: {}",
+        case["responseStatuses"]
+    );
+    let events = mask_engine_errors(&Value::Array(events));
+    assert!(
+        js_value_eq(&events, &mask_engine_errors(&case["events"])),
+        "{name}: events\n  got:  {events}\n  want: {}",
+        case["events"]
+    );
+    let provider_events = {
+        let captured = provider_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Value::Array(captured.clone())
+    };
+    assert!(
+        js_value_eq(&provider_events, &case["providerEvents"]),
+        "{name}: providerEvents\n  got:  {provider_events}\n  want: {}",
+        case["providerEvents"]
+    );
+    let message = mask_engine_errors(&message);
+    let expected_message = mask_engine_errors(&case["message"]);
+    assert!(
+        js_value_eq(&message, &expected_message),
+        "{name}: message\n  got:  {message}\n  want: {expected_message}"
+    );
+}
+
+fn stream_case(name: &str) -> Value {
+    vector("vectors/ai/google-interactions-stream.json")["cases"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|case| case["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("missing stream case {name}"))
+}
+
+async fn run_wiremock_once(
+    status: u16,
+    body: &str,
+    timeout_ms: Option<u64>,
+    delay: Option<Duration>,
+) -> (
+    ovo_ai::types::message::AssistantMessage,
+    Vec<wiremock::Request>,
+) {
+    let server = MockServer::start().await;
+    let mut response = ResponseTemplate::new(status).set_body_raw(body, "text/event-stream");
+    if let Some(delay) = delay {
+        response = response.set_delay(delay);
+    }
+    Mock::given(method("POST"))
+        .respond_with(response)
+        .mount(&server)
+        .await;
+    let (model, context) = fixture(server.uri());
+    let api = new_api();
+    let mut options = token_options("interactions-test-token");
+    options.base.timeout_ms = timeout_ms;
+    let message = api
+        .stream_with(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    let requests = server.received_requests().await.unwrap_or_default();
+    (message, requests)
+}
+
+fn fixture(base_url: String) -> (Model, Context) {
+    let vectors = vector("vectors/ai/google-interactions-stream.json");
+    let mut model: Model =
+        serde_json::from_value(vectors["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = base_url;
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|e| panic!("context: {e}"));
+    (model, context)
+}
+
+fn new_api() -> GoogleInteractionsApi {
+    GoogleInteractionsApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())))
+}
+
+fn token_options(token: &str) -> GoogleInteractionsOptions {
+    let mut options = GoogleInteractionsOptions::default();
+    options.base.headers = serde_json::from_value(serde_json::json!({
+        "Authorization": format!("Bearer {token}")
+    }))
+    .ok();
+    options
+}
+
+async fn spawn_slow_completed_server(delay: Duration) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind slow-body server: {e}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("slow-body server address: {e}"));
+    let task = tokio::spawn(async move {
+        let (mut socket, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|e| panic!("accept slow-body request: {e}"));
+        read_request(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+            .await
+            .unwrap_or_default();
+        tokio::time::sleep(delay).await;
+        socket
+            .write_all(format!("{:x}\r\n", COMPLETED_SSE.len()).as_bytes())
+            .await
+            .unwrap_or_default();
+        socket
+            .write_all(COMPLETED_SSE.as_bytes())
+            .await
+            .unwrap_or_default();
+        socket.write_all(b"\r\n0\r\n\r\n").await.unwrap_or_default();
+        socket.flush().await.unwrap_or_default();
+    });
+    (format!("http://{address}"), task)
+}
+
+fn assert_answer_message(message: &ovo_ai::types::message::AssistantMessage, phase: &str) {
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Stop,
+        "{phase}: {:?}",
+        message.error_message
+    );
+    assert_eq!(
+        ovo_ai::json::to_string(&message.content).unwrap_or_default(),
+        r#"[{"type":"text","text":"answer"}]"#,
+        "{phase}"
+    );
+}
+
+/// parity: AI-PROVIDERS-ALL
+#[tokio::test]
+async fn google_interactions_wire() {
+    for case in &vector_cases("vectors/ai/google-interactions-request.json") {
+        check_request_case(case).await;
+    }
+
+    // The contract's terminal-state proof, plus malformed/framing failures:
+    // completed -> stop, requires_action -> toolUse, incomplete -> length, and
+    // [DONE], an empty body, invalid JSON or truncation never invent success.
+    for name in [
+        "completed-maps-stop-and-done-is-framing",
+        "requires-action-maps-tooluse",
+        "incomplete-maps-length",
+        "done-alone-is-not-success",
+        "empty-body",
+        "duplicate-terminal-first-wins",
+        "invalid-json-frame",
+        "truncated-valid-step",
+        "http-403-scope",
+        "http-500-plain",
+        "abort-on-first-response-suppresses-retry",
+    ] {
+        check_stream_case(&stream_case(name)).await;
+    }
+
+    // A zero timeout disables the header timer: the delayed response still succeeds.
+    let (zero_timeout_message, zero_timeout_requests) =
+        run_wiremock_once(200, COMPLETED_SSE, Some(0), Some(Duration::from_millis(80))).await;
+    assert_eq!(zero_timeout_requests.len(), 1, "zero-timeout request count");
+    assert_answer_message(&zero_timeout_message, "zero timeout");
+
+    // A positive timeout expires while the response headers are delayed.
+    let (header_timeout_message, _) = run_wiremock_once(
+        200,
+        COMPLETED_SSE,
+        Some(20),
+        Some(Duration::from_millis(250)),
+    )
+    .await;
+    assert_eq!(header_timeout_message.stop_reason, StopReason::Error);
+    assert_eq!(
+        header_timeout_message.error_message.as_deref(),
+        Some("Google response headers timed out after 20ms")
+    );
+}
+
+#[tokio::test]
+async fn google_interactions_timeout_ignores_slow_body() {
+    let (base_url, server_task) = spawn_slow_completed_server(Duration::from_millis(100)).await;
+    let (model, context) = fixture(base_url);
+    let api = new_api();
+    let mut options = token_options("slow-body-marker-token");
+    options.base.timeout_ms = Some(20);
+    let message = tokio::time::timeout(
+        Duration::from_secs(5),
+        api.stream_with(&model, normalize_context(&context), options)
+            .result(),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("slow body timed out externally: {e}"));
+    assert_answer_message(&message, "slow body");
+    server_task
+        .await
+        .unwrap_or_else(|e| panic!("slow-body server join: {e}"));
+}
+
+#[tokio::test]
+async fn google_interactions_preserves_header_order_on_the_wire() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind header-order server: {e}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("header-order server address: {e}"));
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|e| panic!("accept header-order request: {e}"));
+        let request = read_request(&mut socket).await;
+        socket
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{COMPLETED_SSE}",
+                    COMPLETED_SSE.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap_or_default();
+        request
+    });
+    let (model, context) = fixture(format!("http://{address}"));
+    let api = new_api();
+    let mut options = GoogleInteractionsOptions::default();
+    options.base.identity = serde_json::from_value(serde_json::json!({
+        "userAgent": { "custom": "parity-agent/1.0" }
+    }))
+    .ok();
+    options.base.headers = serde_json::from_value(serde_json::json!({
+        "Authorization": "Bearer header-order-marker-token",
+        "x-first": "one",
+        "x-latin1": "café",
+        "user-agent": "override-agent/2.0",
+        "accept": null,
+        "x-trim": " \ttrimmed\t ",
+        "X-Last": "two"
+    }))
+    .ok();
+    let message = api
+        .stream_with(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_answer_message(&message, "header order");
+    let request = server
+        .await
+        .unwrap_or_else(|e| panic!("header-order server join: {e}"));
+    let request_text = String::from_utf8_lossy(&request);
+    let head = request_text.split("\r\n\r\n").next().unwrap_or_default();
+    let positions = [
+        "content-type:",
+        "authorization:",
+        "x-first:",
+        "x-latin1:",
+        "user-agent:",
+        "x-trim:",
+        "x-last:",
+    ]
+    .into_iter()
+    .map(|name| {
+        head.find(name)
+            .unwrap_or_else(|| panic!("missing {name} in\n{head}"))
+    })
+    .collect::<Vec<_>>();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "adapter header order in\n{head}"
+    );
+    assert!(
+        head.contains("x-trim: trimmed\r\n"),
+        "fetch trims edge HTTP whitespace without touching the interior: {head}"
+    );
+    let latin1_header = b"x-latin1: caf\xe9\r\n";
+    assert!(
+        request
+            .windows(latin1_header.len())
+            .any(|window| window == latin1_header),
+        "fetch writes Latin-1 header text as single bytes: {request:?}"
+    );
+}
+
+#[tokio::test]
+async fn google_interactions_plain_fetch_redirects() {
+    // A POST-preserving redirect is followed before the response reaches the
+    // adapter, while cross-origin authorization is stripped by the transport.
+    let redirected = serve_completed().await;
+    let redirecting = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(307).insert_header(
+            "location",
+            format!("{}/interactions:createPerUserQuota", redirected.uri()),
+        ))
+        .mount(&redirecting)
+        .await;
+    let (model, context) = fixture(redirecting.uri());
+    let api = new_api();
+    let redirect_options = token_options("redirect-marker-token");
+    let redirect_message = api
+        .stream_with(&model, normalize_context(&context), redirect_options)
+        .result()
+        .await;
+    assert_answer_message(&redirect_message, "redirect");
+    assert_eq!(
+        redirecting
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .len(),
+        1,
+        "redirect source count"
+    );
+    let target_requests = redirected.received_requests().await.unwrap_or_default();
+    assert_eq!(target_requests.len(), 1, "redirect target count");
+    assert_eq!(
+        target_requests[0]
+            .headers
+            .get("authorization")
+            .and_then(|value| value.to_str().ok()),
+        None,
+        "cross-origin redirect must not carry authorization"
+    );
+    assert_eq!(
+        target_requests[0]
+            .headers
+            .get("referer")
+            .and_then(|value| value.to_str().ok()),
+        None,
+        "plain fetch does not invent a referer"
+    );
+
+    // Undici's plain-fetch redirect budget is twenty followed redirects;
+    // exhausting it is a transport failure, not a successful SSE response.
+    let looping = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(307).insert_header(
+            "location",
+            format!("{}/interactions:createPerUserQuota", looping.uri()),
+        ))
+        .mount(&looping)
+        .await;
+    let (loop_model, loop_context) = fixture(looping.uri());
+    let loop_options = token_options("redirect-loop-marker-token");
+    let loop_message = api
+        .stream_with(&loop_model, normalize_context(&loop_context), loop_options)
+        .result()
+        .await;
+    assert_eq!(loop_message.stop_reason, StopReason::Error);
+    let loop_error = loop_message.error_message.unwrap_or_default();
+    assert!(loop_error.starts_with("fetch failed: "), "{loop_error}");
+    assert!(loop_error.contains("redirect"), "{loop_error}");
+    assert_eq!(
+        looping.received_requests().await.unwrap_or_default().len(),
+        21,
+        "plain-fetch redirect budget"
+    );
+}
+
+#[tokio::test]
+async fn google_interactions_combines_duplicate_retry_headers() {
+    // Fetch's `Headers.get` comma-joins duplicates. `false` followed by
+    // `true` is therefore neither override, so a plain 400 must not retry.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind duplicate-header server: {e}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("duplicate-header server address: {e}"));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&attempts);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            counted.fetch_add(1, Ordering::SeqCst);
+            read_request(&mut socket).await;
+            let body = r#"{"error":{"message":"Do not retry."}}"#;
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\nx-should-retry: false\r\nx-should-retry: true\r\ncontent-length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap_or_default();
+        }
+    });
+    let (model, context) = fixture(format!("http://{address}"));
+    let api = new_api();
+    let mut options = token_options("duplicate-header-marker-token");
+    options.base.max_retries = Some(1);
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let recording = Arc::clone(&observed);
+    options.base.on_response = Some(Arc::new(move |metadata, _model| {
+        let value = metadata
+            .headers
+            .get("x-should-retry")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let recording = Arc::clone(&recording);
+        Box::pin(async move {
+            recording
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(value);
+        })
+    }));
+    let message = api
+        .stream_with(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    server.abort();
+    assert_eq!(message.stop_reason, StopReason::Error);
+    assert_eq!(message.error_message.as_deref(), Some("400 Do not retry."));
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "duplicate x-should-retry values must combine before the override check"
+    );
+    assert_eq!(
+        *observed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        vec![Some(String::from("false, true"))],
+        "onResponse observes fetch's comma-joined ordinary header value"
+    );
+}
+
+#[tokio::test]
+async fn google_interactions_offline_terminates_in_band() {
+    let (model, context) = fixture(String::from("http://127.0.0.1:0"));
+    let api = new_api();
+    let message = api
+        .stream_with(
+            &model,
+            normalize_context(&context),
+            token_options("offline-marker-token"),
+        )
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    let offline_error = message.error_message.unwrap_or_default();
+    assert!(offline_error.starts_with("fetch failed"), "{offline_error}");
+    assert!(
+        offline_error.len() > "fetch failed".len(),
+        "{offline_error}"
+    );
+}
+
+#[tokio::test]
+async fn google_interactions_initial_signature_is_live_at_thinking_start() {
+    let sse = concat!(
+        "event: interaction.start\n",
+        "data: {\"event_type\":\"interaction.start\",\"interaction\":{\"id\":\"sig-live\",\"status\":\"in_progress\"}}\n\n",
+        "event: step.start\n",
+        "data: {\"event_type\":\"step.start\",\"index\":1,\"step\":{\"type\":\"thought\",\"signature\":\"initial-sig\"}}\n\n",
+        "event: interaction.completed\n",
+        "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"sig-live\",\"status\":\"completed\"}}\n\n"
+    );
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .mount(&server)
+        .await;
+    let (model, context) = fixture(server.uri());
+    let api = new_api();
+    let mut stream = api.stream_with(
+        &model,
+        normalize_context(&context),
+        token_options("signature-live-marker-token"),
+    );
+    assert!(matches!(
+        stream.next().await,
+        Some(AssistantMessageEvent::Start)
+    ));
+    assert!(matches!(
+        stream.next().await,
+        Some(AssistantMessageEvent::ThinkingStart { .. })
+    ));
+    let Some(ovo_ai::types::content::AssistantContentBlock::Thinking(block)) =
+        stream.partial().content.first()
+    else {
+        panic!("thinking block missing at thinking_start")
+    };
+    assert_eq!(block.thinking_signature.as_deref(), Some("initial-sig"));
+    let message = stream.result().await;
+    assert_eq!(message.stop_reason, StopReason::Stop);
+}
+
+#[tokio::test]
+async fn google_interactions_cancellation_midstream() {
+    // Cancellation during the streamed body is prompt and preserves the
+    // partial content that was already observable.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind cancellation server: {e}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("cancellation server address: {e}"));
+    let (model, context) = fixture(format!("http://{address}"));
+    let api = new_api();
+    let signal = tokio_util::sync::CancellationToken::new();
+    let mut options = token_options("cancellation-marker-token");
+    options.base.signal = Some(signal.clone());
+    let mut stream = api.stream_with(&model, normalize_context(&context), options);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut socket, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|e| panic!("accept cancellation request: {e}"));
+        read_request(&mut socket).await;
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ntransfer-encoding: chunked\r\n\r\n")
+            .await
+            .unwrap_or_default();
+        let sse = concat!(
+            "event: step.start\n",
+            "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\n",
+            "event: step.delta\n",
+            "data: {\"event_type\":\"step.delta\",\"index\":0,\"delta\":{\"type\":\"text\",\"text\":\"kept\"}}\n\n"
+        );
+        socket
+            .write_all(format!("{:x}\r\n", sse.len()).as_bytes())
+            .await
+            .unwrap_or_default();
+        socket.write_all(sse.as_bytes()).await.unwrap_or_default();
+        socket.write_all(b"\r\n").await.unwrap_or_default();
+        socket.flush().await.unwrap_or_default();
+        assert!(matches!(stream.next().await, Some(AssistantMessageEvent::Start)));
+        assert!(matches!(
+            stream.next().await,
+            Some(AssistantMessageEvent::TextStart { .. })
+        ));
+        assert!(matches!(
+            stream.next().await,
+            Some(AssistantMessageEvent::TextDelta { ref delta, .. }) if delta == "kept"
+        ));
+        signal.cancel();
+        assert!(matches!(
+            stream.next().await,
+            Some(AssistantMessageEvent::Error { .. })
+        ));
+        assert!(stream.next().await.is_none());
+        let message = stream.result().await;
+        assert_eq!(message.stop_reason, StopReason::Aborted);
+        assert_eq!(
+            message.error_message.as_deref(),
+            Some("Request was aborted")
+        );
+        assert_eq!(
+            ovo_ai::json::to_string(&message.content).unwrap_or_default(),
+            r#"[{"type":"text","text":"kept"}]"#
+        );
+        drop(socket);
+    })
+    .await
+    .unwrap_or_else(|e| panic!("mid-stream cancellation timed out: {e}"));
+}
+
+#[tokio::test]
+async fn google_interactions_payload_hook_runs_once_across_retries() {
+    let retry_case = stream_case("http-429-per-minute-retries");
+    let (base_url, attempts) = serve_stream_case(&retry_case).await;
+    let (model, context) = fixture(base_url);
+    let api = new_api();
+    let hook_calls = Arc::new(AtomicUsize::new(0));
+    let counting_hook = Arc::clone(&hook_calls);
+    let mut options = token_options("payload-hook-marker-token");
+    options.base.max_retries = Some(1);
+    options.base.on_payload = Some(Arc::new(move |params, _model| {
+        counting_hook.fetch_add(1, Ordering::SeqCst);
+        let params = params.clone();
+        Box::pin(async move { Some(params) })
+    }));
+    let message = api
+        .stream_with(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Stop);
+    assert_eq!(hook_calls.load(Ordering::SeqCst), 1, "payload hook count");
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "retry attempt count");
+}
+
+#[tokio::test]
+async fn google_interactions_entrypoints_share_transport() {
+    // `stream` and `stream_with` with the same base options are byte-identical;
+    // `stream_simple` only adds its documented reasoning control.
+    let server = serve_completed().await;
+    let (model, context) = fixture(server.uri());
+    let api = new_api();
+    let mut base = StreamOptions::default();
+    base.headers = serde_json::from_value(serde_json::json!({
+        "Authorization": "Bearer entry-point-marker-token"
+    }))
+    .ok();
+    let transcript = || normalize_context(&context);
+    let trait_message = ChatApi::stream(&api, &model, transcript(), base.clone())
+        .result()
+        .await;
+    let mut native_options = GoogleInteractionsOptions::default();
+    native_options.base = base.clone();
+    let native_message = api
+        .stream_with(&model, transcript(), native_options)
+        .result()
+        .await;
+    let mut simple = SimpleStreamOptions::default();
+    simple.base = base;
+    simple.reasoning = Some(ovo_ai::types::model::ThinkingLevel::Low);
+    let simple_message = ChatApi::stream_simple(&api, &model, transcript(), simple)
+        .result()
+        .await;
+    for (name, message) in [
+        ("stream", trait_message),
+        ("stream_with", native_message),
+        ("stream_simple", simple_message),
+    ] {
+        assert_answer_message(&message, name);
+    }
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 3, "entry-point request count");
+    assert_eq!(
+        requests[0].body, requests[1].body,
+        "stream/stream_with body"
+    );
+    let simple_body = String::from_utf8_lossy(&requests[2].body);
+    assert!(
+        simple_body.contains(r#""thinking_level":"low""#)
+            && simple_body.contains(r#""thinking_summaries":"auto""#),
+        "stream_simple body: {simple_body}"
+    );
+    for request in &requests {
+        assert_eq!(
+            request.url.path(),
+            "/interactions:createPerUserQuota",
+            "entry-point path"
+        );
+        assert_eq!(
+            request
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+            Some("Bearer entry-point-marker-token"),
+            "entry-point authorization"
+        );
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_headers_are_per_call() {
+    // Neither the adapter nor a restarted adapter over the same HTTP pool
+    // retains the preceding bearer token.
+    let server = serve_completed().await;
+    let (model, context) = fixture(server.uri());
+    let shared_http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    for (index, token) in ["first-marker", "second-marker"].iter().enumerate() {
+        let api = GoogleInteractionsApi::new(Arc::clone(&shared_http));
+        let message = api
+            .stream_with(&model, normalize_context(&context), token_options(token))
+            .result()
+            .await;
+        assert_answer_message(&message, &format!("per-call headers {index}"));
+    }
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 2, "per-call header request count");
+    for (request, token) in requests
+        .iter()
+        .zip(["Bearer first-marker", "Bearer second-marker"])
+    {
+        assert_eq!(
+            request
+                .headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok()),
+            Some(token),
+            "authorization must come only from this call"
+        );
+    }
+}
+
+#[tokio::test]
+async fn google_interactions_errors_redact_credentials() {
+    let token = "credential-marker-token";
+    for (status, content_type, body) in [
+        (500, "text/plain", format!("echo Bearer {token}")),
+        (
+            200,
+            "text/event-stream",
+            format!(
+                "event: error\ndata: {{\"event_type\":\"error\",\"error\":{{\"message\":\"echo Bearer {token}\"}}}}\n\n"
+            ),
+        ),
+    ] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(
+                ResponseTemplate::new(status)
+                    .insert_header("content-type", content_type)
+                    .set_body_string(body),
+            )
+            .mount(&server)
+            .await;
+        let (model, context) = fixture(server.uri());
+        let api = new_api();
+        let options = token_options(token);
+        let debug = format!("{options:?}");
+        assert!(
+            !debug.contains(token),
+            "credential in options Debug: {debug}"
+        );
+        let message = api
+            .stream_with(&model, normalize_context(&context), options)
+            .result()
+            .await;
+        let error = message.error_message.as_deref().unwrap_or_default();
+        assert!(error.contains("<redacted>"), "{error}");
+        assert!(!error.contains(token), "{error}");
+        assert!(!error.contains("hi"), "{error}");
+        let serialized = ovo_ai::json::to_string(&message).unwrap_or_default();
+        assert!(
+            !serialized.contains(token),
+            "credential in serialized result: {serialized}"
+        );
+    }
+}
+
+/// Replays every generated response vector through the public stream API.
+#[tokio::test]
+async fn google_interactions_replays_upstream_events() {
+    for case in &vector_cases("vectors/ai/google-interactions-stream.json") {
+        check_stream_case(case).await;
+    }
+}

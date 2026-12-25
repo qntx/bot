@@ -197,6 +197,25 @@ impl AssistantStreamSender {
         self.block_start(BlockKind::Thinking).await
     }
 
+    /// Open a thinking block whose authoritative initial fields are already
+    /// visible in `partial()` when the public `thinking_start` event is
+    /// yielded (upstream assigns them before pushing that event).
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    pub async fn thinking_start_with(
+        &mut self,
+        block: ThinkingContent,
+    ) -> Result<usize, StreamClosed> {
+        let index = self.open_block(BlockKind::Thinking);
+        self.patch_block(index, AssistantContentBlock::Thinking(block))
+            .await?;
+        self.emit(AssistantMessageEvent::ThinkingStart {
+            content_index: index,
+        })
+        .await?;
+        Ok(index)
+    }
+
     fn open_block(&mut self, kind: BlockKind) -> usize {
         self.check(self.started, "block start before start()");
         let index = self.next_index;

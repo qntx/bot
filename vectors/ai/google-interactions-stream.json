@@ -1,0 +1,3714 @@
+{
+  "generator": {
+    "script": "scripts/parity/generate-google-interactions-stream.ts",
+    "node": "v26.13.0",
+    "upstream": "@earendil-works/pi-ai@1.10.0"
+  },
+  "model": {
+    "id": "gemini-4-hydrogen",
+    "name": "Gemini 4 Hydrogen",
+    "api": "google-interactions",
+    "provider": "google-ai-ultra",
+    "baseUrl": "https://generativelanguage.googleapis.com/v1beta",
+    "reasoning": true,
+    "thinkingLevelMap": {
+      "off": null,
+      "minimal": null,
+      "low": "low",
+      "medium": "medium",
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": null
+    },
+    "input": [
+      "text",
+      "image"
+    ],
+    "cost": {
+      "input": 0.3,
+      "output": 2.5,
+      "cacheRead": 0.03,
+      "cacheWrite": 0
+    },
+    "contextWindow": 1048576,
+    "maxTokens": 65536,
+    "inputLimits": {
+      "maxRequestBytes": 104857600,
+      "images": {
+        "maxPerRequest": 3600,
+        "resize": {
+          "maxWidth": 2000,
+          "maxHeight": 2000,
+          "maxBytes": 4718592,
+          "jpegQuality": 80
+        }
+      }
+    },
+    "type": "chat"
+  },
+  "context": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi",
+        "timestamp": 0
+      }
+    ]
+  },
+  "cases": [
+    {
+      "name": "full-steps-tool-use-split-frames",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a64",
+            "6174613a207b226576656e745f74797065223a",
+            "22737465702e7374617274222c22696e646578",
+            "223a302c2273746570223a7b2274797065223a",
+            "2274686f75676874227d7d0a0a6576656e743a",
+            "20737465702e64656c74610a646174613a207b",
+            "226576656e745f74797065223a22737465702e",
+            "64656c7461222c22696e646578223a302c2264",
+            "656c7461223a7b2274797065223a2274686f75",
+            "6768745f73756d6d617279222c22636f6e7465",
+            "6e74223a7b2274797065223a2274657874222c",
+            "2274657874223a224e65656420746865206669",
+            "6c652e227d7d7d0a0a6576656e743a20737465",
+            "702e64656c74610a646174613a207b22657665",
+            "6e745f74797065223a22737465702e64656c74",
+            "61222c22696e646578223a302c2264656c7461",
+            "223a7b2274797065223a2274686f756768745f",
+            "7369676e6174757265222c227369676e617475",
+            "7265223a226332227d7d0a0a6576656e743a20",
+            "737465702e64656c74610a646174613a207b22",
+            "6576656e745f74797065223a22737465702e64",
+            "656c7461222c22696e646578223a302c226465",
+            "6c7461223a7b2274797065223a2274686f7567",
+            "68745f7369676e6174757265222c227369676e",
+            "6174757265223a226c6e227d7d0a0a6576656e",
+            "743a20737465702e73746f700a646174613a20",
+            "7b226576656e745f74797065223a2273746570",
+            "2e73746f70222c22696e646578223a307d0a0a",
+            "6576656e743a20737465702e73746172740a64",
+            "6174613a207b226576656e745f74797065223a",
+            "22737465702e7374617274222c22696e646578",
+            "223a312c2273746570223a7b2274797065223a",
+            "226d6f64656c5f6f7574707574227d7d0a0a65",
+            "76656e743a20737465702e64656c74610a6461",
+            "74613a207b226576656e745f74797065223a22",
+            "737465702e64656c7461222c22696e64657822",
+            "3a312c2264656c7461223a7b2274797065223a",
+            "2274657874222c2274657874223a2252656164",
+            "696e672069742e227d7d0a0a6576656e743a20",
+            "737465702e73746f700a646174613a207b2265",
+            "76656e745f74797065223a22737465702e7374",
+            "6f70222c22696e646578223a317d0a0a657665",
+            "6e743a20737465702e73746172740a64617461",
+            "3a207b226576656e745f74797065223a227374",
+            "65702e7374617274222c22696e646578223a32",
+            "2c2273746570223a7b2274797065223a226675",
+            "6e6374696f6e5f63616c6c222c226964223a22",
+            "63616c6c5f31222c226e616d65223a22726561",
+            "645f66696c65222c22617267756d656e747322",
+            "3a7b2269676e6f726564223a747275657d7d7d",
+            "0a0a6576656e743a20737465702e64656c7461",
+            "0a646174613a207b226576656e745f74797065",
+            "223a22737465702e64656c7461222c22696e64",
+            "6578223a322c2264656c7461223a7b22747970",
+            "65223a22617267756d656e74735f64656c7461",
+            "222c22617267756d656e7473223a227b5c2270",
+            "6174685c223a227d7d0a0a6576656e743a2073",
+            "7465702e64656c74610a646174613a207b2265",
+            "76656e745f74797065223a22737465702e6465",
+            "6c7461222c22696e646578223a322c2264656c",
+            "7461223a7b2274797065223a22617267756d65",
+            "6e74735f64656c7461222c22617267756d656e",
+            "7473223a225c22612e70795c227d227d7d0a0a",
+            "6576656e743a20737465702e73746f700a6461",
+            "74613a207b226576656e745f74797065223a22",
+            "737465702e73746f70222c22696e646578223a",
+            "327d0a0a6576656e743a20696e746572616374",
+            "696f6e2e636f6d706c657465640a646174613a",
+            "207b226576656e745f74797065223a22696e74",
+            "6572616374696f6e2e636f6d706c6574656422",
+            "2c22696e746572616374696f6e223a7b226964",
+            "223a22696e746572616374696f6e2d31222c22",
+            "737461747573223a2272657175697265735f61",
+            "6374696f6e222c227573616765223a7b22746f",
+            "74616c5f746f6b656e73223a3138342c22746f",
+            "74616c5f696e7075745f746f6b656e73223a31",
+            "31342c22746f74616c5f6361636865645f746f",
+            "6b656e73223a31302c22746f74616c5f6f7574",
+            "7075745f746f6b656e73223a32362c22746f74",
+            "616c5f74686f756768745f746f6b656e73223a",
+            "34347d7d7d0a0a6576656e743a20646f6e650a",
+            "646174613a205b444f4e455d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "Need the file."
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "Need the file."
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 1
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 1,
+          "delta": "Reading it."
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 1,
+          "content": "Reading it."
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 2,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "thinking",
+                "thinking": "Need the file.",
+                "thinkingSignature": "c2ln"
+              },
+              {
+                "type": "text",
+                "text": "Reading it."
+              },
+              {
+                "type": "toolCall",
+                "id": "call_1",
+                "name": "read_file",
+                "arguments": {}
+              }
+            ],
+            "api": "google-interactions",
+            "provider": "google-ai-ultra",
+            "model": "gemini-4-hydrogen",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "{\"path\":"
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 2,
+          "delta": "\"a.py\"}"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 2,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call_1",
+            "name": "read_file",
+            "arguments": {
+              "path": "a.py"
+            }
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "thought"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "thought_summary",
+            "content": {
+              "type": "text",
+              "text": "Need the file."
+            }
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "thought_signature",
+            "signature": "c2"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "thought_signature",
+            "signature": "ln"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "step.start",
+          "index": 1,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 1,
+          "delta": {
+            "type": "text",
+            "text": "Reading it."
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 1
+        },
+        {
+          "event_type": "step.start",
+          "index": 2,
+          "step": {
+            "type": "function_call",
+            "id": "call_1",
+            "name": "read_file",
+            "arguments": {
+              "ignored": true
+            }
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 2,
+          "delta": {
+            "type": "arguments_delta",
+            "arguments": "{\"path\":"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 2,
+          "delta": {
+            "type": "arguments_delta",
+            "arguments": "\"a.py\"}"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 2
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "id": "interaction-1",
+            "status": "requires_action",
+            "usage": {
+              "total_tokens": 184,
+              "total_input_tokens": 114,
+              "total_cached_tokens": 10,
+              "total_output_tokens": 26,
+              "total_thought_tokens": 44
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "Need the file.",
+            "thinkingSignature": "c2ln"
+          },
+          {
+            "type": "text",
+            "text": "Reading it."
+          },
+          {
+            "type": "toolCall",
+            "id": "call_1",
+            "name": "read_file",
+            "arguments": {
+              "path": "a.py"
+            }
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 104,
+          "output": 70,
+          "cacheRead": 10,
+          "cacheWrite": 0,
+          "reasoning": 44,
+          "totalTokens": 184,
+          "cost": {
+            "input": 0.0000312,
+            "output": 0.000175,
+            "cacheRead": 3e-7,
+            "cacheWrite": 0,
+            "total": 0.0002065,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "toolUse",
+        "responseId": "interaction-1",
+        "rawStopReason": "requires_action"
+      }
+    },
+    {
+      "name": "completed-maps-stop-and-done-is-framing",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a22616e73776572227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a6576656e743a20646f6e650a646174613a205b444f4e455d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "answer"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "answer"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "answer"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "answer"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "empty-response-id-is-not-metadata",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b226964223a22222c22737461747573223a22636f6d706c65746564222c227573616765223a7b7d7d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "id": "",
+            "status": "completed",
+            "usage": {}
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "responseId": "",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "null-usage-is-not-written",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b226964223a226e756c6c2d7573616765222c22737461747573223a22636f6d706c65746564222c227573616765223a6e756c6c7d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "id": "null-usage",
+            "status": "completed",
+            "usage": null
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "responseId": "null-usage",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "requires-action-maps-tooluse",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a22757365206974227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a2272657175697265735f616374696f6e227d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "use it"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "use it"
+        },
+        {
+          "type": "done",
+          "reason": "toolUse"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "use it"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "requires_action"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "use it"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "rawStopReason": "requires_action"
+      }
+    },
+    {
+      "name": "incomplete-maps-length",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a22637574227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22696e636f6d706c657465227d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "cut"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "cut"
+        },
+        {
+          "type": "done",
+          "reason": "length"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "cut"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "incomplete"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "cut"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "length",
+        "rawStopReason": "incomplete"
+      }
+    },
+    {
+      "name": "unknown-status-maps-error",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a22626164227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a226d797374657279227d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "bad"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "bad"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "bad"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "mystery"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "bad"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "rawStopReason": "mystery",
+        "errorMessage": "Interaction ended with status mystery"
+      }
+    },
+    {
+      "name": "done-alone-is-not-success",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20646f6e650a646174613a205b444f4e455d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Google stream ended before interaction.completed"
+      }
+    },
+    {
+      "name": "duplicate-terminal-first-wins",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b226964223a226669727374222c22737461747573223a22636f6d706c65746564227d7d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b226964223a227365636f6e64222c22737461747573223a22696e636f6d706c657465227d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "id": "first",
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "responseId": "first",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "server-side-tool-step-ignored",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a22636f64655f657865637574696f6e227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a2269676e6f726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "code_execution"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "ignored"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "multibyte-split-text",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e74",
+            "3a20737465",
+            "702e737461",
+            "72740a6461",
+            "74613a207b",
+            "226576656e",
+            "745f747970",
+            "65223a2273",
+            "7465702e73",
+            "7461727422",
+            "2c22696e64",
+            "6578223a30",
+            "2c22737465",
+            "70223a7b22",
+            "7479706522",
+            "3a226d6f64",
+            "656c5f6f75",
+            "7470757422",
+            "7d7d0a0a65",
+            "76656e743a",
+            "2073746570",
+            "2e64656c74",
+            "610a646174",
+            "613a207b22",
+            "6576656e74",
+            "5f74797065",
+            "223a227374",
+            "65702e6465",
+            "6c7461222c",
+            "22696e6465",
+            "78223a302c",
+            "2264656c74",
+            "61223a7b22",
+            "7479706522",
+            "3a22746578",
+            "74222c2274",
+            "657874223a",
+            "2268c3a96c",
+            "6c6f20e4b8",
+            "96e7958c22",
+            "7d7d0a0a65",
+            "76656e743a",
+            "2073746570",
+            "2e73746f70",
+            "0a64617461",
+            "3a207b2265",
+            "76656e745f",
+            "7479706522",
+            "3a22737465",
+            "702e73746f",
+            "70222c2269",
+            "6e64657822",
+            "3a307d0a0a",
+            "6576656e74",
+            "3a20696e74",
+            "6572616374",
+            "696f6e2e63",
+            "6f6d706c65",
+            "7465640a64",
+            "6174613a20",
+            "7b22657665",
+            "6e745f7479",
+            "7065223a22",
+            "696e746572",
+            "616374696f",
+            "6e2e636f6d",
+            "706c657465",
+            "64222c2269",
+            "6e74657261",
+            "6374696f6e",
+            "223a7b2273",
+            "7461747573",
+            "223a22636f",
+            "6d706c6574",
+            "6564227d7d",
+            "0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "héllo 世界"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "héllo 世界"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "héllo 世界"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "héllo 世界"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "malformed-tool-arguments",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a2266756e6374696f6e5f63616c6c222c226964223a2263616c6c5f626164222c226e616d65223a22726561645f66696c65222c22617267756d656e7473223a7b7d7d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a22617267756d656e74735f64656c7461222c22617267756d656e7473223a226e6f74206a736f6e227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a2272657175697265735f616374696f6e227d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_bad",
+                "name": "read_file",
+                "arguments": {}
+              }
+            ],
+            "api": "google-interactions",
+            "provider": "google-ai-ultra",
+            "model": "gemini-4-hydrogen",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
+        },
+        {
+          "type": "toolcall_delta",
+          "contentIndex": 0,
+          "delta": "not json"
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 0,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call_bad",
+            "name": "read_file",
+            "arguments": {},
+            "argumentsError": "Unexpected token 'o', \"not json\" is not valid JSON\n\nReceived arguments:\nnot json"
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "function_call",
+            "id": "call_bad",
+            "name": "read_file",
+            "arguments": {}
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "arguments_delta",
+            "arguments": "not json"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "requires_action"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_bad",
+            "name": "read_file",
+            "arguments": {},
+            "argumentsError": "Unexpected token 'o', \"not json\" is not valid JSON\n\nReceived arguments:\nnot json"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "rawStopReason": "requires_action"
+      }
+    },
+    {
+      "name": "empty-thought-signature-chunk-is-present",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a2274686f75676874227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274686f756768745f7369676e6174757265227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564222c227573616765223a7b7d7d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": ""
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "thought"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "thought_signature"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed",
+            "usage": {}
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "",
+            "thinkingSignature": ""
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "empty-tool-arguments",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a2266756e6374696f6e5f63616c6c222c226964223a2263616c6c5f656d707479222c226e616d65223a22726561645f66696c65222c22617267756d656e7473223a7b2269676e6f726564223a747275657d7d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a2272657175697265735f616374696f6e227d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "toolcall_start",
+          "contentIndex": 0,
+          "partial": {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "toolCall",
+                "id": "call_empty",
+                "name": "read_file",
+                "arguments": {}
+              }
+            ],
+            "api": "google-interactions",
+            "provider": "google-ai-ultra",
+            "model": "gemini-4-hydrogen",
+            "usage": {
+              "input": 0,
+              "output": 0,
+              "cacheRead": 0,
+              "cacheWrite": 0,
+              "totalTokens": 0,
+              "cost": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              }
+            },
+            "stopReason": "pending"
+          }
+        },
+        {
+          "type": "toolcall_end",
+          "contentIndex": 0,
+          "toolCall": {
+            "type": "toolCall",
+            "id": "call_empty",
+            "name": "read_file",
+            "arguments": {}
+          }
+        },
+        {
+          "type": "done",
+          "reason": "toolUse"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "function_call",
+            "id": "call_empty",
+            "name": "read_file",
+            "arguments": {
+              "ignored": true
+            }
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "requires_action"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "toolCall",
+            "id": "call_empty",
+            "name": "read_file",
+            "arguments": {}
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "toolUse",
+        "rawStopReason": "requires_action"
+      }
+    },
+    {
+      "name": "initial-thought-signature-and-partial-usage",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a2073746570",
+            "2e73746172740a64617461",
+            "3a207b226576656e745f74",
+            "797065223a22737465702e",
+            "7374617274222c22696e64",
+            "6578223a302c2273746570",
+            "223a7b2274797065223a22",
+            "74686f75676874222c2273",
+            "69676e6174757265223a22",
+            "6162227d7d0a0a6576656e",
+            "743a20737465702e64656c",
+            "74610a646174613a207b22",
+            "6576656e745f7479706522",
+            "3a22737465702e64656c74",
+            "61222c22696e646578223a",
+            "302c2264656c7461223a7b",
+            "2274797065223a2274686f",
+            "756768745f7369676e6174",
+            "757265222c227369676e61",
+            "74757265223a226364227d",
+            "7d0a0a6576656e743a2073",
+            "7465702e64656c74610a64",
+            "6174613a207b226576656e",
+            "745f74797065223a227374",
+            "65702e64656c7461222c22",
+            "696e646578223a302c2264",
+            "656c7461223a7b22747970",
+            "65223a2274686f75676874",
+            "5f73756d6d617279222c22",
+            "636f6e74656e74223a7b22",
+            "74797065223a2274657874",
+            "222c2274657874223a2273",
+            "69676e6564227d7d7d0a0a",
+            "6576656e743a2073746570",
+            "2e73746f700a646174613a",
+            "207b226576656e745f7479",
+            "7065223a22737465702e73",
+            "746f70222c22696e646578",
+            "223a307d0a0a6576656e74",
+            "3a20696e74657261637469",
+            "6f6e2e636f6d706c657465",
+            "640a646174613a207b2265",
+            "76656e745f74797065223a",
+            "22696e746572616374696f",
+            "6e2e636f6d706c65746564",
+            "222c22696e746572616374",
+            "696f6e223a7b2273746174",
+            "7573223a22636f6d706c65",
+            "746564222c227573616765",
+            "223a7b22746f74616c5f69",
+            "6e7075745f746f6b656e73",
+            "223a352c22746f74616c5f",
+            "6f75747075745f746f6b65",
+            "6e73223a327d7d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "signed"
+        },
+        {
+          "type": "thinking_end",
+          "contentIndex": 0,
+          "content": "signed"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "thought",
+            "signature": "ab"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "thought_signature",
+            "signature": "cd"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "thought_summary",
+            "content": {
+              "type": "text",
+              "text": "signed"
+            }
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed",
+            "usage": {
+              "total_input_tokens": 5,
+              "total_output_tokens": 2
+            }
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "signed",
+            "thinkingSignature": "abcd"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 5,
+          "output": 2,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "reasoning": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0.0000015,
+            "output": 0.000005,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0.0000065000000000000004,
+            "totalFromProvider": false
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "empty-body",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": []
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Google stream ended before interaction.completed"
+      }
+    },
+    {
+      "name": "null-body-status",
+      "responses": [
+        {
+          "status": 204,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [],
+          "nullBody": true
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        204
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "google-ai-ultra response has no body"
+      }
+    },
+    {
+      "name": "invalid-json-frame",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b696e76616c6964206a736f6e0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Expected property name or '}' in JSON at position 1 (line 1 column 2)"
+      }
+    },
+    {
+      "name": "truncated-valid-step",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c746122"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": ""
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Expected ',' or '}' after property value in JSON at position 26 (line 1 column 27)"
+      }
+    },
+    {
+      "name": "stream-error-event",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a206572726f720a646174613a207b226576656e745f74797065223a226572726f72222c226572726f72223a7b226d657373616765223a2270726f76696465722073616964206e6f227d7d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "error",
+          "error": {
+            "message": "provider said no"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "provider said no"
+      }
+    },
+    {
+      "name": "http-429-allowance-final",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "1050000"
+          },
+          "chunks": [
+            "7b226572726f72223a7b22636f6465223a22746f6f5f6d616e795f7265717565737473222c226d657373616765223a22596f75277665207265616368656420796f7572206d6f6e74686c7920476f6f676c6520414920556c74726120616c6c6f77616e636520696e2074686972642d706172747920617070732e2053776974636820746f20612047656d696e6920415049206b6579202868747470733a2f2f616973747564696f2e676f6f676c652e636f6d2f6170696b657929206f72207761697420666f7220697420746f2072657365742e227d7d"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a22756e726561636861626c65227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 You've reached your monthly Google AI Ultra allowance in third-party apps. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset. Resets in 12d 3h. Learn more: https://ai.dev/connect"
+      }
+    },
+    {
+      "name": "http-429-allowance-short-retry-after-no-reset",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "30"
+          },
+          "chunks": [
+            "7b226572726f72223a7b22636f6465223a22746f6f5f6d616e795f7265717565737473222c226d657373616765223a22596f75277665207265616368656420796f7572206d6f6e74686c7920476f6f676c6520414920556c74726120616c6c6f77616e636520696e2074686972642d706172747920617070732e2053776974636820746f20612047656d696e6920415049206b6579202868747470733a2f2f616973747564696f2e676f6f676c652e636f6d2f6170696b657929206f72207761697420666f7220697420746f2072657365742e227d7d"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 You've reached your monthly Google AI Ultra allowance in third-party apps. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset. Learn more: https://ai.dev/connect"
+      }
+    },
+    {
+      "name": "http-429-zero-limit-final",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a2252617465206c696d697420657863656564656420666f72206d6f64656c2067656d696e692d342d6172676f6e20286c696d69743a203020746f6b656e73207065722064617929227d7d"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a22756e726561636861626c65227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 Rate limit exceeded for model gemini-4-argon (limit: 0 tokens per day) gemini-4-hydrogen is not available on the Google AI Ultra plan. Choose another model."
+      }
+    },
+    {
+      "name": "http-429-quota-allowance-final",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a225265736f75726365206578686175737465642e222c2264657461696c73223a5b7b224074797065223a22747970652e676f6f676c65617069732e636f6d2f676f6f676c652e7270632e51756f74614661696c757265222c2276696f6c6174696f6e73223a5b7b2271756f74614964223a2247656e6572617465546f6b656e7350657233304461797350657255736572222c2271756f746156616c7565223a2231303030303030227d5d7d5d7d7d"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 Resource exhausted. Monthly Google AI Ultra allowance reached. Use a Gemini API key until then. Learn more: https://ai.dev/connect"
+      }
+    },
+    {
+      "name": "http-429-quota-zero-limit-final",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a225265736f75726365206578686175737465642e222c2264657461696c73223a5b7b224074797065223a22747970652e676f6f676c65617069732e636f6d2f676f6f676c652e7270632e51756f74614661696c757265222c2276696f6c6174696f6e73223a5b7b2271756f74614964223a2247656e657261746552657175657374735065724d696e757465506572557365725065724d6f64656c222c2271756f746156616c7565223a2230227d5d7d5d7d7d"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 Resource exhausted. gemini-4-hydrogen is not available on the Google AI Ultra plan. Choose another model."
+      }
+    },
+    {
+      "name": "http-429-sanitized-monthly-final",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a2252617465206c696d69742065786365656465642028757361676520706572206d6f6e746829227d7d"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 Rate limit exceeded (usage per month) Monthly Google AI Ultra allowance reached. Use a Gemini API key until then. Learn more: https://ai.dev/connect"
+      }
+    },
+    {
+      "name": "http-429-long-retry-after-is-monthly-reset",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "19104"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22546f6f206d616e792072657175657374732e227d7d"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 Too many requests. Monthly Google AI Ultra allowance reached (resets in 5h 19m). Use a Gemini API key until then. Learn more: https://ai.dev/connect"
+      }
+    },
+    {
+      "name": "http-429-upgrade-tier-is-not-on-plan",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a2251756f74612065786365656465642e20506c65617365207570677261646520796f757220746965722e227d7d"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 Quota exceeded. Please upgrade your tier. gemini-4-hydrogen is not available on the Google AI Ultra plan. Choose another model."
+      }
+    },
+    {
+      "name": "http-429-per-minute-budget-exhausted",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "0"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22546f6f206d616e792072657175657374732e227d7d"
+          ]
+        },
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "0"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22546f6f206d616e792072657175657374732e227d7d"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "calls": 2,
+      "responseStatuses": [
+        429,
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 Too many requests."
+      }
+    },
+    {
+      "name": "http-429-per-minute-retries",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "0"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22546f6f206d616e792072657175657374732e227d7d"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a2268656c6c6f227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "calls": 2,
+      "responseStatuses": [
+        429,
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "hello"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "hello"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "hello"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "hello"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "http-500-retries",
+      "responses": [
+        {
+          "status": 500,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "0"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22496e7465726e616c206572726f722e227d7d"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a227265636f7665726564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "calls": 2,
+      "responseStatuses": [
+        500,
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "recovered"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "recovered"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "recovered"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "recovered"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "http-429-x-should-retry-false-does-not-retry",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "0",
+            "x-should-retry": "false"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22546f6f206d616e792072657175657374732e227d7d"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a22756e726561636861626c65227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "429 Too many requests."
+      }
+    },
+    {
+      "name": "http-400-x-should-retry-true-retries",
+      "responses": [
+        {
+          "status": 400,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "0",
+            "x-should-retry": "true"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22547279206f6e6365206d6f72652e227d7d"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a2272657472696564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "calls": 2,
+      "responseStatuses": [
+        400,
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "retried"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "retried"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "retried"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "retried"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
+      }
+    },
+    {
+      "name": "http-401-array",
+      "responses": [
+        {
+          "status": 401,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "5b7b226572726f72223a7b22636f6465223a3430312c226d657373616765223a22526571756573742068616420696e76616c69642061757468656e7469636174696f6e2063726564656e7469616c732e222c22737461747573223a22554e41555448454e54494341544544227d7d5d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        401
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "401 Request had invalid authentication credentials. Run /login to sign in again."
+      }
+    },
+    {
+      "name": "http-403-scope",
+      "responses": [
+        {
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22526571756573742068616420696e73756666696369656e742061757468656e7469636174696f6e2073636f7065732e227d7d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        403
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "403 Request had insufficient authentication scopes. Run /login to sign in again."
+      }
+    },
+    {
+      "name": "http-403-service-disabled",
+      "responses": [
+        {
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "5b7b226572726f72223a7b22636f6465223a3430332c226d657373616765223a225065726d697373696f6e2064656e6965642e222c2264657461696c73223a5b7b224074797065223a22747970652e676f6f676c65617069732e636f6d2f676f6f676c652e7270632e4572726f72496e666f222c22726561736f6e223a22534552564943455f44495341424c4544227d5d7d7d5d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        403
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "403 Permission denied. The Google AI Ultra plan is currently unavailable in Pi."
+      }
+    },
+    {
+      "name": "http-403-errorinfo-scope",
+      "responses": [
+        {
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "5b7b226572726f72223a7b22636f6465223a3430332c226d657373616765223a225065726d697373696f6e2064656e6965642e222c2264657461696c73223a5b7b224074797065223a22747970652e676f6f676c65617069732e636f6d2f676f6f676c652e7270632e4572726f72496e666f222c22726561736f6e223a224143434553535f544f4b454e5f53434f50455f494e53554646494349454e54227d5d7d7d5d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        403
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "403 Permission denied. Run /login to sign in again."
+      }
+    },
+    {
+      "name": "http-403-errorinfo-service-disabled",
+      "responses": [
+        {
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "5b7b226572726f72223a7b22636f6465223a3430332c226d657373616765223a225065726d697373696f6e2064656e6965642e222c2264657461696c73223a5b7b224074797065223a22747970652e676f6f676c65617069732e636f6d2f676f6f676c652e7270632e4572726f72496e666f222c22726561736f6e223a22534552564943455f44495341424c4544227d5d7d7d5d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        403
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "403 Permission denied. The Google AI Ultra plan is currently unavailable in Pi."
+      }
+    },
+    {
+      "name": "http-403-oauth-client-not-authorized",
+      "responses": [
+        {
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a224f4175746820636c69656e74206973206e6f7420617574686f72697a656420666f722074686973204150492e227d7d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        403
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "403 OAuth client is not authorized for this API. The Google AI Ultra plan is currently unavailable in Pi."
+      }
+    },
+    {
+      "name": "http-403-generic-plan",
+      "responses": [
+        {
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a225065726d697373696f6e2064656e6965642e227d7d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        403
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "403 Permission denied. Your Google account does not have an eligible Google AI Ultra plan. Upgrade at https://ai.dev/ultra, or use a Gemini API key."
+      }
+    },
+    {
+      "name": "http-402-plan",
+      "responses": [
+        {
+          "status": 402,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a225061796d656e742072657175697265642e227d7d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        402
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "402 Payment required. Your Google account does not have an eligible Google AI Ultra plan. Upgrade at https://ai.dev/ultra, or use a Gemini API key."
+      }
+    },
+    {
+      "name": "http-400-not-on-plan",
+      "responses": [
+        {
+          "status": 400,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a224d6f64656c2067656d696e692d342d687964726f67656e206973206e6f7420737570706f7274656420666f72207065722d757365722071756f74612072657175657374732e222c22636f6465223a22696e76616c69645f72657175657374227d7d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        400
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "400 Model gemini-4-hydrogen is not supported for per-user quota requests. gemini-4-hydrogen is not available on the Google AI Ultra plan. Choose another model."
+      }
+    },
+    {
+      "name": "http-400-isnt-supported-not-on-plan",
+      "responses": [
+        {
+          "status": 400,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a224d6f64656c2067656d696e692d342d687964726f67656e2069736e277420737570706f7274656420666f72207468697320726571756573742e227d7d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        400
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "400 Model gemini-4-hydrogen isn't supported for this request. gemini-4-hydrogen is not available on the Google AI Ultra plan. Choose another model."
+      }
+    },
+    {
+      "name": "http-400-sse-error-frame",
+      "responses": [
+        {
+          "status": 400,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "6576656e743a206572726f720a646174613a207b226572726f72223a7b226d657373616765223a2246756e6374696f6e2063616c6c206973206d697373696e6720612074686f756768745f7369676e61747572652e222c22636f6465223a22696e76616c69645f72657175657374227d2c226576656e745f74797065223a226572726f72227d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        400
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "400 Function call is missing a thought_signature."
+      }
+    },
+    {
+      "name": "http-400-sse-error-frame-after-other-data",
+      "responses": [
+        {
+          "status": 400,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a206572726f720a646174613a207b226572726f72223a7b226d657373616765223a224c6174657220535345206572726f72206672616d652e222c22636f6465223a22696e76616c69645f72657175657374227d2c226576656e745f74797065223a226572726f72227d0a0a"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        400
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "400 event: step.start\ndata: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"model_output\"}}\n\nevent: error\ndata: {\"error\":{\"message\":\"Later SSE error frame.\",\"code\":\"invalid_request\"},\"event_type\":\"error\"}"
+      }
+    },
+    {
+      "name": "http-500-plain",
+      "responses": [
+        {
+          "status": 500,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "496e7465726e616c206572726f72"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        500
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "500 Internal error"
+      }
+    },
+    {
+      "name": "retry-delay-cap",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "61"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22546f6f206d616e792072657175657374732e227d7d"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "maxRetryDelayMs": 1000,
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Server requested 61s retry delay (max: 1s). 429 Too many requests."
+      }
+    },
+    {
+      "name": "abort-before",
+      "responses": [
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a22756e726561636861626c65227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "abort": "before",
+      "calls": 0,
+      "responseStatuses": [],
+      "events": [
+        {
+          "type": "error",
+          "reason": "aborted"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "errorMessage": "Request aborted"
+      }
+    },
+    {
+      "name": "abort-on-first-response-suppresses-retry",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "5"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22546f6f206d616e792072657175657374732e227d7d"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a22756e726561636861626c65227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 2,
+      "abort": "on-first-response",
+      "calls": 1,
+      "responseStatuses": [
+        429
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "aborted"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "aborted",
+        "errorMessage": "Request aborted"
+      }
+    }
+  ]
+}

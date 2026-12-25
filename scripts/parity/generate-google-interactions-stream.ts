@@ -1,0 +1,709 @@
+// Parity vectors for the google-interactions response side (AI-API-GOOGLE-ULTRA):
+// scripted, byte-split SSE bodies and error responses run through the
+// published adapter's `stream`; each case records events, provider events,
+// response-hook statuses, call count and the final message. Run with
+// `node scripts/parity/generate-google-interactions-stream.ts`.
+import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+import { normalizeContext } from "@earendil-works/pi-ai";
+import type { Context } from "@earendil-works/pi-ai";
+
+type StreamResult = AsyncIterable<Record<string, unknown>> & {
+  result: () => Promise<Record<string, unknown>>;
+  push: (event: Record<string, unknown>) => void;
+};
+type StreamFn = (
+  model: unknown,
+  context: unknown,
+  options: Record<string, unknown>,
+) => StreamResult;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function isStreamModule(value: unknown): value is { stream: StreamFn } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "stream" in value &&
+    typeof value.stream === "function"
+  );
+}
+
+const piAiDir = dirname(dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-ai"))));
+const interactionsModule: unknown = await import(
+  pathToFileURL(join(piAiDir, "dist/api/google-interactions.js")).href
+);
+if (!isStreamModule(interactionsModule)) {
+  throw new Error("google-interactions dist module has no stream export");
+}
+const streamInteractions = interactionsModule.stream;
+const ultraModelsModule: unknown = await import(
+  pathToFileURL(join(piAiDir, "dist/providers/google-ai-ultra.models.js")).href
+);
+if (
+  typeof ultraModelsModule !== "object" ||
+  ultraModelsModule === null ||
+  !("GOOGLE_AI_ULTRA_MODELS" in ultraModelsModule)
+) {
+  throw new Error("google-ai-ultra dist module has no model catalog");
+}
+const catalog: unknown = ultraModelsModule.GOOGLE_AI_ULTRA_MODELS;
+if (!isRecord(catalog) || !isRecord(catalog["gemini-4-hydrogen"])) {
+  throw new Error("gemini-4-hydrogen missing from the Ultra catalog");
+}
+const MODEL = {
+  ...catalog["gemini-4-hydrogen"],
+  cost: { input: 0.3, output: 2.5, cacheRead: 0.03, cacheWrite: 0 },
+};
+const CONTEXT: Context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+
+const frame = (data: { event_type: string } & Record<string, unknown>): string =>
+  `event: ${data.event_type}\ndata: ${JSON.stringify(data)}\n\n`;
+
+const textFrames = (text: string, status: string): string =>
+  [
+    frame({ event_type: "step.start", index: 0, step: { type: "model_output" } }),
+    frame({ event_type: "step.delta", index: 0, delta: { type: "text", text } }),
+    frame({ event_type: "step.stop", index: 0 }),
+    frame({ event_type: "interaction.completed", interaction: { status } }),
+  ].join("");
+
+const fullSteps = [
+  frame({ event_type: "step.start", index: 0, step: { type: "thought" } }),
+  frame({
+    event_type: "step.delta",
+    index: 0,
+    delta: { type: "thought_summary", content: { type: "text", text: "Need the file." } },
+  }),
+  frame({
+    event_type: "step.delta",
+    index: 0,
+    delta: { type: "thought_signature", signature: "c2" },
+  }),
+  frame({
+    event_type: "step.delta",
+    index: 0,
+    delta: { type: "thought_signature", signature: "ln" },
+  }),
+  frame({ event_type: "step.stop", index: 0 }),
+  frame({ event_type: "step.start", index: 1, step: { type: "model_output" } }),
+  frame({ event_type: "step.delta", index: 1, delta: { type: "text", text: "Reading it." } }),
+  frame({ event_type: "step.stop", index: 1 }),
+  frame({
+    event_type: "step.start",
+    index: 2,
+    step: { type: "function_call", id: "call_1", name: "read_file", arguments: { ignored: true } },
+  }),
+  frame({
+    event_type: "step.delta",
+    index: 2,
+    delta: { type: "arguments_delta", arguments: '{"path":' },
+  }),
+  frame({
+    event_type: "step.delta",
+    index: 2,
+    delta: { type: "arguments_delta", arguments: '"a.py"}' },
+  }),
+  frame({ event_type: "step.stop", index: 2 }),
+  frame({
+    event_type: "interaction.completed",
+    interaction: {
+      id: "interaction-1",
+      status: "requires_action",
+      usage: {
+        total_tokens: 184,
+        total_input_tokens: 114,
+        total_cached_tokens: 10,
+        total_output_tokens: 26,
+        total_thought_tokens: 44,
+      },
+    },
+  }),
+  "event: done\ndata: [DONE]\n\n",
+].join("");
+
+const duplicateTerminal = [
+  frame({ event_type: "interaction.completed", interaction: { id: "first", status: "completed" } }),
+  frame({
+    event_type: "interaction.completed",
+    interaction: { id: "second", status: "incomplete" },
+  }),
+].join("");
+
+const serverToolStep = [
+  frame({ event_type: "step.start", index: 0, step: { type: "code_execution" } }),
+  frame({ event_type: "step.delta", index: 0, delta: { type: "text", text: "ignored" } }),
+  frame({ event_type: "step.stop", index: 0 }),
+  frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
+].join("");
+
+const malformedArguments = [
+  frame({
+    event_type: "step.start",
+    index: 0,
+    step: { type: "function_call", id: "call_bad", name: "read_file", arguments: {} },
+  }),
+  frame({
+    event_type: "step.delta",
+    index: 0,
+    delta: { type: "arguments_delta", arguments: "not json" },
+  }),
+  frame({ event_type: "step.stop", index: 0 }),
+  frame({ event_type: "interaction.completed", interaction: { status: "requires_action" } }),
+].join("");
+
+const emptyArguments = [
+  frame({
+    event_type: "step.start",
+    index: 0,
+    step: {
+      type: "function_call",
+      id: "call_empty",
+      name: "read_file",
+      arguments: { ignored: true },
+    },
+  }),
+  frame({ event_type: "step.stop", index: 0 }),
+  frame({ event_type: "interaction.completed", interaction: { status: "requires_action" } }),
+].join("");
+
+const initialSignature = [
+  frame({ event_type: "step.start", index: 0, step: { type: "thought", signature: "ab" } }),
+  frame({
+    event_type: "step.delta",
+    index: 0,
+    delta: { type: "thought_signature", signature: "cd" },
+  }),
+  frame({
+    event_type: "step.delta",
+    index: 0,
+    delta: { type: "thought_summary", content: { type: "text", text: "signed" } },
+  }),
+  frame({ event_type: "step.stop", index: 0 }),
+  frame({
+    event_type: "interaction.completed",
+    interaction: {
+      status: "completed",
+      usage: { total_input_tokens: 5, total_output_tokens: 2 },
+    },
+  }),
+].join("");
+
+const quotaBody = (quotaId: string, quotaValue: string): string =>
+  JSON.stringify({
+    error: {
+      message: "Resource exhausted.",
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+          violations: [{ quotaId, quotaValue }],
+        },
+      ],
+    },
+  });
+
+const errorInfo403 = (reason: string): string =>
+  JSON.stringify([
+    {
+      error: {
+        code: 403,
+        message: "Permission denied.",
+        details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason }],
+      },
+    },
+  ]);
+
+const ALLOWANCE_MESSAGE =
+  "You've reached your monthly Google AI Ultra allowance in third-party apps. Switch to a Gemini API key (https://aistudio.google.com/apikey) or wait for it to reset.";
+const allowanceBody = JSON.stringify({
+  error: { code: "too_many_requests", message: ALLOWANCE_MESSAGE },
+});
+const zeroLimitBody = JSON.stringify({
+  error: { message: "Rate limit exceeded for model gemini-4-argon (limit: 0 tokens per day)" },
+});
+const array401 = JSON.stringify([
+  {
+    error: {
+      code: 401,
+      message: "Request had invalid authentication credentials.",
+      status: "UNAUTHENTICATED",
+    },
+  },
+]);
+const scope403 = JSON.stringify({
+  error: { message: "Request had insufficient authentication scopes." },
+});
+const disabled403 = JSON.stringify([
+  {
+    error: {
+      code: 403,
+      message: "Permission denied.",
+      details: [
+        { "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "SERVICE_DISABLED" },
+      ],
+    },
+  },
+]);
+const notOnPlan400 = JSON.stringify({
+  error: {
+    message: "Model gemini-4-hydrogen is not supported for per-user quota requests.",
+    code: "invalid_request",
+  },
+});
+const sseErrorBody =
+  'event: error\ndata: {"error":{"message":"Function call is missing a thought_signature.","code":"invalid_request"},"event_type":"error"}\n\n';
+const multiFrameSseErrorBody =
+  'event: step.start\ndata: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}\n\nevent: error\ndata: {"error":{"message":"Later SSE error frame.","code":"invalid_request"},"event_type":"error"}\n\n';
+
+const chunksEvery = (text: string, size: number): string[] => {
+  const bytes = Buffer.from(text, "utf8");
+  const chunks: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += size) {
+    chunks.push(bytes.subarray(offset, Math.min(offset + size, bytes.length)).toString("hex"));
+  }
+  return chunks;
+};
+const oneChunk = (text: string): string[] =>
+  text.length === 0 ? [] : [Buffer.from(text, "utf8").toString("hex")];
+
+type ResponseScript = {
+  status: number;
+  headers?: Record<string, string>;
+  chunks: string[];
+  nullBody?: boolean;
+};
+type Case = {
+  name: string;
+  responses: ResponseScript[];
+  maxRetries?: number;
+  maxRetryDelayMs?: number;
+  abort?: "before" | "on-first-response";
+};
+const success = (text: string, split = 0): ResponseScript => ({
+  status: 200,
+  headers: { "content-type": "text/event-stream" },
+  chunks: split > 0 ? chunksEvery(text, split) : oneChunk(text),
+});
+const failure = (
+  status: number,
+  body: string,
+  headers: Record<string, string> = {},
+): ResponseScript => ({
+  status,
+  headers: { "content-type": "application/json", ...headers },
+  chunks: oneChunk(body),
+});
+
+const CASES: Case[] = [
+  { name: "full-steps-tool-use-split-frames", responses: [success(fullSteps, 19)] },
+  {
+    name: "completed-maps-stop-and-done-is-framing",
+    responses: [success(`${textFrames("answer", "completed")}event: done\ndata: [DONE]\n\n`)],
+  },
+  {
+    name: "empty-response-id-is-not-metadata",
+    responses: [
+      success(
+        [
+          frame({
+            event_type: "interaction.completed",
+            interaction: { id: "", status: "completed", usage: {} },
+          }),
+        ].join(""),
+      ),
+    ],
+  },
+  {
+    name: "null-usage-is-not-written",
+    responses: [
+      success(
+        [
+          frame({
+            event_type: "interaction.completed",
+            interaction: { id: "null-usage", status: "completed", usage: null },
+          }),
+        ].join(""),
+      ),
+    ],
+  },
+  {
+    name: "requires-action-maps-tooluse",
+    responses: [success(textFrames("use it", "requires_action"))],
+  },
+  { name: "incomplete-maps-length", responses: [success(textFrames("cut", "incomplete"))] },
+  { name: "unknown-status-maps-error", responses: [success(textFrames("bad", "mystery"))] },
+  { name: "done-alone-is-not-success", responses: [success("event: done\ndata: [DONE]\n\n")] },
+  { name: "duplicate-terminal-first-wins", responses: [success(duplicateTerminal)] },
+  { name: "server-side-tool-step-ignored", responses: [success(serverToolStep)] },
+  { name: "multibyte-split-text", responses: [success(textFrames("héllo 世界", "completed"), 5)] },
+  { name: "malformed-tool-arguments", responses: [success(malformedArguments)] },
+  {
+    name: "empty-thought-signature-chunk-is-present",
+    responses: [
+      success(
+        [
+          frame({ event_type: "step.start", index: 0, step: { type: "thought" } }),
+          frame({ event_type: "step.delta", index: 0, delta: { type: "thought_signature" } }),
+          frame({ event_type: "step.stop", index: 0 }),
+          frame({
+            event_type: "interaction.completed",
+            interaction: { status: "completed", usage: {} },
+          }),
+        ].join(""),
+      ),
+    ],
+  },
+  { name: "empty-tool-arguments", responses: [success(emptyArguments)] },
+  {
+    name: "initial-thought-signature-and-partial-usage",
+    responses: [success(initialSignature, 11)],
+  },
+  { name: "empty-body", responses: [success("")] },
+  {
+    name: "null-body-status",
+    responses: [
+      { status: 204, headers: { "content-type": "text/event-stream" }, chunks: [], nullBody: true },
+    ],
+  },
+  {
+    name: "invalid-json-frame",
+    responses: [success("event: step.start\ndata: {invalid json\n\n")],
+  },
+  {
+    name: "truncated-valid-step",
+    responses: [
+      success(
+        `${frame({ event_type: "step.start", index: 0, step: { type: "model_output" } })}event: step.delta\ndata: {"event_type":"step.delta"`,
+      ),
+    ],
+  },
+  {
+    name: "stream-error-event",
+    responses: [
+      success(
+        `${frame({ event_type: "error", error: { message: "provider said no" } })}${frame({ event_type: "interaction.completed", interaction: { status: "completed" } })}`,
+      ),
+    ],
+  },
+  {
+    name: "http-429-allowance-final",
+    responses: [
+      failure(429, allowanceBody, { "retry-after": "1050000" }),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 2,
+  },
+  {
+    name: "http-429-allowance-short-retry-after-no-reset",
+    responses: [failure(429, allowanceBody, { "retry-after": "30" })],
+    maxRetries: 2,
+  },
+  {
+    name: "http-429-zero-limit-final",
+    responses: [failure(429, zeroLimitBody), success(textFrames("unreachable", "completed"))],
+    maxRetries: 2,
+  },
+  {
+    name: "http-429-quota-allowance-final",
+    responses: [failure(429, quotaBody("GenerateTokensPer30DaysPerUser", "1000000"))],
+    maxRetries: 2,
+  },
+  {
+    name: "http-429-quota-zero-limit-final",
+    responses: [failure(429, quotaBody("GenerateRequestsPerMinutePerUserPerModel", "0"))],
+    maxRetries: 2,
+  },
+  {
+    name: "http-429-sanitized-monthly-final",
+    responses: [
+      failure(429, JSON.stringify({ error: { message: "Rate limit exceeded (usage per month)" } })),
+    ],
+    maxRetries: 2,
+  },
+  {
+    name: "http-429-long-retry-after-is-monthly-reset",
+    responses: [
+      failure(429, JSON.stringify({ error: { message: "Too many requests." } }), {
+        "retry-after": "19104",
+      }),
+    ],
+    maxRetries: 2,
+  },
+  {
+    name: "http-429-upgrade-tier-is-not-on-plan",
+    responses: [
+      failure(
+        429,
+        JSON.stringify({ error: { message: "Quota exceeded. Please upgrade your tier." } }),
+      ),
+    ],
+    maxRetries: 2,
+  },
+  {
+    name: "http-429-per-minute-budget-exhausted",
+    responses: [
+      failure(429, JSON.stringify({ error: { message: "Too many requests." } }), {
+        "retry-after": "0",
+      }),
+      failure(429, JSON.stringify({ error: { message: "Too many requests." } }), {
+        "retry-after": "0",
+      }),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-per-minute-retries",
+    responses: [
+      failure(429, JSON.stringify({ error: { message: "Too many requests." } }), {
+        "retry-after": "0",
+      }),
+      success(textFrames("hello", "completed")),
+    ],
+    maxRetries: 2,
+  },
+  {
+    name: "http-500-retries",
+    responses: [
+      failure(500, JSON.stringify({ error: { message: "Internal error." } }), {
+        "retry-after": "0",
+      }),
+      success(textFrames("recovered", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-x-should-retry-false-does-not-retry",
+    responses: [
+      failure(429, JSON.stringify({ error: { message: "Too many requests." } }), {
+        "retry-after": "0",
+        "x-should-retry": "false",
+      }),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-400-x-should-retry-true-retries",
+    responses: [
+      failure(400, JSON.stringify({ error: { message: "Try once more." } }), {
+        "retry-after": "0",
+        "x-should-retry": "true",
+      }),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  { name: "http-401-array", responses: [failure(401, array401)] },
+  { name: "http-403-scope", responses: [failure(403, scope403)] },
+  { name: "http-403-service-disabled", responses: [failure(403, disabled403)] },
+  {
+    name: "http-403-errorinfo-scope",
+    responses: [failure(403, errorInfo403("ACCESS_TOKEN_SCOPE_INSUFFICIENT"))],
+  },
+  {
+    name: "http-403-errorinfo-service-disabled",
+    responses: [failure(403, errorInfo403("SERVICE_DISABLED"))],
+  },
+  {
+    name: "http-403-oauth-client-not-authorized",
+    responses: [
+      failure(
+        403,
+        JSON.stringify({ error: { message: "OAuth client is not authorized for this API." } }),
+      ),
+    ],
+  },
+  {
+    name: "http-403-generic-plan",
+    responses: [failure(403, JSON.stringify({ error: { message: "Permission denied." } }))],
+  },
+  {
+    name: "http-402-plan",
+    responses: [failure(402, JSON.stringify({ error: { message: "Payment required." } }))],
+  },
+  { name: "http-400-not-on-plan", responses: [failure(400, notOnPlan400)] },
+  {
+    name: "http-400-isnt-supported-not-on-plan",
+    responses: [
+      failure(
+        400,
+        JSON.stringify({
+          error: { message: "Model gemini-4-hydrogen isn't supported for this request." },
+        }),
+      ),
+    ],
+  },
+  { name: "http-400-sse-error-frame", responses: [failure(400, sseErrorBody)] },
+  {
+    name: "http-400-sse-error-frame-after-other-data",
+    responses: [failure(400, multiFrameSseErrorBody)],
+  },
+  { name: "http-500-plain", responses: [failure(500, "Internal error")] },
+  {
+    name: "retry-delay-cap",
+    responses: [
+      failure(429, JSON.stringify({ error: { message: "Too many requests." } }), {
+        "retry-after": "61",
+      }),
+    ],
+    maxRetries: 2,
+    maxRetryDelayMs: 1000,
+  },
+  {
+    name: "abort-before",
+    responses: [success(textFrames("unreachable", "completed"))],
+    abort: "before",
+  },
+  {
+    name: "abort-on-first-response-suppresses-retry",
+    responses: [
+      failure(429, JSON.stringify({ error: { message: "Too many requests." } }), {
+        "retry-after": "5",
+      }),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 2,
+    abort: "on-first-response",
+  },
+];
+
+function responseInit(script: ResponseScript): ResponseInit {
+  return script.headers === undefined
+    ? { status: script.status }
+    : { status: script.status, headers: script.headers };
+}
+
+function responseFor(script: ResponseScript): Response {
+  if (script.nullBody === true) {
+    return new Response(null, responseInit(script));
+  }
+  const { chunks } = script;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const hex of chunks) {
+        controller.enqueue(Buffer.from(hex, "hex"));
+      }
+      controller.close();
+    },
+  });
+  return new Response(body, responseInit(script));
+}
+
+/** Events without `partial`, except `toolcall_start` with its push-time snapshot. */
+function recordEvent(event: Record<string, unknown>): Record<string, unknown> {
+  if (event["type"] === "done" || event["type"] === "error") {
+    return { type: event["type"], reason: event["reason"] };
+  }
+  if (event["type"] === "toolcall_start") {
+    return event;
+  }
+  const { partial: _partial, ...rest } = event;
+  return rest;
+}
+
+function snapshot(partial: unknown): unknown {
+  if (typeof partial !== "object" || partial === null) {
+    return partial;
+  }
+  const { timestamp: _timestamp, ...copy }: Record<string, unknown> = structuredClone({
+    ...partial,
+  });
+  return copy;
+}
+
+function snapshotToolcallStart(stream: StreamResult): void {
+  const push = stream.push.bind(stream);
+  stream.push = (event) => {
+    push(
+      event["type"] === "toolcall_start"
+        ? { ...event, partial: snapshot(event["partial"]) }
+        : event,
+    );
+  };
+}
+
+const results: Array<Record<string, unknown>> = [];
+for (const testCase of CASES) {
+  let calls = 0;
+  const controller = new AbortController();
+  // oxlint-disable-next-line require-await -- the fetch type is promise-based even when the script answers synchronously
+  const fetch: typeof globalThis.fetch = async (_url, init) => {
+    if (init?.signal?.aborted === true) {
+      const error = new Error("This operation was aborted");
+      error.name = "AbortError";
+      throw error;
+    }
+    const script = testCase.responses[Math.min(calls, testCase.responses.length - 1)];
+    if (script === undefined) {
+      throw new Error("stream case has no response script");
+    }
+    calls += 1;
+    return responseFor(script);
+  };
+  const providerEvents: Array<Record<string, unknown>> = [];
+  const responseStatuses: number[] = [];
+  const stream = streamInteractions(MODEL, normalizeContext(CONTEXT), {
+    headers: { Authorization: "Bearer interactions-test-token" },
+    identity: { userAgent: { custom: "parity-agent/1.0" } },
+    fetch,
+    signal: controller.signal,
+    maxRetries: testCase.maxRetries ?? 0,
+    ...(testCase.maxRetryDelayMs === undefined
+      ? {}
+      : { maxRetryDelayMs: testCase.maxRetryDelayMs }),
+    onResponse: (metadata: { status: number }) => {
+      responseStatuses.push(metadata.status);
+      if (testCase.abort === "on-first-response") {
+        controller.abort();
+      }
+    },
+    onProviderStreamEvent: (data: Record<string, unknown>) => {
+      providerEvents.push(data);
+    },
+  });
+  if (testCase.abort === "before") {
+    controller.abort();
+  }
+  snapshotToolcallStart(stream);
+  const events: Array<Record<string, unknown>> = [];
+  // oxlint-disable-next-line no-await-in-loop -- sequential by design
+  for await (const event of stream) {
+    events.push(recordEvent(event));
+  }
+  // oxlint-disable-next-line no-await-in-loop -- sequential by design
+  const { timestamp: _timestamp, durationMs: _durationMs, ...message } = await stream.result();
+  results.push({
+    name: testCase.name,
+    responses: testCase.responses,
+    ...(testCase.maxRetries === undefined ? {} : { maxRetries: testCase.maxRetries }),
+    ...(testCase.maxRetryDelayMs === undefined
+      ? {}
+      : { maxRetryDelayMs: testCase.maxRetryDelayMs }),
+    ...(testCase.abort === undefined ? {} : { abort: testCase.abort }),
+    calls,
+    responseStatuses,
+    events,
+    providerEvents,
+    message,
+  });
+}
+
+const document = {
+  generator: {
+    script: "scripts/parity/generate-google-interactions-stream.ts",
+    node: process.version,
+    upstream: "@earendil-works/pi-ai@1.10.0",
+  },
+  model: MODEL,
+  context: CONTEXT,
+  cases: results,
+};
+writeFileSync(
+  "vectors/ai/google-interactions-stream.json",
+  `${JSON.stringify(document, null, 2)}\n`,
+);
+console.log(`vectors/ai/google-interactions-stream.json: ${results.length} cases`);
