@@ -3308,6 +3308,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -3402,6 +3403,7 @@ name = "ovo-rpc"
 version = "0.10.0"
 dependencies = [
  "futures",
+ "libc",
  "ovo-agent",
  "ovo-ai",
  "ovo-config",

@@ -1,6 +1,6 @@
 [package]
 name        = "ovo-rpc"
-description = "Print and event-stream modes for ovo front ends"
+description = "Print, RPC and event-stream modes for ovo front ends"
 
 version.workspace      = true
 edition.workspace      = true
@@ -20,7 +20,10 @@ futures     = { workspace = true }
 serde       = { workspace = true }
 serde_json  = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 thiserror   = { workspace = true }
-tokio       = { workspace = true, features = ["rt", "signal", "sync"] }
+tokio       = { workspace = true, features = ["rt", "signal", "sync", "io-util", "macros"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }

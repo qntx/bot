@@ -37,7 +37,7 @@ pub(crate) enum Mode {
     Text,
     /// JSON session-event output.
     Json,
-    /// Reserved RPC transport mode.
+    /// RPC command loop.
     Rpc,
 }
 

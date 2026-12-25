@@ -1280,6 +1280,7 @@ dependencies = [
  "ovo-ai",
  "ovo-config",
  "ovo-harness",
+ "ovo-rpc",
  "ovo-schema",
  "ovo-session",
  "ovo-tools",
@@ -1319,6 +1320,22 @@ dependencies = [
  "tokio",
  "tokio-util",
  "yaml-rust2",
+]
+
+[[package]]
+name = "ovo-rpc"
+version = "0.10.0"
+dependencies = [
+ "futures",
+ "libc",
+ "ovo-agent",
+ "ovo-ai",
+ "ovo-harness",
+ "ovo-tools",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

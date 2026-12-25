@@ -1208,6 +1208,34 @@
       }
     },
     {
+      "id": "RPC-FRAMING",
+      "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
+      "vectors": [],
+      "rust": ["crates/ovo-rpc/tests/jsonl.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "RPC-SHUTDOWN",
+      "upstream": [
+        "packages/coding-agent/src/modes/rpc/rpc-mode.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-types.ts",
+        "packages/coding-agent/src/core/output-guard.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-cli/tests/rpc_shutdown.rs"],
+      "classes": ["engine-error-text", "input-limits"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
       "id": "HARNESS-PRINT-CONFIG",
       "upstream": [
         "packages/coding-agent/src/main.ts",

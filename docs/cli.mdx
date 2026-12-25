@@ -31,11 +31,37 @@ valid value wins), `--models <patterns>` (model scope overrides
 `enabledModels`), `--list-models [search]`, `--exclude-tools/-xt <list>`,
 `--approve/-a`, `--no-approve/-na` (project trust override), `--version`,
 `--help`. Any other pi flag or subcommand is rejected with a message naming
-it. Without `-p` (and with a terminal on stdin and stdout) `ovo` exits with
+it. In text mode without `-p` (and with a terminal on stdin and stdout) `ovo` exits with
 "Interactive mode is not available in ovo yet". Exit codes: 0 success; 1 for
 an error or aborted response, a truncated response, or invalid arguments;
 143 SIGTERM, 129 SIGHUP, 130 SIGINT (ovo kills the tool process trees and
 saves the session first). `--mode json` selects print mode even without `-p`.
+
+## RPC mode
+
+`ovo --mode rpc` starts a session and reads UTF-8 JSON commands from stdin.
+It uses the usual model selection and requires a configured model. The only
+command is `get_state`, which reads local session state without calling the
+provider. Positional messages are ignored and `@file` arguments are rejected.
+
+```sh
+printf '%s\n' '{"type":"get_state","id":"q1"}' | ovo --mode rpc --no-session
+```
+
+Each response is one JSON object followed by LF. Split on LF only and read
+stdout continuously. There is no greeting or session header. A successful
+response has `type: "response"`, `command: "get_state"`, `success: true` and
+a `data` object containing the selected model, thinking level, session identity,
+streaming and compaction status, queue modes and message counts. The optional
+string `id` is echoed. Failures carry `success: false` and `error`. Malformed
+records use command `parse` without an id. The server ignores
+`extension_ui_response` records. Diagnostics go to stderr.
+
+Closing stdin dispatches any final unterminated record, disposes the session,
+flushes stdout and exits 0. On Unix, SIGHUP exits 129 and SIGTERM skips the
+final flush and exits 143. One signal during EOF cleanup leaves the EOF result
+intact. A second signal forces exit with its own status. Permanent pipe errors
+exit 1.
 
 ## JSON mode
 
@@ -67,7 +93,7 @@ default: the directory of the `ovo` executable), and the providers' API-key
 variables. A key passed with `--api-key` is visible to other users in `ps`;
 prefer the environment.
 
-Implemented today: text and JSON print modes with the six built-in providers of `ovo-ai`,
+Implemented today: RPC state queries, text and JSON print modes with the six built-in providers of `ovo-ai`,
 the tools `read`, `bash`, `edit` and `write` by default plus `grep`, `find`,
 `ls` and `powershell` via `--tools` (`grep` and `find` need `rg`/`fd` on
 `PATH` — ovo does not download them), sessions, resume, automatic retry of
@@ -89,7 +115,7 @@ discovery up the tree with git-worktree shadowing),
 gated by project trust, stricter than pi in one place: an untrusted
 project yields only the agent-dir context file where pi still reads the
 tree. Every resource file is capped at 4 MiB. Not yet implemented
-(absent, not stubbed): interactive mode, RPC mode, extensions,
+(absent, not stubbed): interactive mode, extensions,
 packages, themes, MCP, OAuth login/refresh (a stored OAuth credential
 reads as unconfigured), slash commands other than template/skill
 expansion, HTML export.
