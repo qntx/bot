@@ -15,7 +15,7 @@ use crate::api::stream_support::{
 use crate::auth::redact::{
     canonical_secret_values, key_and_bearer_header_secrets, redact_with_canonical_secrets,
 };
-use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError};
+use crate::http::client::{MAX_ERROR_BODY_BYTES, RedirectMode, SendError};
 use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
@@ -172,12 +172,13 @@ impl PiMessagesApi {
         let timeout = options.base.timeout_ms.unwrap_or(60_000);
         let mut response = self
             .http
-            .send_single_no_redirects(
+            .send_single(
                 &request.url,
                 &request.body.clone().into(),
                 &byte_string_headers(&request.headers),
                 Some(Duration::from_millis(timeout)),
                 signal,
+                RedirectMode::Manual,
             )
             .await
             .map_err(|error| RawFailure::Local(transport_error(error)))?;

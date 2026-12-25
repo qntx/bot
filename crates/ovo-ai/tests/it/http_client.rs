@@ -304,10 +304,10 @@ async fn cancellation_aborts_a_stalled_error_body_read() {
     assert!(matches!(error, SendError::Aborted), "{error:?}");
 }
 
-/// The error-response observer receives `headersToRecord(response.headers)`,
-/// not the comma-joined `Headers.get()` view used for retry classification.
+/// The shared SDK error-response observer keeps its legacy record shape;
+/// fetch's sorted entries view is local to plain-fetch adapters.
 #[tokio::test]
-async fn error_observer_receives_fetch_response_header_record() {
+async fn error_observer_keeps_shared_response_header_contract() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .unwrap_or_else(|e| panic!("listen: {e}"));
@@ -360,31 +360,10 @@ async fn error_observer_receives_fetch_response_header_record() {
     assert_eq!(seen.len(), 1, "observer call count");
     let (status, headers) = &seen[0];
     assert_eq!(*status, 400);
-    let keys = headers.keys().map(String::as_str).collect::<Vec<_>>();
-    assert_eq!(
-        keys,
-        ["alpha", "content-length", "set-cookie", "x-latin", "zeta"]
-    );
-    assert_eq!(
-        headers
-            .get("content-length")
-            .and_then(serde_json::Value::as_str),
-        Some("0")
-    );
-    assert_eq!(
-        headers.get("alpha").and_then(serde_json::Value::as_str),
-        Some("a, b")
-    );
-    assert_eq!(
-        headers
-            .get("set-cookie")
-            .and_then(serde_json::Value::as_str),
-        Some("y=2")
-    );
-    assert_eq!(
-        headers.get("x-latin").and_then(serde_json::Value::as_str),
-        Some("café")
-    );
+    assert_eq!(headers.get("content-length"), Some("0"));
+    assert_eq!(headers.get("alpha"), Some("b"));
+    assert_eq!(headers.get("set-cookie"), Some("y=2"));
+    assert_eq!(headers.get("x-latin"), None);
     drop(seen);
 }
 

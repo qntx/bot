@@ -94,12 +94,6 @@ pub(crate) fn compile_i_patterns(fragments: &[&str]) -> Option<Regex> {
     Regex::new(&translated.join("|")).ok()
 }
 
-/// Compile one case-insensitive upstream fragment.
-#[cfg(feature = "http")]
-pub(crate) fn compile_i_pattern(fragment: &str) -> Option<Regex> {
-    Regex::new(&js_i_fragment_to_rust(fragment)?).ok()
-}
-
 #[cfg(test)]
 #[expect(clippy::panic, reason = "test code asserts freely")]
 mod tests {

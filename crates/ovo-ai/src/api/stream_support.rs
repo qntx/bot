@@ -8,8 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::http::client::{ErrorResponseObserver, HttpClient, RequestPolicy, SendError};
 use crate::http::headers::{
-    byte_string_error, headers_to_record, normalized_header_value, trim_http_whitespace,
-    validate_header_name,
+    byte_string_error, normalized_header_value, trim_http_whitespace, validate_header_name,
 };
 use crate::http::retry::jitter;
 use crate::options::{ResponseMetadata, StreamOptions};
@@ -39,8 +38,18 @@ pub(super) fn request_policy(options: &StreamOptions) -> RequestPolicy {
     }
 }
 
-/// String-valued request headers as name/value pairs.
+/// String-valued SDK request headers as name/value pairs, in the record's
+/// order and without fetch-only normalization.
 pub(super) fn header_pairs(headers: &Map<String, Value>) -> Vec<(&str, &str)> {
+    headers
+        .iter()
+        .filter_map(|(name, value)| value.as_str().map(|v| (name.as_str(), v)))
+        .collect()
+}
+
+/// String-valued request headers on a plain-fetch path: JavaScript object
+/// property order plus fetch's edge-whitespace normalization.
+pub(super) fn fetch_header_pairs(headers: &Map<String, Value>) -> Vec<(&str, &str)> {
     crate::json::js_entries(headers)
         .into_iter()
         .filter_map(|(name, value)| {
@@ -68,10 +77,10 @@ pub(super) fn validate_fetch_headers(headers: &Map<String, Value>) -> Result<(),
 }
 
 /// Fetch sends one byte per UTF-16 code unit. Callers validate first, so
-/// the low byte is the complete value; `header_pairs` has already applied
-/// fetch's edge-whitespace normalization.
+/// the low byte is the complete value; `fetch_header_pairs` has already
+/// applied fetch's edge-whitespace normalization.
 pub(super) fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Vec<u8>)> {
-    header_pairs(headers)
+    fetch_header_pairs(headers)
         .into_iter()
         .map(|(name, value)| {
             let bytes = value
@@ -98,6 +107,21 @@ pub(super) async fn notify_response(
     }
 }
 
+/// `headersToRecord`: response headers with lowercase names. This is the
+/// SDK transport's historical record shape; plain-fetch adapters use the
+/// sorted entries view locally instead.
+fn headers_to_record(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|v| (name.as_str().to_owned(), Value::from(v)))
+        })
+        .collect()
+}
+
 /// The retry-loop error-response observer that forwards upstream's
 /// `onErrorResponse` notifications to `options.onResponse`.
 pub(super) fn error_response_observer(
@@ -107,7 +131,13 @@ pub(super) fn error_response_observer(
     let hook = options.on_response.clone()?;
     let model = model.clone();
     Some(Arc::new(move |status, headers| {
-        let metadata = ResponseMetadata { status, headers };
+        let metadata = ResponseMetadata {
+            status,
+            headers: headers
+                .iter()
+                .map(|(name, value)| (name.to_owned(), Value::from(value)))
+                .collect(),
+        };
         let hook = Arc::clone(&hook);
         let model = model.clone();
         Box::pin(async move {

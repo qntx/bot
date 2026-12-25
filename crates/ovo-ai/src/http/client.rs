@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::http::error_body::{format_provider_error, normalize_provider_error};
-use crate::http::headers::{HeaderRecord, header_record, headers_to_record};
+use crate::http::headers::HeaderRecord;
 use crate::http::proxy::resolve_http_proxy_url_for_target;
 use crate::http::retry::{RetryDecision, now_ms, provider_retry_decision};
 
@@ -85,16 +85,14 @@ impl Default for RequestPolicy {
 /// retry decision consumes or drops it. The owned status and headers match
 /// the metadata shape of `onResponse`.
 pub type ErrorResponseObserver = Arc<
-    dyn Fn(u16, Map<String, Value>) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>>
-        + Send
-        + Sync,
+    dyn Fn(u16, HeaderRecord) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync,
 >;
 
 /// Redirect handling of a pooled client. SDK uses the transport default;
 /// manual reports redirects as responses; plain-fetch is undici's
 /// twenty-hop policy without an invented referer.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum RedirectMode {
+pub(crate) enum RedirectMode {
     Sdk,
     Manual,
     PlainFetch,
@@ -269,37 +267,9 @@ impl HttpClient {
         }
     }
 
-    /// One POST with plain-fetch redirect handling and no retries. The
-    /// deadline covers headers only. All statuses leave the body unread for
-    /// the adapter's response hook.
-    pub(crate) async fn send_single_plain_fetch(
-        &self,
-        url: &str,
-        body: &Bytes,
-        headers: &[(&str, impl AsRef<[u8]> + Sync)],
-        timeout: Option<Duration>,
-        token: &CancellationToken,
-    ) -> Result<reqwest::Response, SendError> {
-        self.send_single_inner(url, body, headers, timeout, token, RedirectMode::PlainFetch)
-            .await
-    }
-
-    /// [`send_single_plain_fetch`](Self::send_single_plain_fetch) without
-    /// redirects, for adapters whose registered transport contract reports
-    /// them as responses.
-    pub(crate) async fn send_single_no_redirects(
-        &self,
-        url: &str,
-        body: &Bytes,
-        headers: &[(&str, impl AsRef<[u8]> + Sync)],
-        timeout: Option<Duration>,
-        token: &CancellationToken,
-    ) -> Result<reqwest::Response, SendError> {
-        self.send_single_inner(url, body, headers, timeout, token, RedirectMode::Manual)
-            .await
-    }
-
-    async fn send_single_inner(
+    /// One POST without retries. The deadline covers headers only. All
+    /// statuses leave the body unread for the adapter's response hook.
+    pub(crate) async fn send_single(
         &self,
         url: &str,
         body: &Bytes,
@@ -399,12 +369,10 @@ impl HttpClient {
             };
             // Successful responses returned above; every remaining response is
             // an error response upstream's retry loop observes.
-            if let (Some(status), Some(observer), Some(response)) =
-                (sent.status, error_observer, response.as_ref())
-            {
+            if let (Some(status), Some(observer)) = (sent.status, error_observer) {
                 observer(
                     u16::try_from(status).unwrap_or(u16::MAX),
-                    headers_to_record(response.headers()),
+                    sent.headers.clone(),
                 )
                 .await;
             }
@@ -571,12 +539,33 @@ async fn send_once(
     }
 }
 
-/// The backoff sleep, cancelled by `token`.
+fn header_record(headers: &HeaderMap) -> HeaderRecord {
+    let map: Map<String, Value> = headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|v| (name.as_str().to_owned(), Value::from(v)))
+        })
+        .collect();
+    HeaderRecord::from_record(&map)
+}
+
+/// The backoff sleep, cancelled by `token`. Node's timer range is 32-bit
+/// milliseconds; an overflow (including infinity or NaN) becomes a 1 ms
+/// timer rather than a panic.
 pub(crate) async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendError> {
-    let delay = delay_ms.max(0.0);
-    if !delay.is_finite() {
-        return Ok(());
-    }
+    let unclamped = if delay_ms.is_nan() {
+        f64::NAN
+    } else {
+        delay_ms.max(0.0)
+    };
+    let delay = if !unclamped.is_finite() || unclamped > 2_147_483_647.0 {
+        1.0
+    } else {
+        unclamped
+    };
     tokio::select! {
         () = tokio::time::sleep(Duration::from_secs_f64(delay / 1000.0)) => Ok(()),
         () = token.cancelled() => Err(SendError::Aborted),
@@ -642,8 +631,7 @@ pub(crate) async fn read_capped_body(
                 let remaining = cap - out.len();
                 out.extend(chunk.iter().copied().take(remaining));
             }
-            Ok(None) => break,
-            Err(error) => return Err(SendError::Request(error)),
+            Ok(None) | Err(_) => break,
         }
     }
     Ok(String::from_utf8_lossy(&out).into_owned())

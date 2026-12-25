@@ -26,6 +26,11 @@ impl HeaderRecord {
             .map(|(_, v)| v.as_str())
     }
 
+    /// `headers.entries()` in order.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.entries.iter().map(|(k, v)| (k.as_str(), v.as_str()))
+    }
+
     /// `Object.entries` over a JSON `Record<string, string>`.
     #[must_use]
     pub fn from_record(record: &Map<String, Value>) -> Self {
@@ -67,7 +72,7 @@ fn wire_header_values(
 /// while repeated `set-cookie` fields stay separate entries and the record
 /// assignment keeps the last one.
 #[cfg(feature = "http")]
-pub(crate) fn headers_to_record(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
+pub(crate) fn fetch_headers_to_record(headers: &reqwest::header::HeaderMap) -> Map<String, Value> {
     let mut record = Map::new();
     for (name, values) in wire_header_values(headers) {
         if name == reqwest::header::SET_COOKIE.as_str() {
@@ -84,7 +89,7 @@ pub(crate) fn headers_to_record(headers: &reqwest::header::HeaderMap) -> Map<Str
 /// The `Headers.get(name)` view used by retry classification: every repeated
 /// field comma-joins, including `set-cookie`.
 #[cfg(feature = "http")]
-pub(crate) fn header_record(headers: &reqwest::header::HeaderMap) -> HeaderRecord {
+pub(crate) fn fetch_header_record(headers: &reqwest::header::HeaderMap) -> HeaderRecord {
     let entries = wire_header_values(headers)
         .into_iter()
         .map(|(name, values)| (name, values.join(", ")))
@@ -168,16 +173,14 @@ pub type ProviderHeaders = Map<String, Value>;
 
 /// `providerHeadersToRecord`: later sources override; a `null` removes
 /// the name; the surviving entry keeps its last-written display case.
-///
-/// Iteration follows JavaScript object property order. `undefined` when
-/// nothing is left.
+/// `undefined` when nothing is left.
 #[must_use]
 pub fn provider_headers_to_record(
     sources: &[Option<&ProviderHeaders>],
 ) -> Option<Map<String, Value>> {
     let mut merged: Vec<(String, (String, String))> = Vec::new();
     for source in sources.iter().copied().flatten() {
-        for (name, value) in crate::json::js_entries(source) {
+        for (name, value) in source {
             let normalized = name.to_lowercase();
             merged.retain(|(k, _)| k != &normalized);
             if let Some(v) = value.as_str() {
@@ -185,18 +188,13 @@ pub fn provider_headers_to_record(
             }
         }
     }
+
     if merged.is_empty() {
         return None;
     }
-    let mut unordered = Map::new();
-    for (_, (display, value)) in merged {
-        unordered.insert(display, Value::String(value));
-    }
-    // `Object.fromEntries` exposes canonical array-index names in numeric
-    // order before the remaining insertion-ordered names.
     let mut out = Map::new();
-    for (name, value) in crate::json::js_entries(&unordered) {
-        out.insert(name.clone(), value.clone());
+    for (_, (display, value)) in merged {
+        out.insert(display, Value::String(value));
     }
     Some(out)
 }
@@ -236,7 +234,7 @@ mod tests {
             HeaderName::from_static("x-latin"),
             HeaderValue::from_bytes(b"caf\xe9").unwrap_or_else(|_| HeaderValue::from_static("")),
         );
-        let record = headers_to_record(&headers);
+        let record = fetch_headers_to_record(&headers);
         let keys = record.keys().map(String::as_str).collect::<Vec<_>>();
         assert_eq!(keys, ["alpha", "set-cookie", "x-latin", "zeta"]);
         assert_eq!(record.get("alpha").and_then(Value::as_str), Some("a, b"));
@@ -245,21 +243,9 @@ mod tests {
             Some("y=2")
         );
         assert_eq!(record.get("x-latin").and_then(Value::as_str), Some("café"));
-        let get_view = header_record(&headers);
+        let get_view = fetch_header_record(&headers);
         assert_eq!(get_view.get("ALPHA"), Some("a, b"));
         assert_eq!(get_view.get("set-cookie"), Some("x=1, y=2"));
         assert_eq!(get_view.get("x-latin"), Some("café"));
-    }
-
-    #[test]
-    fn provider_headers_expose_javascript_numeric_key_order() {
-        let mut caller = Map::new();
-        caller.insert(String::from("zeta"), Value::from("z"));
-        caller.insert(String::from("2"), Value::from("two"));
-        caller.insert(String::from("10"), Value::from("ten"));
-        caller.insert(String::from("1"), Value::from("one"));
-        let merged = provider_headers_to_record(&[Some(&caller)]).unwrap_or_default();
-        let keys = merged.keys().map(String::as_str).collect::<Vec<_>>();
-        assert_eq!(keys, ["1", "2", "10", "zeta"]);
     }
 }

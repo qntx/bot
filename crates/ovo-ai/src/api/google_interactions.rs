@@ -17,21 +17,25 @@ use regex::Regex;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
+use super::google_interactions_error_scan::read_error_body_scan;
 use super::stream_support::{
-    STREAM_CAPACITY, byte_string_headers, finish, initial_message, notify_response,
-    on_provider_stream_event, validate_fetch_headers,
+    STREAM_CAPACITY, byte_string_headers, finish, initial_message, on_provider_stream_event,
+    validate_fetch_headers,
 };
 use crate::api::constrained_sampling::json_schema_tool_parameters;
 use crate::api::google_shared::resolve_google_thinking_level;
 use crate::cost::{calculate_cost, clamp_thinking_level};
-use crate::http::client::{HttpClient, MAX_ERROR_BODY_BYTES, SendError, backoff, read_capped_body};
-use crate::http::headers::{HeaderRecord, header_record, provider_headers_to_record};
+use crate::http::client::{HttpClient, MAX_ERROR_BODY_BYTES, RedirectMode, SendError, backoff};
+use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, truncate_error_text};
+use crate::http::headers::{
+    HeaderRecord, fetch_header_record, fetch_headers_to_record, provider_headers_to_record,
+};
 use crate::http::retry::{RetryDecision, now_ms, provider_retry_decision};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
-use crate::js_regex::compile_i_pattern;
+use crate::js_regex::compile_i_patterns;
 use crate::json::is_truthy;
-use crate::options::{SimpleStreamOptions, StreamOptions};
+use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
 use crate::stream::{AssistantStream, AssistantStreamSender, DoneReason, Metadata};
 use crate::text::{get_system_message_text, js_trim, sanitize_surrogates};
@@ -267,8 +271,38 @@ fn request_headers(model: &Model, base: &StreamOptions) -> Map<String, Value> {
     let mut defaults = Map::new();
     defaults.insert("accept".into(), Value::from("text/event-stream"));
     defaults.insert("content-type".into(), Value::from("application/json"));
-    provider_headers_to_record(&[Some(&identity), Some(&defaults), base.headers.as_ref()])
-        .unwrap_or_default()
+    let caller = base.headers.as_ref().map(js_ordered_record);
+    let merged = provider_headers_to_record(&[Some(&identity), Some(&defaults), caller.as_ref()])
+        .unwrap_or_default();
+    js_ordered_record(&merged)
+}
+
+/// Reinsert a record in JavaScript object property order. The merge helper
+/// is shared with SDK adapters, so this plain-fetch adapter applies the
+/// ordering locally.
+fn js_ordered_record(record: &Map<String, Value>) -> Map<String, Value> {
+    let mut out = Map::new();
+    for (name, value) in crate::json::js_entries(record) {
+        out.insert(name.clone(), value.clone());
+    }
+    out
+}
+
+/// `onResponse` receives `headersToRecord(response.headers)`: sorted fetch
+/// entries, with ordinary repeated fields comma-joined and `set-cookie`'s
+/// last separate entry winning the record assignment.
+async fn notify_fetch_response(
+    options: &StreamOptions,
+    response: &reqwest::Response,
+    model: &Model,
+) {
+    if let Some(on_response) = &options.on_response {
+        let metadata = ResponseMetadata {
+            status: response.status().as_u16(),
+            headers: fetch_headers_to_record(response.headers()),
+        };
+        on_response(&metadata, model).await;
+    }
 }
 
 /// `buildRequest`: system instruction, tools, generation config and
@@ -533,7 +567,14 @@ async fn send_interactions(
     }
     loop {
         let attempt = http
-            .send_single_plain_fetch(url, &body, &pairs, timeout, signal)
+            .send_single(
+                url,
+                &body,
+                &pairs,
+                timeout,
+                signal,
+                RedirectMode::PlainFetch,
+            )
             .await;
         let mut response = match attempt {
             Ok(response) => response,
@@ -554,13 +595,13 @@ async fn send_interactions(
                 ));
             }
         };
-        notify_response(base, &response, model).await;
+        notify_fetch_response(base, &response, model).await;
         if response.status().is_success() {
             return Ok(response);
         }
         let status = response.status().as_u16();
-        let response_headers = header_record(response.headers());
-        let body_text = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
+        let response_headers = fetch_header_record(response.headers());
+        let body_scan = read_error_body_scan(&mut response, MAX_ERROR_BODY_BYTES, signal)
             .await
             .map_err(|error| {
                 if signal.is_cancelled() || matches!(error, SendError::Aborted) {
@@ -570,7 +611,7 @@ async fn send_interactions(
                 }
             })?;
         let classified =
-            classify_interactions_error(status, &response_headers, &body_text, &model.id);
+            classify_interactions_error(status, &response_headers, &body_scan, &model.id);
         let message = redact_error(&classified.message, headers);
         if signal.is_cancelled() {
             return Err(String::from("Request aborted"));
@@ -669,23 +710,42 @@ async fn fold_response(
             "Google stream ended before interaction.completed",
         ));
     };
-    sender
-        .metadata(Metadata::RawStopReason(status.clone()))
-        .await
-        .map_err(|_| super::stream_support::closed())?;
-    match status.as_str() {
-        "completed" => Ok(DoneReason::Stop),
-        "requires_action" => Ok(DoneReason::ToolUse),
-        "incomplete" => Ok(DoneReason::Length),
-        _ => Err(format!("Interaction ended with status {status}")),
+    if let Some(raw) = status.text() {
+        sender
+            .metadata(Metadata::RawStopReason(raw.to_owned()))
+            .await
+            .map_err(|_| super::stream_support::closed())?;
+    }
+    match status.text() {
+        Some("completed") => Ok(DoneReason::Stop),
+        Some("requires_action") => Ok(DoneReason::ToolUse),
+        Some("incomplete") => Ok(DoneReason::Length),
+        _ => Err(format!(
+            "Interaction ended with status {}",
+            status.js_display()
+        )),
     }
 }
 
 /// The fold state upstream keeps in `StepConverter`.
 #[derive(Default)]
 struct StepConverter {
-    blocks: HashMap<u64, OpenBlock>,
-    status: Option<String>,
+    blocks: HashMap<StepKey, OpenBlock>,
+    next_object_key: u64,
+    status: Option<TerminalStatus>,
+}
+
+/// JavaScript `Map` keys use the wire value's type and numeric value, not
+/// the schema's intended integer type. Object and array keys use identity,
+/// so separately parsed events can never share one.
+#[derive(Eq, Hash, PartialEq)]
+enum StepKey {
+    Undefined,
+    Null,
+    Bool(bool),
+    Number(u64),
+    String(String),
+    ObjectIdentity(u64),
 }
 
 enum OpenBlock {
@@ -703,7 +763,121 @@ enum OpenBlock {
     },
 }
 
+/// The unvalidated terminal status as JavaScript receives it. Canonical
+/// raw-stop metadata can only represent strings, but malformed non-string
+/// values still terminate the stream in-band upstream.
+enum TerminalStatus {
+    Text(String),
+    Null,
+    Bool(bool),
+    Number(f64),
+    Array(Vec<Value>),
+    Object,
+}
+
+impl TerminalStatus {
+    fn from_value(value: &Value) -> Self {
+        match value {
+            Value::Null => Self::Null,
+            Value::Bool(value) => Self::Bool(*value),
+            Value::Number(value) => Self::Number(value.as_f64().unwrap_or(f64::NAN)),
+            Value::String(value) => Self::Text(value.clone()),
+            Value::Array(values) => Self::Array(values.clone()),
+            Value::Object(_) => Self::Object,
+        }
+    }
+
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    fn js_display(&self) -> String {
+        match self {
+            Self::Text(value) => value.clone(),
+            Self::Null => String::from("null"),
+            Self::Bool(value) => value.to_string(),
+            Self::Number(value) => crate::text::js_number_to_string(*value),
+            Self::Array(values) => values
+                .iter()
+                .map(|value| match value {
+                    Value::Null => String::new(),
+                    Value::Bool(value) => value.to_string(),
+                    Value::Number(value) => {
+                        crate::text::js_number_to_string(value.as_f64().unwrap_or(f64::NAN))
+                    }
+                    Value::String(value) => value.clone(),
+                    Value::Array(_) | Value::Object(_) => String::from("[object Object]"),
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+            Self::Object => String::from("[object Object]"),
+        }
+    }
+}
+
+fn number_key(value: f64) -> u64 {
+    if value == 0.0 {
+        0.0_f64.to_bits()
+    } else if value.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        value.to_bits()
+    }
+}
+
+/// Reading `.type` throws only for `undefined` and `null`; other primitive
+/// values merely have no `type` property.
+fn type_read_error(value: Option<&Value>) -> Option<String> {
+    match value {
+        None => Some(String::from(
+            "Cannot read properties of undefined (reading 'type')",
+        )),
+        Some(Value::Null) => Some(String::from(
+            "Cannot read properties of null (reading 'type')",
+        )),
+        _ => None,
+    }
+}
+
+/// Integer-valued JSON numbers are integers to JavaScript no matter how
+/// they were spelled (`1`, `1.0` or `1e2`). Absent optional counts remain
+/// zero; fractional wire values are outside the schema and do not become a
+/// different integer here.
+fn json_count(value: Option<&Value>) -> u64 {
+    let Some(value) = value else { return 0 };
+    if let Some(value) = value.as_u64() {
+        return value;
+    }
+    let Some(value) = value.as_f64() else {
+        return 0;
+    };
+    if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= u64::MAX as f64 {
+        value as u64
+    } else {
+        0
+    }
+}
+
 impl StepConverter {
+    fn step_key(&mut self, value: Option<&Value>) -> StepKey {
+        match value {
+            None => StepKey::Undefined,
+            Some(Value::Null) => StepKey::Null,
+            Some(Value::Bool(value)) => StepKey::Bool(*value),
+            Some(Value::Number(value)) => {
+                StepKey::Number(number_key(value.as_f64().unwrap_or(f64::NAN)))
+            }
+            Some(Value::String(value)) => StepKey::String(value.clone()),
+            Some(Value::Array(_) | Value::Object(_)) => {
+                self.next_object_key = self.next_object_key.wrapping_add(1);
+                StepKey::ObjectIdentity(self.next_object_key)
+            }
+        }
+    }
+
     async fn handle(
         &mut self,
         event: &Value,
@@ -712,36 +886,16 @@ impl StepConverter {
     ) -> Result<(), String> {
         match event.get("event_type").and_then(Value::as_str) {
             Some("step.start") => {
-                self.start(
-                    event
-                        .get("index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
-                    event.get("step"),
-                    sender,
-                )
-                .await?;
+                let key = self.step_key(event.get("index"));
+                self.start(key, event.get("step"), sender).await?;
             }
             Some("step.delta") => {
-                self.delta(
-                    event
-                        .get("index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
-                    event.get("delta"),
-                    sender,
-                )
-                .await?;
+                let key = self.step_key(event.get("index"));
+                self.delta(key, event.get("delta"), sender).await?;
             }
             Some("step.stop") => {
-                self.stop(
-                    event
-                        .get("index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_default(),
-                    sender,
-                )
-                .await?;
+                let key = self.step_key(event.get("index"));
+                self.stop(key, sender).await?;
             }
             Some("interaction.completed") => {
                 self.complete(event.get("interaction"), model, sender)
@@ -762,10 +916,13 @@ impl StepConverter {
 
     async fn start(
         &mut self,
-        wire_index: u64,
+        wire_index: StepKey,
         step: Option<&Value>,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
+        if let Some(error) = type_read_error(step) {
+            return Err(error);
+        }
         let Some(step_type) = step
             .and_then(|step| step.get("type"))
             .and_then(Value::as_str)
@@ -840,13 +997,16 @@ impl StepConverter {
 
     async fn delta(
         &mut self,
-        wire_index: u64,
+        wire_index: StepKey,
         delta: Option<&Value>,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         let Some(block) = self.blocks.get_mut(&wire_index) else {
             return Ok(());
         };
+        if let Some(error) = type_read_error(delta) {
+            return Err(error);
+        }
         let Some(delta_type) = delta
             .and_then(|delta| delta.get("type"))
             .and_then(Value::as_str)
@@ -933,7 +1093,7 @@ impl StepConverter {
 
     async fn stop(
         &mut self,
-        wire_index: u64,
+        wire_index: StepKey,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
         let Some(block) = self.blocks.remove(&wire_index) else {
@@ -985,6 +1145,19 @@ impl StepConverter {
         model: &Model,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), String> {
+        match interaction {
+            None => {
+                return Err(String::from(
+                    "Cannot destructure property 'status' of 'event.interaction' as it is undefined.",
+                ));
+            }
+            Some(Value::Null) => {
+                return Err(String::from(
+                    "Cannot destructure property 'status' of 'event.interaction' as it is null.",
+                ));
+            }
+            _ => {}
+        }
         if let Some(id) = interaction
             .and_then(|interaction| interaction.get("id"))
             .and_then(Value::as_str)
@@ -998,7 +1171,7 @@ impl StepConverter {
             .and_then(|interaction| interaction.get("usage"))
             .filter(|usage| is_truthy(usage))
         {
-            let count = |key: &str| usage.get(key).and_then(Value::as_u64).unwrap_or_default();
+            let count = |key: &str| json_count(usage.get(key));
             let cached = count("total_cached_tokens");
             let thought = count("total_thought_tokens");
             let mut usage_out = Usage {
@@ -1016,10 +1189,9 @@ impl StepConverter {
                 .await
                 .map_err(|_| super::stream_support::closed())?;
         }
-        self.status = interaction
-            .and_then(|interaction| interaction.get("status"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        if let Some(status) = interaction.and_then(|interaction| interaction.get("status")) {
+            self.status = Some(TerminalStatus::from_value(status));
+        }
         Ok(())
     }
 }
@@ -1032,10 +1204,32 @@ struct ClassifiedError {
 }
 
 struct ParsedProviderError {
+    /// The classification text: exact for a capped body, the bounded scan
+    /// prefix of `error.message` for an over-cap body.
     message: String,
+    /// The display-safe rendering, bounded like other provider errors.
+    display_message: String,
     reason: Option<String>,
     quota_limit: Option<f64>,
     quota_allowance: bool,
+}
+
+impl ParsedProviderError {
+    fn new(
+        message: String,
+        reason: Option<String>,
+        quota_limit: Option<f64>,
+        quota_allowance: bool,
+    ) -> Self {
+        let display_message = truncate_error_text(&message, MAX_PROVIDER_ERROR_BODY_CHARS);
+        Self {
+            message,
+            display_message,
+            reason,
+            quota_limit,
+            quota_allowance,
+        }
+    }
 }
 
 enum RateLimit {
@@ -1055,14 +1249,14 @@ const MIN_RESET_SECONDS: f64 = 300.0;
 fn classify_interactions_error(
     status: u16,
     headers: &HeaderRecord,
-    body: &str,
+    body: &super::google_interactions_error_scan::ErrorBodyScan,
     model_id: &str,
 ) -> ClassifiedError {
-    let error = parse_error_body(body);
+    let error = parse_error_body_scan(body);
     let message = |hint: Option<String>| {
         [
             status.to_string(),
-            error.message.clone(),
+            error.display_message.clone(),
             hint.unwrap_or_default(),
         ]
         .into_iter()
@@ -1125,13 +1319,16 @@ fn classify_rate_limit(error: &ParsedProviderError, headers: &HeaderRecord) -> R
         .map_or(f64::NAN, crate::text::js_number_from_str);
     let wait = (retry_after.is_finite() && retry_after >= 0.0).then_some(retry_after);
     let allowance_message = regex_is_match(&ALLOWANCE_MESSAGE, &error.message);
-    let sanitized = sanitized_rate_limit(&error.message);
+    let sanitized_match = sanitized_rate_limit(&error.message);
+    let sanitized = sanitized_match.is_some();
+    let sanitized_limit = sanitized_match
+        .and_then(|captures| captures.get(1).map(|capture| capture.as_str().to_owned()));
     // A tier-upgrade text with no retry time is Google's zero-limit answer
     // for a model or feature outside the plan.
     let upgrade_only = error.message.contains("Please upgrade your tier")
         && !error.message.contains("Please retry in")
         && wait.is_none();
-    if sanitized_limit(&error.message) == Some("0")
+    if sanitized_limit.as_deref() == Some("0")
         || (!allowance_message && (error.quota_limit == Some(0.0) || upgrade_only))
     {
         return RateLimit::NotOnPlan;
@@ -1182,6 +1379,29 @@ fn not_on_plan(model_id: &str) -> String {
     format!("{model_id} is not available on the Google AI Ultra plan. Choose another model.")
 }
 
+/// Parse a bounded error scan. Bodies inside the transport cap use the
+/// exact upstream parser. Past the cap, classification uses the facts
+/// streamed out of the complete body; only bounded prefixes ever become
+/// display text.
+fn parse_error_body_scan(
+    scan: &super::google_interactions_error_scan::ErrorBodyScan,
+) -> ParsedProviderError {
+    if !scan.truncated {
+        return parse_error_body(&scan.prefix);
+    }
+    if scan.facts.valid
+        && let Some(message) = &scan.facts.message
+    {
+        return ParsedProviderError::new(
+            message.text.clone(),
+            scan.facts.reason.clone(),
+            scan.facts.quota_limit,
+            scan.facts.quota_allowance,
+        );
+    }
+    ParsedProviderError::new(js_trim(&scan.prefix).to_owned(), None, None, false)
+}
+
 fn parse_error_body(body: &str) -> ParsedProviderError {
     let trimmed = js_trim(body);
     let json_text = if trimmed.starts_with('{') || trimmed.starts_with('[') {
@@ -1192,12 +1412,7 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
             .find_map(|line| line.strip_prefix("data:").map(js_trim))
             .map(str::to_owned)
     };
-    let fallback = || ParsedProviderError {
-        message: trimmed.to_owned(),
-        reason: None,
-        quota_limit: None,
-        quota_allowance: false,
-    };
+    let fallback = || ParsedProviderError::new(trimmed.to_owned(), None, None, false);
     let Ok(parsed) = crate::json::from_str::<Value>(&json_text.unwrap_or_default()) else {
         return fallback();
     };
@@ -1254,12 +1469,12 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
             _ => None,
         })
         .filter(|value| value.is_finite());
-    ParsedProviderError {
-        message: message.to_owned(),
+    ParsedProviderError::new(
+        message.to_owned(),
         reason,
-        quota_limit: limit,
-        quota_allowance: violation.is_some_and(is_allowance_violation),
-    }
+        limit,
+        violation.is_some_and(is_allowance_violation),
+    )
 }
 
 fn is_allowance_violation(violation: &Value) -> bool {
@@ -1269,17 +1484,10 @@ fn is_allowance_violation(violation: &Value) -> bool {
         .is_some_and(|quota_id| regex_is_match(&QUOTA_ID_ALLOWANCE, quota_id))
 }
 
-fn sanitized_rate_limit(text: &str) -> bool {
-    SANITIZED_RATE_LIMIT
-        .as_ref()
-        .is_some_and(|regex| regex.is_match(text))
-}
-
-fn sanitized_limit(text: &str) -> Option<&str> {
+fn sanitized_rate_limit(text: &str) -> Option<regex::Captures<'_>> {
     SANITIZED_RATE_LIMIT
         .as_ref()
         .and_then(|regex| regex.captures(text))
-        .and_then(|captures| captures.get(1).map(|capture| capture.as_str()))
 }
 
 fn format_quota_duration(seconds: f64) -> String {
@@ -1304,22 +1512,22 @@ fn regex_is_match(regex: &std::sync::LazyLock<Option<Regex>>, text: &str) -> boo
 }
 
 static ALLOWANCE_MESSAGE: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
-    compile_i_pattern(r"reached (?:your monthly|today's) .*?(?:allowance|limit)")
+    compile_i_patterns(&[r"reached (?:your monthly|today's) .*?(?:allowance|limit)"])
 });
 static SANITIZED_RATE_LIMIT: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
-    compile_i_pattern(
+    compile_i_patterns(&[
         r"rate limit exceeded(?: for model \S+)? \((?:limit: (\d+) )?(?:tokens|requests|usage|allowance) per (?:month|day)\)",
-    )
+    ])
 });
 static QUOTA_ID_ALLOWANCE: std::sync::LazyLock<Option<Regex>> =
     std::sync::LazyLock::new(|| Regex::new(r"Month|Per30Days|Week|PerDay").ok());
 static NOT_SUPPORTED_FOR_QUOTA: std::sync::LazyLock<Option<Regex>> =
     std::sync::LazyLock::new(|| {
-        compile_i_pattern(
+        compile_i_patterns(&[
             r"not supported for per-user quota|(?:isn't|aren't) supported for this request",
-        )
+        ])
     });
 static INSUFFICIENT_AUTHENTICATION_SCOPES: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| compile_i_pattern(r"insufficient authentication scopes"));
+    std::sync::LazyLock::new(|| compile_i_patterns(&[r"insufficient authentication scopes"]));
 static OAUTH_CLIENT_NOT_AUTHORIZED: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| compile_i_pattern(r"oauth client is not authorized"));
+    std::sync::LazyLock::new(|| compile_i_patterns(&[r"oauth client is not authorized"]));

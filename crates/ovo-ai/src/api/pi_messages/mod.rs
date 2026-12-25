@@ -264,7 +264,7 @@ fn build_headers(
             .unwrap_or_default();
     crate::api::stream_support::validate_fetch_headers(&merged)?;
     let mut normalized = Vec::with_capacity(merged.len());
-    for (name, value) in crate::api::stream_support::header_pairs(&merged) {
+    for (name, value) in crate::api::stream_support::fetch_header_pairs(&merged) {
         normalized.push((name.to_ascii_lowercase(), value.to_owned()));
     }
     if !normalized.iter().any(|(name, _)| name == "content-type") {

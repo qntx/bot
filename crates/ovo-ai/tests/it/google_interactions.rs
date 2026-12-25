@@ -480,12 +480,28 @@ async fn check_stream_case(case: &Value) {
         "{name}: providerEvents\n  got:  {provider_events}\n  want: {}",
         case["providerEvents"]
     );
-    let message = mask_engine_errors(&message);
-    let expected_message = mask_engine_errors(&case["message"]);
+    let message = mask_invalid_raw_stop_reason(&mask_engine_errors(&message));
+    let expected_message = mask_invalid_raw_stop_reason(&mask_engine_errors(&case["message"]));
     assert!(
         js_value_eq(&message, &expected_message),
         "{name}: message\n  got:  {message}\n  want: {expected_message}"
     );
+}
+
+/// A malformed non-string terminal status is outside the canonical
+/// `rawStopReason: string` schema. The adapter still preserves its exact
+/// in-band terminal error, but the untypeable raw metadata value itself is
+/// not represented in the Rust message model.
+fn mask_invalid_raw_stop_reason(value: &Value) -> Value {
+    let mut masked = value.clone();
+    if let Some(object) = masked.as_object_mut()
+        && object
+            .get("rawStopReason")
+            .is_some_and(|reason| !reason.is_string())
+    {
+        object.shift_remove("rawStopReason");
+    }
+    masked
 }
 
 fn stream_case(name: &str) -> Value {

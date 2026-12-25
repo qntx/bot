@@ -304,14 +304,11 @@ fn radix_digits_to_f64(digits: &str, radix: u32) -> f64 {
     if head & 1 == 1 && (sticky || mantissa & 1 == 1) {
         mantissa += 1;
     }
-    let exponent = significant_bits - 1;
+    let exponent = u16::try_from(significant_bits - 1).unwrap_or(u16::MAX);
     if exponent > 1023 {
         return f64::INFINITY;
     }
-    let Ok(scale) = i32::try_from(exponent - 52) else {
-        return f64::INFINITY;
-    };
-    (mantissa as f64) * 2.0_f64.powi(scale)
+    (mantissa as f64) * 2.0_f64.powi(i32::from(exponent) - 52)
 }
 
 /// `parseFloat(string)`: trim leading JS whitespace, then consume the
@@ -320,7 +317,7 @@ fn radix_digits_to_f64(digits: &str, radix: u32) -> f64 {
 /// Unlike `Number(string)`, trailing text does not invalidate the number and
 /// hexadecimal text stops after its leading zero.
 #[must_use]
-pub fn js_parse_float(text: &str) -> f64 {
+pub(crate) fn js_parse_float(text: &str) -> f64 {
     let trimmed = js_trim_start(text);
     let (sign, unsigned) = trimmed.strip_prefix('-').map_or_else(
         || {
