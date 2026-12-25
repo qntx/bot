@@ -627,14 +627,6 @@ pub(crate) async fn read_capped_body(
     cap: usize,
     token: &CancellationToken,
 ) -> Result<String, SendError> {
-    read_body_limited(response, cap, token).await
-}
-
-async fn read_body_limited(
-    response: &mut reqwest::Response,
-    cap: usize,
-    token: &CancellationToken,
-) -> Result<String, SendError> {
     let mut out: Vec<u8> = Vec::new();
     loop {
         if out.len() >= cap {
