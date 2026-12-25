@@ -187,6 +187,122 @@ impl Utf8ScalarScan {
     }
 }
 
+const SIGNIFICANT_DIGIT_CAP: usize = 752;
+
+/// Constant-memory decimal magnitude facts. The first 752 significant
+/// digits decide whether a value near the binary64 underflow boundary is
+/// zero; a nonzero digit beyond that prefix is compressed to a sticky bit.
+/// The boundary itself is half the minimum positive subnormal,
+/// 2^-1075 = 2.470328229206232720...e-324, whose exact decimal expansion
+/// terminates after 752 significant digits.
+struct DecimalMagnitudeScan {
+    significant: bool,
+    net_exponent: i64,
+    exponent_negative: bool,
+    exponent_magnitude: i64,
+    digits: [u8; SIGNIFICANT_DIGIT_CAP],
+    digits_len: usize,
+    extra_nonzero: bool,
+}
+
+impl DecimalMagnitudeScan {
+    const fn new() -> Self {
+        Self {
+            significant: false,
+            net_exponent: 0,
+            exponent_negative: false,
+            exponent_magnitude: 0,
+            digits: [0; SIGNIFICANT_DIGIT_CAP],
+            digits_len: 0,
+            extra_nonzero: false,
+        }
+    }
+
+    fn feed_integer_digit(&mut self, digit: u8) {
+        if self.significant {
+            self.net_exponent = self.net_exponent.saturating_add(1);
+            self.record_digit(digit);
+        } else if digit != 0 {
+            self.significant = true;
+            self.net_exponent = self.net_exponent.saturating_add(1);
+            self.record_digit(digit);
+        }
+    }
+
+    fn feed_fraction_digit(&mut self, digit: u8) {
+        if self.significant {
+            self.record_digit(digit);
+        } else if digit == 0 {
+            self.net_exponent = self.net_exponent.saturating_sub(1);
+        } else {
+            self.significant = true;
+            self.record_digit(digit);
+        }
+    }
+
+    fn feed_exponent_digit(&mut self, digit: u8) {
+        self.exponent_magnitude = self
+            .exponent_magnitude
+            .saturating_mul(10)
+            .saturating_add(i64::from(digit));
+    }
+
+    const fn negate_exponent(&mut self) {
+        self.exponent_negative = true;
+    }
+
+    fn record_digit(&mut self, digit: u8) {
+        if self.digits_len < SIGNIFICANT_DIGIT_CAP
+            && let Some(slot) = self.digits.get_mut(self.digits_len)
+        {
+            *slot = digit;
+            self.digits_len += 1;
+        } else {
+            self.extra_nonzero |= digit != 0;
+        }
+    }
+
+    /// Whether the decimal input rounds to zero as a binary64 value. Exact
+    /// zero inputs are represented by the absent first significant digit.
+    fn rounds_zero(&self) -> bool {
+        if !self.significant {
+            return true;
+        }
+        let exponent = if self.exponent_negative {
+            -self.exponent_magnitude
+        } else {
+            self.exponent_magnitude
+        };
+        let power = exponent.saturating_add(self.net_exponent).saturating_sub(1);
+        if power <= -325 {
+            return true;
+        }
+        power == -324 && self.boundary_rounds_zero()
+    }
+
+    /// Compare the compressed normalized significand at exponent -324 by
+    /// parsing at most 753 significant digits. Rust float parsing is
+    /// correctly rounded; the sticky digit only has to preserve whether the
+    /// exact input is above the terminating boundary expansion.
+    fn boundary_rounds_zero(&self) -> bool {
+        let mut normalized = String::with_capacity(self.digits_len + 16);
+        for (index, digit) in self.digits.iter().take(self.digits_len).enumerate() {
+            if index == 1 {
+                normalized.push('.');
+            }
+            normalized.push(char::from(b'0' + *digit));
+        }
+        if self.extra_nonzero {
+            if self.digits_len == 1 {
+                normalized.push('.');
+            }
+            normalized.push('1');
+        }
+        normalized.push_str("e-324");
+        normalized.parse::<f64>().is_ok_and(|value| value == 0.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NumberZeroState {
     LeadingWhitespace,
@@ -203,12 +319,13 @@ enum NumberZeroState {
 }
 
 /// Streaming recognizer for the strings ECMAScript `Number()` evaluates to
-/// exactly zero. Nonzero, infinite and invalid inputs all collapse to false
-/// because the classifier only tests `limit === 0`; that keeps the scan
-/// constant-memory without approximating nonzero magnitudes.
+/// exactly zero. Decimal digits are compressed by `DecimalMagnitudeScan` so
+/// mathematically nonzero inputs that round to binary64 zero still classify
+/// exactly; invalid, infinite and nonzero inputs all collapse to false.
 struct JsNumberZeroScan {
     utf8: Utf8ScalarScan,
     state: NumberZeroState,
+    decimal: DecimalMagnitudeScan,
 }
 
 impl JsNumberZeroScan {
@@ -216,6 +333,7 @@ impl JsNumberZeroScan {
         Self {
             utf8: Utf8ScalarScan::default(),
             state: NumberZeroState::LeadingWhitespace,
+            decimal: DecimalMagnitudeScan::new(),
         }
     }
 
@@ -250,21 +368,32 @@ impl JsNumberZeroScan {
         self.state = match self.state {
             NumberZeroState::LeadingWhitespace => match character {
                 '+' | '-' => NumberZeroState::DecimalStart,
-                '0' => NumberZeroState::Integer { can_prefix: true },
+                '0'..='9' => {
+                    self.decimal.feed_integer_digit(decimal_digit(character));
+                    NumberZeroState::Integer {
+                        can_prefix: character == '0',
+                    }
+                }
                 '.' => NumberZeroState::Fraction {
                     requires_digit: true,
                 },
                 _ => NumberZeroState::Failed,
             },
             NumberZeroState::DecimalStart => match character {
-                '0' => NumberZeroState::Integer { can_prefix: false },
+                '0'..='9' => {
+                    self.decimal.feed_integer_digit(decimal_digit(character));
+                    NumberZeroState::Integer { can_prefix: false }
+                }
                 '.' => NumberZeroState::Fraction {
                     requires_digit: true,
                 },
                 _ => NumberZeroState::Failed,
             },
             NumberZeroState::Integer { can_prefix } => match character {
-                '0' => NumberZeroState::Integer { can_prefix: false },
+                '0'..='9' => {
+                    self.decimal.feed_integer_digit(decimal_digit(character));
+                    NumberZeroState::Integer { can_prefix: false }
+                }
                 '.' => NumberZeroState::Fraction {
                     requires_digit: false,
                 },
@@ -275,23 +404,38 @@ impl JsNumberZeroScan {
                 _ => NumberZeroState::Failed,
             },
             NumberZeroState::Fraction { requires_digit } => match character {
-                '0' => NumberZeroState::Fraction {
-                    requires_digit: false,
-                },
+                '0'..='9' => {
+                    self.decimal.feed_fraction_digit(decimal_digit(character));
+                    NumberZeroState::Fraction {
+                        requires_digit: false,
+                    }
+                }
                 'e' | 'E' if !requires_digit => NumberZeroState::ExponentStart,
                 _ => NumberZeroState::Failed,
             },
             NumberZeroState::ExponentStart => match character {
-                '+' | '-' => NumberZeroState::ExponentSign,
-                '0'..='9' => NumberZeroState::ExponentDigits,
+                '+' | '-' => {
+                    if character == '-' {
+                        self.decimal.negate_exponent();
+                    }
+                    NumberZeroState::ExponentSign
+                }
+                '0'..='9' => {
+                    self.decimal.feed_exponent_digit(decimal_digit(character));
+                    NumberZeroState::ExponentDigits
+                }
                 _ => NumberZeroState::Failed,
             },
             NumberZeroState::ExponentSign => match character {
-                '0'..='9' => NumberZeroState::ExponentDigits,
+                '0'..='9' => {
+                    self.decimal.feed_exponent_digit(decimal_digit(character));
+                    NumberZeroState::ExponentDigits
+                }
                 _ => NumberZeroState::Failed,
             },
             NumberZeroState::ExponentDigits => {
                 if character.is_ascii_digit() {
+                    self.decimal.feed_exponent_digit(decimal_digit(character));
                     NumberZeroState::ExponentDigits
                 } else {
                     NumberZeroState::Failed
@@ -322,7 +466,15 @@ impl JsNumberZeroScan {
                 | NumberZeroState::ExponentDigits
                 | NumberZeroState::RadixDigits { .. }
                 | NumberZeroState::TrailingWhitespace
-        )
+        ) && self.decimal.rounds_zero()
+    }
+}
+
+fn decimal_digit(character: char) -> u8 {
+    if character.is_ascii_digit() {
+        u8::try_from(u32::from(character) - u32::from('0')).unwrap_or(0)
+    } else {
+        0
     }
 }
 
@@ -510,6 +662,10 @@ struct Container {
     type_tail: Option<ArrayTypeTail>,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "type matches, violation selection and null sequencing are independent upstream facts"
+)]
 #[derive(Default)]
 struct DetailScan {
     error_info_type: bool,
@@ -726,12 +882,12 @@ enum JsonPrimitiveState {
 }
 
 /// Streaming validator for JSON `true`/`false`/`null`/number primitives.
-/// Besides validity it tracks only whether the numeric significand is zero;
-/// magnitudes do not affect the quota classifier.
+/// Numeric validity stays separate from the compressed magnitude facts used
+/// to decide whether the complete number rounds to binary64 zero.
 struct JsonPrimitiveScan {
     state: JsonPrimitiveState,
     numeric: bool,
-    significand_nonzero: bool,
+    decimal: DecimalMagnitudeScan,
     null_literal: bool,
 }
 
@@ -742,7 +898,7 @@ impl JsonPrimitiveScan {
         Self {
             state: JsonPrimitiveState::Start,
             numeric: false,
-            significand_nonzero: false,
+            decimal: DecimalMagnitudeScan::new(),
             null_literal: false,
         }
     }
@@ -765,11 +921,12 @@ impl JsonPrimitiveScan {
                 }
                 b'0' => {
                     self.numeric = true;
+                    self.decimal.feed_integer_digit(0);
                     JsonPrimitiveState::IntegerZero
                 }
                 b'1'..=b'9' => {
                     self.numeric = true;
-                    self.significand_nonzero = true;
+                    self.decimal.feed_integer_digit(byte - b'0');
                     JsonPrimitiveState::IntegerDigits
                 }
                 _ => JsonPrimitiveState::Invalid,
@@ -792,9 +949,12 @@ impl JsonPrimitiveScan {
                 }
             }
             JsonPrimitiveState::NumberStart => match byte {
-                b'0' => JsonPrimitiveState::IntegerZero,
+                b'0' => {
+                    self.decimal.feed_integer_digit(0);
+                    JsonPrimitiveState::IntegerZero
+                }
                 b'1'..=b'9' => {
-                    self.significand_nonzero = true;
+                    self.decimal.feed_integer_digit(byte - b'0');
                     JsonPrimitiveState::IntegerDigits
                 }
                 _ => JsonPrimitiveState::Invalid,
@@ -805,37 +965,52 @@ impl JsonPrimitiveScan {
                 _ => JsonPrimitiveState::Invalid,
             },
             JsonPrimitiveState::IntegerDigits => match byte {
-                b'0'..=b'9' => JsonPrimitiveState::IntegerDigits,
+                b'0'..=b'9' => {
+                    self.decimal.feed_integer_digit(byte - b'0');
+                    JsonPrimitiveState::IntegerDigits
+                }
                 b'.' => JsonPrimitiveState::FractionStart,
                 b'e' | b'E' => JsonPrimitiveState::ExponentStart,
                 _ => JsonPrimitiveState::Invalid,
             },
             JsonPrimitiveState::FractionStart => match byte {
                 b'0'..=b'9' => {
-                    self.significand_nonzero |= byte != b'0';
+                    self.decimal.feed_fraction_digit(byte - b'0');
                     JsonPrimitiveState::FractionDigits
                 }
                 _ => JsonPrimitiveState::Invalid,
             },
             JsonPrimitiveState::FractionDigits => match byte {
                 b'0'..=b'9' => {
-                    self.significand_nonzero |= byte != b'0';
+                    self.decimal.feed_fraction_digit(byte - b'0');
                     JsonPrimitiveState::FractionDigits
                 }
                 b'e' | b'E' => JsonPrimitiveState::ExponentStart,
                 _ => JsonPrimitiveState::Invalid,
             },
             JsonPrimitiveState::ExponentStart => match byte {
-                b'+' | b'-' => JsonPrimitiveState::ExponentSign,
-                b'0'..=b'9' => JsonPrimitiveState::ExponentDigits,
+                b'+' | b'-' => {
+                    if byte == b'-' {
+                        self.decimal.negate_exponent();
+                    }
+                    JsonPrimitiveState::ExponentSign
+                }
+                b'0'..=b'9' => {
+                    self.decimal.feed_exponent_digit(byte - b'0');
+                    JsonPrimitiveState::ExponentDigits
+                }
                 _ => JsonPrimitiveState::Invalid,
             },
             JsonPrimitiveState::ExponentSign => match byte {
-                b'0'..=b'9' => JsonPrimitiveState::ExponentDigits,
+                b'0'..=b'9' => {
+                    self.decimal.feed_exponent_digit(byte - b'0');
+                    JsonPrimitiveState::ExponentDigits
+                }
                 _ => JsonPrimitiveState::Invalid,
             },
             JsonPrimitiveState::ExponentDigits => {
                 if byte.is_ascii_digit() {
+                    self.decimal.feed_exponent_digit(byte - b'0');
                     JsonPrimitiveState::ExponentDigits
                 } else {
                     JsonPrimitiveState::Invalid
@@ -851,7 +1026,7 @@ impl JsonPrimitiveScan {
         JsonPrimitiveState::Literal { literal, index: 1 }
     }
 
-    const fn finish(&self) -> (bool, bool) {
+    fn finish(&self) -> (bool, bool) {
         let valid = matches!(
             self.state,
             JsonPrimitiveState::LiteralComplete
@@ -860,7 +1035,7 @@ impl JsonPrimitiveScan {
                 | JsonPrimitiveState::FractionDigits
                 | JsonPrimitiveState::ExponentDigits
         );
-        (valid, valid && self.numeric && !self.significand_nonzero)
+        (valid, valid && self.numeric && self.decimal.rounds_zero())
     }
 }
 
@@ -1650,6 +1825,10 @@ impl ErrorInputScanner {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "JSON validity, matched detail state and null sequencing are independent scanner facts"
+)]
 struct ErrorJsonScanner {
     state: State,
     stack: Vec<Container>,
@@ -2594,8 +2773,15 @@ mod tests {
             ("", false),
             (" \t", false),
             ("1", false),
+            ("01", false),
             ("0.1", false),
-            ("1e-999", false),
+            ("1e-999", true),
+            ("1e-324", true),
+            ("3e-324", false),
+            ("0.0001e-320", true),
+            ("0.0003e-320", false),
+            ("2.4703282292062327e-324", true),
+            ("2.4703282292062328e-324", false),
             ("+0x0", false),
             ("00x0", false),
             ("0x", false),
@@ -2614,6 +2800,33 @@ mod tests {
     }
 
     #[test]
+    fn js_number_zero_scan_compares_the_exact_underflow_boundary() {
+        const BOUNDARY_DIGITS: &str = concat!(
+            "24703282292062327208828439643411068618252990130716238221279284125033775363510437",
+            "59326499181808179961898982823477228588654633283551779698981993873980053909390631",
+            "50356595155702263922908583924491051844359318028499365361525003193704576782492193",
+            "65623669863658480757001585769269903706311928279558551332927834338409351978015531",
+            "24659726357957462276646527282722005637400648549997709659947045402082816622623785",
+            "73934507363390079677619305775067401763246736009689513405355374585166611342237666",
+            "78604162159680461914467291840300530057530849048765391711386591646239524912623653",
+            "88187963623937328042389101867234849766823508986338858792562830275599565752445550",
+            "72551893136908362547791869486679949683240497058210285131854513962138377228261454",
+            "37693412532098591327667236328125"
+        );
+        assert_eq!(BOUNDARY_DIGITS.len(), 752);
+        let (first, rest) = BOUNDARY_DIGITS.split_at(1);
+        let exact = format!("{first}.{rest}e-324");
+        let above = format!("{first}.{rest}0001e-324");
+        for (text, expected) in [(exact, true), (above, false)] {
+            let mut scan = JsNumberZeroScan::new();
+            for byte in text.as_bytes() {
+                scan.feed_byte(*byte);
+            }
+            assert_eq!(scan.finish(), expected);
+        }
+    }
+
+    #[test]
     fn json_primitive_scan_validates_number_grammar() {
         for (text, valid, zero) in [
             ("true", true, false),
@@ -2626,6 +2839,13 @@ mod tests {
             ("0e999999999999999999999", true, true),
             ("1", true, false),
             ("1e999999999999999999999", true, false),
+            ("1e-999", true, true),
+            ("1e-324", true, true),
+            ("3e-324", true, false),
+            ("0.0001e-320", true, true),
+            ("0.0003e-320", true, false),
+            ("2.4703282292062327e-324", true, true),
+            ("2.4703282292062328e-324", true, false),
             ("01", false, false),
             ("1.", false, false),
             ("1e", false, false),

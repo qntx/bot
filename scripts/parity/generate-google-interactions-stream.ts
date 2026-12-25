@@ -407,6 +407,26 @@ const longQuotaValueBody = (quotaValue: string): string =>
 const longZeroStringQuotaBody = longQuotaValueBody(longQuotaValue);
 const longNonzeroStringQuotaBody = longQuotaValueBody(longNonzeroQuotaValue);
 const longZeroPrimitiveQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"OtherQuota","quotaValue":0.${"0".repeat(180)}e12}]}]}}`;
+const primitiveQuotaValueBody = (quotaValue: string): string =>
+  `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"OtherQuota","quotaValue":${quotaValue}}]}]}}`;
+const underflowStringQuotaBody = longQuotaValueBody("1e-999");
+const subnormalStringQuotaBody = longQuotaValueBody("3e-324");
+const exactUnderflowBoundaryDigits = [
+  "24703282292062327208828439643411068618252990130716238221279284125033775363510437",
+  "59326499181808179961898982823477228588654633283551779698981993873980053909390631",
+  "50356595155702263922908583924491051844359318028499365361525003193704576782492193",
+  "65623669863658480757001585769269903706311928279558551332927834338409351978015531",
+  "24659726357957462276646527282722005637400648549997709659947045402082816622623785",
+  "73934507363390079677619305775067401763246736009689513405355374585166611342237666",
+  "78604162159680461914467291840300530057530849048765391711386591646239524912623653",
+  "88187963623937328042389101867234849766823508986338858792562830275599565752445550",
+  "72551893136908362547791869486679949683240497058210285131854513962138377228261454",
+  "37693412532098591327667236328125",
+].join("");
+const exactUnderflowBoundary = `${exactUnderflowBoundaryDigits.slice(0, 1)}.${exactUnderflowBoundaryDigits.slice(1)}e-324`;
+const aboveExactUnderflowBoundary = `${exactUnderflowBoundaryDigits.slice(0, 1)}.${exactUnderflowBoundaryDigits.slice(1)}0001e-324`;
+const boundaryZeroPrimitiveQuotaBody = primitiveQuotaValueBody(exactUnderflowBoundary);
+const boundaryNonzeroPrimitiveQuotaBody = primitiveQuotaValueBody(aboveExactUnderflowBoundary);
 const nullDetailErrorBody = JSON.stringify({
   error: {
     message: "Denied.",
@@ -946,6 +966,38 @@ const CASES: Case[] = [
     name: "http-429-large-json-long-nonzero-quota-string-retries",
     responses: [
       failure(429, longNonzeroStringQuotaBody),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-underflow-quota-string-is-not-on-plan",
+    responses: [
+      failure(429, underflowStringQuotaBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-subnormal-quota-string-retries",
+    responses: [
+      failure(429, subnormalStringQuotaBody, { "retry-after": "0" }),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-underflow-boundary-quota-primitive-is-not-on-plan",
+    responses: [
+      failure(429, boundaryZeroPrimitiveQuotaBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-above-underflow-boundary-quota-primitive-retries",
+    responses: [
+      failure(429, boundaryNonzeroPrimitiveQuotaBody, { "retry-after": "0" }),
       success(textFrames("retried", "completed")),
     ],
     maxRetries: 1,
