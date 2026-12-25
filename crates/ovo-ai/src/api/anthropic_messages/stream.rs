@@ -343,7 +343,15 @@ fn request_error_message(
 
 /// Put the federated bearer through the existing header-owned bearer path.
 fn insert_bearer_header(headers: &mut Option<Map<String, Value>>, token: &str) {
-    headers.get_or_insert_with(Map::new).insert(
+    let headers = headers.get_or_insert_with(Map::new);
+    if let Some(existing) = headers
+        .keys()
+        .find(|name| name.eq_ignore_ascii_case("authorization"))
+        .cloned()
+    {
+        headers.shift_remove(&existing);
+    }
+    headers.insert(
         "authorization".into(),
         Value::from(format!("Bearer {token}")),
     );

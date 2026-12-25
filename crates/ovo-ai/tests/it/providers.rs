@@ -760,6 +760,7 @@ async fn federated_exchange_is_shared_and_wire_exact() {
         let mut options = StreamOptions::default();
         let mut headers = Map::new();
         headers.insert(String::from("anthropic-beta"), Value::from("existing-beta"));
+        headers.insert(String::from("Authorization"), Value::from(""));
         options.headers = Some(headers);
         Some(options)
     };
