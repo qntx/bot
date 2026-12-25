@@ -397,6 +397,9 @@ const unicodeWhitespaceModelMessage =
 const unicodeNonspaceModelMessage = "rate limit exceeded for model gemini-π (usage per month)";
 const largeJsonUnicodeWhitespaceModelBody = `{"error":${largePadding}{"message":${JSON.stringify(unicodeWhitespaceModelMessage)}}}`;
 const largeJsonUnicodeNonspaceModelBody = `{"error":${largePadding}{"message":${JSON.stringify(unicodeNonspaceModelMessage)}}}`;
+const longFactPadding = "x".repeat(1200);
+const longDetailTypeQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"${longFactPadding}type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"9"}]}]}}`;
+const longQuotaIdQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"${longFactPadding}PerDay-suffix","quotaValue":"9"}]}]}}`;
 
 const chunksEvery = (text: string, size: number): string[] => {
   const bytes = Buffer.from(text, "utf8");
@@ -809,6 +812,22 @@ const CASES: Case[] = [
     name: "http-429-large-json-model-unicode-nonspace-is-final",
     responses: [
       failure(429, largeJsonUnicodeNonspaceModelBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-long-detail-type-is-final",
+    responses: [
+      failure(429, longDetailTypeQuotaBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-long-quota-id-is-final",
+    responses: [
+      failure(429, longQuotaIdQuotaBody),
       success(textFrames("unreachable", "completed")),
     ],
     maxRetries: 1,

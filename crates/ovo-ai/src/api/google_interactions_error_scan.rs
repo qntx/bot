@@ -157,6 +157,8 @@ pub(crate) struct ScannedText {
     pub(crate) truncated: bool,
     /// Complete decoded length in JavaScript UTF-16 units.
     pub(crate) utf16_len: usize,
+    tail: ByteTail,
+    quota_id_allowance: bool,
 }
 
 /// Read the complete error body with constant memory, retaining only the
@@ -243,7 +245,8 @@ struct Container {
 
 #[derive(Default)]
 struct DetailScan {
-    detail_type: Option<String>,
+    error_info_type: bool,
+    quota_failure_type: bool,
     reason: Option<String>,
     /// Upstream's selected violation: the first allowance violation when
     /// one occurs anywhere in the list, otherwise the first violation.
@@ -253,7 +256,7 @@ struct DetailScan {
 
 #[derive(Default)]
 struct ViolationScan {
-    quota_id: Option<String>,
+    quota_id_allowance: bool,
     quota_value: Option<QuotaValue>,
 }
 
@@ -294,6 +297,8 @@ struct OpenString {
     key: bool,
     capture: Capture,
     bytes: Vec<u8>,
+    tail: ByteTail,
+    quota_id_allowance: bool,
     cap: usize,
     truncated: bool,
     escape: Escape,
@@ -320,6 +325,8 @@ impl OpenString {
             key,
             capture,
             bytes: Vec::new(),
+            tail: ByteTail::new(),
+            quota_id_allowance: false,
             cap,
             truncated: false,
             escape: Escape::None,
@@ -330,6 +337,12 @@ impl OpenString {
     }
 
     fn push_byte(&mut self, byte: u8) {
+        self.tail.push(byte);
+        if self.capture == Capture::ViolationQuotaId {
+            self.quota_id_allowance |= QUOTA_ID_ALLOWANCE_PATTERNS
+                .iter()
+                .any(|pattern| self.tail.ends_with(pattern, false));
+        }
         if byte & 0xC0 != 0x80 {
             self.utf16_len = self
                 .utf16_len
@@ -394,11 +407,14 @@ impl OpenString {
     fn finish(mut self) -> (ScannedText, Option<MessageFacts>) {
         self.flush_pending_surrogate();
         let facts = self.message_scan.as_mut().map(MessageScan::finish);
+        let text = String::from_utf8_lossy(&self.bytes).into_owned();
         (
             ScannedText {
-                text: String::from_utf8_lossy(&self.bytes).into_owned(),
+                text,
                 truncated: self.truncated,
                 utf16_len: self.utf16_len,
+                tail: self.tail,
+                quota_id_allowance: self.quota_id_allowance,
             },
             facts,
         )
@@ -430,6 +446,7 @@ pub(crate) struct MessageFacts {
 }
 
 const TEXT_TAIL_CAP: usize = 64;
+const QUOTA_ID_ALLOWANCE_PATTERNS: [&[u8]; 4] = [b"Month", b"Per30Days", b"Week", b"PerDay"];
 
 struct ByteTail {
     bytes: VecDeque<u8>,
@@ -1656,10 +1673,10 @@ impl ErrorJsonScanner {
                 self.facts.message = Some(text);
             }
             Capture::DetailType => {
-                if !text.truncated
-                    && let Some(detail) = self.nearest_detail()
-                {
-                    detail.detail_type = Some(text.text);
+                if let Some(detail) = self.nearest_detail() {
+                    detail.error_info_type |= text.tail.ends_with(b"google.rpc.ErrorInfo", false);
+                    detail.quota_failure_type |=
+                        text.tail.ends_with(b"google.rpc.QuotaFailure", false);
                 }
             }
             Capture::DetailReason => {
@@ -1670,10 +1687,8 @@ impl ErrorJsonScanner {
                 }
             }
             Capture::ViolationQuotaId => {
-                if !text.truncated
-                    && let Some(violation) = self.nearest_violation()
-                {
-                    violation.quota_id = Some(text.text);
+                if let Some(violation) = self.nearest_violation() {
+                    violation.quota_id_allowance |= text.quota_id_allowance;
                 }
             }
             Capture::ViolationQuotaValue => {
@@ -1708,10 +1723,7 @@ impl ErrorJsonScanner {
     }
 
     fn complete_violation(&mut self, violation: ViolationScan) {
-        let allowance = violation
-            .quota_id
-            .as_deref()
-            .is_some_and(quota_id_is_allowance);
+        let allowance = violation.quota_id_allowance;
         if let Some(detail) = self.nearest_detail() {
             let replace =
                 detail.selected_violation.is_none() || (!detail.selected_is_allowance && allowance);
@@ -1723,26 +1735,20 @@ impl ErrorJsonScanner {
     }
 
     fn complete_detail(&mut self, detail: DetailScan) {
-        let Some(detail_type) = detail.detail_type else {
-            return;
-        };
-        if detail_type.ends_with("google.rpc.ErrorInfo") && !self.error_info_detail_seen {
+        if detail.error_info_type && !self.error_info_detail_seen {
             self.error_info_detail_seen = true;
             if let Some(reason) = detail.reason {
                 self.facts.reason = Some(reason);
             }
         }
-        if !detail_type.ends_with("google.rpc.QuotaFailure") || self.quota_detail_seen {
+        if !detail.quota_failure_type || self.quota_detail_seen {
             return;
         }
         self.quota_detail_seen = true;
         let Some(violation) = detail.selected_violation else {
             return;
         };
-        self.facts.quota_allowance = violation
-            .quota_id
-            .as_deref()
-            .is_some_and(quota_id_is_allowance);
+        self.facts.quota_allowance = violation.quota_id_allowance;
         let limit = violation
             .quota_value
             .as_ref()
@@ -2001,6 +2007,27 @@ mod tests {
     fn scanner_rejects_trailing_garbage_after_json() {
         let body = "{\"error\":{\"message\":\"edge\"}} garbage";
         assert!(!scan_chunks(body, 1).valid);
+    }
+
+    #[test]
+    fn scanner_reads_type_suffixes_and_quota_ids_past_the_fact_cap() {
+        let type_padding = "x".repeat(FACT_CAP + 100);
+        let type_body = format!(
+            "{{\"error\":{{\"message\":\"quota\",\"details\":[{{\"@type\":\"{type_padding}type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{{\"quotaId\":\"GenerateRequestsPerDayPerUserPerProject\",\"quotaValue\":\"7\"}}]}}]}}}}"
+        );
+        let type_facts = scan_chunks(&type_body, 3);
+        assert!(type_facts.valid);
+        assert!(type_facts.quota_allowance);
+        assert_eq!(type_facts.quota_limit, Some(7.0));
+
+        let quota_padding = "x".repeat(FACT_CAP + 100);
+        let quota_body = format!(
+            "{{\"error\":{{\"message\":\"quota\",\"details\":[{{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{{\"quotaId\":\"{quota_padding}PerDay-suffix\",\"quotaValue\":\"7\"}}]}}]}}}}"
+        );
+        let quota_facts = scan_chunks(&quota_body, 3);
+        assert!(quota_facts.valid);
+        assert!(quota_facts.quota_allowance);
+        assert_eq!(quota_facts.quota_limit, Some(7.0));
     }
 
     #[test]
