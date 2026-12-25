@@ -60,7 +60,7 @@ pub(crate) async fn read_error_body_scan(
 ) -> Result<ErrorBodyScan, SendError> {
     let mut prefix: Vec<u8> = Vec::new();
     let mut read = 0usize;
-    let mut scanner = ErrorJsonScanner::new();
+    let mut scanner = ErrorInputScanner::new();
     loop {
         let next = tokio::select! {
             biased;
@@ -127,6 +127,8 @@ struct Container {
     kind: ContainerKind,
     key: Option<Key>,
     segment: Option<Key>,
+    /// Direct array values completed before the current one.
+    next_index: usize,
     detail: Option<DetailScan>,
     violation: Option<ViolationScan>,
 }
@@ -237,7 +239,105 @@ struct OpenPrimitive {
     truncated: bool,
 }
 
-pub(crate) struct ErrorJsonScanner {
+/// Whether the wire body itself is JSON or an SSE-like text body whose
+/// first `data:` line upstream extracts before `JSON.parse`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InputMode {
+    Undecided,
+    Json,
+    Sse,
+}
+
+/// Feed the exact JSON text upstream would parse into the streaming
+/// extractor. SSE input keeps only the first `data:` payload and ignores all
+/// later frames; no line or payload is materialized as a whole.
+struct ErrorInputScanner {
+    mode: InputMode,
+    json: ErrorJsonScanner,
+    at_line_start: bool,
+    data_prefix: usize,
+    in_data: bool,
+    data_done: bool,
+}
+
+impl ErrorInputScanner {
+    const fn new() -> Self {
+        Self {
+            mode: InputMode::Undecided,
+            json: ErrorJsonScanner::new(),
+            at_line_start: true,
+            data_prefix: 0,
+            in_data: false,
+            data_done: false,
+        }
+    }
+
+    fn feed(&mut self, bytes: &[u8]) {
+        if self.mode == InputMode::Json {
+            self.json.feed(bytes);
+            return;
+        }
+        for &byte in bytes {
+            self.feed_byte(byte);
+        }
+    }
+
+    fn feed_byte(&mut self, byte: u8) {
+        if self.mode == InputMode::Undecided {
+            if byte.is_ascii_whitespace() {
+                return;
+            }
+            if byte == b'{' || byte == b'[' {
+                self.mode = InputMode::Json;
+                self.json.feed(&[byte]);
+                return;
+            }
+            self.mode = InputMode::Sse;
+        }
+        if self.mode == InputMode::Json {
+            self.json.feed(&[byte]);
+        } else {
+            self.feed_sse_byte(byte);
+        }
+    }
+
+    fn feed_sse_byte(&mut self, byte: u8) {
+        if self.data_done {
+            return;
+        }
+        if self.in_data {
+            if byte == b'\n' {
+                self.in_data = false;
+                self.data_done = true;
+            } else {
+                self.json.feed(&[byte]);
+            }
+            return;
+        }
+        if self.at_line_start {
+            let expected = b"data:"[self.data_prefix];
+            if byte == expected {
+                self.data_prefix += 1;
+                if self.data_prefix == b"data:".len() {
+                    self.in_data = true;
+                }
+                return;
+            }
+            self.at_line_start = false;
+            self.data_prefix = 0;
+        }
+        if byte == b'\n' {
+            self.at_line_start = true;
+            self.data_prefix = 0;
+        }
+    }
+
+    fn finish(self) -> ErrorJsonFacts {
+        self.json.finish()
+    }
+}
+
+struct ErrorJsonScanner {
     state: State,
     stack: Vec<Container>,
     string: Option<OpenString>,
@@ -248,7 +348,7 @@ pub(crate) struct ErrorJsonScanner {
 }
 
 impl ErrorJsonScanner {
-    pub(crate) const fn new() -> Self {
+    const fn new() -> Self {
         Self {
             state: State::Start,
             stack: Vec::new(),
@@ -270,7 +370,7 @@ impl ErrorJsonScanner {
     /// Feed one chunk. Once input is known invalid the scanner remains a
     /// constant-memory sink; the caller still drains the wire for EOF and
     /// cancellation semantics.
-    pub(crate) fn feed(&mut self, bytes: &[u8]) {
+    fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
             if self.invalid || self.state == State::End {
                 break;
@@ -279,7 +379,7 @@ impl ErrorJsonScanner {
         }
     }
 
-    pub(crate) fn finish(mut self) -> ErrorJsonFacts {
+    fn finish(mut self) -> ErrorJsonFacts {
         if self.string.is_some() || !self.stack.is_empty() || self.state == State::Start {
             self.invalid = true;
         }
@@ -410,14 +510,17 @@ impl ErrorJsonScanner {
                 .flatten()
         });
         let path = self.path_segments();
-        let detail = (kind == ContainerKind::Object
+        let extraction_active = self.extraction_active();
+        let detail = (extraction_active
+            && kind == ContainerKind::Object
             && self
                 .stack
                 .last()
                 .is_some_and(|parent| parent.kind == ContainerKind::Array)
             && path == [Key::Error, Key::Details])
         .then(DetailScan::default);
-        let violation = (kind == ContainerKind::Object
+        let violation = (extraction_active
+            && kind == ContainerKind::Object
             && self
                 .stack
                 .last()
@@ -428,6 +531,7 @@ impl ErrorJsonScanner {
             kind,
             key: None,
             segment,
+            next_index: 0,
             detail,
             violation,
         });
@@ -453,6 +557,9 @@ impl ErrorJsonScanner {
             return;
         };
         parent.key = None;
+        if parent.kind == ContainerKind::Array {
+            parent.next_index = parent.next_index.saturating_add(1);
+        }
         self.state = match parent.kind {
             ContainerKind::Object => State::ObjectAfterValue,
             ContainerKind::Array => State::ArrayAfterValue,
@@ -466,7 +573,17 @@ impl ErrorJsonScanner {
             .collect()
     }
 
+    /// Upstream uses only the first item of a top-level JSON array body.
+    fn extraction_active(&self) -> bool {
+        self.stack.first().map_or(true, |root| {
+            root.kind != ContainerKind::Array || root.next_index == 0
+        })
+    }
+
     fn capture_for_value(&self) -> Capture {
+        if !self.extraction_active() {
+            return Capture::None;
+        }
         let Some(parent) = self.stack.last() else {
             return Capture::None;
         };
@@ -736,4 +853,93 @@ fn quota_id_is_allowance(quota_id: &str) -> bool {
     QUOTA_ID_ALLOWANCE
         .as_ref()
         .is_some_and(|regex| regex.is_match(quota_id))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scan_chunks(body: &str, size: usize) -> ErrorJsonFacts {
+        let mut scanner = ErrorInputScanner::new();
+        for chunk in body.as_bytes().chunks(size.max(1)) {
+            scanner.feed(chunk);
+        }
+        scanner.finish()
+    }
+
+    #[expect(clippy::panic, reason = "test code asserts freely")]
+    #[test]
+    fn scanner_extracts_padded_quota_facts() {
+        let body = format!(
+            "{{\"error\":{{\"message\":\"daily quota\",{}\"details\":[{{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{{\"quotaId\":\"GenerateRequestsPerDayPerUserPerProject\",\"quotaValue\":\"5\"}}]}}]}}}}",
+            " ".repeat(65_536)
+        );
+        for size in [1, 17, 65_536] {
+            let facts = scan_chunks(&body, size);
+            assert!(facts.valid, "size {size}");
+            assert_eq!(
+                facts.message.as_ref().map(|message| message.text.as_str()),
+                Some("daily quota"),
+                "size {size}"
+            );
+            assert!(facts.quota_allowance, "size {size}");
+            assert_eq!(facts.quota_limit, Some(5.0), "size {size}");
+        }
+    }
+
+    #[expect(clippy::panic, reason = "test code asserts freely")]
+    #[test]
+    fn scanner_extracts_only_first_sse_data_payload() {
+        let body = concat!(
+            "event: step.start\n",
+            "data: {\"event_type\":\"step.start\"}\n\n",
+            "event: error\n",
+            "data: {\"error\":{\"message\":\"ignored\"}}\n\n"
+        );
+        let facts = scan_chunks(body, 3);
+        assert!(facts.valid);
+        assert!(facts.message.is_none());
+
+        let body = concat!(
+            "event: error\n",
+            "data: {\"error\":{\"message\":\"Permission denied.\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"}]}}\n\n",
+            "event: error\n",
+            "data: {\"error\":{\"message\":\"ignored\"}}\n\n"
+        );
+        let facts = scan_chunks(body, 2);
+        assert!(facts.valid);
+        assert_eq!(
+            facts.message.as_ref().map(|message| message.text.as_str()),
+            Some("Permission denied.")
+        );
+        assert_eq!(facts.reason.as_deref(), Some("SERVICE_DISABLED"));
+    }
+
+    #[expect(clippy::panic, reason = "test code asserts freely")]
+    #[test]
+    fn scanner_extracts_only_first_array_item() {
+        let body = concat!(
+            "[{},",
+            "{\"error\":{\"message\":\"second\",\"details\":[",
+            "{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"}",
+            "]}}]"
+        );
+        let facts = scan_chunks(body, 5);
+        assert!(facts.valid);
+        assert!(facts.message.is_none());
+        assert!(facts.reason.is_none());
+
+        let body = concat!(
+            "[{\"error\":{\"message\":\"first\",\"details\":[",
+            "{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"}",
+            "]}},{}]"
+        );
+        let facts = scan_chunks(body, 5);
+        assert!(facts.valid);
+        assert_eq!(
+            facts.message.as_ref().map(|message| message.text.as_str()),
+            Some("first")
+        );
+        assert_eq!(facts.reason.as_deref(), Some("SERVICE_DISABLED"));
+    }
 }

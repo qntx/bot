@@ -294,6 +294,55 @@ const sseErrorBody =
   'event: error\ndata: {"error":{"message":"Function call is missing a thought_signature.","code":"invalid_request"},"event_type":"error"}\n\n';
 const multiFrameSseErrorBody =
   'event: step.start\ndata: {"event_type":"step.start","index":0,"step":{"type":"model_output"}}\n\nevent: error\ndata: {"error":{"message":"Later SSE error frame.","code":"invalid_request"},"event_type":"error"}\n\n';
+const errorInfoDetail = {
+  "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+  reason: "API_KEY_INVALID",
+};
+const arraySecondErrorBody = JSON.stringify([
+  {},
+  {
+    error: {
+      code: 403,
+      message: "Permission denied.",
+      details: [errorInfoDetail],
+    },
+  },
+]);
+const sseErrorInfoBody = `event: error\ndata: ${JSON.stringify({
+  error: {
+    message: "Permission denied.",
+    details: [errorInfoDetail],
+  },
+})}\n\n`;
+const sseFirstDataOnlyBody = `event: step.start\ndata: {"event_type":"step.start","index":0}\n\nevent: error\ndata: ${JSON.stringify(
+  {
+    error: {
+      message: "Permission denied.",
+      details: [errorInfoDetail],
+    },
+  },
+)}\n\n`;
+const sseQuotaBody = `event: error\ndata: ${JSON.stringify({
+  error: {
+    message: "Too many requests.",
+    details: [
+      {
+        "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+        violations: [
+          {
+            quotaId: "GenerateRequestsPerDayPerUserPerProject",
+            quotaValue: "5",
+          },
+        ],
+      },
+    ],
+  },
+})}\n\n`;
+const largePadding = " ".repeat(65_536);
+const largeSseErrorInfoBody = `event: error\ndata: {"error":${largePadding}{"message":"Permission denied.","details":[${JSON.stringify(
+  errorInfoDetail,
+)}]}}\n\n`;
+const largeSseQuotaBody = `event: error\ndata: {"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"5"}]}]}}\n\n`;
 
 const chunksEvery = (text: string, size: number): string[] => {
   const bytes = Buffer.from(text, "utf8");
@@ -600,6 +649,32 @@ const CASES: Case[] = [
   {
     name: "http-400-sse-error-frame-after-other-data",
     responses: [failure(400, multiFrameSseErrorBody)],
+  },
+  {
+    name: "http-403-array-uses-first-item-only",
+    responses: [failure(403, arraySecondErrorBody)],
+  },
+  {
+    name: "http-403-sse-error-info-envelope",
+    responses: [failure(403, sseErrorInfoBody)],
+  },
+  {
+    name: "http-403-sse-uses-first-data-line-only",
+    responses: [failure(403, sseFirstDataOnlyBody)],
+  },
+  {
+    name: "http-429-sse-quota-envelope-is-monthly-reset",
+    responses: [failure(429, sseQuotaBody), success(textFrames("unreachable", "completed"))],
+    maxRetries: 1,
+  },
+  {
+    name: "http-403-large-sse-error-info-envelope",
+    responses: [failure(403, largeSseErrorInfoBody)],
+  },
+  {
+    name: "http-429-large-sse-quota-envelope-is-monthly-reset",
+    responses: [failure(429, largeSseQuotaBody), success(textFrames("unreachable", "completed"))],
+    maxRetries: 1,
   },
   { name: "http-500-plain", responses: [failure(500, "Internal error")] },
   {
