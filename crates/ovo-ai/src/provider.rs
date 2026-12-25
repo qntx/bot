@@ -211,6 +211,14 @@ pub trait Provider: Send + Sync + 'static {
         context: TranscriptContext,
         options: SimpleStreamOptions,
     ) -> AssistantStream;
+    /// Whether deferred fetch is present on at least one API of this provider.
+    fn supports_fetch_deferred(&self) -> bool {
+        false
+    }
+    /// Whether deferred cancellation is present on at least one API of this provider.
+    fn supports_cancel_deferred(&self) -> bool {
+        false
+    }
     /// `fetchDeferred` — providers without deferred support return
     /// the error stream upstream produces at dispatch.
     fn fetch_deferred(
@@ -375,6 +383,14 @@ impl Provider for OverlayProvider {
         self.base.stream_simple(model, context, options)
     }
 
+    fn supports_fetch_deferred(&self) -> bool {
+        self.base.supports_fetch_deferred()
+    }
+
+    fn supports_cancel_deferred(&self) -> bool {
+        self.base.supports_cancel_deferred()
+    }
+
     fn fetch_deferred(
         &self,
         model: &Model,
@@ -430,6 +446,14 @@ pub trait ChatApi: Send + Sync + 'static {
         options: SimpleStreamOptions,
     ) -> AssistantStream {
         self.stream(model, context, options.base)
+    }
+    /// Whether this API implements deferred fetch.
+    fn supports_fetch_deferred(&self) -> bool {
+        false
+    }
+    /// Whether this API implements deferred cancellation.
+    fn supports_cancel_deferred(&self) -> bool {
+        false
     }
     /// `fetchDeferred` — `None` = not supported.
     fn fetch_deferred(
@@ -863,14 +887,55 @@ impl Provider for SpecProvider {
         })
     }
 
+    fn supports_fetch_deferred(&self) -> bool {
+        self.spec
+            .api
+            .as_ref()
+            .is_some_and(|dispatch| match dispatch {
+                ApiDispatch::Single(api) => api.supports_fetch_deferred(),
+                ApiDispatch::ByApi(apis) => apis.values().any(|api| api.supports_fetch_deferred()),
+            })
+    }
+
+    fn supports_cancel_deferred(&self) -> bool {
+        self.spec
+            .api
+            .as_ref()
+            .is_some_and(|dispatch| match dispatch {
+                ApiDispatch::Single(api) => api.supports_cancel_deferred(),
+                ApiDispatch::ByApi(apis) => apis.values().any(|api| api.supports_cancel_deferred()),
+            })
+    }
+
     fn fetch_deferred(
         &self,
         model: &Model,
         handle: &DeferredHandle,
         options: DeferredFetchOptions,
     ) -> Option<AssistantStream> {
-        let api = self.api_for(model)?;
-        api.fetch_deferred(&model.clone(), &handle.clone(), options)
+        if !self.supports_fetch_deferred() {
+            return None;
+        }
+        let api = self.api_for(model);
+        let provider_id = self.spec.id.clone();
+        let api_name = model.api.as_str().to_owned();
+        let request_model = model.clone();
+        let handle = handle.clone();
+        let signal = options.base.signal.clone();
+        Some(crate::models::lazy_stream(
+            model,
+            async move {
+                let Some(api) = api else {
+                    return Err(deferred_fetch_unsupported(&provider_id, &api_name));
+                };
+                if !api.supports_fetch_deferred() {
+                    return Err(deferred_fetch_unsupported(&provider_id, &api_name));
+                }
+                api.fetch_deferred(&request_model, &handle, options)
+                    .ok_or_else(|| deferred_fetch_unsupported(&provider_id, &api_name))
+            },
+            signal,
+        ))
     }
 
     fn cancel_deferred(
@@ -879,8 +944,25 @@ impl Provider for SpecProvider {
         handle: &DeferredHandle,
         options: DeferredCancelOptions,
     ) -> Option<BoxFuture<'static, Result<(), ModelsError>>> {
-        let api = self.api_for(model)?;
-        api.cancel_deferred(&model.clone(), &handle.clone(), options)
+        if !self.supports_cancel_deferred() {
+            return None;
+        }
+        let api = self.api_for(model);
+        let provider_id = self.spec.id.clone();
+        let api_name = model.api.as_str().to_owned();
+        let request_model = model.clone();
+        let handle = handle.clone();
+        Some(Box::pin(async move {
+            let Some(api) = api else {
+                return Err(deferred_cancel_unsupported(&provider_id, &api_name));
+            };
+            if !api.supports_cancel_deferred() {
+                return Err(deferred_cancel_unsupported(&provider_id, &api_name));
+            }
+            api.cancel_deferred(&request_model, &handle, options)
+                .ok_or_else(|| deferred_cancel_unsupported(&provider_id, &api_name))?
+                .await
+        }))
     }
 
     fn generate_images(
@@ -936,6 +1018,20 @@ impl RefreshModels for SpecProvider {
             self.publish_refresh(&context, refreshed).await
         })
     }
+}
+
+fn deferred_fetch_unsupported(provider: &str, api: &str) -> ModelsError {
+    ModelsError::new(
+        crate::models_error::ModelsErrorCode::Provider,
+        format!("Provider {provider} does not support deferred responses for \"{api}\""),
+    )
+}
+
+fn deferred_cancel_unsupported(provider: &str, api: &str) -> ModelsError {
+    ModelsError::new(
+        crate::models_error::ModelsErrorCode::Provider,
+        format!("Provider {provider} cannot cancel deferred responses for \"{api}\""),
+    )
 }
 
 /// `currentModels`'s one merge step — `(type, id)` replace-or-append.

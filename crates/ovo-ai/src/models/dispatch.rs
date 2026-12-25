@@ -24,7 +24,7 @@ use crate::types::model::{ClassifierModel, ImageModel};
 
 /// `lazyStream` — a synchronous stream that runs async setup behind
 /// it; setup failures terminate with an error event.
-fn lazy_stream(
+pub(crate) fn lazy_stream(
     model: &Model,
     setup: impl Future<Output = Result<AssistantStream, ModelsError>> + Send + 'static,
     signal: Option<tokio_util::sync::CancellationToken>,
@@ -98,41 +98,6 @@ fn error_classifier(model: &ClassifierModel, message: &str) -> ClassifierResult 
         stop_reason: crate::types::classifier::ClassifierStopReason::Error,
         error_message: Some(message.to_owned()),
         timestamp: crate::stream::accumulator::wall_ms(),
-    }
-}
-/// `DeferredHandle → Model` — the upstream `streamDeferred`'s
-/// minimal model for auth + dispatch.
-fn model_from_handle(handle: &DeferredHandle) -> Model {
-    Model {
-        id: handle.model_id.clone(),
-        name: handle.model_id.clone(),
-        api: crate::types::api::Api::from(handle.api.clone()),
-        provider: crate::types::api::ProviderId::from(handle.provider.clone()),
-        base_url: String::new(),
-        input: Vec::new(),
-        input_limits: None,
-        cost: crate::types::model::ModelCost {
-            input: 0.0,
-            output: 0.0,
-            cache_read: 0.0,
-            cache_write: 0.0,
-            image_output: None,
-            tiers: None,
-            extra: serde_json::Map::new(),
-        },
-        headers: None,
-        rank: None,
-        label: None,
-        kind: None,
-        reasoning: false,
-        thinking_level_map: None,
-        prompt_cache: None,
-        context_window: 0,
-        max_tokens: 0,
-        sampling_params: None,
-        sampling_params_by_thinking_level: None,
-        compat: None,
-        extra: serde_json::Map::new(),
     }
 }
 /// `RequestOptions` view of `StreamOptions` for `apply_auth` — the
@@ -274,27 +239,40 @@ impl Models {
     ) -> AssistantMessage {
         self.stream_simple(model, context, options).result().await
     }
-    /// `fetchDeferred` — resume a deferred response by handle.
+    /// `streamDeferred` — resume a deferred response as a stream.
     #[must_use]
-    pub fn fetch_deferred(
+    pub fn stream_deferred(
         self: &Arc<Self>,
+        model: &Model,
         handle: &DeferredHandle,
         options: Option<DeferredFetchOptions>,
     ) -> AssistantStream {
-        let Some(provider) = self.get_provider(&handle.provider) else {
-            let model = model_from_handle(handle);
-            return lazy_stream_error(&model, format!("Unknown provider: {}", handle.provider));
-        };
+        let model = model.clone();
         let models = Arc::clone(self);
         let handle = handle.clone();
-        let base_model = model_from_handle(&handle);
-        let applied_input = model_from_handle(&handle);
-        let signal = options.as_ref().and_then(|o| o.signal.clone());
+        let base_model = model.clone();
+        let signal = options
+            .as_ref()
+            .and_then(|options| options.base.signal.clone());
         lazy_stream(
-            &base_model,
+            &model,
             async move {
+                let provider =
+                    models.require_provider(&AnyModel::Chat(Box::new(base_model.clone())))?;
+                if !provider.supports_fetch_deferred() {
+                    return Err(ModelsError::new(
+                        ModelsErrorCode::Provider,
+                        format!(
+                            "Provider {} does not support deferred responses",
+                            base_model.provider
+                        ),
+                    ));
+                }
                 let (applied_model, parts) = models
-                    .apply_auth(&AnyModel::Chat(Box::new(applied_input)), options.as_ref())
+                    .apply_auth(
+                        &AnyModel::Chat(Box::new(base_model)),
+                        options.as_ref().map(|options| &options.base),
+                    )
                     .await?;
                 let AnyModel::Chat(applied) = applied_model else {
                     return Err(ModelsError::new(
@@ -303,15 +281,16 @@ impl Models {
                     ));
                 };
                 let mut fetch_options = options.unwrap_or_default();
-                fetch_options.api_key = parts.api_key;
-                fetch_options.headers = parts.headers;
-                fetch_options.env = parts.env;
-                fetch_options.identity = parts.identity;
+                fetch_options.base.api_key = parts.api_key;
+                fetch_options.base.headers = parts.headers;
+                fetch_options.base.env = parts.env;
+                fetch_options.base.identity = parts.identity;
+                fetch_options.base.transform_headers = None;
                 provider
                     .fetch_deferred(&applied, &handle, fetch_options)
                     .ok_or_else(|| {
                         ModelsError::new(
-                            ModelsErrorCode::Stream,
+                            ModelsErrorCode::Provider,
                             format!(
                                 "Provider {} does not support deferred responses",
                                 applied.provider
@@ -322,35 +301,66 @@ impl Models {
             signal,
         )
     }
+
+    /// `fetchDeferred` — `streamDeferred().result()`.
+    pub async fn fetch_deferred(
+        self: &Arc<Self>,
+        model: &Model,
+        handle: &DeferredHandle,
+        options: Option<DeferredFetchOptions>,
+    ) -> AssistantMessage {
+        self.stream_deferred(model, handle, options).result().await
+    }
+
     /// `cancelDeferred` — cancel a deferred response by handle.
     ///
     /// # Errors
-    /// [`ModelsError`] when the provider does not support deferred.
+    /// [`ModelsError`] when the provider or auth resolution does not support
+    /// or permit the cancellation.
     pub async fn cancel_deferred(
         self: &Arc<Self>,
+        model: &Model,
         handle: &DeferredHandle,
         options: Option<DeferredCancelOptions>,
     ) -> Result<(), ModelsError> {
-        let Some(provider) = self.get_provider(&handle.provider) else {
+        let any_model = AnyModel::Chat(Box::new(model.clone()));
+        let provider = self.require_provider(&any_model)?;
+        if !provider.supports_cancel_deferred() {
             return Err(ModelsError::new(
                 ModelsErrorCode::Provider,
-                format!("Unknown provider: {}", handle.provider),
+                format!(
+                    "Provider {} does not support deferred responses",
+                    model.provider
+                ),
+            ));
+        }
+        let (applied_model, parts) = self.apply_auth(&any_model, options.as_ref()).await?;
+        let AnyModel::Chat(applied) = applied_model else {
+            return Err(ModelsError::new(
+                ModelsErrorCode::Provider,
+                "not a chat model",
             ));
         };
-        let model = model_from_handle(handle);
+        let mut cancel_options = options.unwrap_or_default();
+        cancel_options.api_key = parts.api_key;
+        cancel_options.headers = parts.headers;
+        cancel_options.env = parts.env;
+        cancel_options.identity = parts.identity;
+        cancel_options.transform_headers = None;
         provider
-            .cancel_deferred(&model, handle, options.unwrap_or_default())
+            .cancel_deferred(&applied, handle, cancel_options)
             .ok_or_else(|| {
                 ModelsError::new(
-                    ModelsErrorCode::Stream,
+                    ModelsErrorCode::Provider,
                     format!(
                         "Provider {} does not support deferred responses",
-                        model.provider
+                        applied.provider
                     ),
                 )
             })?
             .await
     }
+
     /// `generateImages` — image generation through the provider.
     ///
     /// # Errors
