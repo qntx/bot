@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::http::error_body::{format_provider_error, normalize_provider_error};
-use crate::http::headers::{HeaderRecord, byte_string_bytes, header_record, headers_to_record};
+use crate::http::headers::{HeaderRecord, header_record, headers_to_record};
 use crate::http::proxy::resolve_http_proxy_url_for_target;
 use crate::http::retry::{RetryDecision, now_ms, provider_retry_decision};
 
@@ -198,13 +198,6 @@ pub enum SendError {
         #[source]
         source: InvalidHeaderValue,
     },
-    /// A caller header value contains a UTF-16 code unit outside fetch's
-    /// `ByteString` range.
-    #[error("invalid request header value for {name}")]
-    InvalidHeaderByteString {
-        /// The header name.
-        name: String,
-    },
     /// The configured proxy URL is invalid.
     #[error("invalid proxy url {url:?}")]
     InvalidProxy {
@@ -283,7 +276,7 @@ impl HttpClient {
         &self,
         url: &str,
         body: &Bytes,
-        headers: &[(&str, &str)],
+        headers: &[(&str, impl AsRef<[u8]> + Sync)],
         timeout: Option<Duration>,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
@@ -298,7 +291,7 @@ impl HttpClient {
         &self,
         url: &str,
         body: &Bytes,
-        headers: &[(&str, &str)],
+        headers: &[(&str, impl AsRef<[u8]> + Sync)],
         timeout: Option<Duration>,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
@@ -310,7 +303,7 @@ impl HttpClient {
         &self,
         url: &str,
         body: &Bytes,
-        headers: &[(&str, &str)],
+        headers: &[(&str, impl AsRef<[u8]> + Sync)],
         timeout: Option<Duration>,
         token: &CancellationToken,
         redirect_mode: RedirectMode,
@@ -531,7 +524,7 @@ async fn send_once(
     client: &reqwest::Client,
     url: &str,
     body: &Bytes,
-    headers: &[(&str, &str)],
+    headers: &[(&str, impl AsRef<[u8]> + Sync)],
     timeout: Option<Duration>,
     token: &CancellationToken,
 ) -> Result<Attempt, SendError> {
@@ -596,7 +589,7 @@ fn request(
     client: &reqwest::Client,
     url: &str,
     body: &Bytes,
-    headers: &[(&str, &str)],
+    headers: &[(&str, impl AsRef<[u8]>)],
 ) -> Result<reqwest::RequestBuilder, SendError> {
     let mut map = HeaderMap::new();
     for (name, value) in headers {
@@ -606,16 +599,12 @@ fn request(
                 source,
             }
         })?;
-        let Some(bytes) = byte_string_bytes(value) else {
-            return Err(SendError::InvalidHeaderByteString {
-                name: (*name).to_owned(),
-            });
-        };
-        let header_value =
-            HeaderValue::from_bytes(&bytes).map_err(|source| SendError::InvalidHeaderValue {
+        let header_value = HeaderValue::from_bytes(value.as_ref()).map_err(|source| {
+            SendError::InvalidHeaderValue {
                 name: (*name).to_owned(),
                 source,
-            })?;
+            }
+        })?;
         map.insert(header_name, header_value);
     }
     if !map.contains_key(CONTENT_TYPE) {

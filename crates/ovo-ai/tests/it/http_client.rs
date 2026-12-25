@@ -456,7 +456,9 @@ async fn invalid_header_value_fails_before_sending() {
         0
     );
 
-    let wide_result = client
+    // The SDK transport passes text headers through as UTF-8. Fetch's
+    // single-byte `ByteString` conversion is local to plain-fetch adapters.
+    client
         .post_json(
             &format!("{}/v1", server.uri()),
             &bytes::Bytes::from_static(b"{}"),
@@ -465,21 +467,13 @@ async fn invalid_header_value_fails_before_sending() {
             &CancellationToken::new(),
             &|| 0.5,
         )
-        .await;
-    let Err(wide_error) = wide_result else {
-        panic!("header text outside Latin-1 must fail");
-    };
-    assert!(
-        matches!(wide_error, SendError::InvalidHeaderByteString { .. }),
-        "typed variant: {wide_error:?}"
-    );
-    assert!(
-        !wide_error.to_string().contains("snowman"),
-        "value must not leak: {wide_error}"
-    );
+        .await
+        .unwrap_or_else(|error| panic!("wide SDK header text must send: {error}"));
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1);
     assert_eq!(
-        server.received_requests().await.unwrap_or_default().len(),
-        0
+        requests[0].headers["x-wide"].as_bytes(),
+        "snowman \u{2603}".as_bytes()
     );
 }
 

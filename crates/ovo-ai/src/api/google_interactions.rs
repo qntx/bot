@@ -18,8 +18,8 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::stream_support::{
-    STREAM_CAPACITY, finish, header_pairs, initial_message, notify_response,
-    on_provider_stream_event,
+    STREAM_CAPACITY, byte_string_headers, finish, initial_message, notify_response,
+    on_provider_stream_event, validate_fetch_headers,
 };
 use crate::api::constrained_sampling::json_schema_tool_parameters;
 use crate::api::google_shared::resolve_google_thinking_level;
@@ -520,8 +520,20 @@ async fn send_interactions(
     let mut retries_remaining = base.max_retries.unwrap_or(0);
     let mut retry_index = 0u32;
     let body = bytes::Bytes::copy_from_slice(body);
+    validate_fetch_headers(headers)?;
+    let mut pairs = byte_string_headers(headers);
+    if !pairs
+        .iter()
+        .any(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+    {
+        // Undici adds this for a string body after a caller suppresses the
+        // adapter's JSON content type with `null`.
+        pairs.push((
+            "content-type",
+            b"text/plain;charset=UTF-8".to_vec(),
+        ));
+    }
     loop {
-        let pairs = header_pairs(headers);
         let attempt = http
             .send_single_plain_fetch(url, &body, &pairs, timeout, signal)
             .await;

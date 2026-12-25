@@ -7,7 +7,10 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use crate::http::client::{ErrorResponseObserver, HttpClient, RequestPolicy, SendError};
-use crate::http::headers::{headers_to_record, trim_http_whitespace};
+use crate::http::headers::{
+    byte_string_error, headers_to_record, normalized_header_value, trim_http_whitespace,
+    validate_header_name,
+};
 use crate::http::retry::jitter;
 use crate::options::{ResponseMetadata, StreamOptions};
 use crate::stream::accumulator::wall_ms;
@@ -44,6 +47,38 @@ pub(super) fn header_pairs(headers: &Map<String, Value>) -> Vec<(&str, &str)> {
             value
                 .as_str()
                 .map(|v| (name.as_str(), trim_http_whitespace(v)))
+        })
+        .collect()
+}
+
+/// Validate request headers the way constructing fetch `Headers` with
+/// `append` does. The error text carries no secret header value.
+pub(super) fn validate_fetch_headers(headers: &Map<String, Value>) -> Result<(), String> {
+    for (name, value) in headers
+        .iter()
+        .filter_map(|(name, value)| value.as_str().map(|v| (name.as_str(), v)))
+    {
+        if let Some(error) = byte_string_error(name).or_else(|| byte_string_error(value)) {
+            return Err(error);
+        }
+        validate_header_name("append", name)?;
+        normalized_header_value("append", value)?;
+    }
+    Ok(())
+}
+
+/// Fetch sends one byte per UTF-16 code unit. Callers validate first, so
+/// the low byte is the complete value; `header_pairs` has already applied
+/// fetch's edge-whitespace normalization.
+pub(super) fn byte_string_headers(headers: &Map<String, Value>) -> Vec<(&str, Vec<u8>)> {
+    header_pairs(headers)
+        .into_iter()
+        .map(|(name, value)| {
+            let bytes = value
+                .encode_utf16()
+                .map(|unit| unit.to_le_bytes()[0])
+                .collect();
+            (name, bytes)
         })
         .collect()
 }
@@ -144,8 +179,11 @@ pub(super) fn closed() -> String {
 pub(super) enum PayloadMerge {
     /// `{ ...nextParams, stream: true }` — the Anthropic merge.
     Stream,
-    /// `params = nextParams` — the `OpenAI` adapters replace entirely.
+    /// `params = nextParams` — replace entirely.
     Replace,
+    /// Replace entirely, except that `null` fails before transport because
+    /// the `OpenAI` SDK reads `body.stream` while building the request.
+    ReplaceReadingStream,
 }
 
 /// `onPayload` at upstream's call site: `await onPayload(params,
@@ -173,14 +211,12 @@ pub(super) async fn on_payload_body(
             Value::Object(map)
         }
         (PayloadMerge::Stream, _) => serde_json::json!({"stream": true}),
-        // The OpenAI SDK reads `body.stream` before transport, so a null
-        // replacement never reaches the wire.
-        (PayloadMerge::Replace, Value::Null) => {
+        (PayloadMerge::ReplaceReadingStream, Value::Null) => {
             return Err(String::from(
                 "Cannot read properties of null (reading 'stream')",
             ));
         }
-        (PayloadMerge::Replace, value) => value,
+        (PayloadMerge::Replace | PayloadMerge::ReplaceReadingStream, value) => value,
     };
     if let (Some((name, field)), Value::Object(map)) = (appended, &mut value) {
         map.insert(String::from(name), field.clone());

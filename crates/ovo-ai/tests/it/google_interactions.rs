@@ -750,6 +750,32 @@ async fn google_interactions_preserves_header_order_on_the_wire() {
 }
 
 #[tokio::test]
+async fn google_interactions_null_content_type_uses_fetch_string_default() {
+    let server = serve_completed().await;
+    let (model, context) = fixture(server.uri());
+    let api = new_api();
+    let mut options = token_options("content-type-null-marker-token");
+    options.base.headers = serde_json::from_value(serde_json::json!({
+        "Authorization": "Bearer content-type-null-marker-token",
+        "content-type": null
+    }))
+    .ok();
+    let message = api
+        .stream_with(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Stop);
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].headers["content-type"]
+            .to_str()
+            .unwrap_or_default(),
+        "text/plain;charset=UTF-8"
+    );
+}
+
+#[tokio::test]
 async fn google_interactions_plain_fetch_redirects() {
     // A POST-preserving redirect is followed before the response reaches the
     // adapter, while cross-origin authorization is stripped by the transport.

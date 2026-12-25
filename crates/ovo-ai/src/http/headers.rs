@@ -92,23 +92,74 @@ pub(crate) fn header_record(headers: &reqwest::header::HeaderMap) -> HeaderRecor
     HeaderRecord { entries }
 }
 
-/// Fetch converts a header value through `ByteString`: UTF-16 code units up to
-/// U+00FF become single bytes; any wider unit rejects the header before it is
-/// sent.
-#[cfg(feature = "http")]
-pub(crate) fn byte_string_bytes(value: &str) -> Option<Vec<u8>> {
-    value
-        .encode_utf16()
-        .map(|unit| u8::try_from(unit).ok())
-        .collect()
-}
-
 /// The fetch `Headers` value normalization: strip leading and trailing
 /// HTTP whitespace (tab, line feed, carriage return and space), leaving
 /// the interior untouched.
 #[cfg(feature = "http")]
 pub(crate) fn trim_http_whitespace(value: &str) -> &str {
     value.trim_matches(|ch| matches!(ch, '\t' | '\n' | '\r' | ' '))
+}
+
+/// `WebIDL`'s `ByteString` conversion error for header names and values. The
+/// text carries only the index and code unit, never the offending value.
+#[cfg(feature = "http")]
+pub(crate) fn byte_string_error(value: &str) -> Option<String> {
+    for (index, unit) in value.encode_utf16().enumerate() {
+        if unit > 0xff {
+            return Some(format!(
+                "Cannot convert argument to a ByteString because the character at index {index} has a value of {unit} which is greater than 255."
+            ));
+        }
+    }
+    None
+}
+
+#[cfg(feature = "http")]
+const fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric()
+        || matches!(
+            byte,
+            b'!' | b'#'
+                | b'$'
+                | b'%'
+                | b'&'
+                | b'\''
+                | b'*'
+                | b'+'
+                | b'-'
+                | b'.'
+                | b'^'
+                | b'_'
+                | b'`'
+                | b'|'
+                | b'~'
+        )
+}
+
+/// Fetch `Headers` name validation (`Headers.set`/`Headers.delete`).
+#[cfg(feature = "http")]
+pub(crate) fn validate_header_name(operation: &str, name: &str) -> Result<(), String> {
+    if name.is_empty() || !name.bytes().all(is_token_byte) {
+        return Err(format!(
+            "Headers.{operation}: \"{name}\" is an invalid header name."
+        ));
+    }
+    Ok(())
+}
+
+/// Fetch `Headers` value normalization and validation. Control bytes use
+/// redacted text because authorization and custom headers can carry
+/// credentials.
+#[cfg(feature = "http")]
+pub(crate) fn normalized_header_value(operation: &str, value: &str) -> Result<String, String> {
+    let normalized = trim_http_whitespace(value);
+    if normalized
+        .chars()
+        .any(|character| matches!(character, '\0' | '\r' | '\n'))
+    {
+        return Err(format!("Headers.{operation}: invalid header value."));
+    }
+    Ok(normalized.to_owned())
 }
 
 /// `ProviderHeaders = Record<string, string | null>` — a `null` value
