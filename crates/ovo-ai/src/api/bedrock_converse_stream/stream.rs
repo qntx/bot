@@ -1,6 +1,7 @@
-//! Bearer-token transport, AWS EventStream decoding and the Bedrock stream fold.
+//! Bearer-token transport, AWS `EventStream` decoding and the Bedrock stream fold.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
 use aws_smithy_eventstream::frame::{DecodedFrame, MessageFrameDecoder};
@@ -84,12 +85,7 @@ impl BedrockConverseStreamApi {
             };
             let outcome = match outcome {
                 Ok(reason) => Ok(reason),
-                Err(error) => {
-                    if let Some(diagnostic) = error.diagnostic {
-                        sender.metadata(Metadata::Diagnostic(diagnostic)).await.ok();
-                    }
-                    Err(error.message)
-                }
+                Err(error) => Err(send_failure_diagnostic(&mut sender, error).await),
             };
             finish(sender, outcome, signal.is_cancelled()).await;
         })
@@ -111,14 +107,14 @@ impl BedrockConverseStreamApi {
             .await
             .map_err(|error| BedrockStreamError::plain(error.to_string()))?;
         let url = format!("{}{}", model.base_url, payload.path);
-        let body = bytes::Bytes::from(payload.body);
+        let request_body = bytes::Bytes::from(payload.body);
         let headers = request_headers(&bearer, &options.base, model);
         let header_list = header_pairs(&headers);
         let response = self
             .http
             .send_single(
                 &url,
-                &body,
+                &request_body,
                 &header_list,
                 request_policy(&options.base).timeout,
                 signal,
@@ -146,47 +142,38 @@ impl BedrockConverseStreamApi {
             .map(|value| redact_secret_values(value, [bearer.expose()]));
         let status = response.status().as_u16();
         if !response.status().is_success() {
-            let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
+            let error_body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
                 .await
                 .map_err(|error| BedrockStreamError::plain(error.to_string()))?;
-            return Err(http_error(status, &body, response_request_id, &bearer));
+            return Err(http_error(
+                status,
+                &error_body,
+                response_request_id.as_deref(),
+                &bearer,
+            ));
         }
 
         let mut frames = EventStreamFrames::default();
         let mut state = FoldState::new(model);
+        let fold_context = StreamFoldContext {
+            base: &options.base,
+            model,
+            response_request_id: response_request_id.as_deref(),
+            bearer: &bearer,
+        };
         let mut bytes = response.bytes_stream();
         let read_result: Result<(), BedrockStreamError> = async {
             while let Some(chunk) = bytes.next().await {
-                let chunk = chunk.map_err(|error| {
-                    BedrockStreamError::plain(redact_secret_values(
-                        error.to_string(),
-                        [bearer.expose()],
-                    ))
-                })?;
+                let chunk = chunk.map_err(|error| stream_chunk_error(&error, bearer.expose()))?;
                 frames.push(&chunk);
-                while let Some(item) = frames.next_item()? {
-                    match item {
-                        FrameItem::Event(event) => {
-                            on_provider_stream_event(&options.base, &event, model).await;
-                            state.fold_event(&event, sender).await?;
-                        }
-                        FrameItem::Exception(exception) => {
-                            return Err(stream_exception_error(
-                                exception,
-                                response_request_id.clone(),
-                                &bearer,
-                            ));
-                        }
-                    }
-                }
+                fold_available_frames(&mut frames, &mut state, &fold_context, sender).await?;
             }
             frames.finish()
         }
         .await;
         let flush_result = state.flush_redacted(sender).await;
         let result = match (read_result, flush_result) {
-            (Err(error), _) => Err(error),
-            (Ok(()), Err(error)) => Err(error),
+            (Err(error), _) | (Ok(()), Err(error)) => Err(error),
             (Ok(()), Ok(())) => state.settle(),
         };
         match result {
@@ -245,7 +232,7 @@ impl ExposeBearer for secrecy::SecretString {
 /// its catch path.
 struct BedrockStreamError {
     message: String,
-    diagnostic: Option<AssistantMessageDiagnostic>,
+    diagnostic: Option<Box<AssistantMessageDiagnostic>>,
 }
 
 impl BedrockStreamError {
@@ -261,6 +248,23 @@ impl From<String> for BedrockStreamError {
     fn from(message: String) -> Self {
         Self::plain(message)
     }
+}
+
+async fn send_failure_diagnostic(
+    sender: &mut AssistantStreamSender,
+    error: BedrockStreamError,
+) -> String {
+    if let Some(diagnostic) = error.diagnostic {
+        sender
+            .metadata(Metadata::Diagnostic(*diagnostic))
+            .await
+            .ok();
+    }
+    error.message
+}
+
+fn stream_chunk_error(error: &impl ToString, bearer: &str) -> BedrockStreamError {
+    BedrockStreamError::plain(redact_secret_values(error.to_string(), [bearer]))
 }
 
 /// Resolve the bearer at the start of every attempt: explicit Bedrock token,
@@ -344,12 +348,13 @@ impl EventStreamFrames {
 
     fn next_item(&mut self) -> Result<Option<FrameItem>, BedrockStreamError> {
         if !self.frame_started && self.buffer.remaining() >= 4 {
-            let advertised = u32::from_be_bytes([
-                self.buffer[0],
-                self.buffer[1],
-                self.buffer[2],
-                self.buffer[3],
-            ]) as usize;
+            let Some(prefix) = self.buffer.get(..4) else {
+                return Ok(None);
+            };
+            let Ok(prefix) = <&[u8; 4]>::try_from(prefix) else {
+                return Ok(None);
+            };
+            let advertised = u32::from_be_bytes(*prefix) as usize;
             if advertised > MAX_FRAME_BYTES {
                 return Err(BedrockStreamError::plain(format!(
                     "Bedrock event frame length {advertised} exceeds the {MAX_FRAME_BYTES} byte limit"
@@ -444,13 +449,13 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
     let kind = parsed.smithy_type.as_str().to_owned();
     let item = json!({ kind.clone(): payload });
     if parsed.message_type.as_str() == "exception" {
-        let payload = item
+        let exception_payload = item
             .get(&kind)
             .and_then(Value::as_object)
             .ok_or_else(|| malformed_wire("exception payload is not a JSON object"))?;
-        let text = payload
+        let text = exception_payload
             .get("message")
-            .or_else(|| payload.get("Message"))
+            .or_else(|| exception_payload.get("Message"))
             .and_then(Value::as_str)
             .unwrap_or("Unknown")
             .to_owned();
@@ -478,12 +483,7 @@ fn canonicalize_redacted_content(value: &mut Value) -> Result<(), BedrockStreamE
         Value::Object(map) => {
             for (key, entry) in map.iter_mut() {
                 if key == "redactedContent" {
-                    let Some(text) = entry.as_str() else {
-                        return Err(malformed_wire("redactedContent is not a base64 string"));
-                    };
-                    let canonical = super::convert::canonical_base64(text)
-                        .map_err(|_| malformed_wire("redactedContent is not valid base64"))?;
-                    *entry = Value::from(canonical);
+                    canonicalize_redacted_entry(entry)?;
                 } else {
                     canonicalize_redacted_content(entry)?;
                 }
@@ -499,12 +499,41 @@ fn canonicalize_redacted_content(value: &mut Value) -> Result<(), BedrockStreamE
     Ok(())
 }
 
+fn canonicalize_redacted_entry(entry: &mut Value) -> Result<(), BedrockStreamError> {
+    let Some(text) = entry.as_str() else {
+        return Err(malformed_wire("redactedContent is not a base64 string"));
+    };
+    let canonical = super::convert::canonical_base64(text)
+        .map_err(|_| malformed_wire("redactedContent is not valid base64"))?;
+    *entry = Value::from(canonical);
+    Ok(())
+}
+
 fn exception_code(event_type: &str) -> String {
     let mut chars = event_type.chars();
     let Some(first) = chars.next() else {
         return event_type.to_owned();
     };
     first.to_ascii_uppercase().to_string() + chars.as_str()
+}
+
+async fn fold_available_frames(
+    frames: &mut EventStreamFrames,
+    state: &mut FoldState,
+    context: &StreamFoldContext<'_>,
+    sender: &mut AssistantStreamSender,
+) -> Result<(), BedrockStreamError> {
+    while let Some(item) = frames.next_item()? {
+        state.fold_item(item, context, sender).await?;
+    }
+    Ok(())
+}
+
+struct StreamFoldContext<'a> {
+    base: &'a StreamOptions,
+    model: &'a Model,
+    response_request_id: Option<&'a str>,
+    bearer: &'a secrecy::SecretString,
 }
 
 /// Fold one SDK-shaped provider event with pi's `handleContentBlock*` rules.
@@ -545,6 +574,25 @@ impl FoldState {
             started: false,
             open: HashMap::new(),
             stop: None,
+        }
+    }
+
+    async fn fold_item(
+        &mut self,
+        item: FrameItem,
+        context: &StreamFoldContext<'_>,
+        sender: &mut AssistantStreamSender,
+    ) -> Result<(), BedrockStreamError> {
+        match item {
+            FrameItem::Event(event) => {
+                on_provider_stream_event(context.base, &event, context.model).await;
+                self.fold_event(&event, sender).await
+            }
+            FrameItem::Exception(exception) => Err(stream_exception_error(
+                exception,
+                context.response_request_id,
+                context.bearer,
+            )),
         }
     }
 
@@ -654,21 +702,18 @@ impl FoldState {
             return Ok(());
         };
         if let Some(text) = delta.get("text").and_then(Value::as_str) {
-            if !self.open.contains_key(&provider_index) {
+            if let Entry::Vacant(entry) = self.open.entry(provider_index) {
                 let content_index = sender
                     .text_start()
                     .await
                     .map_err(|_| BedrockStreamError::plain(closed()))?;
-                self.open.insert(
-                    provider_index,
-                    OpenBlock {
-                        content_index,
-                        kind: OpenKind::Text {
-                            text: String::new(),
-                        },
-                        redacted_chunks: Vec::new(),
+                entry.insert(OpenBlock {
+                    content_index,
+                    kind: OpenKind::Text {
+                        text: String::new(),
                     },
-                );
+                    redacted_chunks: Vec::new(),
+                });
             }
             let Some(open) = self.open.get_mut(&provider_index) else {
                 return Ok(());
@@ -704,23 +749,20 @@ impl FoldState {
         let Some(reasoning) = delta.get("reasoningContent").and_then(Value::as_object) else {
             return Ok(());
         };
-        if !self.open.contains_key(&provider_index) {
+        if let Entry::Vacant(entry) = self.open.entry(provider_index) {
             let content_index = sender
                 .thinking_start()
                 .await
                 .map_err(|_| BedrockStreamError::plain(closed()))?;
-            self.open.insert(
-                provider_index,
-                OpenBlock {
-                    content_index,
-                    kind: OpenKind::Thinking(ThinkingState {
-                        thinking: String::new(),
-                        signature: String::new(),
-                        redacted: false,
-                    }),
-                    redacted_chunks: Vec::new(),
-                },
-            );
+            entry.insert(OpenBlock {
+                content_index,
+                kind: OpenKind::Thinking(ThinkingState {
+                    thinking: String::new(),
+                    signature: String::new(),
+                    redacted: false,
+                }),
+                redacted_chunks: Vec::new(),
+            });
         }
         let Some(open) = self.open.get_mut(&provider_index) else {
             return Ok(());
@@ -748,18 +790,7 @@ impl FoldState {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(redacted)
                 .map_err(|_| malformed_wire("canonical redactedContent does not decode"))?;
-            if !bytes.is_empty() {
-                if !block.redacted {
-                    block.redacted = true;
-                    block.signature.clear();
-                    block.thinking.push_str(REDACTED_THINKING_PLACEHOLDER);
-                    sender
-                        .thinking_delta(index, REDACTED_THINKING_PLACEHOLDER)
-                        .await
-                        .map_err(|_| BedrockStreamError::plain(closed()))?;
-                }
-                open.redacted_chunks.push(bytes);
-            }
+            apply_redacted_chunk(open, bytes, sender).await?;
         }
         Ok(())
     }
@@ -826,7 +857,7 @@ impl FoldState {
     }
 
     async fn metadata(
-        &mut self,
+        &self,
         event: &Value,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
@@ -850,28 +881,7 @@ impl FoldState {
         let cache_write = number("cacheWriteInputTokens")?;
         let cache_write1h = match usage_value.get("cacheDetails") {
             None | Some(Value::Null) => None,
-            Some(Value::Array(details)) => {
-                if details.is_empty() {
-                    return Err(malformed_wire("metadata.usage.cacheDetails is empty"));
-                }
-                let mut sum = 0u64;
-                for detail in details {
-                    let object = detail
-                        .as_object()
-                        .ok_or_else(|| malformed_wire("cacheDetails entry is not an object"))?;
-                    if object.get("ttl").and_then(Value::as_str) == Some("1h") {
-                        sum = sum
-                            .checked_add(
-                                object
-                                    .get("inputTokens")
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or_default(),
-                            )
-                            .ok_or_else(|| malformed_wire("cacheDetails token count overflows"))?;
-                    }
-                }
-                Some(sum)
-            }
+            Some(Value::Array(details)) => Some(cache_write_1h(details)?),
             _ => {
                 return Err(malformed_wire(
                     "metadata.usage.cacheDetails is not an array",
@@ -919,6 +929,53 @@ impl FoldState {
             Some(StopState::Done(reason)) => Ok(reason),
         }
     }
+}
+
+fn cache_write_1h(details: &[Value]) -> Result<u64, BedrockStreamError> {
+    if details.is_empty() {
+        return Err(malformed_wire("metadata.usage.cacheDetails is empty"));
+    }
+    let mut sum = 0u64;
+    for detail in details {
+        let object = detail
+            .as_object()
+            .ok_or_else(|| malformed_wire("cacheDetails entry is not an object"))?;
+        if object.get("ttl").and_then(Value::as_str) != Some("1h") {
+            continue;
+        }
+        let tokens = object
+            .get("inputTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        sum = sum
+            .checked_add(tokens)
+            .ok_or_else(|| malformed_wire("cacheDetails token count overflows"))?;
+    }
+    Ok(sum)
+}
+
+async fn apply_redacted_chunk(
+    open: &mut OpenBlock,
+    bytes: Vec<u8>,
+    sender: &mut AssistantStreamSender,
+) -> Result<(), BedrockStreamError> {
+    if bytes.is_empty() {
+        return Ok(());
+    }
+    let OpenKind::Thinking(block) = &mut open.kind else {
+        return Ok(());
+    };
+    if !block.redacted {
+        block.redacted = true;
+        block.signature.clear();
+        block.thinking.push_str(REDACTED_THINKING_PLACEHOLDER);
+        sender
+            .thinking_delta(open.content_index, REDACTED_THINKING_PLACEHOLDER)
+            .await
+            .map_err(|_| BedrockStreamError::plain(closed()))?;
+    }
+    open.redacted_chunks.push(bytes);
+    Ok(())
 }
 
 async fn flush_one_redacted(
@@ -970,18 +1027,18 @@ fn failure_diagnostic(
     error_code: Option<&str>,
     request_id: Option<&str>,
     bearer: &secrecy::SecretString,
-) -> Option<AssistantMessageDiagnostic> {
+) -> Option<Box<AssistantMessageDiagnostic>> {
     let mut details = Map::new();
     if let Some(status) = status {
         details.insert("status".into(), Value::from(status));
     }
-    if let Some(code) = error_code.filter(|code| code.ends_with("Exception")) {
-        if let Some(code) = normalize_diagnostic_value(code) {
-            details.insert(
-                "errorCode".into(),
-                Value::from(redact_secret_values(code, [bearer.expose()])),
-            );
-        }
+    if let Some(code) = error_code.filter(|code| code.ends_with("Exception"))
+        && let Some(code) = normalize_diagnostic_value(code)
+    {
+        details.insert(
+            "errorCode".into(),
+            Value::from(redact_secret_values(code, [bearer.expose()])),
+        );
     }
     if let Some(request_id) = request_id.and_then(normalize_diagnostic_value) {
         details.insert(
@@ -992,12 +1049,12 @@ fn failure_diagnostic(
     if details.is_empty() {
         return None;
     }
-    Some(AssistantMessageDiagnostic {
+    Some(Box::new(AssistantMessageDiagnostic {
         kind: "bedrock_response_failure".into(),
         timestamp: crate::stream::accumulator::wall_ms(),
         error: None,
         details: Some(details),
-    })
+    }))
 }
 
 fn format_bedrock_error(
@@ -1014,7 +1071,7 @@ fn format_bedrock_error(
         fields.insert("body".into(), Value::from(body));
     }
     let normalized = normalize_provider_error(core, Some(&Value::Object(fields)));
-    let core = if !normalized.message_carries_body
+    let normalized_core = if !normalized.message_carries_body
         && normalized.status.is_some()
         && normalized.body.is_some()
     {
@@ -1026,14 +1083,17 @@ fn format_bedrock_error(
     } else {
         normalized.message
     };
-    let hint = if core.to_lowercase().contains("data retention mode") {
+    let hint = if normalized_core
+        .to_lowercase()
+        .contains("data retention mode")
+    {
         format!(" See {DATA_RETENTION_DOCS} for supported data retention modes.")
     } else {
         String::new()
     };
     prefix.map_or_else(
-        || format!("{core}{hint}"),
-        |prefix| format!("{prefix}: {core}{hint}"),
+        || format!("{normalized_core}{hint}"),
+        |prefix| format!("{prefix}: {normalized_core}{hint}"),
     )
 }
 
@@ -1050,13 +1110,13 @@ fn exception_prefix(code: &str) -> &str {
 
 fn stream_exception_error(
     exception: StreamException,
-    response_request_id: Option<String>,
+    response_request_id: Option<&str>,
     bearer: &secrecy::SecretString,
 ) -> BedrockStreamError {
     let code = exception.code;
     let prefix = exception.modeled.then(|| exception_prefix(&code));
     let message = format_bedrock_error(&exception.message, prefix, None, None);
-    let diagnostic = failure_diagnostic(None, Some(&code), response_request_id.as_deref(), bearer);
+    let diagnostic = failure_diagnostic(None, Some(&code), response_request_id, bearer);
     BedrockStreamError {
         message: redact_secret_values(message, [bearer.expose()]),
         diagnostic,
@@ -1066,49 +1126,46 @@ fn stream_exception_error(
 fn http_error(
     status: u16,
     body: &str,
-    response_request_id: Option<String>,
+    response_request_id: Option<&str>,
     bearer: &secrecy::SecretString,
 ) -> BedrockStreamError {
     let parsed = crate::json::from_str::<Value>(body)
         .ok()
         .and_then(|value| value.as_object().cloned());
-    let (core, code) = if let Some(object) = parsed {
-        let message = object
-            .get("message")
-            .or_else(|| object.get("Message"))
-            .and_then(Value::as_str)
-            .unwrap_or("UnknownError")
-            .to_owned();
-        let code = object
-            .get("__type")
-            .and_then(Value::as_str)
-            .map(|kind| {
-                kind.rsplit('#')
-                    .next()
-                    .unwrap_or(kind)
-                    .split(':')
-                    .next()
-                    .unwrap_or(kind)
-                    .to_owned()
-            })
-            .or_else(|| Some("Unknown".to_owned()));
-        (message, code)
-    } else {
-        (
-            format!(
-                "expected JSON response body\n  Deserialization error: to see the raw response, inspect the hidden field {{error}}.$response on this object."
-            ),
-            None,
-        )
-    };
+    let (core, code) = parsed.map_or_else(
+        || {
+            (
+                "expected JSON response body\n  Deserialization error: to see the raw response, inspect the hidden field {error}.$response on this object."
+                    .to_owned(),
+                None,
+            )
+        },
+        |object| {
+            let message = object
+                .get("message")
+                .or_else(|| object.get("Message"))
+                .and_then(Value::as_str)
+                .unwrap_or("UnknownError")
+                .to_owned();
+            let code = object
+                .get("__type")
+                .and_then(Value::as_str)
+                .map(|kind| {
+                    kind.rsplit('#')
+                        .next()
+                        .unwrap_or(kind)
+                        .split(':')
+                        .next()
+                        .unwrap_or(kind)
+                        .to_owned()
+                })
+                .or_else(|| Some("Unknown".to_owned()));
+            (message, code)
+        },
+    );
     let prefix = code.as_deref().map(exception_prefix);
     let message = format_bedrock_error(&core, prefix, Some(status), None);
-    let diagnostic = failure_diagnostic(
-        Some(status),
-        code.as_deref(),
-        response_request_id.as_deref(),
-        bearer,
-    );
+    let diagnostic = failure_diagnostic(Some(status), code.as_deref(), response_request_id, bearer);
     BedrockStreamError {
         message: redact_secret_values(message, [bearer.expose()]),
         diagnostic,

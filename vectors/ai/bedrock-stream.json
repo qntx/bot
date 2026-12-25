@@ -1584,6 +1584,240 @@
       }
     },
     {
+      "name": "missing-stop-open",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAACZAAAAV0w7Xl8NOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "bw==",
+        "bnQ=",
+        "ZW50Qmw=",
+        "b2NrSW5kZXgiOjAsImRlbHQ=",
+        "YSI6eyJ0ZXh0IjoicGFydGlhbCJ9fSv3PpQ="
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "text": "partial"
+            },
+            "contentBlockIndex": 0
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "partial"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "partial"
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Bedrock stream ended without a stop reason",
+        "diagnostics": [
+          {
+            "type": "bedrock_response_failure",
+            "details": {
+              "requestId": "rid-missing-stop-open"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "name": "redacted-failure",
+      "chunks": [
+        "AA==",
+        "AAA=",
+        "dgAAAFI=",
+        "ltX63g06bWVzc2FnZS10eXA=",
+        "ZQcABWV2ZW50CzpldmVudC10eXBlBwAMbWVzc2FnZVN0YXJ0DTpjb250ZW50LXR5cGUHABBhcHBsaWNhdGlvbg==",
+        "L2pz",
+        "b257InJvbGUiOiJhc3Npc3RhbnQifRzGvhgAAACsAAAAVyX6aakNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImM=",
+        "bw==",
+        "bnQ=",
+        "ZW50Qmw=",
+        "b2NrSW5kZXgiOjAsImRlbHQ=",
+        "YSI6eyJyZWFzb25pbmdDb250ZW50Ijp7InRleHQiOiJ0aGluayJ9fX06YZqGAAAAugAAAFfKWguLDTptZXNzYQ==",
+        "Z2Ut",
+        "dHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udGVudEJsb2NrRGVsdGENOmNvbnRlbnQtdHlwZQcAEGFwcGxpY2F0aW9uL2pzb257ImNvbnRlbnRCbG9ja0luZGV4IjowLCJkZWx0YSI6eyJyZWFzb25pbmdDb250ZW50Ijo=",
+        "ew==",
+        "InI=",
+        "ZWRhY3Q=",
+        "ZWRDb250ZW50IjoiQUFFQ0E=",
+        "dz09In19fWOunn8AAAC2AAAAVw+q5ooNOm1lc3NhZ2UtdHlwZQcABWV2ZW50CzpldmVudC10eXBlBwARY29udA==",
+        "ZW50",
+        "QmxvY2tEZWx0YQ06Y29udGVudC10eXBlBwAQYXBwbGljYXRpb24vanNvbnsiY29udGVudEJsb2NrSW5kZXgiOjAsImRlbHRhIjp7InJlYXNvbmluZ0NvbnRlbnQiOnsicmVkYWN0ZWRDb250ZW50IjoiQkFVPSJ9fX28aDDd"
+      ],
+      "requests": [
+        {
+          "path": "/model/anthropic.claude-sonnet-4-5-v1%3A0/converse-stream",
+          "method": "POST",
+          "headers": {
+            "authorization": "<redacted>",
+            "content-type": "application/json",
+            "x-custom": "vector"
+          },
+          "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
+        }
+      ],
+      "providerEvents": [
+        {
+          "messageStart": {
+            "role": "assistant"
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "reasoningContent": {
+                "text": "think"
+              }
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "reasoningContent": {
+                "redactedContent": "AAECAw=="
+              }
+            },
+            "contentBlockIndex": 0
+          }
+        },
+        {
+          "contentBlockDelta": {
+            "delta": {
+              "reasoningContent": {
+                "redactedContent": "BAU="
+              }
+            },
+            "contentBlockIndex": 0
+          }
+        }
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "thinking_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "think"
+        },
+        {
+          "type": "thinking_delta",
+          "contentIndex": 0,
+          "delta": "[Reasoning redacted]"
+        },
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "think[Reasoning redacted]",
+            "thinkingSignature": "AAECAwQF",
+            "redacted": true
+          }
+        ],
+        "api": "bedrock-converse-stream",
+        "provider": "amazon-bedrock",
+        "model": "anthropic.claude-sonnet-4-5-v1:0",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "Bedrock stream ended without a stop reason",
+        "diagnostics": [
+          {
+            "type": "bedrock_response_failure",
+            "details": {
+              "requestId": "rid-redacted-failure"
+            }
+          }
+        ]
+      }
+    },
+    {
       "name": "malformed-json",
       "chunks": [
         "AA==",

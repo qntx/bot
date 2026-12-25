@@ -184,6 +184,22 @@ const redacted = Buffer.concat([
   metadata({ inputTokens: 4, outputTokens: 9 }),
 ]);
 
+const redactedFailure = Buffer.concat([
+  messageStart,
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { text: "think" } },
+  }),
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { redactedContent: "AAECAw==" } },
+  }),
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { redactedContent: "BAU=" } },
+  }),
+]);
+
 const simple = Buffer.concat([
   messageStart,
   textDelta(0, "hi"),
@@ -261,6 +277,11 @@ const cases: Case[] = [
     name: "missing-stop",
     chunks: split(Buffer.concat([messageStart, textDelta(0, "partial"), blockStop(0)])),
   },
+  {
+    name: "missing-stop-open",
+    chunks: split(Buffer.concat([messageStart, textDelta(0, "partial")])),
+  },
+  { name: "redacted-failure", chunks: split(redactedFailure) },
   {
     name: "malformed-json",
     chunks: split(Buffer.concat([messageStart, rawFrame("contentBlockDelta", "{bad")])),

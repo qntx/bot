@@ -1,4 +1,4 @@
-//! Replays the Bedrock binary EventStream vectors through the bearer transport.
+//! Replays the Bedrock binary `EventStream` vectors through the bearer transport.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -76,15 +76,15 @@ async fn serve_case(case: &Value) -> ServedCase {
                 let mut headers = HashMap::new();
                 let mut content_length = 0_usize;
                 for line in lines {
-                    let Some((name, value)) = line.split_once(':') else {
+                    let Some((header_name, value)) = line.split_once(':') else {
                         continue;
                     };
-                    let name = name.to_ascii_lowercase();
+                    let lower_name = header_name.to_ascii_lowercase();
                     let value = value.trim().to_owned();
-                    if name == "content-length" {
+                    if lower_name == "content-length" {
                         content_length = value.parse().unwrap_or(0);
                     }
-                    headers.insert(name, value);
+                    headers.insert(lower_name, value);
                 }
                 let body_start = head_end + 4;
                 if received.len() >= body_start + content_length {
@@ -237,10 +237,19 @@ fn compare_requests(case: &Value, captured: Option<CapturedRequest>) {
             let captured = captured.unwrap_or_else(|| panic!("missing captured request"));
             assert_eq!(
                 captured.method,
-                expected["method"].as_str().unwrap_or_default()
+                expected["method"].as_str().unwrap_or_default(),
+                "request method"
             );
-            assert_eq!(captured.path, expected["path"].as_str().unwrap_or_default());
-            assert_eq!(captured.body, expected["body"].as_str().unwrap_or_default());
+            assert_eq!(
+                captured.path,
+                expected["path"].as_str().unwrap_or_default(),
+                "request path"
+            );
+            assert_eq!(
+                captured.body,
+                expected["body"].as_str().unwrap_or_default(),
+                "request body"
+            );
             let mut selected = JsonMap::new();
             for name in ["authorization", "content-type", "x-custom", "x-amz-date"] {
                 if let Some(value) = captured.headers.get(name) {
