@@ -877,8 +877,8 @@ impl TerminalStatus {
 
 /// JavaScript array-to-string conversion over plain JSON values. Nested
 /// arrays recurse rather than becoming objects; null elements are empty.
-fn js_array_display(values: &[Value]) -> String {
-    values
+fn js_array_display(items: &[Value]) -> String {
+    items
         .iter()
         .map(|value| match value {
             Value::Null => String::new(),
@@ -887,7 +887,7 @@ fn js_array_display(values: &[Value]) -> String {
                 crate::text::js_number_to_string(value.as_f64().unwrap_or(f64::NAN))
             }
             Value::String(value) => value.clone(),
-            Value::Array(values) => js_array_display(values),
+            Value::Array(nested) => js_array_display(nested),
             Value::Object(_) => String::from("[object Object]"),
         })
         .collect::<Vec<_>>()
