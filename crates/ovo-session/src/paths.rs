@@ -65,7 +65,7 @@ pub(crate) fn file_name(iso_timestamp: &str, id: &str) -> String {
 }
 
 /// Lexically normalize a host path without touching the filesystem.
-pub(crate) fn lexical(path: &Path) -> PathBuf {
+fn lexical(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
@@ -92,7 +92,6 @@ fn expand_home(path: &Path, home: &Path) -> PathBuf {
 /// `home`, then lexically removing `.` and resolving `..` as Node `resolve`.
 pub(crate) fn resolve_host_path(input: &Path, base: &Path, home: &Path) -> PathBuf {
     let input = expand_home(input, home);
-    let base = expand_home(base, home);
     if input.is_absolute() {
         lexical(&input)
     } else {

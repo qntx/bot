@@ -31,7 +31,7 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -848,30 +848,84 @@ fn same_file_metadata(_left: &fs::Metadata, _right: &fs::Metadata) -> bool {
     false
 }
 
-fn files_alias(output: &Path, source: &Path) -> bool {
-    if let (Ok(output), Ok(source)) = (fs::metadata(output), fs::metadata(source)) {
-        if output.is_file() && source.is_file() && same_file_metadata(&output, &source) {
-            return true;
-        }
-    }
-    match (fs::canonicalize(output), fs::canonicalize(source)) {
-        (Ok(output), Ok(source)) => paths::paths_equal(&output, &source),
-        _ => false,
+fn metadata_if_file(path: &Path) -> Result<Option<fs::Metadata>, BranchExportError> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(export_io(path, error)),
     }
 }
 
-fn check_export_destination(
-    output: &Path,
-    source: Option<&Path>,
-    cwd: &Path,
-    home: &Path,
-) -> Result<(), BranchExportError> {
+fn resolve_missing_path(path: &Path) -> std::io::Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path must be absolute",
+        ));
+    }
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(part) => {
+                resolved.push(part);
+                match fs::symlink_metadata(&resolved) {
+                    Ok(_) => {
+                        resolved = fs::canonicalize(&resolved)?;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+fn resolved_file_location(path: &Path) -> std::io::Result<PathBuf> {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::absolute(path)?
+    };
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path has no parent directory",
+        )
+    })?;
+    let file_name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name")
+    })?;
+    Ok(resolve_missing_path(parent)?.join(file_name))
+}
+
+fn paths_alias(output: &Path, source: &Path) -> Result<bool, BranchExportError> {
+    let output_metadata = metadata_if_file(output)?;
+    let source_metadata = metadata_if_file(source)?;
+    if let (Some(output), Some(source)) = (&output_metadata, &source_metadata) {
+        if same_file_metadata(output, source) {
+            return Ok(true);
+        }
+    }
+    let output_location =
+        resolved_file_location(output).map_err(|error| export_io(output, error))?;
+    let source_location =
+        resolved_file_location(source).map_err(|error| export_io(source, error))?;
+    Ok(paths::paths_equal(&output_location, &source_location))
+}
+
+fn check_export_destination(output: &Path, source: Option<&Path>) -> Result<(), BranchExportError> {
     if let Some(source) = source {
-        let source_path = paths::resolve_host_path(source, cwd, home);
-        if paths::paths_equal(output, &source_path) || files_alias(output, &source_path) {
+        if paths_alias(output, source)? {
             return Err(BranchExportError::SourceConflict {
                 output: output.to_path_buf(),
-                source_file: source_path,
+                source_file: source.to_path_buf(),
             });
         }
     }
@@ -896,16 +950,6 @@ fn check_export_destination(
     Ok(())
 }
 
-#[cfg(unix)]
-fn sync_dir(path: &Path) -> std::io::Result<()> {
-    fs::File::open(path)?.sync_all()
-}
-
-#[cfg(not(unix))]
-fn sync_dir(_path: &Path) -> std::io::Result<()> {
-    Ok(())
-}
-
 fn publish_export(path: &Path, parent: &Path, bytes: &[u8]) -> Result<(), BranchExportError> {
     fs::create_dir_all(parent).map_err(|error| export_io(path, error))?;
     let mut temporary =
@@ -919,8 +963,8 @@ fn publish_export(path: &Path, parent: &Path, bytes: &[u8]) -> Result<(), Branch
         .map_err(|error| export_io(path, error))?;
     temporary
         .persist(path)
-        .map_err(|error| export_io(path, error.error))?;
-    sync_dir(parent).map_err(|error| export_io(path, error))
+        .map(|_| ())
+        .map_err(|error| export_io(path, error.error))
 }
 
 fn default_export_file_name(timestamp: &str) -> String {
@@ -1024,7 +1068,7 @@ impl SessionManager {
                 ),
             ));
         };
-        check_export_destination(&output, self.session_file(), &cwd, &home)?;
+        check_export_destination(&output, self.session_file())?;
         publish_export(&output, parent, serialization.jsonl.as_bytes())?;
         Ok(output)
     }

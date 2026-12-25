@@ -211,7 +211,9 @@ fn branch_export_round_trips() {
     );
 
     let duplicate = session
-        .serialize_branch(move |_parent, timestamp| vec![trailing_entry(&root_id, None, timestamp)])
+        .serialize_branch(move |parent, timestamp| {
+            vec![trailing_entry(&root_id, parent, timestamp)]
+        })
         .expect_err("duplicate trailing id is rejected");
     assert!(matches!(
         duplicate,
@@ -492,7 +494,7 @@ fn branch_export_round_trips() {
             &cwd,
             &home,
             Some(&invalid_output),
-            move |_parent, timestamp| vec![trailing_entry(&duplicate_output_id, None, timestamp)],
+            move |parent, timestamp| vec![trailing_entry(&duplicate_output_id, parent, timestamp)],
         )
         .expect_err("duplicate output trailing id is rejected");
     assert!(matches!(
@@ -500,6 +502,34 @@ fn branch_export_round_trips() {
         BranchExportError::InvalidEntry {
             reason: InvalidTrailingEntry::DuplicateId(_),
             ..
+        }
+    ));
+    let malformed_output = persisted
+        .export_jsonl(&cwd, &home, Some(&invalid_output), |parent, timestamp| {
+            let mut map = trailing_entry("bad-output-shape", parent, timestamp).into_map();
+            map.insert("type".to_owned(), Value::String("message".to_owned()));
+            vec![Entry::from_map(map)]
+        })
+        .expect_err("malformed output trailing entry is rejected");
+    assert!(matches!(
+        malformed_output,
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::Malformed(_),
+        }
+    ));
+    let missing_timestamp_output = persisted
+        .export_jsonl(&cwd, &home, Some(&invalid_output), |parent, timestamp| {
+            let mut map = trailing_entry("bad-output-time", parent, timestamp).into_map();
+            map.shift_remove("timestamp");
+            vec![Entry::from_map(map)]
+        })
+        .expect_err("timestampless output trailing entry is rejected");
+    assert!(matches!(
+        missing_timestamp_output,
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::MissingTimestamp,
         }
     ));
     assert_eq!(
@@ -543,6 +573,82 @@ fn branch_export_round_trips() {
         fs::read(&source_file).expect("source after aliases"),
         source_before
     );
+
+    let actual_dir = temp.path().join("actual");
+    let nested_dir = actual_dir.join("nested");
+    fs::create_dir_all(&nested_dir).expect("nested actual dir");
+    let parent_link = temp.path().join("parent-link");
+    std::os::unix::fs::symlink(&nested_dir, &parent_link).expect("parent symlink");
+    let mut linked_options = CreateOptions::default();
+    linked_options.session_dir = Some(parent_link.join(".."));
+    linked_options.id = Some("linked-source".to_owned());
+    let mut linked = store
+        .create("/project", linked_options)
+        .expect("create linked-dir session");
+    linked
+        .append(NewEntry::Message(user("linked root")))
+        .expect("append linked root");
+    let linked_source = linked
+        .session_file()
+        .expect("linked source file")
+        .to_path_buf();
+    let linked_before = fs::read(&linked_source).expect("linked source bytes");
+    let canonical_alias =
+        actual_dir.join(linked_source.file_name().expect("linked source file name"));
+    let lexical_alias = linked
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&canonical_alias),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect_err("lexically ambiguous source alias is rejected");
+    assert!(matches!(
+        lexical_alias,
+        BranchExportError::SourceConflict { .. }
+    ));
+    assert_eq!(
+        fs::read(&linked_source).expect("linked source after rejected export"),
+        linked_before
+    );
+
+    let unflushed_dir = temp.path().join("unflushed-real");
+    fs::create_dir_all(&unflushed_dir).expect("unflushed session dir");
+    let unflushed_link = temp.path().join("unflushed-link");
+    std::os::unix::fs::symlink(&unflushed_dir, &unflushed_link).expect("unflushed dir symlink");
+    let mut unflushed_options = CreateOptions::default();
+    unflushed_options.session_dir = Some(unflushed_dir.clone());
+    unflushed_options.id = Some("unflushed-source".to_owned());
+    let mut unflushed = store
+        .create("/project", unflushed_options)
+        .expect("create unflushed session");
+    let unflushed_source = unflushed
+        .session_file()
+        .expect("unflushed source path")
+        .to_path_buf();
+    assert!(!unflushed_source.exists());
+    let unflushed_output = unflushed_link.join(
+        unflushed_source
+            .file_name()
+            .expect("unflushed source file name"),
+    );
+    let unflushed_alias = unflushed
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&unflushed_output),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect_err("missing source alias through its directory is rejected");
+    assert!(matches!(
+        unflushed_alias,
+        BranchExportError::SourceConflict { .. }
+    ));
+    assert!(!unflushed_source.exists());
+    unflushed
+        .append(NewEntry::Message(user("first after rejected export")))
+        .expect("first append still writes the reserved source");
+    assert!(unflushed_source.is_file());
 
     #[cfg(unix)]
     {
@@ -658,6 +764,75 @@ fn branch_export_round_trips() {
                 .expect("restore protected directory");
         }
     }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let rename_only_dir = temp.path().join("rename-only");
+        fs::create_dir_all(&rename_only_dir).expect("rename-only dir");
+        let rename_only_output = rename_only_dir.join("export.jsonl");
+        fs::write(
+            &rename_only_output,
+            b"previous
+",
+        )
+        .expect("rename-only previous output");
+        fs::set_permissions(&rename_only_dir, fs::Permissions::from_mode(0o300))
+            .expect("make directory rename-only");
+        let renamed = persisted.export_jsonl(
+            &cwd,
+            &home,
+            Some(&rename_only_output),
+            |_parent, _timestamp| Vec::new(),
+        );
+        fs::set_permissions(&rename_only_dir, fs::Permissions::from_mode(0o700))
+            .expect("restore rename-only directory");
+        let renamed = renamed.expect("rename-only directory export succeeds");
+        assert_eq!(renamed, rename_only_output);
+        assert_ne!(
+            fs::read(&renamed).expect("rename-only export bytes"),
+            b"previous
+"
+        );
+    }
+
+    let malformed_shape = |mutate: fn(&mut Map<String, Value>)| {
+        memory_manager
+            .session()
+            .serialize_branch(|parent, timestamp| {
+                let mut map = trailing_entry("bad-shape", parent, timestamp).into_map();
+                mutate(&mut map);
+                vec![Entry::from_map(map)]
+            })
+            .expect_err("malformed trailing entry is rejected")
+    };
+    assert!(matches!(
+        malformed_shape(|map| {
+            map.shift_remove("type");
+        }),
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::Malformed(_),
+        }
+    ));
+    assert!(matches!(
+        malformed_shape(|map| {
+            map.shift_remove("timestamp");
+        }),
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::MissingTimestamp,
+        }
+    ));
+    assert!(matches!(
+        malformed_shape(|map| {
+            map.insert("type".to_owned(), Value::String("message".to_owned()));
+        }),
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::Malformed(_),
+        }
+    ));
 
     for case in vector_cases("vectors/session/export.json") {
         assert_upstream_vector(&case);
