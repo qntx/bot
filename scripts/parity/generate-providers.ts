@@ -310,6 +310,17 @@ async function flushFederationPromises(): Promise<void> {
   });
 }
 
+const waitForExchanges = async (recorded: FederationRecorded, count: number) => {
+  for (let attempt = 0; attempt < 1000; attempt += 1) {
+    if (recorded.exchanges.length >= count) {
+      return;
+    }
+    // oxlint-disable-next-line no-await-in-loop -- bounded wait for the recorded request edge
+    await flushFederationPromises();
+  }
+  throw new Error(`federation exchange did not start: ${recorded.exchanges.length}/${count}`);
+};
+
 /** Capture one SDK 0.129.0 federation/cache scenario through pi's real adapter. */
 async function captureAnthropicFederation(provider: Provider): Promise<Json> {
   const directory = mkdtempSync(join(tmpdir(), "ovo-federation-vector-"));
@@ -418,10 +429,7 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
       await start("ws").result();
       await flushFederationPromises();
       await start("ws").result();
-      while (recorded.exchanges.length < 2) {
-        // oxlint-disable-next-line no-await-in-loop -- waits for the recorded request edge
-        await flushFederationPromises();
-      }
+      await waitForExchanges(recorded, 2);
       releaseSecondExchange();
       await flushFederationPromises();
       await start("ws").result();
@@ -435,10 +443,7 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
       await flushFederationPromises();
     } else if (scenario.driver === "late-config") {
       const old = start("ws");
-      while (recorded.exchanges.length === 0) {
-        // oxlint-disable-next-line no-await-in-loop -- waits for the recorded request edge
-        await flushFederationPromises();
-      }
+      await waitForExchanges(recorded, 1);
       await start("changed").result();
       releaseFirstExchange();
       await old.result();
@@ -446,10 +451,7 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
       await flushFederationPromises();
     } else {
       const old = start("ws");
-      while (recorded.exchanges.length === 0) {
-        // oxlint-disable-next-line no-await-in-loop -- waits for the recorded request edge
-        await flushFederationPromises();
-      }
+      await waitForExchanges(recorded, 1);
       await start("changed").result();
       await start("ws").result();
       releaseFirstExchange();

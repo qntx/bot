@@ -45,7 +45,11 @@ pub fn builtin_providers(
 ) -> Result<Vec<SpecProvider>, ModelsError> {
     Ok(vec![
         ant_ling(http)?,
-        anthropic_with_injection(http, AnthropicMessagesSettings::default(), env, file_read)?,
+        anthropic_inner(
+            http,
+            AnthropicMessagesSettings::default(),
+            Some((env, file_read)),
+        )?,
         azure(http, env)?,
         baseten(http)?,
         cerebras(http)?,
@@ -121,17 +125,6 @@ pub fn anthropic_with_settings(
 }
 
 type FederationInjection<'a> = (&'a Arc<dyn Env>, &'a Arc<dyn FileRead>);
-
-/// The Anthropic provider used by `builtinProviders`, with the host's env
-/// and file-read capabilities available to workload identity federation.
-fn anthropic_with_injection(
-    http: &Arc<HttpClient>,
-    settings: AnthropicMessagesSettings,
-    env: &Arc<dyn Env>,
-    file_read: &Arc<dyn FileRead>,
-) -> Result<SpecProvider, ModelsError> {
-    anthropic_inner(http, settings, Some((env, file_read)))
-}
 
 fn anthropic_inner(
     http: &Arc<HttpClient>,

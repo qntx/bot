@@ -5,7 +5,7 @@
 //! memory, and renewed with the SDK's two-tier thresholds. Nothing is
 //! persisted and error text never carries the file path or assertion.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -86,8 +86,8 @@ pub(crate) fn config_from_env(
 
 /// A token returned by the exchange.
 #[derive(Clone)]
-struct AccessToken {
-    token: String,
+pub(crate) struct AccessToken {
+    pub(crate) token: String,
     /// Unix epoch seconds; fractional because `expires_in` may be fractional.
     expires_at: f64,
 }
@@ -98,6 +98,13 @@ impl std::fmt::Debug for AccessToken {
             .field("token", &"<redacted>")
             .field("expires_at", &self.expires_at)
             .finish()
+    }
+}
+
+impl AccessToken {
+    /// Whether the credential is still inside its service-declared lifetime.
+    pub(crate) fn is_current(&self) -> bool {
+        self.expires_at > now_seconds()
     }
 }
 
@@ -132,12 +139,10 @@ pub(crate) enum FederationError {
         message: String,
     },
     /// The token endpoint returned an error status.
-    #[error("Token endpoint error (status {status}): {body}")]
+    #[error("Token endpoint error (status {status})")]
     ExchangeStatus {
         /// HTTP status.
         status: u16,
-        /// RFC 6749 fields or bounded redacted text.
-        body: String,
     },
     /// A successful response was not JSON.
     #[error("Token endpoint returned non-JSON response (status {status})")]
@@ -146,17 +151,11 @@ pub(crate) enum FederationError {
         status: u16,
     },
     /// A successful response had no nonempty access token.
-    #[error("Token endpoint response missing access_token: {body}")]
-    TokenResponseMissingAccessToken {
-        /// RFC 6749 fields or bounded redacted text.
-        body: String,
-    },
+    #[error("Token endpoint response missing access_token")]
+    TokenResponseMissingAccessToken,
     /// A successful response named a non-Bearer token type.
-    #[error("Token endpoint response: unsupported token_type {token_type:?} (want Bearer)")]
-    TokenResponseUnsupportedType {
-        /// The endpoint's token type, redacted.
-        token_type: String,
-    },
+    #[error("Token endpoint response: unsupported token_type (want Bearer)")]
+    TokenResponseUnsupportedType,
     /// A successful response had no finite positive lifetime.
     #[error("Token endpoint response missing or invalid expires_in")]
     TokenResponseInvalidLifetime,
@@ -187,17 +186,15 @@ struct CacheKey {
 
 struct CurrentCache {
     key: CacheKey,
-    generation: u64,
     cached: Option<AccessToken>,
     pending: Option<Arc<PendingExchange>>,
     last_advisory_error: f64,
 }
 
 impl CurrentCache {
-    const fn new(key: CacheKey, generation: u64) -> Self {
+    const fn new(key: CacheKey) -> Self {
         Self {
             key,
-            generation,
             cached: None,
             pending: None,
             last_advisory_error: 0.0,
@@ -207,7 +204,6 @@ impl CurrentCache {
 
 #[derive(Default)]
 struct CacheState {
-    generation: u64,
     current: Option<CurrentCache>,
 }
 
@@ -217,12 +213,13 @@ type SharedExchange = Shared<BoxFuture<'static, ExchangeResult>>;
 /// What the cache decided for one caller before any wait begins.
 enum TokenAcquisition {
     /// A still-usable bearer token.
-    Cached(String),
+    Cached(AccessToken),
     /// The shared exchange the caller must wait for, plus its cancellation share.
     Wait(SharedExchange, ExchangeWaiter),
 }
 
 struct PendingExchange {
+    id: u64,
     shared: SharedExchange,
     cancel: CancellationToken,
     waiters: AtomicUsize,
@@ -233,27 +230,40 @@ struct PendingExchange {
 /// cancellation or stream teardown. Once the last caller of a caller-started
 /// exchange is gone, the HTTP exchange is cancelled too.
 struct ExchangeWaiter {
+    state: Arc<Mutex<CacheState>>,
     pending: Arc<PendingExchange>,
 }
 
 impl Drop for ExchangeWaiter {
     fn drop(&mut self) {
-        if self.pending.waiters.fetch_sub(1, Ordering::AcqRel) == 1
-            && self.pending.cancel_with_waiters
+        let mut state = lock_cache(&self.state);
+        if self.pending.waiters.fetch_sub(1, Ordering::AcqRel) != 1
+            || !self.pending.cancel_with_waiters
         {
-            self.pending.cancel.cancel();
+            return;
         }
+        if let Some(current) = state.current.as_mut()
+            && current
+                .pending
+                .as_ref()
+                .is_some_and(|pending| Arc::ptr_eq(pending, &self.pending))
+        {
+            current.pending = None;
+        }
+        drop(state);
+        self.pending.cancel.cancel();
     }
 }
 
 /// Federation token acquisition shared by one `AnthropicMessagesApi` clone
 /// family. The only retained state is the current configuration's token and
-/// in-flight exchange; a configuration change increments the generation so a
-/// late completion for old configuration cannot install its token.
+/// in-flight exchange; each exchange has one identity so a late completion
+/// cannot install or clear the state of its replacement.
 pub(crate) struct FederationTokens {
     http: Arc<HttpClient>,
     files: Arc<dyn FileRead>,
     state: Arc<Mutex<CacheState>>,
+    next_exchange: Arc<AtomicU64>,
 }
 
 impl Clone for FederationTokens {
@@ -262,6 +272,7 @@ impl Clone for FederationTokens {
             http: Arc::clone(&self.http),
             files: Arc::clone(&self.files),
             state: Arc::clone(&self.state),
+            next_exchange: Arc::clone(&self.next_exchange),
         }
     }
 }
@@ -279,6 +290,7 @@ impl FederationTokens {
             http,
             files,
             state: Arc::new(Mutex::new(CacheState::default())),
+            next_exchange: Arc::new(AtomicU64::new(1)),
         }
     }
 
@@ -293,7 +305,7 @@ impl FederationTokens {
         base_url: &str,
         config: &FederationConfig,
         signal: &CancellationToken,
-    ) -> Result<String, FederationError> {
+    ) -> Result<AccessToken, FederationError> {
         if signal.is_cancelled() {
             return Err(FederationError::Aborted);
         }
@@ -311,7 +323,7 @@ impl FederationTokens {
             result = shared => result,
         };
         drop(waiter);
-        result.map(|token| token.token)
+        result
     }
 
     /// Choose a cached token or join/start the current exchange while the
@@ -323,24 +335,28 @@ impl FederationTokens {
             .as_ref()
             .is_some_and(|current| current.key != *key)
         {
-            state.generation = state.generation.wrapping_add(1);
             state.current = None;
         }
-        let generation = state.generation;
         let current = state
             .current
-            .get_or_insert_with(|| CurrentCache::new(key.clone(), generation));
+            .get_or_insert_with(|| CurrentCache::new(key.clone()));
         let acquisition = if let Some(token) = self.cached_or_start_advisory(current, now) {
             TokenAcquisition::Cached(token)
         } else {
-            let pending = current.pending.get_or_insert_with(|| {
-                self.start_exchange(&current.key, current.generation, false)
-            });
+            let pending = if let Some(pending) = current.pending.as_ref() {
+                Arc::clone(pending)
+            } else {
+                let (pending, start) = self.start_exchange(&current.key, false);
+                current.pending = Some(Arc::clone(&pending));
+                let _ignored = start.send(());
+                pending
+            };
             pending.waiters.fetch_add(1, Ordering::AcqRel);
             TokenAcquisition::Wait(
                 pending.shared.clone(),
                 ExchangeWaiter {
-                    pending: Arc::clone(pending),
+                    state: Arc::clone(&self.state),
+                    pending: Arc::clone(&pending),
                 },
             )
         };
@@ -348,13 +364,38 @@ impl FederationTokens {
         acquisition
     }
 
+    /// Forget `rejected` after the endpoint refuses it, but only when it is
+    /// still the cached credential for this exact configuration. A newer
+    /// token won by a concurrent renewal must survive a late rejection of
+    /// the old one.
+    pub(crate) fn invalidate(&self, base_url: &str, config: &FederationConfig, rejected: &str) {
+        let key = CacheKey {
+            base_url: base_url.trim_end_matches('/').to_owned(),
+            config: config.clone(),
+        };
+        let mut state = lock_cache(&self.state);
+        if let Some(current) = state.current.as_mut()
+            && current.key == key
+            && current
+                .cached
+                .as_ref()
+                .is_some_and(|cached| cached.token == rejected)
+        {
+            current.cached = None;
+        }
+    }
+
     /// The cache-hit half of the SDK renewal policy. Advisory renewal starts
     /// in the background and the caller keeps the stale-but-valid token.
-    fn cached_or_start_advisory(&self, current: &mut CurrentCache, now: f64) -> Option<String> {
+    fn cached_or_start_advisory(
+        &self,
+        current: &mut CurrentCache,
+        now: f64,
+    ) -> Option<AccessToken> {
         let cached = current.cached.as_ref()?;
         let remaining = cached.expires_at - now;
         if remaining > ADVISORY_REFRESH_THRESHOLD_SECONDS {
-            return Some(cached.token.clone());
+            return Some(cached.clone());
         }
         if remaining <= MANDATORY_REFRESH_THRESHOLD_SECONDS {
             return None;
@@ -362,46 +403,47 @@ impl FederationTokens {
         if current.pending.is_none()
             && now - current.last_advisory_error >= ADVISORY_REFRESH_BACKOFF_SECONDS
         {
-            current.pending = Some(self.start_exchange(&current.key, current.generation, true));
+            let (pending, start) = self.start_exchange(&current.key, true);
+            current.pending = Some(pending);
+            let _ignored = start.send(());
         }
-        Some(cached.token.clone())
+        Some(cached.clone())
     }
 
-    /// Start one exchange task and expose its cloneable result to every
-    /// waiter. `advisory` records failure backoff without making callers fail.
+    /// Prepare one exchange task and expose its cloneable result to every
+    /// waiter. The returned sender releases it only after the pending entry is
+    /// installed, so a fast completion cannot retire state it never owned.
+    /// `advisory` records failure backoff without making callers fail.
     fn start_exchange(
         &self,
         key: &CacheKey,
-        generation: u64,
         advisory: bool,
-    ) -> Arc<PendingExchange> {
+    ) -> (Arc<PendingExchange>, tokio::sync::oneshot::Sender<()>) {
+        let id = self.next_exchange.fetch_add(1, Ordering::Relaxed);
+        let (start, started) = tokio::sync::oneshot::channel();
         let cancel = CancellationToken::new();
         let exchange_cancel = cancel.clone();
         let http = Arc::clone(&self.http);
         let files = Arc::clone(&self.files);
         let state = Arc::clone(&self.state);
         let run_key = key.clone();
-        let finish_key = key.clone();
         let join = tokio::spawn(async move {
-            let exchange = exchange_token(
-                &http,
-                &run_key.base_url,
-                &run_key.config,
-                &files,
-                &exchange_cancel,
-            );
-            let result = match tokio::time::timeout(EXCHANGE_DEADLINE, exchange).await {
-                Ok(result) => result,
-                Err(_elapsed) => Err(FederationError::ExchangeTimeout),
+            let result = if started.await.is_ok() {
+                let exchange = exchange_token(
+                    &http,
+                    &run_key.base_url,
+                    &run_key.config,
+                    &files,
+                    &exchange_cancel,
+                );
+                match tokio::time::timeout(EXCHANGE_DEADLINE, exchange).await {
+                    Ok(result) => result,
+                    Err(_elapsed) => Err(FederationError::ExchangeTimeout),
+                }
+            } else {
+                Err(FederationError::ExchangeTask)
             };
-            finish_exchange(
-                &state,
-                &finish_key,
-                generation,
-                &result,
-                advisory,
-                now_seconds(),
-            );
+            finish_exchange(&state, id, &result, advisory, now_seconds());
             result
         });
         let shared = async move {
@@ -412,35 +454,39 @@ impl FederationTokens {
         }
         .boxed()
         .shared();
-        Arc::new(PendingExchange {
-            shared,
-            cancel,
-            waiters: AtomicUsize::new(0),
-            cancel_with_waiters: !advisory,
-        })
+        (
+            Arc::new(PendingExchange {
+                id,
+                shared,
+                cancel,
+                waiters: AtomicUsize::new(0),
+                cancel_with_waiters: !advisory,
+            }),
+            start,
+        )
     }
 }
 
-/// Commit a completed exchange only when it still belongs to the current
-/// generation and configuration. Dropping `pending` here is what lets the
-/// next caller start another exchange; when the generation is stale neither
-/// the token nor the pending slot of the new configuration is touched.
+/// Commit a completed exchange only while its exact pending entry is still
+/// installed. Cancellation retirement detaches that entry under the same
+/// lock acquisition uses, so a stale completion can neither install a token
+/// nor clear its replacement.
 fn finish_exchange(
     state: &Arc<Mutex<CacheState>>,
-    key: &CacheKey,
-    generation: u64,
+    pending_id: u64,
     result: &ExchangeResult,
     advisory: bool,
     now: f64,
 ) {
     let mut state = lock_cache(state);
-    if state.generation != generation {
-        return;
-    }
     let Some(current) = state.current.as_mut() else {
         return;
     };
-    if current.key != *key {
+    if current
+        .pending
+        .as_ref()
+        .is_none_or(|pending| pending.id != pending_id)
+    {
         return;
     }
     current.pending = None;
@@ -532,25 +578,22 @@ async fn exchange_token(
         ("anthropic-beta", beta.as_str()),
         ("user-agent", user_agent.as_str()),
     ];
-    let policy = crate::http::client::RequestPolicy {
-        timeout: EXCHANGE_DEADLINE,
-        max_retries: 0,
-        max_retry_delay_ms: None,
-    };
     let response = http
-        .post_json(
+        .send_single(
             &url,
             &bytes::Bytes::from(body),
             &headers,
-            &policy,
+            EXCHANGE_DEADLINE,
             signal,
-            &crate::http::retry::jitter,
         )
         .await
-        .map_err(|error| exchange_send_error(error, &assertion))?;
+        .map_err(exchange_send_error)?;
     let status = response.status().as_u16();
+    if !response_status_success(status) {
+        return Err(FederationError::ExchangeStatus { status });
+    }
     let bytes = read_bounded_body(response, signal).await?;
-    parse_token_response(&bytes, &assertion, now_seconds(), status)
+    parse_token_response(&bytes, now_seconds(), status)
 }
 
 /// `requireSecureTokenEndpoint`: HTTPS everywhere except loopback HTTP.
@@ -606,10 +649,10 @@ async fn read_bounded_body(
     Ok(body.freeze())
 }
 
-/// `parseTokenResponse` plus the federation `expires_in` validation. Service
-/// objects in error messages keep only the RFC 6749 error keys; the exact
-/// assertion is additionally removed in raw, form and JSON encodings.
-fn parse_token_response(bytes: &[u8], assertion: &str, now: f64, status: u16) -> ExchangeResult {
+/// `parseTokenResponse` plus the federation `expires_in` validation. The
+/// service controls every malformed-success field, so typed failures carry no
+/// response values.
+fn parse_token_response(bytes: &[u8], now: f64, status: u16) -> ExchangeResult {
     let text = String::from_utf8_lossy(bytes);
     let data: Value = crate::json::from_str(&text)
         .map_err(|_error| FederationError::TokenResponseJson { status })?;
@@ -617,24 +660,13 @@ fn parse_token_response(bytes: &[u8], assertion: &str, now: f64, status: u16) ->
         .get("access_token")
         .and_then(Value::as_str)
         .filter(|token| !token.is_empty())
-        .ok_or_else(|| FederationError::TokenResponseMissingAccessToken {
-            body: redact_sensitive_json(&data, assertion),
-        })?;
+        .ok_or(FederationError::TokenResponseMissingAccessToken)?;
     if let Some(token_type) = data.get("token_type").filter(|value| !value.is_null()) {
         let valid = token_type
             .as_str()
             .is_some_and(|token_type| token_type.eq_ignore_ascii_case("bearer"));
         if !valid {
-            let token_type = token_type.as_str().map_or_else(
-                || crate::json::to_string(token_type).unwrap_or_default(),
-                str::to_owned,
-            );
-            return Err(FederationError::TokenResponseUnsupportedType {
-                token_type: crate::auth::redact::redact_secret_values(
-                    token_type,
-                    [assertion, access_token],
-                ),
-            });
+            return Err(FederationError::TokenResponseUnsupportedType);
         }
     }
     let expires_in = data
@@ -648,25 +680,16 @@ fn parse_token_response(bytes: &[u8], assertion: &str, now: f64, status: u16) ->
     })
 }
 
-/// Normalize a transport or HTTP-status failure. The normalized provider body
-/// is untrusted and passes through the same redaction as a malformed success
-/// body; transport errors use reqwest's URL-less rendering.
-fn exchange_send_error(error: SendError, assertion: &str) -> FederationError {
+const fn response_status_success(status: u16) -> bool {
+    status >= 200 && status < 300
+}
+
+/// Normalize a transport failure. Response statuses are typed separately so
+/// service-controlled bodies never become error text.
+fn exchange_send_error(error: SendError) -> FederationError {
     match error {
         SendError::Aborted => FederationError::Aborted,
         SendError::Timeout { .. } => FederationError::ExchangeTimeout,
-        SendError::Provider(provider) => {
-            let body = provider.body.as_deref().map_or_else(
-                || String::from("status code (no body)"),
-                |body| redact_sensitive_text(body, assertion),
-            );
-            match provider.status {
-                Some(status) => FederationError::ExchangeStatus { status, body },
-                None => FederationError::ExchangeTransport {
-                    message: provider.message,
-                },
-            }
-        }
         other => FederationError::ExchangeTransport {
             message: match other {
                 SendError::Connect(source) | SendError::Request(source) => {
@@ -678,42 +701,6 @@ fn exchange_send_error(error: SendError, assertion: &str) -> FederationError {
             },
         },
     }
-}
-
-/// SDK `redactSensitive` for response text: JSON objects keep only RFC 6749
-/// error fields; plain text is cut at 2000 JS string units. Exact assertions
-/// are then removed in every transport encoding used by the request.
-fn redact_sensitive_text(text: &str, assertion: &str) -> String {
-    let redacted = crate::json::from_str::<Value>(text).map_or_else(
-        |_| {
-            const MAX_CHARS: usize = 2000;
-            if crate::text::js_len(text) <= MAX_CHARS {
-                text.to_owned()
-            } else {
-                let len = crate::text::js_len(text);
-                format!(
-                    "{}... <{} more chars>",
-                    crate::text::js_slice(text, 0, MAX_CHARS),
-                    len - MAX_CHARS
-                )
-            }
-        },
-        |value| redact_sensitive_json(&value, assertion),
-    );
-    crate::auth::redact::redact_secret_values(redacted, [assertion])
-}
-
-fn redact_sensitive_json(data: &Value, assertion: &str) -> String {
-    let mut safe = Map::new();
-    if let Some(object) = data.as_object() {
-        for key in ["error", "error_description", "error_uri"] {
-            if let Some(value) = object.get(key) {
-                safe.insert(String::from(key), value.clone());
-            }
-        }
-    }
-    let rendered = crate::json::to_string(&Value::Object(safe)).unwrap_or_default();
-    crate::auth::redact::redact_secret_values(rendered, [assertion])
 }
 
 /// `nowAsSeconds`: whole unix epoch seconds, like `Math.floor(Date.now()/1000)`.

@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bytes::Bytes;
+use futures::future::BoxFuture;
 use reqwest::header::{
     CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, InvalidHeaderName, InvalidHeaderValue,
 };
@@ -20,7 +21,9 @@ use tokio_util::sync::CancellationToken;
 use crate::http::error_body::{format_provider_error, normalize_provider_error};
 use crate::http::headers::HeaderRecord;
 use crate::http::proxy::resolve_http_proxy_url_for_target;
-use crate::http::retry::{RetryDecision, provider_retry_decision};
+use crate::http::retry::{
+    RetryDecision, anthropic_credential_retry_decision, provider_retry_decision,
+};
 
 /// Transport settings shared by every request.
 #[derive(Clone)]
@@ -79,6 +82,22 @@ impl Default for RequestPolicy {
             max_retry_delay_ms: None,
         }
     }
+}
+
+/// Owned headers prepared immediately before one attempt. The callback is
+/// crate-private because only credential renewal needs to change a request
+/// while the transport owns its retry backoff.
+pub(crate) type AttemptHeadersFn =
+    dyn FnMut() -> BoxFuture<'static, Result<Vec<(String, String)>, String>> + Send;
+
+/// Renewable per-attempt credential headers. `on_unauthorized` runs when a
+/// 401 arrives; the retry loop then treats the first such response as
+/// retryable so the next preparation can renew the credential.
+pub(crate) struct RenewableAttempt<'a> {
+    /// Prepare the headers immediately before one dispatch.
+    pub(crate) prepare_headers: &'a mut AttemptHeadersFn,
+    /// Invalidate the credential rejected by the response.
+    pub(crate) on_unauthorized: &'a mut (dyn FnMut() + Send),
 }
 
 /// Observes every response that arrived with an error status, before the
@@ -201,6 +220,12 @@ pub enum SendError {
     /// The pooled reqwest client failed to build.
     #[error("failed to build the HTTP client")]
     ClientBuild(#[source] reqwest::Error),
+    /// Per-attempt request preparation failed before dispatch.
+    #[error("{message}")]
+    RequestSetup {
+        /// The preparer's safe error text.
+        message: String,
+    },
     /// The `CancellationToken` fired (in flight or during backoff).
     #[error("aborted")]
     Aborted,
@@ -296,7 +321,23 @@ impl HttpClient {
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
     ) -> Result<reqwest::Response, SendError> {
-        self.post_json_inner(url, body, headers, policy, token, rand, None)
+        self.post_json_inner(url, body, headers, policy, token, rand, None, None)
+            .await
+    }
+
+    /// [`post_json`](Self::post_json), with headers prepared again before
+    /// every retry attempt. Preparation failures are not retryable: they are
+    /// local credential-resolution failures, not upstream responses.
+    pub(crate) async fn post_json_with_attempt_headers(
+        &self,
+        url: &str,
+        body: &Bytes,
+        renewable: RenewableAttempt<'_>,
+        policy: &RequestPolicy,
+        token: &CancellationToken,
+        rand: &(dyn Fn() -> f64 + Send + Sync),
+    ) -> Result<reqwest::Response, SendError> {
+        self.post_json_inner(url, body, &[], policy, token, rand, Some(renewable), None)
             .await
     }
 
@@ -319,8 +360,17 @@ impl HttpClient {
         rand: &(dyn Fn() -> f64 + Send + Sync),
         observer: &ErrorResponseObserver,
     ) -> Result<reqwest::Response, SendError> {
-        self.post_json_inner(url, body, headers, policy, token, rand, Some(observer))
-            .await
+        self.post_json_inner(
+            url,
+            body,
+            headers,
+            policy,
+            token,
+            rand,
+            None,
+            Some(observer),
+        )
+        .await
     }
 
     #[expect(
@@ -335,6 +385,7 @@ impl HttpClient {
         policy: &RequestPolicy,
         token: &CancellationToken,
         rand: &(dyn Fn() -> f64 + Send + Sync),
+        mut renewable_attempt: Option<RenewableAttempt<'_>>,
         error_observer: Option<&ErrorResponseObserver>,
     ) -> Result<reqwest::Response, SendError> {
         // Credentialed key requests use `redirect: manual`: a redirect must
@@ -346,8 +397,20 @@ impl HttpClient {
         let client = self.client_for(url, disable_redirects)?;
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
+        let mut did_renew_unauthorized = false;
         loop {
-            let sent = send_once(&client, url, body, headers, policy.timeout, token).await?;
+            let sent = if let Some(renewable) = renewable_attempt.as_mut() {
+                let owned = (renewable.prepare_headers)()
+                    .await
+                    .map_err(|message| SendError::RequestSetup { message })?;
+                let prepared: Vec<(&str, &str)> = owned
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                    .collect();
+                send_once(&client, url, body, &prepared, policy.timeout, token).await
+            } else {
+                send_once(&client, url, body, headers, policy.timeout, token).await
+            }?;
             let response = match sent.response {
                 Some(response) if response.status().is_success() => return Ok(response),
                 response => response,
@@ -361,6 +424,12 @@ impl HttpClient {
                 )
                 .await;
             }
+            let renew_unauthorized =
+                sent.status == Some(401) && renewable_attempt.is_some() && !did_renew_unauthorized;
+            if renew_unauthorized && let Some(renewable) = renewable_attempt.as_mut() {
+                (renewable.on_unauthorized)();
+            }
+            did_renew_unauthorized |= renew_unauthorized;
             let outcome = decide(
                 sent.status,
                 &sent.headers,
@@ -368,6 +437,7 @@ impl HttpClient {
                 retries_remaining,
                 policy,
                 rand,
+                renew_unauthorized,
             );
             match outcome {
                 Outcome::Error { retry_delay_cap } => {
@@ -431,17 +501,33 @@ fn decide(
     retries_remaining: u32,
     policy: &RequestPolicy,
     rand: &(dyn Fn() -> f64 + Send + Sync),
+    renew_unauthorized: bool,
 ) -> Outcome {
-    match provider_retry_decision(
-        status,
-        headers,
-        attempt,
-        retries_remaining,
-        &[],
-        policy.max_retry_delay_ms,
-        now_ms(),
-        rand,
-    ) {
+    let decision = if renew_unauthorized {
+        anthropic_credential_retry_decision(
+            headers,
+            retries_remaining,
+            policy.max_retries,
+            now_ms(),
+            rand,
+        )
+    } else {
+        provider_retry_decision(
+            status,
+            headers,
+            attempt,
+            retries_remaining,
+            &[],
+            policy.max_retry_delay_ms,
+            now_ms(),
+            rand,
+        )
+    };
+    retry_outcome(decision)
+}
+
+const fn retry_outcome(decision: RetryDecision) -> Outcome {
+    match decision {
         RetryDecision::Retry { delay_ms } => Outcome::Wait(delay_ms),
         RetryDecision::GiveUp => Outcome::Error {
             retry_delay_cap: None,

@@ -6,6 +6,11 @@
 
 use std::collections::HashMap;
 
+/// The credential files this host reads are small JSON or JWT files. Reads
+/// are capped before allocation so a hostile or accidental large input cannot
+/// exhaust memory.
+pub(crate) const MAX_CREDENTIAL_FILE_BYTES: usize = 64 * 1024;
+
 /// File-content access for credentials. Synchronous because the read is
 /// one small local file and callers isolate it with `spawn_blocking`.
 pub trait FileRead: Send + Sync + std::fmt::Debug {

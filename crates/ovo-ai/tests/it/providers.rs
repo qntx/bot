@@ -7,7 +7,7 @@ use std::{path::Path, sync::Arc};
 
 use futures::StreamExt;
 use ovo_ai::auth::env::{Env, MapEnv};
-use ovo_ai::auth::file_exists::MapFileExists;
+use ovo_ai::auth::file_exists::{MapFileExists, ProcessFileExists};
 use ovo_ai::auth::file_read::{FileRead, MapFileRead, NoFileRead};
 use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
 use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, Credential};
@@ -27,7 +27,7 @@ use ovo_ai::types::model::Model;
 use ovo_testkit::support::{js_value_eq, vector, vector_cases};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
-use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ADC_VECTOR_HOME: &str = "/home/vertex-adc";
@@ -255,13 +255,13 @@ fn anthropic_federation_context() -> Context {
     .unwrap_or_else(|e| panic!("context: {e}"))
 }
 
-fn anthropic_federation_model(server: &MockServer) -> Model {
+fn anthropic_federation_model(server_uri: &str) -> Model {
     serde_json::from_value(json!({
         "id": "claude-test",
         "name": "Claude Test",
         "api": "anthropic-messages",
         "provider": "anthropic",
-        "baseUrl": server.uri(),
+        "baseUrl": server_uri,
         "input": ["text"],
         "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
         "reasoning": false,
@@ -398,6 +398,214 @@ fn token_series<S: Into<String>>(
     }
 }
 
+/// Asynchronously gates token responses by exchange index. The test server
+/// records the request before awaiting the gate, so tests observe that edge
+/// and then choose completion order without sleeping or blocking its runtime.
+#[derive(Clone)]
+struct ExchangeGate {
+    released: tokio::sync::watch::Sender<Vec<bool>>,
+}
+
+impl ExchangeGate {
+    fn new(count: usize, open: &[usize]) -> Self {
+        let mut released = vec![false; count];
+        for index in open {
+            released[*index] = true;
+        }
+        Self {
+            released: tokio::sync::watch::channel(released).0,
+        }
+    }
+
+    async fn wait(&self, index: usize) {
+        let mut released = self.released.subscribe();
+        loop {
+            if released.borrow().get(index).copied().unwrap_or(false) {
+                return;
+            }
+            if released.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    fn release(&self, index: usize) {
+        self.released.send_modify(|released| released[index] = true);
+    }
+}
+
+/// A small HTTP/1.1 server for the order-sensitive federation scenarios.
+/// Every response closes its connection, so one request maps to one observed
+/// request record and reqwest opens the next request independently.
+struct ControlledFederationServer {
+    uri: String,
+    requests: Arc<tokio::sync::Mutex<Vec<wiremock::Request>>>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl ControlledFederationServer {
+    fn uri(&self) -> String {
+        self.uri.clone()
+    }
+
+    async fn received_requests(&self) -> Option<Vec<wiremock::Request>> {
+        Some(self.requests.lock().await.clone())
+    }
+}
+
+impl Drop for ControlledFederationServer {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
+}
+
+async fn serve_controlled_anthropic_federation_series<S: Into<String>>(
+    tokens: Vec<(S, f64)>,
+    open: &[usize],
+) -> (ControlledFederationServer, ExchangeGate) {
+    let tokens: Vec<(String, f64)> = tokens
+        .into_iter()
+        .map(|(token, expires_in)| (token.into(), expires_in))
+        .collect();
+    let count = tokens.len();
+    let gate = ExchangeGate::new(count, open);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("controlled federation listen: {error}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("controlled federation address: {error}"));
+    let requests = Arc::new(tokio::sync::Mutex::new(Vec::new()));
+    let accept_requests = Arc::clone(&requests);
+    let accept_tokens = Arc::new(tokens);
+    let accept_gate = gate.clone();
+    let token_index = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let accept = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                continue;
+            };
+            let connection_requests = Arc::clone(&accept_requests);
+            let connection_tokens = Arc::clone(&accept_tokens);
+            let connection_gate = accept_gate.clone();
+            let token_index = Arc::clone(&token_index);
+            tokio::spawn(async move {
+                let Some(request) = read_controlled_request(&mut socket).await else {
+                    return;
+                };
+                connection_requests.lock().await.push(request.clone());
+                let path = request.url.path().to_owned();
+                let (status, content_type, body) = if path == "/v1/oauth/token" {
+                    let index = token_index.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if let Some((token, expires_in)) = connection_tokens.get(index) {
+                        connection_gate.wait(index).await;
+                        (
+                            200,
+                            "application/json",
+                            format!("{{\"access_token\":\"{token}\",\"expires_in\":{expires_in}}}")
+                                .into_bytes(),
+                        )
+                    } else {
+                        (500, "text/plain", b"unexpected token exchange".to_vec())
+                    }
+                } else {
+                    (
+                        200,
+                        "text/event-stream",
+                        anthropic_sse().as_bytes().to_vec(),
+                    )
+                };
+                write_controlled_response(&mut socket, status, content_type, &body).await;
+            });
+        }
+    });
+    let server = ControlledFederationServer {
+        uri: format!("http://{address}"),
+        requests,
+        accept,
+    };
+    (server, gate)
+}
+
+async fn read_controlled_request(socket: &mut tokio::net::TcpStream) -> Option<wiremock::Request> {
+    use tokio::io::AsyncReadExt;
+
+    let mut bytes = Vec::new();
+    let mut chunk = [0_u8; 8192];
+    let header_end = loop {
+        if let Some(end) = bytes
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .map(|position| position + 4)
+        {
+            break end;
+        }
+        if bytes.len() > 64 * 1024 {
+            return None;
+        }
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+    };
+    let head = std::str::from_utf8(&bytes[..header_end]).ok()?;
+    let mut lines = head.split("\r\n");
+    let mut request_line = lines.next()?.split_whitespace();
+    let method = reqwest::Method::from_bytes(request_line.next()?.as_bytes()).ok()?;
+    let target = request_line.next()?.to_owned();
+    let mut headers = reqwest::header::HeaderMap::new();
+    let mut content_length = 0_usize;
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let (name, value) = line.split_once(':')?;
+        let value = value.trim();
+        if name.eq_ignore_ascii_case("content-length") {
+            content_length = value.parse().ok()?;
+        }
+        headers.append(
+            reqwest::header::HeaderName::from_bytes(name.as_bytes()).ok()?,
+            reqwest::header::HeaderValue::from_str(value).ok()?,
+        );
+    }
+    let mut body = bytes.split_off(header_end);
+    while body.len() < content_length {
+        let read = socket.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        body.extend_from_slice(&chunk[..read]);
+    }
+    body.truncate(content_length);
+    let url = format!("http://localhost{target}").parse().ok()?;
+    Some(wiremock::Request {
+        url,
+        method,
+        headers,
+        body,
+    })
+}
+
+async fn write_controlled_response(
+    socket: &mut tokio::net::TcpStream,
+    status: u16,
+    content_type: &str,
+    body: &[u8],
+) {
+    use tokio::io::AsyncWriteExt;
+
+    let reason = if status == 200 { "OK" } else { "Error" };
+    let head = format!(
+        "HTTP/1.1 {status} {reason}\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        body.len()
+    );
+    if socket.write_all(head.as_bytes()).await.is_ok() {
+        let _ignored = socket.write_all(body).await;
+    }
+}
+
 async fn mount_anthropic_messages(server: &MockServer, delay: std::time::Duration) {
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
@@ -454,6 +662,45 @@ async fn wait_for_recorded_requests(server: &MockServer, count: usize) {
     })
     .await
     .unwrap_or_else(|_| panic!("server received fewer than {count} requests"));
+}
+
+async fn wait_for_recorded_path_requests(
+    server: &ControlledFederationServer,
+    path: &str,
+    count: usize,
+) {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let received = server.received_requests().await.map_or(0, |requests| {
+                requests
+                    .iter()
+                    .filter(|request| request.url.path() == path)
+                    .count()
+            });
+            if received >= count {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("server received fewer than {count} {path} requests"));
+}
+
+async fn flush_task_turns() {
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+}
+
+async fn join_finished_within_turns<T>(handle: &tokio::task::JoinHandle<T>, turns: usize) -> bool {
+    for _ in 0..turns {
+        if handle.is_finished() {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    handle.is_finished()
 }
 
 fn request_header(request: &wiremock::Request, name: &str) -> Option<String> {
@@ -743,18 +990,33 @@ async fn anthropic_federation() {
     federation_response_size_limit_is_exact().await;
     failed_federation_exchange_does_not_poison_cache().await;
     cancelled_federation_waiter_cannot_dispatch().await;
+    surviving_federation_waiter_keeps_exchange_alive().await;
     offline_and_profile_fallback_stop_before_inference().await;
     federation_identity_is_read_fresh().await;
     federation_exchange_times_out_at_15_seconds().await;
+    federation_token_endpoint_redirect_is_not_followed().await;
+    federation_stream_error_redacts_bearer().await;
+    federation_token_is_renewed_before_delayed_dispatch().await;
+    federation_token_is_renewed_after_retry_delay().await;
+    federation_rejected_token_is_invalidated().await;
+    federation_rejected_token_refreshes_once_on_retry().await;
+    federation_auth_debug_hides_env_values().await;
+    federation_identity_file_read_is_bounded_and_regular().await;
 }
 
 async fn federated_exchange_is_shared_and_wire_exact() {
-    let exact_assertion = "a".repeat(16 * 1024);
+    let exact_assertion = format!("{}😀", "a".repeat(16 * 1024 - 2));
+    assert_eq!(
+        exact_assertion.encode_utf16().count(),
+        16 * 1024,
+        "the exact fixture is at the UTF-16 boundary"
+    );
     let file_assertion = format!(" \n{exact_assertion}\t\r");
-    let server = serve_anthropic_federation(std::time::Duration::from_millis(200)).await;
+    let (server, gate) =
+        serve_controlled_anthropic_federation_series(vec![("federated-token", 3600.0)], &[]).await;
     let models = builtin_models(anthropic_federation_options(&file_assertion), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
-    let model = anthropic_federation_model(&server);
+    let model = anthropic_federation_model(&server.uri());
     let context = anthropic_federation_context();
     let beta_options = || {
         let mut options = StreamOptions::default();
@@ -765,7 +1027,9 @@ async fn federated_exchange_is_shared_and_wire_exact() {
         Some(options)
     };
     let first = models.stream(&model, &context, beta_options());
+    wait_for_recorded_path_requests(&server, "/v1/oauth/token", 1).await;
     let second = models.stream(&model, &context, beta_options());
+    gate.release(0);
     let (first, second) = futures::future::join(first.result(), second.result()).await;
     assert!(
         first.error_message.is_none(),
@@ -871,7 +1135,7 @@ async fn stored_key_suppresses_federation_exchange() {
     let mut create = anthropic_federation_options("assertion");
     create.credentials = Some(credentials);
     let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
-    let model = anthropic_federation_model(&server);
+    let model = anthropic_federation_model(&server.uri());
     let message = models
         .stream(&model, &anthropic_federation_context(), None)
         .result()
@@ -915,8 +1179,8 @@ async fn federation_cache_key_includes_base_url() {
     .await;
     let models = builtin_models(anthropic_federation_options("assertion"), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
-    let first_model = anthropic_federation_model(&first_server);
-    let second_model = anthropic_federation_model(&second_server);
+    let first_model = anthropic_federation_model(&first_server.uri());
+    let second_model = anthropic_federation_model(&second_server.uri());
     for (model, name) in [(&first_model, "first"), (&second_model, "second")] {
         let message = models
             .stream(model, &anthropic_federation_context(), None)
@@ -974,7 +1238,7 @@ async fn federated_inference_error_redacts_bearer() {
         .await;
     let models = builtin_models(anthropic_federation_options("assertion"), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
-    let model = anthropic_federation_model(&server);
+    let model = anthropic_federation_model(&server.uri());
     let message = models
         .stream(&model, &anthropic_federation_context(), None)
         .result()
@@ -998,22 +1262,63 @@ async fn federation_cache_vectors_match_sdk() {
     let vectors = vector("vectors/ai/providers.json");
     let vectors = &vectors["anthropicFederation"];
     let vector_assertion = vectors["assertion"].as_str().unwrap_or_default();
-    for (name, token_delay_ms, message_delay_ms) in [
-        ("cache-reuse", 0, 0),
-        ("advisory-renewal", 0, 100),
-        ("simultaneous-expiry", 100, 0),
-        ("configuration-change", 0, 0),
+    for name in [
+        "cache-reuse",
+        "advisory-renewal",
+        "simultaneous-expiry",
+        "configuration-change",
     ] {
         let case = anthropic_federation_case(vectors, name);
+        if name == "advisory-renewal" {
+            let (server, gate) = serve_controlled_anthropic_federation_series(
+                anthropic_federation_vector_tokens(case),
+                &[0],
+            )
+            .await;
+            let models = builtin_models(anthropic_federation_options(vector_assertion), &http())
+                .unwrap_or_else(|e| panic!("models: {e}"));
+            let model = anthropic_federation_model(&server.uri());
+            let first = models
+                .stream(&model, &anthropic_federation_context(), None)
+                .result()
+                .await;
+            assert!(
+                first.error_message.is_none(),
+                "advisory-renewal first stream: {}",
+                first.error_message.unwrap_or_default()
+            );
+            let second = models.stream(&model, &anthropic_federation_context(), None);
+            wait_for_recorded_path_requests(&server, "/v1/oauth/token", 2).await;
+            gate.release(1);
+            let second = second.result().await;
+            assert!(
+                second.error_message.is_none(),
+                "advisory-renewal second stream: {}",
+                second.error_message.unwrap_or_default()
+            );
+            flush_task_turns().await;
+            let third = models
+                .stream(&model, &anthropic_federation_context(), None)
+                .result()
+                .await;
+            assert!(
+                third.error_message.is_none(),
+                "advisory-renewal third stream: {}",
+                third.error_message.unwrap_or_default()
+            );
+            let requests = server.received_requests().await.unwrap_or_default();
+            assert_anthropic_federation_vector(case, &requests);
+            continue;
+        }
         let server = serve_anthropic_federation_series(
             anthropic_federation_vector_tokens(case),
-            std::time::Duration::from_millis(token_delay_ms),
-            std::time::Duration::from_millis(message_delay_ms),
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
         )
         .await;
         let models = builtin_models(anthropic_federation_options(vector_assertion), &http())
             .unwrap_or_else(|e| panic!("models: {e}"));
-        let model = anthropic_federation_model(&server);
+        let model = anthropic_federation_model(&server.uri());
         drive_anthropic_federation_vector(&models, &model, case).await;
         let requests = server.received_requests().await.unwrap_or_default();
         assert_anthropic_federation_vector(case, &requests);
@@ -1027,40 +1332,12 @@ async fn late_old_federation_completion_does_not_replace_current() {
 
     let case = anthropic_federation_case(federation_vectors, "late-old-configuration");
     let tokens = anthropic_federation_vector_tokens(case);
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/oauth/token"))
-        .and(body_string_contains(r#""workspace_id":"ws""#))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "application/json")
-                .set_body_string(format!(
-                    "{{\"access_token\":\"{}\",\"expires_in\":{}}}",
-                    tokens[0].0, tokens[0].1
-                ))
-                .set_delay(std::time::Duration::from_millis(500)),
-        )
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/v1/oauth/token"))
-        .and(body_string_contains(r#""workspace_id":"changed""#))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "application/json")
-                .set_body_string(format!(
-                    "{{\"access_token\":\"{}\",\"expires_in\":{}}}",
-                    tokens[1].0, tokens[1].1
-                )),
-        )
-        .mount(&server)
-        .await;
-    mount_anthropic_messages(&server, std::time::Duration::ZERO).await;
+    let (server, gate) = serve_controlled_anthropic_federation_series(tokens, &[1]).await;
     let models = builtin_models(anthropic_federation_options(vector_assertion), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
-    let model = anthropic_federation_model(&server);
+    let model = anthropic_federation_model(&server.uri());
     let old = models.stream(&model, &anthropic_federation_context(), None);
-    wait_for_recorded_requests(&server, 1).await;
+    wait_for_recorded_path_requests(&server, "/v1/oauth/token", 1).await;
     let changed = anthropic_workspace_override("changed");
     let current = models.stream(
         &model,
@@ -1073,6 +1350,7 @@ async fn late_old_federation_completion_does_not_replace_current() {
         "current configuration stream: {}",
         current_message.error_message.unwrap_or_default()
     );
+    gate.release(0);
     let old_message = old.result().await;
     assert!(
         old_message.error_message.is_none(),
@@ -1102,43 +1380,12 @@ async fn late_returned_configuration_cannot_replace_current() {
     let vector_assertion = federation_vectors["assertion"].as_str().unwrap_or_default();
     let case = anthropic_federation_case(federation_vectors, "late-returned-configuration");
     let tokens = anthropic_federation_vector_tokens(case);
-    let server = MockServer::start().await;
-    let ws_exchanges = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let respond_ws_exchanges = Arc::clone(&ws_exchanges);
-    let respond_tokens = tokens.clone();
-    Mock::given(method("POST"))
-        .and(path("/v1/oauth/token"))
-        .respond_with(move |request: &wiremock::Request| {
-            let body = String::from_utf8_lossy(&request.body);
-            if body.contains(r#""workspace_id":"changed""#) {
-                let (token, expires_in) = &respond_tokens[1];
-                return ResponseTemplate::new(200)
-                    .insert_header("content-type", "application/json")
-                    .set_body_string(format!(
-                        "{{\"access_token\":\"{token}\",\"expires_in\":{expires_in}}}"
-                    ));
-            }
-            let index = respond_ws_exchanges.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let (token, expires_in) = &respond_tokens[if index == 0 { 0 } else { 2 }];
-            let response = ResponseTemplate::new(200)
-                .insert_header("content-type", "application/json")
-                .set_body_string(format!(
-                    "{{\"access_token\":\"{token}\",\"expires_in\":{expires_in}}}"
-                ));
-            if index == 0 {
-                response.set_delay(std::time::Duration::from_millis(500))
-            } else {
-                response
-            }
-        })
-        .mount(&server)
-        .await;
-    mount_anthropic_messages(&server, std::time::Duration::ZERO).await;
+    let (server, gate) = serve_controlled_anthropic_federation_series(tokens, &[1, 2]).await;
     let models = builtin_models(anthropic_federation_options(vector_assertion), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
-    let model = anthropic_federation_model(&server);
+    let model = anthropic_federation_model(&server.uri());
     let old = models.stream(&model, &anthropic_federation_context(), None);
-    wait_for_recorded_requests(&server, 1).await;
+    wait_for_recorded_path_requests(&server, "/v1/oauth/token", 1).await;
     let changed = models
         .stream(
             &model,
@@ -1161,6 +1408,7 @@ async fn late_returned_configuration_cannot_replace_current() {
         "returned configuration stream: {}",
         returned.error_message.unwrap_or_default()
     );
+    gate.release(0);
     let old = old.result().await;
     assert!(
         old.error_message.is_none(),
@@ -1185,7 +1433,7 @@ async fn over_limit_assertion_sends_zero_requests() {
     let over_assertion = format!("{}😀", "a".repeat(16 * 1024 - 1));
     let models = builtin_models(anthropic_federation_options(&over_assertion), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
-    let model = anthropic_federation_model(&server);
+    let model = anthropic_federation_model(&server.uri());
     let message = models
         .stream(&model, &anthropic_federation_context(), None)
         .result()
@@ -1214,7 +1462,7 @@ async fn federation_input_validation_stops_before_http() {
         ("not a url", "Invalid token endpoint base URL"),
     ] {
         let server = MockServer::start().await;
-        let mut model = anthropic_federation_model(&server);
+        let mut model = anthropic_federation_model(&server.uri());
         model.base_url = String::from(base_url);
         let models = builtin_models(anthropic_federation_options("assertion"), &http())
             .unwrap_or_else(|e| panic!("models: {e}"));
@@ -1236,7 +1484,7 @@ async fn federation_input_validation_stops_before_http() {
             &[("ANTHROPIC_IDENTITY_TOKEN_FILE", "/missing.jwt")],
         );
         let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
-        let model = anthropic_federation_model(&server);
+        let model = anthropic_federation_model(&server.uri());
         let message = models
             .stream(&model, &anthropic_federation_context(), None)
             .result()
@@ -1264,7 +1512,7 @@ async fn federation_input_validation_stops_before_http() {
         let server = serve_anthropic_federation(std::time::Duration::ZERO).await;
         let models = builtin_models(anthropic_federation_options(""), &http())
             .unwrap_or_else(|e| panic!("models: {e}"));
-        let model = anthropic_federation_model(&server);
+        let model = anthropic_federation_model(&server.uri());
         let message = models
             .stream(&model, &anthropic_federation_context(), None)
             .result()
@@ -1304,9 +1552,9 @@ async fn malformed_federation_exchanges_stop_before_inference() {
         (
             "missing-access",
             200,
-            r#"{"access_token":"","expires_in":3600,"assertion":"assertion"}"#,
+            r#"{"access_token":"","expires_in":3600,"error":{"access_token":"nested-private","assertion":"assertion"}}"#,
             "Token endpoint response missing access_token",
-            None,
+            Some("nested-private"),
         ),
         (
             "unsupported-type",
@@ -1337,7 +1585,7 @@ async fn malformed_federation_exchanges_stop_before_inference() {
         mount_anthropic_messages(&server, std::time::Duration::ZERO).await;
         let models = builtin_models(anthropic_federation_options("assertion"), &http())
             .unwrap_or_else(|e| panic!("models: {e}"));
-        let model = anthropic_federation_model(&server);
+        let model = anthropic_federation_model(&server.uri());
         let message = models
             .stream(&model, &anthropic_federation_context(), None)
             .result()
@@ -1366,7 +1614,39 @@ async fn malformed_federation_exchanges_stop_before_inference() {
             0,
             "{name} exchange failure stops before inference"
         );
+        if name == "status" {
+            assert!(
+                !error.contains("safe error detail"),
+                "status failure drops service-supplied detail: {error}"
+            );
+        }
     }
+
+    let long_assertion = "a".repeat(3000);
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(400).set_body_string(format!("{long_assertion} trailing detail")),
+        )
+        .mount(&server)
+        .await;
+    let models = builtin_models(anthropic_federation_options(&long_assertion), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&server.uri());
+    let message = models
+        .stream(&model, &anthropic_federation_context(), None)
+        .result()
+        .await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        !error.contains(&long_assertion),
+        "a long plain-text echo cannot expose the assertion prefix: {error}"
+    );
+    assert!(
+        !error.contains("trailing detail"),
+        "plain-text service detail is not copied into the typed failure: {error}"
+    );
 }
 
 async fn federation_response_size_limit_is_exact() {
@@ -1387,7 +1667,7 @@ async fn federation_response_size_limit_is_exact() {
         mount_anthropic_messages(&server, std::time::Duration::ZERO).await;
         let models = builtin_models(anthropic_federation_options("assertion"), &http())
             .unwrap_or_else(|e| panic!("models: {e}"));
-        let model = anthropic_federation_model(&server);
+        let model = anthropic_federation_model(&server.uri());
         let message = models
             .stream(&model, &anthropic_federation_context(), None)
             .result()
@@ -1438,7 +1718,7 @@ async fn failed_federation_exchange_does_not_poison_cache() {
     mount_anthropic_messages(&server, std::time::Duration::ZERO).await;
     let models = builtin_models(anthropic_federation_options("assertion"), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
-    let model = anthropic_federation_model(&server);
+    let model = anthropic_federation_model(&server.uri());
     let failed = models
         .stream(&model, &anthropic_federation_context(), None)
         .result()
@@ -1472,35 +1752,14 @@ async fn failed_federation_exchange_does_not_poison_cache() {
 }
 
 async fn cancelled_federation_waiter_cannot_dispatch() {
-    let server = MockServer::start().await;
-    let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let respond_attempts = Arc::clone(&attempts);
-    Mock::given(method("POST"))
-        .and(path("/v1/oauth/token"))
-        .respond_with(move |_request: &wiremock::Request| {
-            let index = respond_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            let token = if index == 0 {
-                "cancelled-token"
-            } else {
-                "after-cancel-token"
-            };
-            let response = ResponseTemplate::new(200)
-                .insert_header("content-type", "application/json")
-                .set_body_string(format!(
-                    "{{\"access_token\":\"{token}\",\"expires_in\":3600}}"
-                ));
-            if index == 0 {
-                response.set_delay(std::time::Duration::from_millis(500))
-            } else {
-                response
-            }
-        })
-        .mount(&server)
-        .await;
-    mount_anthropic_messages(&server, std::time::Duration::ZERO).await;
+    let (server, gate) = serve_controlled_anthropic_federation_series(
+        vec![("cancelled-token", 3600.0), ("after-cancel-token", 3600.0)],
+        &[],
+    )
+    .await;
     let models = builtin_models(anthropic_federation_options("assertion"), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
-    let model = anthropic_federation_model(&server);
+    let model = anthropic_federation_model(&server.uri());
     let signal = CancellationToken::new();
     let mut cancelled_options = StreamOptions::default();
     cancelled_options.signal = Some(signal.clone());
@@ -1509,7 +1768,7 @@ async fn cancelled_federation_waiter_cannot_dispatch() {
         &anthropic_federation_context(),
         Some(cancelled_options),
     );
-    wait_for_recorded_requests(&server, 1).await;
+    wait_for_recorded_path_requests(&server, "/v1/oauth/token", 1).await;
     signal.cancel();
     let cancelled = cancelled.result().await;
     let error = cancelled.error_message.unwrap_or_default();
@@ -1517,13 +1776,15 @@ async fn cancelled_federation_waiter_cannot_dispatch() {
         error.contains("aborted"),
         "cancellation stops the waiting caller: {error}"
     );
-    let recovered = models
-        .stream(&model, &anthropic_federation_context(), None)
-        .result()
-        .await;
+
+    let recovered = models.stream(&model, &anthropic_federation_context(), None);
+    wait_for_recorded_path_requests(&server, "/v1/oauth/token", 2).await;
+    gate.release(0);
+    gate.release(1);
+    let recovered = recovered.result().await;
     assert!(
         recovered.error_message.is_none(),
-        "cancellation does not poison the shared exchange: {}",
+        "an immediate replacement starts instead of joining the retired exchange: {}",
         recovered.error_message.unwrap_or_default()
     );
     let requests = server.received_requests().await.unwrap_or_default();
@@ -1534,12 +1795,68 @@ async fn cancelled_federation_waiter_cannot_dispatch() {
     assert_eq!(
         message_requests.len(),
         1,
-        "the canceled caller never dispatches inference"
+        "only the replacement caller dispatches inference"
     );
     assert_eq!(
         request_header(message_requests[0], "authorization").as_deref(),
         Some("Bearer after-cancel-token"),
-        "the live caller performs a fresh exchange"
+        "the replacement exchange owns the inference credential"
+    );
+}
+
+async fn surviving_federation_waiter_keeps_exchange_alive() {
+    let (server, gate) =
+        serve_controlled_anthropic_federation_series(vec![("surviving-token", 3600.0)], &[]).await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&server.uri());
+    let signal = CancellationToken::new();
+    let mut cancelled_options = StreamOptions::default();
+    cancelled_options.signal = Some(signal.clone());
+    let cancelled = models.stream(
+        &model,
+        &anthropic_federation_context(),
+        Some(cancelled_options),
+    );
+    let surviving = models.stream(&model, &anthropic_federation_context(), None);
+    wait_for_recorded_path_requests(&server, "/v1/oauth/token", 1).await;
+    signal.cancel();
+    let cancelled = cancelled.result().await;
+    assert!(
+        cancelled
+            .error_message
+            .unwrap_or_default()
+            .contains("aborted"),
+        "one waiter leaves through cancellation"
+    );
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|request| request.url.path() == "/v1/oauth/token")
+            .count(),
+        1,
+        "the surviving waiter keeps the shared exchange"
+    );
+    gate.release(0);
+    let surviving = surviving.result().await;
+    assert!(
+        surviving.error_message.is_none(),
+        "the surviving waiter receives the completed exchange: {}",
+        surviving.error_message.unwrap_or_default()
+    );
+    assert_eq!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .iter()
+            .filter(|request| request.url.path() == "/v1/oauth/token")
+            .count(),
+        1,
+        "no replacement exchange starts while a waiter survives"
     );
 }
 
@@ -1552,7 +1869,7 @@ async fn offline_and_profile_fallback_stop_before_inference() {
         .port();
     drop(listener);
     let server = MockServer::start().await;
-    let mut model = anthropic_federation_model(&server);
+    let mut model = anthropic_federation_model(&server.uri());
     model.base_url = format!("http://127.0.0.1:{port}");
     let models = builtin_models(anthropic_federation_options("assertion"), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
@@ -1580,7 +1897,7 @@ async fn offline_and_profile_fallback_stop_before_inference() {
         )])));
         let profile_models =
             builtin_models(create, &http()).unwrap_or_else(|e| panic!("profile_models: {e}"));
-        let profile_model = anthropic_federation_model(&profile_server);
+        let profile_model = anthropic_federation_model(&profile_server.uri());
         let profile_message = profile_models
             .stream(&profile_model, &anthropic_federation_context(), None)
             .result()
@@ -1612,7 +1929,7 @@ async fn federation_identity_is_read_fresh() {
     let mut create = anthropic_federation_options("unused-assertion");
     create.file_read = Some(Arc::<MutableFileRead>::clone(&files));
     let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
-    let model = anthropic_federation_model(&server);
+    let model = anthropic_federation_model(&server.uri());
     let first = models
         .stream(&model, &anthropic_federation_context(), None)
         .result()
@@ -1664,12 +1981,25 @@ async fn federation_exchange_times_out_at_15_seconds() {
     mount_anthropic_messages(&server, std::time::Duration::ZERO).await;
     let models = builtin_models(anthropic_federation_options("assertion"), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
-    let model = anthropic_federation_model(&server);
+    let model = anthropic_federation_model(&server.uri());
+    tokio::time::pause();
     let exchange = models.stream(&model, &anthropic_federation_context(), None);
     wait_for_recorded_requests(&server, 1).await;
-    tokio::time::pause();
-    tokio::time::advance(std::time::Duration::from_secs(15)).await;
-    let message = exchange.result().await;
+    let exchange = tokio::spawn(async move { exchange.result().await });
+    tokio::time::sleep(std::time::Duration::from_millis(14_999)).await;
+    assert!(
+        !join_finished_within_turns(&exchange, 1_000).await,
+        "the exchange survives immediately before the 15 s deadline"
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    assert!(
+        join_finished_within_turns(&exchange, 1_000).await,
+        "the exchange finishes exactly at the 15 s deadline"
+    );
+    let message = exchange
+        .await
+        .unwrap_or_else(|error| panic!("exchange result task: {error}"));
+    tokio::time::resume();
     let error = message.error_message.unwrap_or_default();
     assert!(
         error.contains("Token exchange timed out"),
@@ -1684,6 +2014,466 @@ async fn federation_exchange_times_out_at_15_seconds() {
         0,
         "the 15 s exchange timeout stops before inference"
     );
+}
+
+async fn federation_token_endpoint_redirect_is_not_followed() {
+    let first = MockServer::start().await;
+    let second = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(307)
+                .insert_header("location", format!("{}/v1/oauth/token", second.uri())),
+        )
+        .mount(&first)
+        .await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&first.uri());
+    let message = models
+        .stream(&model, &anthropic_federation_context(), None)
+        .result()
+        .await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Token endpoint error (status 307)"),
+        "a redirect is an exchange failure, not a follow: {error}"
+    );
+    assert!(
+        second
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "the redirect target received no JWT bearer body"
+    );
+}
+
+async fn federation_stream_error_redacts_bearer() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(r#"{"access_token":"fed token%","expires_in":3600}"#),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(concat!(
+                    "event: error\n",
+                    "data: {\"type\":\"error\",\"error\":{\"message\":\"echo Bearer fed token% and fed+token%25\"}}\n",
+                    "\n"
+                )),
+        )
+        .mount(&server)
+        .await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&server.uri());
+    let message = models
+        .stream(&model, &anthropic_federation_context(), None)
+        .result()
+        .await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("echo"),
+        "the safe part of the stream error remains: {error}"
+    );
+    assert!(
+        !error.contains("fed token%"),
+        "the stream error redacts the raw bearer: {error}"
+    );
+    assert!(
+        !error.contains("fed+token%25"),
+        "the stream error redacts the encoded bearer: {error}"
+    );
+}
+
+async fn federation_token_is_renewed_before_delayed_dispatch() {
+    let server = serve_anthropic_federation_series(
+        vec![("delayed-token-1", 1.0), ("delayed-token-2", 3600.0)],
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&server.uri());
+    let mut options = StreamOptions::default();
+    options.on_payload = Some(Arc::new(|_payload, _model| {
+        Box::pin(async {
+            tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+            None
+        })
+    }));
+    let message = models
+        .stream(&model, &anthropic_federation_context(), Some(options))
+        .result()
+        .await;
+    assert!(
+        message.error_message.is_none(),
+        "delayed federated stream: {}",
+        message.error_message.unwrap_or_default()
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/oauth/token")
+            .count(),
+        2,
+        "the expired credential is exchanged again before dispatch"
+    );
+    let message_request = requests
+        .iter()
+        .find(|request| request.url.path() == "/v1/messages")
+        .unwrap_or_else(|| panic!("delayed inference request"));
+    assert_eq!(
+        request_header(message_request, "authorization").as_deref(),
+        Some("Bearer delayed-token-2"),
+        "the delayed attempt does not send the expired credential"
+    );
+}
+
+async fn federation_token_is_renewed_after_retry_delay() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(token_series(vec![
+            ("retry-token-1", 1.0),
+            ("retry-token-2", 3600.0),
+        ]))
+        .mount(&server)
+        .await;
+    let message_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let respond_message_attempts = Arc::clone(&message_attempts);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |_request: &wiremock::Request| {
+            if respond_message_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(429).insert_header("retry-after-ms", "1200")
+            } else {
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(anthropic_sse())
+            }
+        })
+        .mount(&server)
+        .await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&server.uri());
+    let mut options = StreamOptions::default();
+    options.max_retries = Some(1);
+    let message = models
+        .stream(&model, &anthropic_federation_context(), Some(options))
+        .result()
+        .await;
+    assert!(
+        message.error_message.is_none(),
+        "retried federated stream: {}",
+        message.error_message.unwrap_or_default()
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    let bearers: Vec<Option<String>> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/messages")
+        .map(|request| request_header(request, "authorization"))
+        .collect();
+    assert_eq!(
+        bearers,
+        vec![
+            Some(String::from("Bearer retry-token-1")),
+            Some(String::from("Bearer retry-token-2")),
+        ],
+        "the retry attempt renews the credential after the backoff"
+    );
+}
+
+async fn federation_rejected_token_is_invalidated() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(token_series(vec![
+            ("rejected-token", 3600.0),
+            ("replacement-token", 3600.0),
+        ]))
+        .mount(&server)
+        .await;
+    let message_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let respond_message_attempts = Arc::clone(&message_attempts);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |_request: &wiremock::Request| {
+            if respond_message_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(401).set_body_string(r#"{"error":{"message":"rejected"}}"#)
+            } else {
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(anthropic_sse())
+            }
+        })
+        .mount(&server)
+        .await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&server.uri());
+    let rejected = models
+        .stream(&model, &anthropic_federation_context(), None)
+        .result()
+        .await;
+    assert!(
+        rejected.error_message.is_some(),
+        "the first federated request is rejected"
+    );
+    let recovered = models
+        .stream(&model, &anthropic_federation_context(), None)
+        .result()
+        .await;
+    assert!(
+        recovered.error_message.is_none(),
+        "the next independent call exchanges a replacement: {}",
+        recovered.error_message.unwrap_or_default()
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/oauth/token")
+            .count(),
+        2,
+        "the 401 invalidates the rejected cached credential"
+    );
+    let bearers: Vec<Option<String>> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/messages")
+        .map(|request| request_header(request, "authorization"))
+        .collect();
+    assert_eq!(
+        bearers,
+        vec![
+            Some(String::from("Bearer rejected-token")),
+            Some(String::from("Bearer replacement-token")),
+        ],
+        "the independent call does not reuse the rejected credential"
+    );
+}
+
+async fn federation_rejected_token_refreshes_once_on_retry() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(token_series(vec![
+            ("retry-rejected-token", 3600.0),
+            ("retry-replacement-token", 3600.0),
+        ]))
+        .mount(&server)
+        .await;
+    let message_attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let respond_message_attempts = Arc::clone(&message_attempts);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |_request: &wiremock::Request| {
+            if respond_message_attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                ResponseTemplate::new(401)
+                    .insert_header("retry-after-ms", "1")
+                    .set_body_string(r#"{"error":{"message":"rejected"}}"#)
+            } else {
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(anthropic_sse())
+            }
+        })
+        .mount(&server)
+        .await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&server.uri());
+    let mut retry = StreamOptions::default();
+    retry.max_retries = Some(1);
+    let recovered = models
+        .stream(&model, &anthropic_federation_context(), Some(retry))
+        .result()
+        .await;
+    assert!(
+        recovered.error_message.is_none(),
+        "the first 401 refreshes the bearer and retries once: {}",
+        recovered.error_message.unwrap_or_default()
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/oauth/token")
+            .count(),
+        2,
+        "the retry performs the replacement exchange"
+    );
+    let bearers: Vec<Option<String>> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/messages")
+        .map(|request| request_header(request, "authorization"))
+        .collect();
+    assert_eq!(
+        bearers,
+        vec![
+            Some(String::from("Bearer retry-rejected-token")),
+            Some(String::from("Bearer retry-replacement-token")),
+        ],
+        "the retried attempt carries the replacement bearer"
+    );
+}
+
+async fn federation_auth_debug_hides_env_values() {
+    let distinctive = "/identity-distinctive-path.jwt";
+    let create = anthropic_federation_options_with_env(
+        "assertion",
+        &[("ANTHROPIC_IDENTITY_TOKEN_FILE", distinctive)],
+    );
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let auth = models
+        .get_auth(
+            ovo_ai::models::ProviderOrModel::Id("anthropic"),
+            &ovo_ai::auth::resolve::AuthResolutionOverrides::default(),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("federation auth: {error}"))
+        .unwrap_or_else(|| panic!("federation auth missing"));
+    let rendered = format!("{auth:?}");
+    assert!(
+        rendered.contains("ANTHROPIC_IDENTITY_TOKEN_FILE"),
+        "the environment name remains visible: {rendered}"
+    );
+    assert!(
+        !rendered.contains(distinctive),
+        "the identity file path is hidden: {rendered}"
+    );
+}
+
+fn federation_options_for_process_file(path: &Path) -> CreateModelsOptions {
+    let mut create = anthropic_federation_options("unused");
+    create.env = Some(Arc::new(MapEnv::new([
+        (
+            String::from("ANTHROPIC_FEDERATION_RULE_ID"),
+            String::from("rule"),
+        ),
+        (
+            String::from("ANTHROPIC_ORGANIZATION_ID"),
+            String::from("org"),
+        ),
+        (
+            String::from("ANTHROPIC_IDENTITY_TOKEN_FILE"),
+            path.to_string_lossy().into_owned(),
+        ),
+    ])));
+    create.file_read = Some(Arc::new(ProcessFileExists));
+    create
+}
+
+async fn federation_identity_file_read_is_bounded_and_regular() {
+    {
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let identity = directory.path().join("identity.jwt");
+        let token = "exact-cap-token";
+        let contents = format!("{token}{}", " ".repeat(64 * 1024 - token.len()));
+        assert_eq!(contents.len(), 64 * 1024, "exact-cap fixture length");
+        std::fs::write(&identity, contents)
+            .unwrap_or_else(|error| panic!("exact-cap identity: {error}"));
+        let server = serve_anthropic_federation(std::time::Duration::ZERO).await;
+        let models = builtin_models(federation_options_for_process_file(&identity), &http())
+            .unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server.uri());
+        let message = models
+            .stream(&model, &anthropic_federation_context(), None)
+            .result()
+            .await;
+        assert!(
+            message.error_message.is_none(),
+            "exactly 64 KiB after edge whitespace is accepted: {}",
+            message.error_message.unwrap_or_default()
+        );
+        let exchange = server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .find(|request| request.url.path() == "/v1/oauth/token")
+            .unwrap_or_else(|| panic!("exact-cap exchange"));
+        assert!(
+            String::from_utf8_lossy(&exchange.body).contains(token),
+            "the exact-cap file is trimmed before the exchange"
+        );
+    }
+
+    {
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let identity = directory.path().join("identity.jwt");
+        std::fs::write(&identity, "a".repeat(64 * 1024 + 1))
+            .unwrap_or_else(|error| panic!("oversized identity: {error}"));
+        let server = serve_anthropic_federation(std::time::Duration::ZERO).await;
+        let models = builtin_models(federation_options_for_process_file(&identity), &http())
+            .unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server.uri());
+        let message = models
+            .stream(&model, &anthropic_federation_context(), None)
+            .result()
+            .await;
+        let error = message.error_message.unwrap_or_default();
+        assert!(
+            error.contains("Failed to read the identity token file"),
+            "oversized input is rejected at the file edge: {error}"
+        );
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty(),
+            "oversized input sends no requests"
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        let directory = tempfile::tempdir().unwrap_or_else(|error| panic!("tempdir: {error}"));
+        let identity = directory.path().join("identity.fifo");
+        let created = std::process::Command::new("mkfifo")
+            .arg(&identity)
+            .status()
+            .unwrap_or_else(|error| panic!("mkfifo identity: {error}"));
+        assert!(created.success(), "mkfifo identity status: {created}");
+        let server = serve_anthropic_federation(std::time::Duration::ZERO).await;
+        let models = builtin_models(federation_options_for_process_file(&identity), &http())
+            .unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server.uri());
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            models
+                .stream(&model, &anthropic_federation_context(), None)
+                .result()
+                .await
+        })
+        .await
+        .unwrap_or_else(|_| panic!("a stalled special file must not wait for a writer"));
+        let error = result.error_message.unwrap_or_default();
+        assert!(
+            error.contains("Failed to read the identity token file"),
+            "a special file is rejected before opening it for reads: {error}"
+        );
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty(),
+            "a special file sends no requests"
+        );
+    }
 }
 
 /// A `CredentialStore` whose reads and writes fail, as a store the

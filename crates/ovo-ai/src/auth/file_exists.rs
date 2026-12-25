@@ -5,6 +5,8 @@
 //! explicitly or injects a [`MapFileExists`] fixture.
 
 use std::collections::HashSet;
+#[cfg(feature = "host")]
+use std::io::Read as _;
 
 /// File-existence access for auth resolution. Synchronous because the
 /// check is a `stat` and resolution is not a hot path; upstream's
@@ -88,6 +90,23 @@ impl crate::auth::file_read::FileRead for ProcessFileExists {
         } else {
             path.to_owned()
         };
-        std::fs::read(resolved)
+        let metadata = std::fs::metadata(&resolved)?;
+        if !metadata.file_type().is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "not a regular file",
+            ));
+        }
+        let file = std::fs::File::open(&resolved)?;
+        let mut bytes = Vec::new();
+        file.take(crate::auth::file_read::MAX_CREDENTIAL_FILE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > crate::auth::file_read::MAX_CREDENTIAL_FILE_BYTES {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "credential file exceeds the 64 KiB limit",
+            ));
+        }
+        Ok(bytes)
     }
 }
