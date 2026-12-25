@@ -13,8 +13,8 @@ use ovo_agent::AgentMessage;
 use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::message::UserMessage;
 use ovo_session::{
-    BranchExportError, CreateOptions, Entry, NewEntry, NewSessionOptions, OpenOptions, Session,
-    SessionManager, SessionStore, Sources,
+    BranchExportError, CreateOptions, Entry, InvalidTrailingEntry, NewEntry, NewSessionOptions,
+    OpenOptions, Session, SessionManager, SessionStore, Sources,
 };
 use proptest::prelude::*;
 use serde_json::{Map, Value};
@@ -198,7 +198,10 @@ fn branch_export_round_trips() {
         .expect_err("wrong trailing parent is rejected");
     assert!(matches!(
         invalid_parent,
-        BranchExportError::InvalidEntry { .. }
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::WrongParent,
+            ..
+        }
     ));
     assert_eq!(
         session
@@ -210,9 +213,67 @@ fn branch_export_round_trips() {
     let duplicate = session
         .serialize_branch(move |_parent, timestamp| vec![trailing_entry(&root_id, None, timestamp)])
         .expect_err("duplicate trailing id is rejected");
-    assert!(matches!(duplicate, BranchExportError::InvalidEntry { .. }));
+    assert!(matches!(
+        duplicate,
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::DuplicateId(_),
+            ..
+        }
+    ));
     assert_eq!(
         session.to_jsonl().expect("source jsonl after duplicate"),
+        before
+    );
+
+    let invalid_shape = |mutate: fn(&mut Map<String, Value>)| {
+        session
+            .serialize_branch(|parent, timestamp| {
+                let mut map = trailing_entry("bad-shape", parent, timestamp).into_map();
+                mutate(&mut map);
+                vec![Entry::from_map(map)]
+            })
+            .expect_err("malformed trailing entry is rejected")
+    };
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.shift_remove("id");
+        }),
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::MissingId,
+            ..
+        }
+    ));
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.insert("id".to_owned(), Value::String(String::new()));
+        }),
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::MissingId,
+            ..
+        }
+    ));
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.insert("type".to_owned(), Value::String("session".to_owned()));
+        }),
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::SessionHeader,
+            ..
+        }
+    ));
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.shift_remove("parentId");
+        }),
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::WrongParent,
+            ..
+        }
+    ));
+    assert_eq!(
+        session
+            .to_jsonl()
+            .expect("source jsonl after malformed tails"),
         before
     );
 
@@ -329,6 +390,23 @@ fn branch_export_round_trips() {
         source_before
     );
 
+    let normalized_relative = Path::new("exports")
+        .join("nested")
+        .join("..")
+        .join("normalized.jsonl");
+    let normalized_path = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&normalized_relative),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect("export normalized relative path");
+    assert_eq!(
+        normalized_path,
+        cwd.join("exports").join("normalized.jsonl")
+    );
+
     let memory_manager = SessionManager::in_memory(session);
     let tilde_output = Path::new("~").join("exports").join("memory.jsonl");
     let memory_path = memory_manager
@@ -403,7 +481,10 @@ fn branch_export_round_trips() {
         .expect_err("invalid output trailing parent is rejected");
     assert!(matches!(
         invalid_parent,
-        BranchExportError::InvalidEntry { .. }
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::WrongParent,
+            ..
+        }
     ));
     let duplicate_output_id = persisted_root.clone();
     let duplicate_output = persisted
@@ -416,7 +497,10 @@ fn branch_export_round_trips() {
         .expect_err("duplicate output trailing id is rejected");
     assert!(matches!(
         duplicate_output,
-        BranchExportError::InvalidEntry { .. }
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::DuplicateId(_),
+            ..
+        }
     ));
     assert_eq!(
         fs::read(&invalid_output).expect("invalid output preserved"),
@@ -492,6 +576,19 @@ fn branch_export_round_trips() {
                 .expect("restore unreadable output");
         }
     }
+
+    let directory_output = temp.path().join("destination-directory");
+    fs::create_dir_all(&directory_output).expect("destination directory");
+    let directory_error = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&directory_output),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect_err("directory destination is rejected");
+    assert!(matches!(directory_error, BranchExportError::Io { .. }));
+    assert!(directory_output.is_dir());
 
     let blocked_parent = temp.path().join("not-a-directory");
     fs::write(&blocked_parent, "file").expect("blocking parent file");

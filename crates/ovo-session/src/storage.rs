@@ -906,16 +906,7 @@ fn sync_dir(_path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn publish_export(path: &Path, bytes: &[u8]) -> Result<(), BranchExportError> {
-    let Some(parent) = path.parent() else {
-        return Err(export_io(
-            path,
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "export destination has no parent directory",
-            ),
-        ));
-    };
+fn publish_export(path: &Path, parent: &Path, bytes: &[u8]) -> Result<(), BranchExportError> {
     fs::create_dir_all(parent).map_err(|error| export_io(path, error))?;
     let mut temporary =
         tempfile::NamedTempFile::new_in(parent).map_err(|error| export_io(path, error))?;
@@ -1032,9 +1023,18 @@ impl SessionManager {
         let cwd = std::path::absolute(cwd).map_err(|error| export_io(cwd, error))?;
         let home = std::path::absolute(home).map_err(|error| export_io(home, error))?;
         let output = paths::resolve_host_path(&requested, &cwd, &home);
+        let Some(parent) = output.parent() else {
+            return Err(export_io(
+                &output,
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "export destination has no parent directory",
+                ),
+            ));
+        };
         check_export_destination(&output, self.session_file(), &cwd, &home)?;
         let jsonl = self.session.serialize_branch_at(trailing, &timestamp)?;
-        publish_export(&output, jsonl.as_bytes())?;
+        publish_export(&output, parent, jsonl.as_bytes())?;
         Ok(output)
     }
 
