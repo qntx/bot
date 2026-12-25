@@ -69,6 +69,28 @@ fn server_delay_ms(headers: &HeaderRecord, now_ms: f64) -> Option<f64> {
     None
 }
 
+/// Codex's `getRetryAfterDelayMs`: unlike pi's shared provider retry,
+/// numeric headers use `Number`, an empty `retry-after-ms` is still a value,
+/// and negative server delays clamp to zero before validation.
+pub(crate) fn codex_retry_after_delay_ms(
+    retry_after_ms: Option<&str>,
+    retry_after: Option<&str>,
+    now_ms: f64,
+) -> Option<f64> {
+    if let Some(value) = retry_after_ms {
+        let millis = crate::text::js_number_from_str(value);
+        if millis.is_finite() {
+            return Some(millis.max(0.0));
+        }
+    }
+    let value = retry_after.filter(|value| !value.is_empty())?;
+    let seconds = crate::text::js_number_from_str(value);
+    if seconds.is_finite() {
+        return Some((seconds * 1000.0).max(0.0));
+    }
+    httpdate_ms(value).map(|date| (date - now_ms).max(0.0))
+}
+
 /// `Date.parse` for an HTTP-date — RFC 1123 `day, DD mon YYYY HH:MM:SS GMT`.
 fn httpdate_ms(text: &str) -> Option<f64> {
     let t = text.trim();

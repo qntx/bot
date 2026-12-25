@@ -1,0 +1,633 @@
+//! Replays the Codex SSE vectors through the production transport: scripted
+//! error responses and chunked SSE bytes must produce pi's events, original
+//! provider-event callbacks, response callbacks, retries, compressed requests
+//! and final messages.
+
+use std::sync::{Arc, Mutex};
+
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
+use futures::StreamExt;
+use ovo_ai::api::openai_codex_responses::{OpenAiCodexResponsesApi, OpenAiCodexResponsesOptions};
+use ovo_ai::http::client::{HttpClient, HttpClientConfig};
+use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
+use ovo_ai::provider::ChatApi;
+use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
+use ovo_ai::transcript::{TranscriptContext, normalize_context};
+use ovo_ai::types::context::Context;
+use ovo_ai::types::message::Message;
+use ovo_ai::types::model::Model;
+use ovo_testkit::support::{js_value_eq, vector};
+use serde_json::{Map, Value, json};
+use tokio_util::sync::CancellationToken;
+use wiremock::matchers::method;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+fn token(account: &str) -> String {
+    let payload = json!({"https://api.openai.com/auth":{"chatgpt_account_id":account}});
+    format!(
+        "header.{}.signature",
+        STANDARD_NO_PAD.encode(ovo_ai::json::to_vec(&payload).unwrap_or_else(|e| panic!("{e}")))
+    )
+}
+
+/// An event as the generator records it: terminal events keep type and
+/// reason; `toolcall_start` keeps its push-time partial snapshot.
+fn recorded(
+    event: &AssistantMessageEvent,
+    partial: &ovo_ai::types::message::AssistantMessage,
+) -> Value {
+    let mut value: Value = ovo_ai::json::to_string(event)
+        .and_then(|text| ovo_ai::json::from_str(&text))
+        .unwrap_or_else(|e| panic!("event: {e}"));
+    match event {
+        AssistantMessageEvent::Done { .. } | AssistantMessageEvent::Error { .. } => {
+            json!({ "type": value["type"], "reason": value["reason"] })
+        }
+        AssistantMessageEvent::ToolcallStart { .. } => {
+            let mut partial: Value =
+                ovo_ai::json::to_string(&Message::Assistant(Box::new(partial.clone())))
+                    .and_then(|text| ovo_ai::json::from_str(&text))
+                    .unwrap_or_else(|e| panic!("partial: {e}"));
+            if let Some(object) = partial.as_object_mut() {
+                object.shift_remove("timestamp");
+            }
+            if let Some(object) = value.as_object_mut() {
+                object.insert(String::from("partial"), partial);
+            }
+            value
+        }
+        _ => value,
+    }
+}
+
+async fn serve(case: &Value) -> MockServer {
+    let server = MockServer::start().await;
+    let scripts = case["responses"].as_array().cloned().unwrap_or_default();
+    for (index, script) in scripts.iter().enumerate() {
+        let mut template = if let Some(status) = script["status"].as_u64() {
+            ResponseTemplate::new(u16::try_from(status).unwrap_or(500))
+                .insert_header("content-type", "application/json")
+                .set_body_string(script["body"].as_str().unwrap_or_default())
+        } else {
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(script["sse"].as_str().unwrap_or_default())
+        };
+        if let Some(headers) = script["headers"].as_object() {
+            for (name, value) in headers {
+                if let Some(value) = value.as_str() {
+                    template = template.insert_header(name.as_str(), value);
+                }
+            }
+        }
+        if let Some(delay) = script["delayMs"].as_u64() {
+            template = template.set_delay(std::time::Duration::from_millis(delay));
+        }
+        let mock = Mock::given(method("POST")).respond_with(template);
+        // Every scripted response except the last is available once; the
+        // last remains available so a retry bug is visible in the count.
+        let mock = if index + 1 < scripts.len() {
+            mock.up_to_n_times(1)
+        } else {
+            mock
+        };
+        mock.mount(&server).await;
+    }
+    server
+}
+
+struct Capture {
+    provider_events: Arc<Mutex<Vec<Value>>>,
+    provider_event_models: Arc<Mutex<Vec<Value>>>,
+    response_statuses: Arc<Mutex<Vec<Value>>>,
+    payload_count: Arc<Mutex<usize>>,
+}
+
+fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptions, Capture) {
+    let mut options = StreamOptions::default();
+    options.api_key = Some(secrecy::SecretString::from(token(account)));
+    options.max_retries = case["options"]["maxRetries"]
+        .as_u64()
+        .and_then(|count| u32::try_from(count).ok())
+        .or(Some(0));
+    options.max_retry_delay_ms = case["options"]["maxRetryDelayMs"].as_f64();
+    options.timeout_ms = case["options"]["timeoutMs"].as_u64();
+    options.identity =
+        serde_json::from_value(identity.clone()).unwrap_or_else(|e| panic!("identity: {e}"));
+    let signal = CancellationToken::new();
+    if case["abort"].as_str() == Some("before") {
+        signal.cancel();
+    }
+    if case["abort"].as_str() == Some("during-retry-sleep") {
+        let cancel = signal.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            cancel.cancel();
+        });
+    }
+    let response_statuses = Arc::new(Mutex::new(Vec::<Value>::new()));
+    {
+        let captured = Arc::clone(&response_statuses);
+        let cancel_on_response = case["abort"].as_str() == Some("on-response");
+        let token = signal.clone();
+        options.on_response = Some(Arc::new(move |response, _model| {
+            let captured = Arc::clone(&captured);
+            let status = response.status;
+            let token = token.clone();
+            Box::pin(async move {
+                captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(Value::from(status));
+                if cancel_on_response {
+                    token.cancel();
+                }
+            })
+        }));
+    }
+    let provider_events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let provider_event_models = Arc::new(Mutex::new(Vec::<Value>::new()));
+    {
+        let captured = Arc::clone(&provider_events);
+        let captured_models = Arc::clone(&provider_event_models);
+        options.on_provider_stream_event = Some(Arc::new(move |data, model| {
+            let captured = Arc::clone(&captured);
+            let captured_models = Arc::clone(&captured_models);
+            let data = data.clone();
+            let event_model = json!({
+                "id": model.id,
+                "provider": model.provider.as_str(),
+                "api": model.api.as_str(),
+            });
+            Box::pin(async move {
+                captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(data);
+                captured_models
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(event_model);
+            })
+        }));
+    }
+    let payload_count = Arc::new(Mutex::new(0usize));
+    {
+        let captured = Arc::clone(&payload_count);
+        options.on_payload = Some(Arc::new(move |_body, _model| {
+            let captured = Arc::clone(&captured);
+            Box::pin(async move {
+                *captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+                None
+            })
+        }));
+    }
+    options.signal = Some(signal);
+    (
+        options,
+        Capture {
+            provider_events,
+            provider_event_models,
+            response_statuses,
+            payload_count,
+        },
+    )
+}
+
+fn final_message(message: ovo_ai::types::message::AssistantMessage) -> Value {
+    let message = Message::Assistant(Box::new(message));
+    let mut value: Value = ovo_ai::json::to_string(&message)
+        .and_then(|text| ovo_ai::json::from_str(&text))
+        .unwrap_or_else(|e| panic!("message: {e}"));
+    if let Some(object) = value.as_object_mut() {
+        object.shift_remove("timestamp");
+        object.shift_remove("durationMs");
+    }
+    value
+}
+
+fn recorded_headers(request: &wiremock::Request) -> Map<String, Value> {
+    let mut headers = Map::new();
+    for name in request.headers.keys() {
+        let name = name.as_str();
+        if matches!(
+            name,
+            "accept-encoding" | "connection" | "content-length" | "host"
+        ) {
+            continue;
+        }
+        let values: Vec<String> = request
+            .headers
+            .get_all(name)
+            .iter()
+            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+            .collect();
+        headers.insert(String::from(name), Value::from(values.join(",")));
+    }
+    headers
+}
+
+fn recorded_request(request: &wiremock::Request) -> Value {
+    let path = request.url.query().map_or_else(
+        || request.url.path().to_owned(),
+        |query| format!("{}?{query}", request.url.path()),
+    );
+    let compressed = &request.body;
+    let body = zstd::decode_all(&compressed[..]).unwrap_or_else(|e| panic!("zstd body: {e}"));
+    json!({
+        "method": request.method.as_str(),
+        "path": path,
+        "headers": Value::Object(recorded_headers(request)),
+        "body": String::from_utf8(body).unwrap_or_else(|e| panic!("request utf8: {e}")),
+    })
+}
+
+fn normalize_dynamic_message(name: &str, mut got: Value, mut want: Value) -> (Value, Value) {
+    if name == "malformed-json-record" {
+        for value in [&mut got, &mut want] {
+            let error = value["errorMessage"].as_str().unwrap_or_default();
+            assert!(
+                error.starts_with("Invalid Codex SSE JSON: "),
+                "{name}: malformed prefix: {error}"
+            );
+            value["errorMessage"] = Value::from("Invalid Codex SSE JSON: <engine>");
+        }
+    }
+    if name == "usage-limit-reset" {
+        for value in [&mut got, &mut want] {
+            let error = value["errorMessage"].as_str().unwrap_or_default();
+            assert!(
+                error.starts_with(
+                    "You have hit your ChatGPT usage limit (team plan). Try again in ~"
+                ) && error.ends_with(" min."),
+                "{name}: reset wording: {error}"
+            );
+            value["errorMessage"] = Value::from(
+                "You have hit your ChatGPT usage limit (team plan). Try again in ~<minutes> min.",
+            );
+        }
+    }
+    (got, want)
+}
+
+fn start_case_stream(
+    api: &OpenAiCodexResponsesApi,
+    model: &Model,
+    context: TranscriptContext,
+    case: &Value,
+    base: StreamOptions,
+    name: &str,
+) -> AssistantStream {
+    if case["simple"].as_bool() == Some(true) {
+        let mut simple = SimpleStreamOptions::default();
+        simple.base = base;
+        simple.reasoning = case["options"].get("reasoning").map(|level| {
+            serde_json::from_value(level.clone())
+                .unwrap_or_else(|e| panic!("{name}: reasoning: {e}"))
+        });
+        api.stream_simple(model, context, simple)
+    } else {
+        let mut full = OpenAiCodexResponsesOptions::default();
+        full.base = base;
+        full.service_tier = case["options"].get("serviceTier").map(|tier| {
+            serde_json::from_value(tier.clone())
+                .unwrap_or_else(|e| panic!("{name}: serviceTier: {e}"))
+        });
+        full.reasoning_effort = case["options"].get("reasoningEffort").map(|effort| {
+            serde_json::from_value(effort.clone())
+                .unwrap_or_else(|e| panic!("{name}: reasoningEffort: {e}"))
+        });
+        full.reasoning_summary = case["options"].get("reasoningSummary").map(|summary| {
+            serde_json::from_value(summary.clone())
+                .unwrap_or_else(|e| panic!("{name}: reasoningSummary: {e}"))
+        });
+        full.text_verbosity = case["options"].get("textVerbosity").map(|verbosity| {
+            serde_json::from_value(verbosity.clone())
+                .unwrap_or_else(|e| panic!("{name}: textVerbosity: {e}"))
+        });
+        full.tool_choice = case["options"].get("toolChoice").map(|choice| {
+            serde_json::from_value(choice.clone())
+                .unwrap_or_else(|e| panic!("{name}: toolChoice: {e}"))
+        });
+        api.stream_with(model, context, full)
+    }
+}
+
+fn assert_callback_replay(name: &str, case: &Value, capture: &Capture) {
+    let provider_events = {
+        let captured = capture
+            .provider_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Value::Array(captured.clone())
+    };
+    assert!(
+        js_value_eq(&provider_events, &case["providerEvents"]),
+        "{name}: providerEvents\n  got:  {provider_events}\n  want: {}",
+        case["providerEvents"]
+    );
+    let provider_event_models = {
+        let captured = capture
+            .provider_event_models
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Value::Array(captured.clone())
+    };
+    assert!(
+        js_value_eq(&provider_event_models, &case["providerEventModels"]),
+        "{name}: providerEventModels\n  got:  {provider_event_models}\n  want: {}",
+        case["providerEventModels"]
+    );
+    let statuses = {
+        let captured = capture
+            .response_statuses
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Value::Array(captured.clone())
+    };
+    assert!(
+        js_value_eq(&statuses, &case["responseStatuses"]),
+        "{name}: responseStatuses\n  got:  {statuses}\n  want: {}",
+        case["responseStatuses"]
+    );
+    let payload_count = *capture
+        .payload_count
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    assert_eq!(
+        payload_count as u64,
+        case["payloadCount"].as_u64().unwrap_or_default(),
+        "{name}: payloadCount"
+    );
+}
+
+async fn assert_request_replay(server: &MockServer, case: &Value, name: &str, account: &str) {
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(
+        requests.len(),
+        case["requestCount"].as_u64().unwrap_or_default() as usize,
+        "{name}: requestCount"
+    );
+    let wanted_requests = case["requests"].as_array().cloned().unwrap_or_default();
+    assert_eq!(
+        requests.len(),
+        wanted_requests.len(),
+        "{name}: request capture"
+    );
+    for (index, (request, wanted)) in requests.iter().zip(&wanted_requests).enumerate() {
+        let mut wanted = wanted.clone();
+        if wanted["headers"]["originator"] == "pi" {
+            wanted["headers"]["originator"] = Value::from(ovo_ai::identity::OVO_PRODUCT);
+        }
+        let mut got = recorded_request(request);
+        let headers = got["headers"].as_object().cloned().unwrap_or_default();
+        assert_eq!(
+            headers["authorization"].as_str(),
+            Some(format!("Bearer {}", token(account))).as_deref(),
+            "{name}: authorization"
+        );
+        assert_eq!(
+            headers["chatgpt-account-id"].as_str(),
+            Some(account),
+            "{name}: account header"
+        );
+        if let Some(object) = got["headers"].as_object_mut() {
+            object.shift_remove("authorization");
+            object.shift_remove("chatgpt-account-id");
+        }
+        assert!(
+            js_value_eq(&got, &wanted),
+            "{name}: request {index}\n  got:  {got}\n  want: {wanted}"
+        );
+    }
+}
+
+async fn replay_case(http: &Arc<HttpClient>, identity: &Value, case: &Value, account: &str) {
+    let name = case["name"].as_str().unwrap_or("?");
+    let server = serve(case).await;
+    let mut model: Model = serde_json::from_value(case["model"].clone())
+        .unwrap_or_else(|e| panic!("{name}: model: {e}"));
+    let base_path = url::Url::parse(&model.base_url)
+        .unwrap_or_else(|e| panic!("{name}: baseUrl: {e}"))
+        .path()
+        .trim_end_matches('/')
+        .to_owned();
+    model.base_url = format!("{}{base_path}", server.uri());
+    let context: Context = serde_json::from_value(case["context"].clone())
+        .unwrap_or_else(|e| panic!("{name}: context: {e}"));
+    let context = normalize_context(&context);
+    let (base, capture) = stream_options(case, identity, account);
+    let api = OpenAiCodexResponsesApi::new(Arc::clone(http));
+    let mut stream = start_case_stream(&api, &model, context, case, base, name);
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        events.push(recorded(&event, stream.partial()));
+    }
+    let got_message = final_message(stream.result().await);
+    let events = Value::Array(events);
+    assert!(
+        js_value_eq(&events, &case["events"]),
+        "{name}: events\n  got:  {events}\n  want: {}",
+        case["events"]
+    );
+    assert_callback_replay(name, case, &capture);
+    assert_request_replay(&server, case, name, account).await;
+    let (got_message, want_message) =
+        normalize_dynamic_message(name, got_message, case["message"].clone());
+    assert!(
+        js_value_eq(&got_message, &want_message),
+        "{name}: message\n  got:  {got_message}\n  want: {want_message}"
+    );
+}
+
+/// parity: AI-API-CODEX
+#[tokio::test]
+async fn codex_sse_replays_upstream_events() {
+    let vectors = vector("vectors/ai/codex-stream.json");
+    let cases = vectors["cases"].as_array().cloned().unwrap_or_default();
+    assert!(!cases.is_empty(), "no cases");
+    let account = vectors["account"].as_str().unwrap_or("synthetic");
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    for case in &cases {
+        replay_case(&http, &vectors["identity"], case, account).await;
+    }
+}
+
+/// Provider-controlled denial text is untrusted: echoes of the bearer token,
+/// routing account and custom headers are redacted before the error is stored.
+#[tokio::test]
+async fn codex_denial_redacts_token_account_and_header_echoes() {
+    use wiremock::matchers::path;
+
+    let account = "denial-account";
+    let access = token(account);
+    let header_secret = "denial-header-secret";
+    let echoed = format!("denied Bearer {access}; account {account}; header {header_secret}");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/codex/responses"))
+        .respond_with(ResponseTemplate::new(403).set_body_string(echoed))
+        .mount(&server)
+        .await;
+    let vectors = vector("vectors/ai/codex-stream.json");
+    let case = &vectors["cases"][0];
+    let mut model: Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = server.uri();
+    let context: Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let mut base = StreamOptions::default();
+    base.api_key = Some(secrecy::SecretString::from(access.clone()));
+    base.headers = Some(
+        json!({"x-denial-secret": header_secret})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    );
+    base.max_retries = Some(0);
+    let mut full = OpenAiCodexResponsesOptions::default();
+    full.base = base;
+    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let message = api
+        .stream_with(&model, normalize_context(&context), full)
+        .result()
+        .await;
+    let error = message.error_message.unwrap_or_default();
+    assert_eq!(
+        message.stop_reason,
+        ovo_ai::types::content::StopReason::Error
+    );
+    for secret in [&access, account, header_secret] {
+        assert!(!error.contains(secret), "error leaked {secret}: {error}");
+    }
+    assert!(
+        error.contains("<redacted>"),
+        "error was not redacted: {error}"
+    );
+}
+
+/// A connection failure before headers ends once in-band; no start event is
+/// invented for a response that never arrived.
+#[tokio::test]
+async fn codex_offline_ends_with_one_error_terminal() {
+    let vectors = vector("vectors/ai/codex-stream.json");
+    let case = &vectors["cases"][0];
+    let mut model: Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = String::from("http://127.0.0.1:0");
+    let context: Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let mut base = StreamOptions::default();
+    base.api_key = Some(secrecy::SecretString::from(token("offline")));
+    base.max_retries = Some(0);
+    let mut full = OpenAiCodexResponsesOptions::default();
+    full.base = base;
+    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let mut stream = api.stream_with(&model, normalize_context(&context), full);
+    assert!(matches!(
+        stream.next().await,
+        Some(AssistantMessageEvent::Error { .. })
+    ));
+    assert!(stream.next().await.is_none(), "offline emitted twice");
+    let message = stream.result().await;
+    assert_eq!(
+        message.stop_reason,
+        ovo_ai::types::content::StopReason::Error
+    );
+    assert!(
+        message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| !error.is_empty()),
+        "offline error is empty"
+    );
+}
+
+/// The vector body is framed byte-by-byte around a split emoji: HTTP chunk
+/// boundaries cannot corrupt UTF-8 or multi-line SSE data.
+#[tokio::test]
+async fn codex_sse_handles_chunked_split_utf8() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let vectors = vector("vectors/ai/codex-stream.json");
+    let case = vectors["cases"]
+        .as_array()
+        .and_then(|cases| {
+            cases
+                .iter()
+                .find(|case| case["name"].as_str() == Some("multi-line-data-and-utf8"))
+        })
+        .unwrap_or_else(|| panic!("missing multi-line case"));
+    let body = case["responses"][0]["sse"]
+        .as_str()
+        .unwrap_or_else(|| panic!("missing sse"));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind: {e}"));
+    let mut model: Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = format!(
+        "http://{}",
+        listener
+            .local_addr()
+            .unwrap_or_else(|e| panic!("addr: {e}"))
+    );
+    let context: Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let mut base = StreamOptions::default();
+    base.api_key = Some(secrecy::SecretString::from(token("chunks")));
+    base.max_retries = Some(0);
+    let mut full = OpenAiCodexResponsesOptions::default();
+    full.base = base;
+    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let mut stream = api.stream_with(&model, normalize_context(&context), full);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let (mut socket, _) = listener.accept().await.unwrap_or_else(|e| panic!("accept: {e}"));
+        socket
+            .read_exact(&mut [0; 4])
+            .await
+            .unwrap_or_else(|e| panic!("request head: {e}"));
+        socket
+            .write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n",
+            )
+            .await
+            .unwrap_or_else(|e| panic!("response head: {e}"));
+        // HTTP chunks force a split inside the emoji even when TCP coalesces writes.
+        let split = body.find('🦀').unwrap_or_else(|| panic!("missing emoji")) + 1;
+        let (first, second) = body.as_bytes().split_at(split);
+        let parts: [&[u8]; 2] = (first, second).into();
+        for part in parts {
+            socket
+                .write_all(format!("{:x}\r\n", part.len()).as_bytes())
+                .await
+                .unwrap_or_else(|e| panic!("chunk size: {e}"));
+            socket
+                .write_all(part)
+                .await
+                .unwrap_or_else(|e| panic!("chunk: {e}"));
+            socket
+                .write_all(b"\r\n")
+                .await
+                .unwrap_or_else(|e| panic!("chunk end: {e}"));
+        }
+        socket
+            .write_all(b"0\r\n\r\n")
+            .await
+            .unwrap_or_else(|e| panic!("terminal chunk: {e}"));
+        while stream.next().await.is_some() {}
+        let message = stream.result().await;
+        assert_eq!(message.stop_reason, ovo_ai::types::content::StopReason::Stop);
+        assert_eq!(
+            message.content.first().and_then(|block| match block {
+                ovo_ai::types::content::AssistantContentBlock::Text(text) => Some(text.text.as_str()),
+                _ => None,
+            }),
+            Some("héllo 🦀")
+        );
+    })
+    .await
+    .unwrap_or_else(|_| panic!("chunked exchange timed out"));
+}

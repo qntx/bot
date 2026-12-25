@@ -17,19 +17,19 @@ vectors.
 
 ## Providers and protocols
 
-The crate ships 36 built-in providers — `ant-ling`, `anthropic`,
+The crate ships 37 built-in providers — `ant-ling`, `anthropic`,
 `azure`, `baseten`, `cerebras`, `deepseek`, `fireworks`, `google`,
 `google-vertex`, `groq`, `huggingface`, `kimi-coding`, `meta`, `minimax`,
 `minimax-cn`, `mistral`, `moonshotai`, `moonshotai-cn`, `nvidia`, `openai`,
-`opencode`, `opencode-go`, `openrouter`, `qwen-token-plan`,
+`openai-codex`, `opencode`, `opencode-go`, `openrouter`, `qwen-token-plan`,
 `qwen-token-plan-cn`, `qwen-token-plan-individual`,
 `qwen-token-plan-individual-cn`, `together`, `vercel-ai-gateway`, `xai`,
 `xiaomi`, `xiaomi-token-plan-ams`, `xiaomi-token-plan-cn`,
-`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over seven streaming API
+`xiaomi-token-plan-sgp`, `zai` and `zai-coding-cn` — over eight streaming API
 families: `anthropic-messages`, `azure-openai-responses`,
-`openai-completions`, `openai-responses`, `google-generative-ai`,
-`google-vertex` and `mistral-conversations`. Model catalogs for every provider
-are embedded at `catalog/<provider>.json`.
+`openai-completions`, `openai-responses`, `openai-codex-responses`,
+`google-generative-ai`, `google-vertex` and `mistral-conversations`. Model
+catalogs for every provider are embedded at `catalog/<provider>.json`.
 
 The `mistral` provider resolves the request key, stored credential or
 `MISTRAL_API_KEY` in that order. It streams text, thinking, interleaved tool
@@ -47,18 +47,22 @@ payload hook. Request metadata is an insertion-ordered string map validated
 against pi's documented limits. Transport, signing and provider registration
 are separate surfaces.
 
-For offline Codex requests, configure a provider with only
-`auth::resolve::openai_codex_oauth()`. Each `Models::get_auth` reads the current
-stored credential. An empty access token or five minutes or less of remaining
-validity returns an OAuth error without attempting refresh. `check_auth` checks
-presence only. Pass the resolved `auth.api_key` to the base stream options of
-`api::openai_codex_responses::OpenAiCodexResponsesOptions`. Its optional
-`CodexReasoningSummary`, `CodexTextVerbosity` and `CodexToolChoice` enums
-restrict each setting to the values Codex accepts. With `http` enabled,
-`OpenAiCodexResponsesApi::prepare` returns the URL, sensitive SSE headers,
-uncompressed JSON bytes, grammar map and current provider effort. The token
-claim selects the account for routing only. Preparation performs no login,
-network request or credential write.
+The built-in `openai-codex` provider is OAuth-only. Each `Models::get_auth`
+reads the current stored credential through
+`auth::resolve::openai_codex_oauth()`; an empty access token or five minutes or
+less of remaining validity returns an OAuth error without attempting refresh,
+while `check_auth` checks presence only. The resolved token routes through the
+built-in `api::openai_codex_responses::OpenAiCodexResponsesApi` SSE transport.
+`stream_with` accepts Codex-specific `CodexReasoningSummary`,
+`CodexTextVerbosity` and `CodexToolChoice` enums. The transport compresses the
+prepared JSON once with zstd, uses `timeout_ms` for response headers only,
+follows pi's Codex retry classifications and server-delay cap, emits raw
+provider events before the shared Responses fold, and records the active
+provider thinking level before failures. `prepare` remains available for
+offline inspection: it returns the URL, sensitive SSE headers, uncompressed
+JSON bytes, grammar map and current provider effort. The token claim selects
+the account for routing only. Preparation performs no login, network request
+or credential write.
 
 ## Quick start
 

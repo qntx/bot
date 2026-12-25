@@ -5,13 +5,14 @@ use std::future::Future;
 use std::pin::Pin;
 use std::{path::Path, sync::Arc};
 
+use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
 use futures::StreamExt;
 use ovo_ai::auth::env::{Env, MapEnv};
 use ovo_ai::auth::file_exists::MapFileExists;
 use ovo_ai::auth::file_read::{FileRead, MapFileRead, NoFileRead};
 use ovo_ai::auth::store::{CredentialStore, InMemoryCredentialStore};
 use ovo_ai::auth::types::{ApiKeyCredential, AuthResult, Credential};
-use ovo_ai::auth::types::{AuthError, CredentialInfo};
+use ovo_ai::auth::types::{AuthError, CredentialInfo, OAuthCredential};
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
 use ovo_ai::models::{CreateModelsOptions, Models};
 use ovo_ai::models_error::ModelsErrorCode;
@@ -178,13 +179,22 @@ async fn static_chat_inventory() {
             "{id}: headers"
         );
         let auth = provider.auth();
-        let api_key = auth
-            .api_key
-            .as_ref()
-            .unwrap_or_else(|| panic!("{id}: no API key auth"));
-        assert_eq!(api_key.name, case["apiKeyAuth"], "{id}: API key auth name");
-        // OAuth sign-in arrives with the OAuth flows (M5).
-        assert!(auth.oauth.is_none(), "{id}: oauth");
+        assert_eq!(
+            auth.api_key.as_ref().map(|auth| auth.name.as_str()),
+            case["apiKeyAuth"].as_str(),
+            "{id}: API key auth"
+        );
+        if id == "openai-codex" {
+            assert_eq!(
+                auth.oauth.as_ref().map(|auth| auth.name.as_str()),
+                case["oauth"].as_str(),
+                "{id}: OAuth"
+            );
+        } else {
+            // Other providers' OAuth sign-in flows arrive with their own
+            // milestone; their API-key registrations remain the production surface.
+            assert!(auth.oauth.is_none(), "{id}: oauth before its flow lands");
+        }
         let models = provider.get_models();
         let catalog = ovo_ai::catalog::models(id, ModelType::Chat)
             .unwrap_or_else(|e| panic!("{id}: catalog: {e}"));
@@ -216,11 +226,13 @@ async fn static_chat_credentials() {
     assert_eq!(ids, wanted, "provider order");
     for (provider, case) in providers.iter().zip(&cases) {
         let id = provider.id();
-        let api_key = provider
-            .auth()
-            .api_key
-            .as_ref()
-            .unwrap_or_else(|| panic!("{id}: no API key auth"));
+        let Some(api_key) = provider.auth().api_key.as_ref() else {
+            assert!(
+                case["resolutions"].as_array().is_none_or(Vec::is_empty),
+                "{id}: OAuth-only provider has API-key cases"
+            );
+            continue;
+        };
         for resolution in case["resolutions"].as_array().into_iter().flatten() {
             let name = resolution["name"].as_str().unwrap_or("?");
             let (env, files) = resolution_env_and_files(resolution);
@@ -742,6 +754,131 @@ fn captured_api_options(value: &Value) -> StreamOptions {
     options
 }
 
+/// A valid three-part token whose only claim is the synthetic routing account.
+fn codex_token(account: &str) -> String {
+    let payload = json!({"https://api.openai.com/auth":{"chatgpt_account_id":account}});
+    format!(
+        "header.{}.signature",
+        STANDARD_NO_PAD.encode(ovo_ai::json::to_vec(&payload).unwrap_or_else(|e| panic!("{e}")))
+    )
+}
+
+fn codex_credential(access: String, expires: f64) -> Credential {
+    Credential::OAuth(OAuthCredential {
+        access: access.into(),
+        refresh: "refresh".into(),
+        expires,
+        extra: Map::new(),
+        key_order: vec![],
+    })
+}
+
+/// parity: AI-API-CODEX
+/// Production dispatch reads the current stored OAuth credential on every
+/// turn. Missing, wrong-type, empty and expired credentials fail before HTTP.
+#[tokio::test]
+async fn codex_uses_current_oauth() {
+    const ID: &str = "openai-codex";
+    const FUTURE: f64 = 4_102_444_800_000.0;
+    let sse = [
+        r#"data: {"type":"response.completed","response":{"id":"resp","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}}"#,
+        "",
+        "",
+    ]
+    .join("\n");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .mount(&server)
+        .await;
+    let store: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(empty_env());
+    create.file_read = Some(no_files());
+    create.credentials = Some(Arc::clone(&store));
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let mut model = models
+        .get_model(ID, "gpt-5.6-luna")
+        .unwrap_or_else(|| panic!("codex model"));
+    model.base_url = format!("{}/backend-api", server.uri());
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut options = StreamOptions::default();
+    options.api_key = Some(secrecy::SecretString::from(String::from("caller-key")));
+    options.max_retries = Some(0);
+
+    let requests_before = server.received_requests().await.unwrap_or_default().len();
+    for (credential, expected) in [
+        (None, "Provider is not configured: openai-codex"),
+        (
+            Some(Credential::ApiKey(ApiKeyCredential {
+                key: Some("wrong".into()),
+                env: None,
+            })),
+            "Provider is not configured: openai-codex",
+        ),
+        (
+            Some(codex_credential(String::from("expired"), 0.0)),
+            "OAuth refresh failed for openai-codex",
+        ),
+        (
+            Some(codex_credential(String::new(), FUTURE)),
+            "OAuth refresh failed for openai-codex",
+        ),
+    ] {
+        if let Some(credential) = credential {
+            models.login(ID, credential).await.unwrap();
+        }
+        let message = models
+            .complete(&model, &context, Some(options.clone()))
+            .await;
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert_eq!(message.error_message.as_deref(), Some(expected));
+    }
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        requests_before,
+        "missing/wrong/stale credentials produced HTTP"
+    );
+
+    for access in [codex_token("first-account"), codex_token("second-account")] {
+        models
+            .login(ID, codex_credential(access, FUTURE))
+            .await
+            .unwrap();
+        let message = models
+            .complete(&model, &context, Some(options.clone()))
+            .await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Stop,
+            "completion failed: {}",
+            message.error_message.unwrap_or_default()
+        );
+    }
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 2, "successful credential rotations");
+    for (request, account) in requests.iter().zip(["first-account", "second-account"]) {
+        let expected = format!("Bearer {}", codex_token(account));
+        assert_eq!(
+            request.headers["authorization"].to_str().unwrap_or(""),
+            expected,
+            "request did not use the current OAuth access token"
+        );
+        assert_eq!(
+            request.headers["chatgpt-account-id"].to_str().unwrap_or(""),
+            account,
+            "request did not use the current OAuth account"
+        );
+    }
+}
+
 /// One captured request per API proves each factory wires the protocol pi
 /// declares: the path of an Anthropic, Responses, Completions, Gemini, or
 /// Vertex endpoint differs before any response semantics enter.
@@ -1088,6 +1225,7 @@ async fn builtin_providers_dispatch_every_api() {
             "google-vertex" => &["google-vertex"],
             "mistral" => &["mistral-conversations"],
             "meta" | "openai" | "xai" => &["openai-responses"],
+            "openai-codex" => &["openai-codex-responses"],
             "fireworks" | "openrouter" => &["anthropic-messages", "openai-completions"],
             "azure" => &["azure-openai-responses", "openai-completions"],
             "opencode" | "opencode-go" => &[
@@ -1274,6 +1412,7 @@ fn builtin_models_registers_every_provider() {
             "moonshotai-cn",
             "nvidia",
             "openai",
+            "openai-codex",
             "opencode",
             "opencode-go",
             "openrouter",

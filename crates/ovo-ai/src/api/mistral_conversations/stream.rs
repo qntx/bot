@@ -101,7 +101,7 @@ impl MistralConversationsApi {
                 &request.url,
                 &request.body.into(),
                 &header_pairs(&request.headers),
-                Duration::from_millis(timeout),
+                Some(Duration::from_millis(timeout)),
                 signal,
             )
             .await

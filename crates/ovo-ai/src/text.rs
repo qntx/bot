@@ -272,50 +272,142 @@ pub fn js_number_from_str(text: &str) -> f64 {
         "-Infinity" => return f64::NEG_INFINITY,
         _ => {}
     }
-    let (sign, digits) = trimmed.strip_prefix('-').map_or_else(
-        || {
-            trimmed
-                .strip_prefix('+')
-                .map_or((1f64, trimmed), |rest| (1f64, rest))
-        },
-        |rest| (-1f64, rest),
-    );
-    if let Some(hex) = digits
+    if let Some(hex) = trimmed
         .strip_prefix("0x")
-        .or_else(|| digits.strip_prefix("0X"))
+        .or_else(|| trimmed.strip_prefix("0X"))
     {
-        if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return sign * u64::from_str_radix(hex, 16).map_or(f64::INFINITY, |v| v as f64);
-        }
-        return f64::NAN;
+        return radix_number(hex, Radix::Hexadecimal).unwrap_or(f64::NAN);
     }
-    if let Some(oct) = digits
+    if let Some(oct) = trimmed
         .strip_prefix("0o")
-        .or_else(|| digits.strip_prefix("0O"))
+        .or_else(|| trimmed.strip_prefix("0O"))
     {
-        if !oct.is_empty() && oct.chars().all(|c| c.is_digit(8)) {
-            return sign * u64::from_str_radix(oct, 8).map_or(f64::INFINITY, |v| v as f64);
-        }
-        return f64::NAN;
+        return radix_number(oct, Radix::Octal).unwrap_or(f64::NAN);
     }
-    if let Some(bin) = digits
+    if let Some(bin) = trimmed
         .strip_prefix("0b")
-        .or_else(|| digits.strip_prefix("0B"))
+        .or_else(|| trimmed.strip_prefix("0B"))
     {
-        if !bin.is_empty() && bin.chars().all(|c| c == '0' || c == '1') {
-            return sign * u64::from_str_radix(bin, 2).map_or(f64::INFINITY, |v| v as f64);
+        return radix_number(bin, Radix::Binary).unwrap_or(f64::NAN);
+    }
+    decimal_number(trimmed).unwrap_or(f64::NAN)
+}
+
+#[derive(Clone, Copy)]
+enum Radix {
+    Hexadecimal,
+    Octal,
+    Binary,
+}
+
+impl Radix {
+    const fn base(self) -> u32 {
+        match self {
+            Self::Hexadecimal => 16,
+            Self::Octal => 8,
+            Self::Binary => 2,
         }
-        return f64::NAN;
     }
-    // Decimal grammar: digits[.digits][e[+-]digits], .digits, or digits.
-    let decimal = r"^-?\d*\.?\d*(?:[eE][+-]?\d+)?$";
-    if let Ok(re) = regex::Regex::new(decimal)
-        && re.is_match(trimmed)
-        && trimmed.chars().any(|c| c.is_ascii_digit())
-    {
-        return trimmed.parse::<f64>().unwrap_or(f64::NAN);
+
+    const fn bits(self) -> u32 {
+        match self {
+            Self::Hexadecimal => 4,
+            Self::Octal => 3,
+            Self::Binary => 1,
+        }
     }
-    f64::NAN
+}
+
+/// An unsigned power-of-two radix integer rounded once to the nearest
+/// `f64`, as ECMAScript's `Number` conversion does. Keeping the first 53
+/// bits plus round/sticky bits avoids the precision loss of repeated
+/// floating-point multiplication on very long literals.
+fn radix_number(digits: &str, radix: Radix) -> Option<f64> {
+    if digits.is_empty() {
+        return None;
+    }
+    let width = radix.bits();
+    let mut significand = 0u64;
+    let mut bits_seen = 0u16;
+    let mut round = false;
+    let mut sticky = false;
+    for digit in digits.chars() {
+        let digit = digit.to_digit(radix.base())?;
+        for bit_index in (0..width).rev() {
+            let bit = u64::from((digit >> bit_index) & 1);
+            if bits_seen == 0 && bit == 0 {
+                continue;
+            }
+            if bits_seen == 1024 {
+                return Some(f64::INFINITY);
+            }
+            bits_seen += 1;
+            if bits_seen <= 53 {
+                significand = (significand << 1) | bit;
+            } else if bits_seen == 54 {
+                round = bit != 0;
+            } else {
+                sticky |= bit != 0;
+            }
+        }
+    }
+    if bits_seen == 0 {
+        return Some(0.0);
+    }
+    if bits_seen <= 53 {
+        return Some(significand as f64);
+    }
+    let mut exponent = bits_seen - 53;
+    if round && (sticky || significand & 1 == 1) {
+        significand += 1;
+        if significand == 1u64 << 53 {
+            significand >>= 1;
+            exponent += 1;
+        }
+    }
+    Some((significand as f64) * 2f64.powi(i32::from(exponent)))
+}
+
+/// One complete ECMAScript decimal literal, including its optional sign and
+/// exponent. Radix literals are handled separately: `Number("+0x1")` is NaN.
+fn decimal_number(text: &str) -> Option<f64> {
+    let bytes = text.as_bytes();
+    let mut index = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
+    let integer_start = index;
+    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+        index += 1;
+    }
+    let integer_digits = index - integer_start;
+    let fraction_digits = if bytes.get(index) == Some(&b'.') {
+        index += 1;
+        let fraction_start = index;
+        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+            index += 1;
+        }
+        index - fraction_start
+    } else {
+        0
+    };
+    if integer_digits + fraction_digits == 0 {
+        return None;
+    }
+    if matches!(bytes.get(index), Some(b'e' | b'E')) {
+        index += 1;
+        if matches!(bytes.get(index), Some(b'+' | b'-')) {
+            index += 1;
+        }
+        let exponent_start = index;
+        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
+            index += 1;
+        }
+        if index == exponent_start {
+            return None;
+        }
+    }
+    if index != text.len() {
+        return None;
+    }
+    text.parse::<f64>().ok()
 }
 
 #[cfg(test)]
@@ -327,5 +419,38 @@ mod tests {
         assert_eq!(js_trim("\n\r\t x \r\n"), "x");
         assert!(is_js_whitespace('\n'));
         assert!(is_js_whitespace('\r'));
+    }
+
+    #[test]
+    fn js_number_from_str_matches_number_conversion() {
+        assert_eq!(js_number_from_str("+1"), 1.0);
+        assert_eq!(js_number_from_str(" 1e+2 "), 100.0);
+        assert_eq!(js_number_from_str("1."), 1.0);
+        assert_eq!(js_number_from_str(".5"), 0.5);
+        assert_eq!(js_number_from_str("0x10"), 16.0);
+        assert_eq!(js_number_from_str("0x10000000000000000"), 2f64.powi(64));
+        assert_eq!(
+            js_number_from_str("0xfffffffffffff400"),
+            2f64.powi(64) - 4096.0
+        );
+        assert_eq!(
+            js_number_from_str("0xfffffffffffff401"),
+            2f64.powi(64) - 2048.0
+        );
+        assert_eq!(js_number_from_str("0xfffffffffffffc00"), 2f64.powi(64));
+        assert_eq!(
+            js_number_from_str("0xfffffffffffffbff"),
+            2f64.powi(64) - 2048.0
+        );
+        assert_eq!(js_number_from_str("0o777777777777777777777"), 2f64.powi(63));
+        assert_eq!(
+            js_number_from_str(&format!("0b1{}", "0".repeat(100))),
+            2f64.powi(100)
+        );
+        assert_eq!(js_number_from_str(""), 0.0);
+        assert!(js_number_from_str("+0x10").is_nan());
+        assert!(js_number_from_str("-0x10").is_nan());
+        assert!(js_number_from_str("1e+").is_nan());
+        assert!(js_number_from_str("61junk").is_nan());
     }
 }

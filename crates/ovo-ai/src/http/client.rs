@@ -257,14 +257,15 @@ impl HttpClient {
         }
     }
 
-    /// One POST without redirects or retries. The deadline covers headers only.
-    /// All statuses leave the body unread for the adapter's response hook.
+    /// One POST without redirects or retries. `Some` deadline covers headers
+    /// only; `None` waits without a transport deadline. All statuses leave the
+    /// body unread for the adapter's response hook.
     pub(crate) async fn send_single(
         &self,
         url: &str,
         body: &Bytes,
         headers: &[(&str, &str)],
-        timeout: Duration,
+        timeout: Option<Duration>,
         token: &CancellationToken,
     ) -> Result<reqwest::Response, SendError> {
         let client = self.client_for(url, true)?;
@@ -346,7 +347,7 @@ impl HttpClient {
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;
         loop {
-            let sent = send_once(&client, url, body, headers, policy.timeout, token).await?;
+            let sent = send_once(&client, url, body, headers, Some(policy.timeout), token).await?;
             let response = match sent.response {
                 Some(response) if response.status().is_success() => return Ok(response),
                 response => response,
@@ -465,14 +466,20 @@ async fn send_once(
     url: &str,
     body: &Bytes,
     headers: &[(&str, &str)],
-    timeout: Duration,
+    timeout: Option<Duration>,
     token: &CancellationToken,
 ) -> Result<Attempt, SendError> {
     let builder = request(client, url, body, headers)?;
-    let send = tokio::time::timeout(timeout, builder.send());
-    let outcome = tokio::select! {
-        outcome = send => outcome,
-        () = token.cancelled() => return Err(SendError::Aborted),
+    let outcome = if let Some(timeout) = timeout {
+        tokio::select! {
+            outcome = tokio::time::timeout(timeout, builder.send()) => outcome,
+            () = token.cancelled() => return Err(SendError::Aborted),
+        }
+    } else {
+        tokio::select! {
+            outcome = builder.send() => Ok(outcome),
+            () = token.cancelled() => return Err(SendError::Aborted),
+        }
     };
     match outcome {
         Ok(Ok(response)) => Ok(Attempt {

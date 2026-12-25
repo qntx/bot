@@ -96,6 +96,7 @@ const EXPECTED_PROVIDERS = [
   "moonshotai-cn",
   "nvidia",
   "openai",
+  "openai-codex",
   "opencode",
   "opencode-go",
   "openrouter",
@@ -168,6 +169,13 @@ function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
 async function captureApiRequests(provider: Provider): Promise<Json> {
   const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
   const options = { apiKey: "sk-test", maxRetries: 0 };
+  const codex = provider.id === "openai-codex";
+  const codexPayload = btoa(
+    JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "synthetic" } }),
+  );
+  const invocationOptions = codex
+    ? { ...options, apiKey: `header.${codexPayload}.signature`, transport: "sse" }
+    : options;
   const byApi = new Map<string, { id: string; api: string; baseUrl?: string }>();
   for (const model of provider.getModels()) {
     if (!byApi.has(model.api)) {
@@ -180,7 +188,9 @@ async function captureApiRequests(provider: Provider): Promise<Json> {
     let failure: unknown;
     try {
       // oxlint-disable-next-line no-await-in-loop -- one recorded request per API, in catalog order
-      await provider.stream(model, context, { ...options, fetch: captureFetch(recorded) }).result();
+      await provider
+        .stream(model, context, { ...invocationOptions, fetch: captureFetch(recorded) })
+        .result();
     } catch (error) {
       failure = error;
     }
@@ -198,7 +208,11 @@ async function captureApiRequests(provider: Provider): Promise<Json> {
       path: `${url.pathname}${url.search}`,
     });
   }
-  return { context, options, cases: captured };
+  return {
+    context,
+    options: invocationOptions,
+    cases: captured,
+  };
 }
 
 /**
@@ -649,12 +663,15 @@ const cases: Json[] = [];
 for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
   const { apiKey } = provider.auth;
   const resolutions: Json[] = [];
-  for (const [name, rawEnv, credential, files] of [
-    ...COMMON_CASES,
-    ...(provider.id === "anthropic" ? ANTHROPIC_CASES : []),
-    ...(provider.id === "google-vertex" ? VERTEX_CASES : []),
-    ...(QWEN_ALIAS_CASES[provider.id] ?? []),
-  ]) {
+  const resolutionCases: EnvCase[] = apiKey
+    ? [
+        ...COMMON_CASES,
+        ...(provider.id === "anthropic" ? ANTHROPIC_CASES : []),
+        ...(provider.id === "google-vertex" ? VERTEX_CASES : []),
+        ...(QWEN_ALIAS_CASES[provider.id] ?? []),
+      ]
+    : [];
+  for (const [name, rawEnv, credential, files] of resolutionCases) {
     const env = forProvider(rawEnv, provider.id);
     // oxlint-disable-next-line no-await-in-loop -- one resolution per case, in order
     const result = await apiKey?.resolve({

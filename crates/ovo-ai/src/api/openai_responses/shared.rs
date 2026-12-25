@@ -54,21 +54,7 @@ pub(crate) async fn process(
         crate::api::stream_support::on_provider_stream_event(base, &event, state.model).await;
         state.apply(&event, sender).await?;
     }
-    if !state.saw_terminal {
-        return Err(String::from(
-            "OpenAI Responses stream ended before a terminal response event",
-        ));
-    }
-    // The agent runs every tool call in the final message; one whose
-    // `output_item.done` never arrived may carry cut-off arguments.
-    if state.stop_reason == StopReason::ToolUse
-        && let Some((name, id)) = state.unfinished.first()
-    {
-        return Err(format!(
-            "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
-        ));
-    }
-    Ok(())
+    state.finish_checks()
 }
 
 /// pi's `catch` for an SDK error: `formatProviderError` with the provider's
@@ -128,12 +114,34 @@ struct Reasoning {
     signature: String,
 }
 
+/// The provider-specific service-tier rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ServiceTierRule {
+    /// `OpenAI` Responses: the response tier wins; `fast` prices like priority.
+    OpenAiResponses,
+    /// Codex: a response `default` preserves a requested flex or priority tier.
+    Codex,
+}
+
+fn codex_service_tier<'a>(
+    response_tier: Option<&'a str>,
+    request_tier: Option<&'a str>,
+) -> Option<&'a str> {
+    let preserve_request =
+        response_tier == Some("default") && matches!(request_tier, Some("flex" | "priority"));
+    if preserve_request {
+        request_tier
+    } else {
+        response_tier.or(request_tier)
+    }
+}
+
 /// Upstream's `output` fields plus the streaming slots.
 pub(crate) struct ResponsesState<'a> {
     model: &'a Model,
     grammar_properties: &'a BTreeMap<String, String>,
     service_tier: Option<ServiceTier>,
-    service_tier_pricing: bool,
+    service_tier_rule: Option<ServiceTierRule>,
     /// Keyed like upstream's `Map`: a missing `output_index` is a key too.
     slots: HashMap<Option<u64>, Slot>,
     /// Tool calls whose `output_item.done` has not arrived, in start order.
@@ -151,7 +159,12 @@ impl<'a> ResponsesState<'a> {
         grammar_properties: &'a BTreeMap<String, String>,
         service_tier: Option<ServiceTier>,
     ) -> Self {
-        Self::with_pricing(model, grammar_properties, service_tier, true)
+        Self::with_rule(
+            model,
+            grammar_properties,
+            service_tier,
+            Some(ServiceTierRule::OpenAiResponses),
+        )
     }
 
     /// Azure shares the fold without upstream's service-tier pricing callback.
@@ -159,20 +172,34 @@ impl<'a> ResponsesState<'a> {
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
     ) -> Self {
-        Self::with_pricing(model, grammar_properties, None, false)
+        Self::with_rule(model, grammar_properties, None, None)
     }
 
-    fn with_pricing(
+    /// Codex shares the fold, with its response-tier fallback rule.
+    pub(crate) fn codex(
         model: &'a Model,
         grammar_properties: &'a BTreeMap<String, String>,
         service_tier: Option<ServiceTier>,
-        service_tier_pricing: bool,
+    ) -> Self {
+        Self::with_rule(
+            model,
+            grammar_properties,
+            service_tier,
+            Some(ServiceTierRule::Codex),
+        )
+    }
+
+    fn with_rule(
+        model: &'a Model,
+        grammar_properties: &'a BTreeMap<String, String>,
+        service_tier: Option<ServiceTier>,
+        service_tier_rule: Option<ServiceTierRule>,
     ) -> Self {
         Self {
             model,
             grammar_properties,
             service_tier,
-            service_tier_pricing,
+            service_tier_rule,
             slots: HashMap::new(),
             unfinished: Vec::new(),
             reasoning_by_id: HashMap::new(),
@@ -184,7 +211,7 @@ impl<'a> ResponsesState<'a> {
     }
 
     /// Fold one Responses stream event.
-    async fn apply(
+    pub(crate) async fn apply(
         &mut self,
         event: &Value,
         sender: &mut AssistantStreamSender,
@@ -528,12 +555,14 @@ impl<'a> ResponsesState<'a> {
             .filter(|usage| is_truthy(usage))
             .map_or_default(parse_usage);
         calculate_cost(self.model, &mut usage);
-        if self.service_tier_pricing {
-            let tier = response
-                .get("service_tier")
-                .and_then(Value::as_str)
-                .or_else(|| self.service_tier.map(ServiceTier::as_str));
-            apply_service_tier_pricing(&mut usage, tier, self.model);
+        if let Some(rule) = self.service_tier_rule {
+            let response_tier = response.get("service_tier").and_then(Value::as_str);
+            let request_tier = self.service_tier.map(ServiceTier::as_str);
+            let tier = match rule {
+                ServiceTierRule::OpenAiResponses => response_tier.or(request_tier),
+                ServiceTierRule::Codex => codex_service_tier(response_tier, request_tier),
+            };
+            apply_service_tier_pricing(&mut usage, tier, self.model, rule);
         }
         send(sender, Metadata::Usage(usage)).await?;
 
@@ -559,6 +588,25 @@ impl<'a> ResponsesState<'a> {
             stop_reason
         };
         self.error_message = error_message;
+        Ok(())
+    }
+
+    /// Terminal-event and unfinished-tool-call validation.
+    pub(crate) fn finish_checks(&self) -> Result<(), String> {
+        if !self.saw_terminal {
+            return Err(String::from(
+                "OpenAI Responses stream ended before a terminal response event",
+            ));
+        }
+        // The agent runs every tool call in the final message; one whose
+        // `output_item.done` never arrived may carry cut-off arguments.
+        if self.stop_reason == StopReason::ToolUse
+            && let Some((name, id)) = self.unfinished.first()
+        {
+            return Err(format!(
+                "OpenAI Responses stream completed with an unfinished tool call: {name} ({id})"
+            ));
+        }
         Ok(())
     }
 
@@ -806,13 +854,21 @@ fn parse_usage(raw: &Value) -> Usage {
     }
 }
 
-/// `applyServiceTierPricing`: flex costs half, priority and fast double
-/// (2.5x on `gpt-5.5`).
-fn apply_service_tier_pricing(usage: &mut Usage, tier: Option<&str>, model: &Model) {
+/// `applyServiceTierPricing`: flex costs half and priority doubles
+/// (2.5x on `gpt-5.5`). `OpenAI` Responses prices `fast` like priority;
+/// Codex leaves `fast` and every other tier unchanged.
+fn apply_service_tier_pricing(
+    usage: &mut Usage,
+    tier: Option<&str>,
+    model: &Model,
+    rule: ServiceTierRule,
+) {
+    let priority_like = matches!(tier, Some("priority"))
+        || (rule == ServiceTierRule::OpenAiResponses && matches!(tier, Some("fast")));
     let multiplier = match tier {
         Some("flex") => 0.5,
-        Some("priority" | "fast") if model.id == "gpt-5.5" => 2.5,
-        Some("priority" | "fast") => 2.0,
+        _ if priority_like && model.id == "gpt-5.5" => 2.5,
+        _ if priority_like => 2.0,
         _ => return,
     };
     let cost = &mut usage.cost;
