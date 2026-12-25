@@ -334,7 +334,6 @@ fn finish_auto_compaction(
     shared: &Arc<Shared>,
     result: Result<CompactionResult, AutoCompactionError>,
     token: &CancellationToken,
-    agent: &Arc<ovo_agent::Agent>,
     reason: CompactionReason,
     will_retry: bool,
 ) -> bool {
@@ -348,7 +347,7 @@ fn finish_auto_compaction(
                 will_retry,
                 error_message: None,
             });
-            will_retry || agent.has_queued_messages()
+            will_retry
         }
         Err(error) => {
             let aborted = matches!(error, AutoCompactionError::Cancelled) || token.is_cancelled();
@@ -372,7 +371,7 @@ fn finish_auto_compaction(
 }
 
 /// `_runAutoCompaction`: prepare, summarize, persist, refresh, and report one
-/// automatic compaction. Returns whether the run should continue.
+/// automatic compaction. Returns whether recovery requires a retry.
 pub(crate) async fn run_auto_compaction(
     shared: &Arc<Shared>,
     reason: CompactionReason,
@@ -401,7 +400,7 @@ pub(crate) async fn run_auto_compaction(
     let result =
         execute_auto_compaction(shared, &preparation, &request, &token, &agent, reason).await;
     Ok(finish_auto_compaction(
-        shared, result, &token, &agent, reason, will_retry,
+        shared, result, &token, reason, will_retry,
     ))
 }
 

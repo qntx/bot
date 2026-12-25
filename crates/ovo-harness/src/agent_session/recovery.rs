@@ -51,7 +51,7 @@ use ovo_session::{
 use serde_json::Value;
 
 use super::events::CompactionReason;
-use super::{PromptError, SessionEvent, Shared, compaction, finish_post_run};
+use super::{PromptError, SessionEvent, Shared, bash, compaction};
 use crate::compaction::CompactionSettings;
 
 /// `retry` settings snapshot (agent-session.ts L1294/L4013): the automatic
@@ -289,6 +289,61 @@ fn retry_delay(attempt: u32, retry: RetryConfig) -> u64 {
         .min(retry.max_agent_delay_ms)
 }
 
+enum PostRun {
+    Continue,
+    CheckQueues,
+    Stop,
+}
+
+enum BashProjection {
+    Unchanged,
+    NeedsRead,
+    Ready(Vec<AgentMessage>),
+}
+
+enum Next {
+    Run(ovo_agent::RunHandle),
+    Append(Vec<AgentMessage>),
+    Refresh,
+    Settled,
+}
+
+fn advance(
+    shared: &Shared,
+    agent: &Agent,
+    decision: &mut Result<PostRun, PromptError>,
+    projection: &mut BashProjection,
+) -> Next {
+    let mut state = shared.lock();
+    let aborted = state.run_token.is_cancelled();
+    let resume = match decision {
+        Ok(PostRun::Continue) => true,
+        Ok(PostRun::CheckQueues) => agent.has_queued_messages(),
+        Ok(PostRun::Stop) | Err(_) => false,
+    };
+    if resume && !aborted && state.persist_error.is_none() {
+        if let Ok(next) = agent.continue_run() {
+            if matches!(projection, BashProjection::Ready(_)) {
+                *projection = BashProjection::NeedsRead;
+            }
+            return Next::Run(next);
+        }
+        *decision = Err(PromptError::Agent);
+    }
+    if !state.pending_bash_messages.is_empty() {
+        return Next::Append(std::mem::take(&mut state.pending_bash_messages));
+    }
+    match projection {
+        BashProjection::NeedsRead => return Next::Refresh,
+        BashProjection::Ready(messages) => agent.replace_messages(std::mem::take(messages)),
+        BashProjection::Unchanged => {}
+    }
+    state.active = false;
+    state.push(&SessionEvent::AgentSettled { aborted }, std::iter::empty());
+    state.active_sender = None;
+    Next::Settled
+}
+
 pub(super) async fn post_run_loop(
     agent: Arc<Agent>,
     shared: Arc<Shared>,
@@ -297,21 +352,39 @@ pub(super) async fn post_run_loop(
     settled: oneshot::Sender<()>,
     outcome: oneshot::Sender<Result<(), PromptError>>,
 ) {
-    let mut result = Ok(());
-    loop {
-        match post_run_step(&agent, &shared, &mut handle, context_window).await {
-            Ok(Some(next)) => handle = next,
-            Ok(None) => break,
-            Err(error) => {
-                // An invalid compaction setting after the run stops the
-                // post-run loop; the run still settles as usual and the
-                // error is reported through the outcome afterwards.
-                result = Err(PromptError::Settings(error));
-                break;
+    let mut projection = BashProjection::Unchanged;
+    let result = 'runs: loop {
+        let mut decision = post_run_step(&agent, &shared, &mut handle, context_window)
+            .await
+            .map_err(PromptError::Settings);
+        loop {
+            match advance(&shared, &agent, &mut decision, &mut projection) {
+                Next::Run(next) => {
+                    handle = next;
+                    continue 'runs;
+                }
+                Next::Append(batch) => {
+                    bash::append_bash_messages(&shared, batch).await;
+                    projection = BashProjection::NeedsRead;
+                }
+                Next::Refresh => {
+                    // A bash tail would make continue_run request a reply before
+                    // polling follow-ups. Recheck both queues before installation.
+                    projection = shared
+                        .writer
+                        .projection_messages()
+                        .await
+                        .map_or(BashProjection::Unchanged, BashProjection::Ready);
+                }
+                Next::Settled => break 'runs decision.map(|_| ()),
             }
         }
-    }
-    finish_post_run(&shared, settled).await;
+    };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the last settlement waiter may have gone away"
+    )]
+    let _ = settled.send(());
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the prompt stream may be dropped before outcome() is awaited"
@@ -319,41 +392,30 @@ pub(super) async fn post_run_loop(
     let _ = outcome.send(result);
 }
 
-/// Continue the run when compaction succeeded; otherwise continue it when
-/// messages entered either queue after the low-level loop's final drain
-/// (`agent-session.ts` `_handlePostAgentRun`: `return ... &&
-/// this.agent.hasQueuedMessages()`). That is the `agent_end`-listener
-/// follow-up path: the loop has already ended, so the session layer starts
-/// the fresh run itself.
-async fn compaction_or_queue_continue(
-    agent: &Arc<Agent>,
+async fn after_compaction(
     shared: &Arc<Shared>,
     assistant: Option<&AssistantMessage>,
-) -> Result<Option<ovo_agent::RunHandle>, SettingsValueError> {
-    if let Some(assistant) = assistant
-        && check_compaction(shared, assistant, true).await?
-    {
-        if shared.lock().run_token.is_cancelled() {
-            return Ok(None);
+) -> Result<PostRun, SettingsValueError> {
+    if let Some(assistant) = assistant {
+        if check_compaction(shared, assistant, true).await? {
+            return Ok(PostRun::Continue);
         }
-        return Ok(agent.continue_run().ok());
+        if matches!(
+            assistant.stop_reason,
+            StopReason::Error | StopReason::Aborted
+        ) {
+            return Ok(PostRun::Stop);
+        }
     }
-    if !shared.lock().run_token.is_cancelled() && agent.has_queued_messages() {
-        return Ok(agent.continue_run().ok());
-    }
-    Ok(None)
+    Ok(PostRun::CheckQueues)
 }
 
-/// One iteration of the post-run loop. Returns `Some(next_handle)` when the
-/// run should continue with `continue_run`, or `None` when the loop should
-/// stop (abort, non-retryable error, retry limit reached, cancellation, or
-/// `continue_run` rejection).
 async fn post_run_step(
     agent: &Arc<Agent>,
     shared: &Arc<Shared>,
     handle: &mut ovo_agent::RunHandle,
     context_window: u64,
-) -> Result<Option<ovo_agent::RunHandle>, SettingsValueError> {
+) -> Result<PostRun, SettingsValueError> {
     handle.await;
     let aborted = shared.lock().run_token.is_cancelled();
     if aborted {
@@ -371,7 +433,7 @@ async fn post_run_step(
                 final_error: Some("Retry cancelled".to_owned()),
             });
         }
-        return Ok(None);
+        return Ok(PostRun::Stop);
     }
 
     let assistant = shared.lock().run_last_assistant.take();
@@ -410,7 +472,7 @@ async fn post_run_step(
                 final_error,
             });
         }
-        return compaction_or_queue_continue(agent, shared, assistant.as_ref()).await;
+        return after_compaction(shared, assistant.as_ref()).await;
     }
 
     let (retry_attempt, error_message) = {
@@ -447,7 +509,7 @@ async fn post_run_step(
             attempt: completed_attempt,
             final_error,
         });
-        return compaction_or_queue_continue(agent, shared, assistant.as_ref()).await;
+        return after_compaction(shared, assistant.as_ref()).await;
     }
     let delay_ms = retry_delay(retry_attempt, retry);
     let cancel = Arc::new(tokio::sync::Notify::new());
@@ -465,9 +527,9 @@ async fn post_run_step(
         agent.replace_messages(projected);
     }
     if retry_backoff(shared, retry_attempt, cancel, retry).await {
-        return Ok(None);
+        return Ok(PostRun::Stop);
     }
-    Ok(agent.continue_run().ok())
+    Ok(PostRun::Continue)
 }
 
 /// Sleep for the retry backoff, returning `true` if the retry was cancelled
