@@ -913,14 +913,14 @@ mod tests {
             key: Some(SecretString::from("next-secret")),
             env: None,
         });
-        let b_bytes = std::cell::RefCell::new(Vec::new());
+        let mut b_bytes = Vec::new();
 
         let result = match order {
             ResumeOrder::AfterBRelease => store_a.modify("first", |_| {
                 let real = std::fs::canonicalize(&path).unwrap();
                 crate::storage::set_epoch_time(&crate::storage::lock_path(&real)).unwrap();
                 store_b.set("second", second).unwrap();
-                *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
+                b_bytes = std::fs::read(&path).unwrap();
                 Some(first)
             }),
             ResumeOrder::BeforeBRelease => {
@@ -938,7 +938,7 @@ mod tests {
                 });
                 gate.wait();
                 b_write.join().unwrap().unwrap();
-                *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
+                b_bytes = std::fs::read(&path).unwrap();
                 result
             }
         };
@@ -956,7 +956,7 @@ mod tests {
         );
         assert_eq!(
             std::fs::read(&path).unwrap(),
-            b_bytes.borrow().as_slice(),
+            b_bytes,
             "bytes differ in {order:?}"
         );
         store_b.set("next", next).unwrap();
