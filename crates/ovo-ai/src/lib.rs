@@ -60,9 +60,9 @@ pub mod hash;
 #[cfg(feature = "runtime")]
 pub mod http;
 pub mod identity;
-pub mod json;
 #[cfg(feature = "runtime")]
 pub(crate) mod js_regex;
+pub mod json;
 #[cfg(feature = "runtime")]
 pub mod models;
 pub mod models_error;
