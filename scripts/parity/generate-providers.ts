@@ -191,14 +191,15 @@ type WireRequest = {
 };
 
 /**
- * Record one loopback HTTP request. SDK and undici transport headers are left out for the same
- * machine-independence reason as in `captureFetch`; application headers stay byte-frozen.
+ * Record one or more identical loopback HTTP requests. SDK and undici transport headers are left
+ * out for the same machine-independence reason as in `captureFetch`; application headers stay
+ * byte-frozen.
  */
-async function captureWireRequests(
+async function captureWireRequest(
   invoke: (origin: string) => Promise<unknown>,
   label: string,
   times = 1,
-): Promise<WireRequest[]> {
+): Promise<WireRequest> {
   const recorded: WireRequest[] = [];
   const server = createServer((request, response) => {
     const chunks: Buffer[] = [];
@@ -256,20 +257,14 @@ async function captureWireRequests(
       server.close((error) => (error === undefined ? resolve() : reject(error)));
     });
   }
-  if (recorded.length !== times) {
+  if (recorded.length !== times || recorded[0] === undefined) {
     throw new Error(`${label}: ${recorded.length} loopback requests, expected ${times}`);
   }
-  return recorded;
-}
-
-async function captureWireRequest(
-  invoke: (origin: string) => Promise<unknown>,
-  label: string,
-): Promise<WireRequest> {
-  const requests = await captureWireRequests(invoke, label);
-  const [request] = requests;
-  if (request === undefined) {
-    throw new Error(`${label}: no loopback request`);
+  const [request, ...repeated] = recorded;
+  for (const entry of repeated) {
+    if (JSON.stringify(entry) !== JSON.stringify(request)) {
+      throw new Error(`${label}: repeated request differs`);
+    }
   }
   return request;
 }
@@ -360,20 +355,22 @@ async function captureCopilotHeaders(
     timestamp: 0,
   };
   const scenarios = [
-    { name: "empty", context: { messages: [] } },
+    { name: "empty", context: { messages: [] }, apiKey: "sk-test" },
     {
       name: "oauth-shaped-token",
       context: { messages: [] },
       apiKey: "sk-ant-oat-test",
     },
-    { name: "user-last", context: { messages: [user] } },
+    { name: "user-last", context: { messages: [user] }, apiKey: "sk-test" },
     {
       name: "after-tool",
       context: { messages: [user, assistant, copilotToolResult(false)] },
+      apiKey: "sk-test",
     },
     {
       name: "tool-image",
       context: { messages: [user, assistant, copilotToolResult(true)] },
+      apiKey: "sk-test",
     },
   ];
   const preferredModel: Record<string, string> = {
@@ -398,8 +395,9 @@ async function captureCopilotHeaders(
           ...model,
           baseUrl: loopbackBaseUrl(model.baseUrl, origin),
         };
-        const apiKey = typeof scenario.apiKey === "string" ? scenario.apiKey : "sk-test";
-        await copilot.stream(target, scenario.context, { apiKey, maxRetries: 0 }).result();
+        await copilot
+          .stream(target, scenario.context, { apiKey: scenario.apiKey, maxRetries: 0 })
+          .result();
       }, `github-copilot/${api}/${scenario.name}`);
       cases.push({
         name: `${api}-${scenario.name}`,
@@ -409,7 +407,7 @@ async function captureCopilotHeaders(
         modelId: model.id,
         modelBaseUrl: model.baseUrl ?? null,
         context: scenario.context,
-        apiKey: typeof scenario.apiKey === "string" ? scenario.apiKey : "sk-test",
+        apiKey: scenario.apiKey,
         method: request.method,
         path: request.path,
         requestHeaders: request.headers,
@@ -602,7 +600,7 @@ async function captureCloudflareRoutes(gateway: Provider, workers: Provider): Pr
     });
     registry.setProvider(definition.provider);
     // oxlint-disable-next-line no-await-in-loop -- one loopback capture per route case, in order
-    const requests = await captureWireRequests(
+    const request = await captureWireRequest(
       async (origin) => {
         const target = {
           ...model,
@@ -618,15 +616,6 @@ async function captureCloudflareRoutes(gateway: Provider, workers: Provider): Pr
       `${definition.provider.id}/${definition.name}`,
       definition.repeat ?? 1,
     );
-    const [request] = requests;
-    if (request === undefined) {
-      throw new Error(`${definition.provider.id}/${definition.name}: no loopback request`);
-    }
-    for (const repeated of requests.slice(1)) {
-      if (JSON.stringify(repeated) !== JSON.stringify(request)) {
-        throw new Error(`${definition.provider.id}/${definition.name}: repeated request differs`);
-      }
-    }
     cases.push({
       name: definition.name,
       provider: definition.provider.id,

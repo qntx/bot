@@ -15,6 +15,7 @@ use crate::options::{ProviderEnv, SimpleStreamOptions, StreamOptions};
 use crate::provider::{ApiDispatch, ChatApi, SpecProvider};
 use crate::stream::AssistantStream;
 use crate::transcript::TranscriptContext;
+use crate::types::message::AssistantMessage;
 use crate::types::model::Model;
 
 const CLOUDFLARE_API_KEY: &str = "CLOUDFLARE_API_KEY";
@@ -25,6 +26,15 @@ const CLOUDFLARE_GATEWAY_ID: &str = "CLOUDFLARE_GATEWAY_ID";
 enum CloudflareKind {
     WorkersAi,
     AiGateway,
+}
+
+impl CloudflareKind {
+    const fn endpoint_ids(self) -> &'static [&'static str] {
+        match self {
+            Self::WorkersAi => &[CLOUDFLARE_ACCOUNT_ID],
+            Self::AiGateway => &[CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_GATEWAY_ID],
+        }
+    }
 }
 
 /// `cloudflareWorkersAIProvider` (chat Completions; the classifier API is
@@ -38,7 +48,10 @@ pub fn cloudflare_workers_ai(http: &Arc<HttpClient>) -> Result<SpecProvider, Mod
         "Cloudflare Workers AI",
         None,
         cloudflare_auth(CloudflareKind::WorkersAi),
-        ApiDispatch::Single(cloudflare_streams(completions_api(http))),
+        ApiDispatch::Single(cloudflare_streams(
+            completions_api(http),
+            CloudflareKind::WorkersAi,
+        )),
     )
 }
 
@@ -56,13 +69,16 @@ pub fn cloudflare_ai_gateway(http: &Arc<HttpClient>) -> Result<SpecProvider, Mod
         by_api([
             (
                 "anthropic-messages",
-                cloudflare_streams(anthropic_messages_api(http)),
+                cloudflare_streams(anthropic_messages_api(http), CloudflareKind::AiGateway),
             ),
             (
                 "openai-completions",
-                cloudflare_streams(completions_api(http)),
+                cloudflare_streams(completions_api(http), CloudflareKind::AiGateway),
             ),
-            ("openai-responses", cloudflare_streams(responses_api(http))),
+            (
+                "openai-responses",
+                cloudflare_streams(responses_api(http), CloudflareKind::AiGateway),
+            ),
         ]),
     )
 }
@@ -206,6 +222,7 @@ fn resolve_cloudflare_model(model: &Model, env: Option<&ProviderEnv>) -> Model {
 /// request env immediately before the wrapped protocol adapter dispatches.
 struct CloudflareStreamsApi {
     inner: Arc<dyn ChatApi>,
+    kind: CloudflareKind,
 }
 
 impl ChatApi for CloudflareStreamsApi {
@@ -215,6 +232,9 @@ impl ChatApi for CloudflareStreamsApi {
         context: TranscriptContext,
         options: StreamOptions,
     ) -> AssistantStream {
+        if let Some(name) = invalid_endpoint_id(options.env.as_ref(), self.kind) {
+            return invalid_endpoint_stream(model, name);
+        }
         let resolved = resolve_cloudflare_model(model, options.env.as_ref());
         self.inner.stream(&resolved, context, options)
     }
@@ -225,11 +245,31 @@ impl ChatApi for CloudflareStreamsApi {
         context: TranscriptContext,
         options: SimpleStreamOptions,
     ) -> AssistantStream {
+        if let Some(name) = invalid_endpoint_id(options.base.env.as_ref(), self.kind) {
+            return invalid_endpoint_stream(model, name);
+        }
         let resolved = resolve_cloudflare_model(model, options.base.env.as_ref());
         self.inner.stream_simple(&resolved, context, options)
     }
 }
 
-fn cloudflare_streams(inner: Arc<dyn ChatApi>) -> Arc<dyn ChatApi> {
-    Arc::new(CloudflareStreamsApi { inner })
+fn cloudflare_streams(inner: Arc<dyn ChatApi>, kind: CloudflareKind) -> Arc<dyn ChatApi> {
+    Arc::new(CloudflareStreamsApi { inner, kind })
+}
+
+/// A present endpoint ID is part of the URL. Empty and non-string values are
+/// rejected at this edge; absent values keep the upstream placeholder behavior.
+fn invalid_endpoint_id(env: Option<&ProviderEnv>, kind: CloudflareKind) -> Option<&'static str> {
+    let env = env?;
+    kind.endpoint_ids().iter().copied().find(|name| {
+        env.get(*name)
+            .is_some_and(|value| value.as_str().is_none_or(str::is_empty))
+    })
+}
+
+fn invalid_endpoint_stream(model: &Model, name: &'static str) -> AssistantStream {
+    AssistantStream::failed(
+        AssistantMessage::empty(model, crate::stream::accumulator::wall_ms()),
+        format!("Invalid Cloudflare {name}: expected a non-empty string"),
+    )
 }
