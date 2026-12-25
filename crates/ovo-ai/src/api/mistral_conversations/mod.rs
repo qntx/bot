@@ -16,9 +16,7 @@ use serde_json::{Map, Value};
 use crate::cost::clamp_thinking_level;
 use crate::hash::short_hash;
 use crate::http::client::HttpClient;
-use crate::http::headers::{
-    ProviderHeaders, byte_string_error, normalized_header_value, validate_header_name,
-};
+use crate::http::headers::{FetchHeaders, ProviderHeaders};
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
 use crate::json::is_truthy;
 use crate::options::{SimpleStreamOptions, StreamOptions, build_base_options};
@@ -280,53 +278,6 @@ fn chat_completions_url(base_url: &str) -> Result<String, String> {
         .map_err(|_| "Invalid URL".to_owned())
 }
 
-fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) -> Result<(), String> {
-    // WebIDL converts both arguments to ByteString before the `set` algorithm
-    // validates the name or value.
-    if let Some(error) = byte_string_error(name) {
-        return Err(error);
-    }
-    if let Some(error) = byte_string_error(value) {
-        return Err(error);
-    }
-    validate_header_name("set", name)?;
-    let value = normalized_header_value("set", value)?;
-    let normalized = name.to_lowercase();
-    if let Some((_, existing)) = headers
-        .iter_mut()
-        .find(|(existing, _)| *existing == normalized)
-    {
-        *existing = value;
-    } else {
-        headers.push((normalized, value));
-    }
-    Ok(())
-}
-
-fn delete_header(headers: &mut Vec<(String, String)>, name: &str) -> Result<(), String> {
-    if let Some(error) = byte_string_error(name) {
-        return Err(error);
-    }
-    validate_header_name("delete", name)?;
-    let normalized = name.to_lowercase();
-    headers.retain(|(existing, _)| *existing != normalized);
-    Ok(())
-}
-
-fn apply_header_overrides(
-    headers: &mut Vec<(String, String)>,
-    overrides: Option<&ProviderHeaders>,
-) -> Result<(), String> {
-    for (name, value) in overrides.into_iter().flatten() {
-        if value.is_null() {
-            delete_header(headers, name)?;
-        } else if let Some(value) = value.as_str() {
-            set_header(headers, name, value)?;
-        }
-    }
-    Ok(())
-}
-
 fn has_header(headers: Option<&ProviderHeaders>, name: &str) -> bool {
     headers.is_some_and(|headers| headers.keys().any(|key| key.eq_ignore_ascii_case(name)))
 }
@@ -343,23 +294,23 @@ fn build_mistral_headers(
         provider: model.provider.as_str().to_owned(),
         base_url: model.base_url.clone(),
     };
-    let mut headers = Vec::new();
+    let mut headers = FetchHeaders::default();
     for (name, value) in get_identity_headers(
         &target,
         options.base.identity.as_ref(),
         OVO_PRODUCT,
         OVO_VERSION,
     ) {
-        set_header(&mut headers, &name, &value)?;
+        headers.set(&name, &value)?;
     }
-    set_header(&mut headers, "accept", "text/event-stream")?;
-    set_header(&mut headers, "authorization", &format!("Bearer {api_key}"))?;
-    set_header(&mut headers, "content-type", "application/json")?;
+    headers.set("accept", "text/event-stream")?;
+    headers.set("authorization", &format!("Bearer {api_key}"))?;
+    headers.set("content-type", "application/json")?;
 
     let explicit_affinity = has_header(model.headers.as_ref(), "x-affinity")
         || has_header(options.base.headers.as_ref(), "x-affinity");
-    apply_header_overrides(&mut headers, model.headers.as_ref())?;
-    apply_header_overrides(&mut headers, options.base.headers.as_ref())?;
+    headers.apply(model.headers.as_ref())?;
+    headers.apply(options.base.headers.as_ref())?;
     if options.base.cache_retention != Some(crate::options::CacheRetention::None)
         && let Some(session_id) = options
             .base
@@ -368,15 +319,10 @@ fn build_mistral_headers(
             .filter(|session_id| !session_id.is_empty())
         && !explicit_affinity
     {
-        set_header(&mut headers, "x-affinity", session_id)?;
+        headers.set("x-affinity", session_id)?;
     }
 
-    headers.sort_by(|(left, _), (right, _)| left.cmp(right));
-    let mut output = Map::new();
-    for (name, value) in headers {
-        output.insert(name, Value::String(value));
-    }
-    Ok(output)
+    Ok(headers.into_record())
 }
 
 /// `createMistralToolCallIdNormalizer`: a request-local forward/reverse map.

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
+use futures::{FutureExt, StreamExt};
 use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_config::SettingsManager;
 use ovo_harness::{
@@ -466,7 +467,7 @@ async fn run_case(case: &Value) {
         let recorded = perform_lifecycle(&mut runtime, step, &session, &refs, &root_text).await;
         tokio::task::yield_now().await;
         let mut events = Vec::new();
-        while let Ok(event) = subscriber.try_recv() {
+        while let Some(Some(event)) = subscriber.next().now_or_never() {
             if let Some(recorded_event) = record_event(&event) {
                 events.push(recorded_event);
             }

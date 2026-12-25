@@ -1,6 +1,10 @@
 //! `headers.ts`: header records and `providerHeadersToRecord`'s
 //! case-insensitive merge with `null` suppression.
 
+#[cfg(feature = "http")]
+mod fetch;
+#[cfg(feature = "http")]
+pub(crate) use fetch::FetchHeaders;
 use serde_json::{Map, Value};
 
 /// `Record<string, string>` as upstream sees it (`Headers` already

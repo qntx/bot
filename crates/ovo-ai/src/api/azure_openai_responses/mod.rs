@@ -471,6 +471,7 @@ impl AzureResponsesCompat {
     const fn tool_options(self) -> ToolOptions {
         ToolOptions {
             supports_strict_mode: self.supports_strict_mode,
+            default_strict: Some(false),
             supports_openai_grammar_tools: self.supports_openai_grammar_tools,
         }
     }
@@ -496,7 +497,7 @@ fn build_params(
             supports_additional_tools: compat.supports_additional_tools,
             supports_tool_search: compat.supports_tool_search,
             tool_options: compat.tool_options(),
-            configuration_update_effort: None,
+            effort_updates: None,
         },
     )?;
 

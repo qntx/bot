@@ -30,6 +30,8 @@ use crate::types::tool::Tool;
 pub(crate) struct ToolOptions {
     /// `strict` is sent on function tools.
     pub supports_strict_mode: bool,
+    /// Default `strict` value for unconstrained tools (false or null).
+    pub default_strict: Option<bool>,
     /// Grammar tools are sent as `custom` tools.
     pub supports_openai_grammar_tools: bool,
 }
@@ -50,7 +52,15 @@ pub(crate) struct ConvertOptions<'a> {
     /// The effort of the reply being generated; when set, thinking levels
     /// are sent as `configuration_update` items, so earlier input (and the
     /// prompt cache) never changes with the effort.
-    pub configuration_update_effort: Option<&'a str>,
+    pub effort_updates: Option<EffortUpdates<'a>>,
+}
+
+/// How to anchor configuration updates in the request's reasoning effort.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EffortUpdates<'a> {
+    pub current: &'a str,
+    /// Without a fixed baseline, pin the first effort and emit only changes.
+    pub fixed_baseline: Option<&'a str>,
 }
 
 /// `getResponsesToolSupport`: in-place tool changes with mid-conversation
@@ -79,12 +89,12 @@ pub(crate) const fn tool_support(
 /// # Errors
 /// Returns the error when a tool cannot be sent, a grammar tool call has no
 /// string input, or a replayed reasoning item is not JSON.
-pub(crate) fn convert_messages(
+fn convert_messages(
     model: &Model,
     context: &TranscriptContext,
     allowed_tool_call_providers: &[&str],
     options: &ConvertOptions<'_>,
-) -> Result<Vec<Value>, String> {
+) -> Result<(Vec<Value>, Option<String>), String> {
     let normalized = resolve_transcript(context, Some(options.supports_mid_convo_system_messages));
     let keeps_item_ids = allowed_tool_call_providers.contains(&model.provider.as_str());
     let normalize = |id: &str, _: &Model, source: &AssistantMessage| {
@@ -112,6 +122,11 @@ pub(crate) fn convert_messages(
         } else {
             "system"
         },
+        baseline: options
+            .effort_updates
+            .and_then(|updates| updates.fixed_baseline)
+            .map(str::to_owned),
+        previous_effort: None,
         declared_additional_tools: false,
         unavailable: Vec::new(),
     };
@@ -141,15 +156,17 @@ pub(crate) fn convert_messages(
             message_index += 1;
         }
     }
-    if let Some(effort) = options.configuration_update_effort {
-        input.items.push(configuration_update(effort));
+    if let Some(updates) = options.effort_updates {
+        input.effort(updates.current);
     }
-    Ok(input.items)
+    Ok((input.items, input.baseline))
 }
 
 /// The input items under construction and the tool-change state.
 struct Input<'a> {
     items: Vec<Value>,
+    baseline: Option<String>,
+    previous_effort: Option<String>,
     support: TranscriptToolSupport,
     options: &'a ConvertOptions<'a>,
     instruction_role: &'static str,
@@ -160,6 +177,25 @@ struct Input<'a> {
 }
 
 impl Input<'_> {
+    fn effort(&mut self, effort: &str) {
+        if self
+            .options
+            .effort_updates
+            .is_some_and(|updates| updates.fixed_baseline.is_none())
+        {
+            if self.previous_effort.as_deref() == Some(effort) {
+                return;
+            }
+            self.previous_effort = Some(effort.to_owned());
+            if self.baseline.is_none() {
+                self.baseline = Some(effort.to_owned());
+                return;
+            }
+        }
+        self.items
+            .push(json!({ "type": "configuration_update", "reasoning": { "effort": effort } }));
+    }
+
     fn system(
         &mut self,
         system: &SystemMessage,
@@ -330,9 +366,9 @@ impl Input<'_> {
         if let Some(level) = assistant
             .provider_thinking_level
             .as_deref()
-            .filter(|_| same_model && self.options.configuration_update_effort.is_some())
+            .filter(|_| same_model && self.options.effort_updates.is_some())
         {
-            self.items.push(configuration_update(level));
+            self.effort(level);
         }
         self.items.extend(output);
         Ok(true)
@@ -541,10 +577,6 @@ fn input_image(mime_type: &str, data: &str) -> Value {
     json!({ "type": "input_image", "detail": "auto", "image_url": format!("data:{mime_type};base64,{data}") })
 }
 
-fn configuration_update(effort: &str) -> Value {
-    json!({ "type": "configuration_update", "reasoning": { "effort": effort } })
-}
-
 /// `renderIncrementalToolsNotice`: precedes every `additional_tools` item
 /// after the first, so models do not read the latest item as the complete
 /// tool set, and restates the tools that stay unavailable.
@@ -572,6 +604,8 @@ pub(crate) struct PreparedResponsesPrompt {
     pub input: Vec<Value>,
     /// The converted top-level `tools` entries.
     pub request_tools: Vec<Value>,
+    /// Request-level reasoning effort when using configuration updates.
+    pub effort_baseline: Option<String>,
 }
 
 /// Place transcript-derived declarations and effort changes consistently in
@@ -591,8 +625,10 @@ pub(crate) fn prepare_responses_prompt(
         options.supports_tool_search,
     );
     let request_tools = resolve_transcript_tools(context.messages(), support).request_tools;
-    let input = convert_messages(model, context, allowed_tool_call_providers, options)?;
+    let (input, effort_baseline) =
+        convert_messages(model, context, allowed_tool_call_providers, options)?;
     Ok(PreparedResponsesPrompt {
+        effort_baseline,
         input,
         request_tools: convert_tools(&request_tools, options.tool_options, false)?,
     })
@@ -646,7 +682,7 @@ pub(crate) fn convert_tools(
                 converted.insert("defer_loading".into(), Value::Bool(true));
             }
             if options.supports_strict_mode {
-                converted.insert("strict".into(), Value::from(strict.unwrap_or(false)));
+                converted.insert("strict".into(), Value::from(strict.or(options.default_strict)));
             }
             Ok(Value::Object(converted))
         })

@@ -37,6 +37,7 @@ mod resources_trust;
 mod resources_vectors;
 mod runtime;
 mod runtime_interop;
+mod session_model;
 mod session_vectors;
 mod support;
 mod tree;

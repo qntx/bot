@@ -11,6 +11,9 @@ const HTTP_STACK = /\b(reqwest|hyper|rustls|h2)\b/;
 // Any async runtime or executor: tokio, tokio-util, and the futures
 // family (futures-executor arrives with `futures`).
 const RUNTIME = /\b(tokio|tokio-util|futures|futures-[a-z]+)\b/;
+// The Bedrock SDK graph; aws-lc-rs is rustls cryptography, not an AWS SDK dependency.
+const AWS_SDK_STACK =
+  /\baws-(?:config|credential-types|sigv4|smithy-[a-z0-9-]+|sdk-[a-z0-9-]+|runtime|types)\b/;
 
 function forbid(label: string, args: string, banned: RegExp, what: string): void {
   const out = tree(args);
@@ -50,6 +53,10 @@ forbid(
   RUNTIME,
   "async runtime",
 );
+// Default ovo-ai features include HTTP and host support but never the opt-in
+// Bedrock/AWS dependency graph.
+forbid("ovo-ai default features", "-p ovo-ai -e normal", AWS_SDK_STACK, "AWS SDK dependency graph");
+
 // `runtime` alone (no `http`/`host`) must not enable tokio process/fs/net.
 forbidTokioHostFeatures(
   "ovo-ai --features runtime",

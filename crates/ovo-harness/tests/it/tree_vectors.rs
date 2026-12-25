@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use futures::{FutureExt, StreamExt};
 use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_config::SettingsManager;
 use ovo_harness::{AgentSession, AgentSessionOptions};
@@ -120,7 +121,7 @@ async fn run_case(case: &Value) {
     let mut actual_steps = Vec::new();
     for step in input.get("steps").and_then(Value::as_array).expect("steps") {
         sources.set_now(now + step.get("at").and_then(Value::as_i64).unwrap_or(0));
-        while subscriber.try_recv().is_ok() {}
+        while matches!(subscriber.next().now_or_never(), Some(Some(_))) {}
         let requests = Arc::new(Mutex::new(Vec::new()));
         let during_record = Arc::new(Mutex::new(None));
         faux.set_responses(request_recorder_during(
@@ -137,7 +138,7 @@ async fn run_case(case: &Value) {
         let recorded = perform(Arc::clone(&runtime), step.clone(), Arc::clone(&refs)).await;
         tokio::task::yield_now().await;
         let mut events = Vec::new();
-        while let Ok(event) = subscriber.try_recv() {
+        while let Some(Some(event)) = subscriber.next().now_or_never() {
             if let Some(recorded_event) = record_event(&event) {
                 events.push(recorded_event);
             }

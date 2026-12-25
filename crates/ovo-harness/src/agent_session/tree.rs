@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentSession, SessionEvent, Settled, Shared};
+use super::{AgentSession, Route, SessionEvent, SessionEvents, Settled, Shared};
 use crate::compaction::{BranchSummaryOptions, collect_entries_for_branch_summary};
 use crate::tools::{create_tool_name_matcher, restored_tool_names};
 use crate::writer::WriteError;
@@ -79,7 +79,7 @@ pub enum NavigateTreeError {
 
 /// The event stream and outcome of one `navigate_tree` call.
 pub struct NavigationRun {
-    receiver: mpsc::Receiver<SessionEvent>,
+    receiver: SessionEvents,
     outcome: SharedFuture<oneshot::Receiver<Result<TreeNavigation, NavigateTreeError>>>,
 }
 
@@ -98,7 +98,7 @@ impl Stream for NavigationRun {
         mut self: Pin<&mut Self>,
         context: &mut TaskContext<'_>,
     ) -> Poll<Option<Self::Item>> {
-        self.receiver.poll_recv(context)
+        Pin::new(&mut self.receiver).poll_next(context)
     }
 }
 
@@ -108,6 +108,7 @@ impl NavigationRun {
     /// # Errors
     /// Returns the preflight, summarization, or persistence failure.
     pub async fn outcome(self) -> Result<TreeNavigation, NavigateTreeError> {
+        drop(self.receiver);
         self.outcome
             .await
             .unwrap_or(Err(NavigateTreeError::Persist(WriteError::Closed)))
@@ -115,10 +116,10 @@ impl NavigationRun {
 
     fn channel() -> (
         Self,
-        mpsc::Sender<SessionEvent>,
+        Route,
         oneshot::Sender<Result<TreeNavigation, NavigateTreeError>>,
     ) {
-        let (sender, receiver) = mpsc::channel(256);
+        let (sender, receiver) = Route::channel();
         let (outcome_sender, outcome_receiver) = oneshot::channel();
         (
             Self {
@@ -265,14 +266,14 @@ async fn generate_with_retry_events(
             result = &mut generation => break result,
             event = receiver.recv() => {
                 if let Some(event) = event {
-                    shared.emit(event).await;
+                    shared.emit(&event);
                 }
             }
         }
     };
     drop(generation);
     while let Ok(event) = receiver.try_recv() {
-        shared.emit(event).await;
+        shared.emit(&event);
     }
     result
 }
@@ -548,7 +549,7 @@ impl AgentSession {
                 return NavigationRun::finished(Err(NavigateTreeError::Busy));
             }
             state.branch_summary_token = Some(token.clone());
-            state.navigation_sender = Some(events.clone());
+            state.navigation_sender = Some(events);
             state.navigation_settled = Some(settled);
         }
         drop(activity);
@@ -628,7 +629,6 @@ impl AgentSession {
                 reason = "the caller may drop the navigation run without awaiting its outcome"
             )]
             let _ = outcome.send(result);
-            drop(events);
         }));
         run
     }
@@ -661,8 +661,7 @@ impl AgentSession {
             .await?;
         let session_name = self.session_name().await;
         self.shared
-            .emit(SessionEvent::SessionInfoChanged { name: session_name })
-            .await;
+            .emit(&SessionEvent::SessionInfoChanged { name: session_name });
         Ok(())
     }
 

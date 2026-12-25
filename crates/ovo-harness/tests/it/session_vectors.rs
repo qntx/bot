@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use ovo_agent::QueueMode;
 use ovo_ai::models::{CreateModelsOptions, create_models};
 use ovo_ai::stream::AssistantMessageEvent;
@@ -581,7 +581,7 @@ async fn handle_prompt_event(
 }
 
 async fn drain_prompt_events(
-    subscription: &mut tokio::sync::mpsc::Receiver<SessionEvent>,
+    subscription: &mut ovo_harness::SessionEvents,
     runtime: &Arc<AgentSession>,
     prompt_input: &Value,
     abort_spawned: &mut bool,
@@ -589,7 +589,7 @@ async fn drain_prompt_events(
     action_driver: &mut Option<ActionDriver>,
     events: &mut Vec<Value>,
 ) {
-    while let Ok(event) = subscription.try_recv() {
+    while let Some(Some(event)) = subscription.next().now_or_never() {
         handle_prompt_event(
             runtime,
             prompt_input,
@@ -1013,7 +1013,7 @@ pub(super) async fn run_case(case: &Value) -> usize {
                         loop {
                             tokio::select! {
                                 biased;
-                                event = subscription.recv() => {
+                                event = subscription.next() => {
                                     if let Some(event) = event {
                                         handle_prompt_event(
                                             &runtime,
