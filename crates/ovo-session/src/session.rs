@@ -358,6 +358,11 @@ impl From<NewSessionError> for LoadError {
     }
 }
 
+pub(crate) struct BranchSerialization {
+    pub(crate) jsonl: String,
+    pub(crate) timestamp: String,
+}
+
 /// The in-memory session: header, lines in original order (including the
 /// header's position and any extra `"session"`-typed objects), the id index,
 /// resolved labels, and the leaf pointer.
@@ -1254,15 +1259,15 @@ impl Session {
         &self,
         trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
     ) -> Result<String, BranchExportError> {
-        let timestamp = js::to_iso_string(self.sources.now_ms());
-        self.serialize_branch_at(trailing, &timestamp)
+        self.serialize_branch_with_timestamp(trailing)
+            .map(|serialization| serialization.jsonl)
     }
 
-    pub(crate) fn serialize_branch_at(
+    pub(crate) fn serialize_branch_with_timestamp(
         &self,
         trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
-        timestamp: &str,
-    ) -> Result<String, BranchExportError> {
+    ) -> Result<BranchSerialization, BranchExportError> {
+        let timestamp = js::to_iso_string(self.sources.now_ms());
         let branch: Vec<(Option<String>, Map<String, Value>)> = self
             .branch_path(None)
             .into_iter()
@@ -1274,7 +1279,7 @@ impl Session {
         header.insert("type".to_owned(), Value::String("session".to_owned()));
         header.insert("version".to_owned(), Value::Number(3.into()));
         header.insert("id".to_owned(), Value::String(self.session_id().to_owned()));
-        header.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
+        header.insert("timestamp".to_owned(), Value::String(timestamp.clone()));
         header.insert("cwd".to_owned(), Value::String(self.cwd.clone()));
         records.push(header);
 
@@ -1293,7 +1298,7 @@ impl Session {
             records.push(copy);
         }
 
-        let trailing_entries = trailing(parent_id.as_deref(), timestamp);
+        let trailing_entries = trailing(parent_id.as_deref(), &timestamp);
         let mut expected_parent = parent_id.as_deref();
         for (index, entry) in trailing_entries.iter().enumerate() {
             let invalid = |reason| BranchExportError::InvalidEntry { index, reason };
@@ -1324,11 +1329,10 @@ impl Session {
             out.push_str(&json::to_string(record).map_err(BranchExportError::Json)?);
             out.push('\n');
         }
-        Ok(out)
-    }
-
-    pub(crate) fn export_timestamp(&self) -> String {
-        js::to_iso_string(self.sources.now_ms())
+        Ok(BranchSerialization {
+            jsonl: out,
+            timestamp,
+        })
     }
 
     /// Every line serialized compactly plus `"\n"`, in original order.
