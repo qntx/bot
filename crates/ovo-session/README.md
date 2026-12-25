@@ -16,6 +16,6 @@ in-memory sessions. Relative destinations resolve against the caller-supplied
 working directory, a leading `~` resolves against the caller-supplied home,
 parents are created recursively, and the file is written through a private
 temporary sibling before an atomic replacement. Existing destinations must
-be readable and writable files and must not alias the source session file.
+be readable files and must not alias the source session file.
 Errors before replacement leave the previous destination untouched, and the
 returned path is absolute. Exported sessions can contain personal history.

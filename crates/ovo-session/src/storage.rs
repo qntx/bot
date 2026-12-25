@@ -888,11 +888,7 @@ fn check_export_destination(
                     ),
                 ));
             }
-            fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(output)
-                .map_err(|error| export_io(output, error))?;
+            fs::File::open(output).map_err(|error| export_io(output, error))?;
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(export_io(output, error)),
@@ -1014,7 +1010,7 @@ impl SessionManager {
     /// resolves against `home`. Parents are created recursively, the bytes
     /// are written to a private temporary sibling, and the destination is
     /// replaced atomically. Existing destinations must be readable and
-    /// writable files and must not alias the source session file.
+    /// files and must not alias the source session file.
     ///
     /// # Errors
     /// Returns [`BranchExportError`] for invalid trailing entries,
@@ -1033,9 +1029,10 @@ impl SessionManager {
             || PathBuf::from(default_export_file_name(&timestamp)),
             Path::to_path_buf,
         );
-        let output = paths::resolve_host_path(&requested, cwd, home);
-        let output = std::path::absolute(&output).map_err(|error| export_io(&output, error))?;
-        check_export_destination(&output, self.session_file(), cwd, home)?;
+        let cwd = std::path::absolute(cwd).map_err(|error| export_io(cwd, error))?;
+        let home = std::path::absolute(home).map_err(|error| export_io(home, error))?;
+        let output = paths::resolve_host_path(&requested, &cwd, &home);
+        check_export_destination(&output, self.session_file(), &cwd, &home)?;
         let jsonl = self.session.serialize_branch_at(trailing, &timestamp)?;
         publish_export(&output, jsonl.as_bytes())?;
         Ok(output)

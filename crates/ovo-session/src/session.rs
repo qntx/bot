@@ -1228,7 +1228,9 @@ impl Session {
     /// timestamp and appends export-only entries.
     ///
     /// # Errors
-    /// Returns [`BranchExportError::Json`] when a record cannot be serialized.
+    /// Returns [`BranchExportError::InvalidEntry`] when a trailing entry does
+    /// not form a valid continuation and [`BranchExportError::Json`] when a
+    /// record cannot be serialized.
     pub fn serialize_branch(
         &self,
         trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,

@@ -21,21 +21,7 @@ pub(crate) fn resolve(path: &str) -> Result<PathBuf, RelativePath> {
     if !input.is_absolute() {
         return Err(RelativePath(path.to_owned()));
     }
-    let mut out = PathBuf::new();
-    for component in input.components() {
-        match component {
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-            Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if out.file_name().is_some() {
-                    out.pop();
-                }
-            }
-            Component::Normal(part) => out.push(part),
-        }
-    }
-    Ok(out)
+    Ok(lexical(input))
 }
 
 /// `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--` — only the
@@ -72,56 +58,28 @@ pub(crate) fn file_name(iso_timestamp: &str, id: &str) -> String {
     format!("{encoded}_{id}.jsonl")
 }
 
-fn push_component(path: &mut PathBuf, component: Component<'_>) {
-    match component {
-        Component::Prefix(prefix) => path.push(prefix.as_os_str()),
-        Component::RootDir => path.push(component.as_os_str()),
-        Component::CurDir => {}
-        Component::ParentDir => {
-            if path.as_os_str().is_empty() || !path.pop() {
-                path.push("..");
-            }
-        }
-        Component::Normal(part) => path.push(part),
-    }
-}
-
 /// Lexically normalize a host path without touching the filesystem.
 pub(crate) fn lexical(path: &Path) -> PathBuf {
-    let absolute = path.is_absolute();
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
-            Component::ParentDir if !absolute => push_component(&mut out, component),
+            Component::CurDir => {}
             Component::ParentDir => {
-                let before = out.clone();
-                if !out.pop() {
-                    out = before;
-                }
-                if out.as_os_str().is_empty() && absolute {
-                    out.push(Path::new("/"));
+                if out.file_name().is_some() {
+                    out.pop();
+                } else if !out.is_absolute() {
+                    out.push("..");
                 }
             }
-            _ => push_component(&mut out, component),
+            _ => out.push(component.as_os_str()),
         }
     }
     out
 }
 
 fn expand_home(path: &Path, home: &Path) -> PathBuf {
-    let mut components = path.components();
-    let expands = matches!(
-        components.next(),
-        Some(Component::Normal(part)) if part == "~"
-    );
-    if !expands {
-        return path.to_path_buf();
-    }
-    let mut out = home.to_path_buf();
-    for component in components {
-        push_component(&mut out, component);
-    }
-    out
+    path.strip_prefix("~")
+        .map_or_else(|_| path.to_path_buf(), |rest| home.join(rest))
 }
 
 /// Resolve `input` against `base`, expanding a leading `~` component with
