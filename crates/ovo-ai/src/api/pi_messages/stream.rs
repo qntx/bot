@@ -3,17 +3,17 @@
 use std::time::Duration;
 
 use futures::StreamExt;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Number, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{PiMessagesApi, PiMessagesOptions};
+use super::{PiMessagesApi, PiMessagesOptions, PiMessagesRequest};
 use crate::api::stream_support::{
     STREAM_CAPACITY, closed, header_pairs, initial_message, notify_response,
     on_provider_stream_event, send,
 };
 use crate::auth::redact::{
-    redact_api_key_and_bearer_header_values, redact_api_key_and_bearer_json_object,
+    canonical_secret_values, key_and_bearer_header_secrets, redact_with_canonical_secrets,
 };
 use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError, read_capped_body};
 use crate::http::sse::{EndOfStream, SseEventStream};
@@ -78,11 +78,9 @@ impl PiMessagesApi {
             STREAM_CAPACITY,
             move |mut sender| async move {
                 let signal = options.base.signal.clone().unwrap_or_default();
-                let outcome = tokio::select! {
-                    biased;
-                    () = signal.cancelled() => Err(LocalFailure::new("This operation was aborted")),
-                    result = api.run(&model, &context, &options, &signal, &mut sender) => result,
-                };
+                let outcome = api
+                    .run(&model, &context, &options, &signal, &mut sender)
+                    .await;
                 finish_stream(sender, outcome, &model, signal.is_cancelled()).await;
             },
         )
@@ -97,10 +95,45 @@ impl PiMessagesApi {
         signal: &CancellationToken,
         sender: &mut AssistantStreamSender,
     ) -> Result<ServerTerminal, LocalFailure> {
-        let request = self
-            .prepare(model, context, options)
+        let request = tokio::select! {
+            biased;
+            () = signal.cancelled() => return Err(LocalFailure::new("This operation was aborted")),
+            result = self.prepare(model, context, options) => result.map_err(LocalFailure::new)?,
+        };
+        let redactor = CredentialRedactor::new(&request.headers);
+        self.exchange(&request, model, options, signal, sender, &redactor)
             .await
-            .map_err(LocalFailure::new)?;
+            .map_err(|failure| local_failure(failure, model, &request.url, &redactor))
+    }
+
+    /// The post-prepare exchange: every failure after preparation originates
+    /// here as a raw, unredacted value and leaves only through the single
+    /// conversion in `run`.
+    async fn exchange(
+        &self,
+        request: &PiMessagesRequest,
+        model: &Model,
+        options: &PiMessagesOptions,
+        signal: &CancellationToken,
+        sender: &mut AssistantStreamSender,
+        redactor: &CredentialRedactor,
+    ) -> Result<ServerTerminal, RawFailure> {
+        tokio::select! {
+            biased;
+            () = signal.cancelled() => Err(RawFailure::Local(String::from("This operation was aborted"))),
+            result = self.exchange_records(request, model, options, signal, sender, redactor) => result,
+        }
+    }
+
+    async fn exchange_records(
+        &self,
+        request: &PiMessagesRequest,
+        model: &Model,
+        options: &PiMessagesOptions,
+        signal: &CancellationToken,
+        sender: &mut AssistantStreamSender,
+        redactor: &CredentialRedactor,
+    ) -> Result<ServerTerminal, RawFailure> {
         let timeout = options.base.timeout_ms.unwrap_or(60_000);
         let mut response = self
             .http
@@ -112,23 +145,23 @@ impl PiMessagesApi {
                 signal,
             )
             .await
-            .map_err(|error| LocalFailure::new(transport_error(error)))?;
+            .map_err(|error| RawFailure::Local(transport_error(error)))?;
         notify_response(&options.base, &response, model).await;
         let status = response.status();
         if !status.is_success() {
-            let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
+            let reason = response_status_text(&response);
+            let (body, truncated) = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
                 .await
-                .map_err(|error| LocalFailure::new(transport_error(error)))?;
-            return Err(response_failure(
-                model,
-                &request.url,
-                &response,
-                &body,
-                &request.headers,
-            ));
+                .map_err(|error| RawFailure::Local(transport_error(error)))?;
+            return Err(RawFailure::Http(RawHttpFailure {
+                status: status.as_u16(),
+                reason,
+                body,
+                truncated,
+            }));
         }
         if matches!(status.as_u16(), 204 | 205) {
-            return Err(LocalFailure::new(format!(
+            return Err(RawFailure::Local(format!(
                 "{} response has no body",
                 model.provider.as_str()
             )));
@@ -138,7 +171,7 @@ impl PiMessagesApi {
         let mut converter = EventConverter::default();
         let mut stream_bytes = 0usize;
         while let Some(sse_event) = events.next().await {
-            let sse_event = sse_event.map_err(|error| LocalFailure::new(error.to_string()))?;
+            let sse_event = sse_event.map_err(|error| RawFailure::Local(error.to_string()))?;
             stream_bytes = stream_bytes.saturating_add(
                 sse_event
                     .raw
@@ -147,7 +180,7 @@ impl PiMessagesApi {
                     .fold(0usize, usize::saturating_add),
             );
             if stream_bytes > MAX_PI_MESSAGES_STREAM_BYTES {
-                return Err(LocalFailure::new(format!(
+                return Err(RawFailure::Local(format!(
                     "pi-messages response exceeded the {MAX_PI_MESSAGES_STREAM_BYTES} byte limit"
                 )));
             }
@@ -156,35 +189,93 @@ impl PiMessagesApi {
                 data => data,
             };
             let raw: Value = crate::json::from_str(data)
-                .map_err(|error| LocalFailure::new(error.to_string()))?;
+                .map_err(|error| RawFailure::Local(error.to_string()))?;
             on_provider_stream_event(&options.base, &raw, model).await;
-            let wire_event: PiMessagesEvent = serde_json::from_value(raw)
-                .map_err(|error| LocalFailure::new(error.to_string()))?;
+            let wire_event = decode_wire_event(&raw).map_err(RawFailure::Local)?;
             if let Some(terminal) = converter
-                .apply(wire_event, sender, &request.headers)
+                .apply(wire_event, sender, redactor)
                 .await
-                .map_err(|error| {
-                    LocalFailure::new(redact_api_key_and_bearer_header_values(
-                        &error,
-                        &request.headers,
-                    ))
-                })?
+                .map_err(RawFailure::Local)?
             {
                 return Ok(terminal);
             }
         }
-        Err(LocalFailure::new(format!(
+        Err(RawFailure::Local(format!(
             "{} stream ended without a terminal event",
             model.provider.as_str()
         )))
     }
 }
-
 fn transport_error(error: SendError) -> String {
     match error {
         SendError::InvalidProxy { .. } => String::from("Invalid proxy URL"),
         SendError::Aborted => String::from("This operation was aborted"),
         other => other.to_string(),
+    }
+}
+
+/// An unredacted failure produced by the exchange. It deliberately has no
+/// `Debug` implementation: every string in it is server-controlled until the
+/// single conversion to `LocalFailure` runs.
+enum RawFailure {
+    Local(String),
+    Http(RawHttpFailure),
+}
+
+/// The response data needed for a non-2xx pi-messages failure diagnostic.
+struct RawHttpFailure {
+    status: u16,
+    reason: String,
+    body: String,
+    truncated: bool,
+}
+
+/// Credential forms canonicalized once from the prepared request headers.
+struct CredentialRedactor {
+    secrets: Vec<String>,
+}
+
+impl CredentialRedactor {
+    fn new(headers: &Map<String, Value>) -> Self {
+        let secrets = key_and_bearer_header_secrets(headers, &["api-key", "x-api-key"]);
+        Self {
+            secrets: canonical_secret_values(secrets.iter().map(String::as_str)),
+        }
+    }
+
+    /// Redact text, first decoding it when the whole text is valid JSON so
+    /// arbitrary `\u` escape spellings cannot reconstitute a credential.
+    fn redact_text(&self, text: &str) -> String {
+        if let Ok(mut parsed) = crate::json::from_str::<Value>(text) {
+            let unredacted = parsed.clone();
+            self.redact_json(&mut parsed);
+            if parsed != unredacted
+                && text.contains('\\')
+                && let Ok(serialized) = crate::json::to_string(&parsed)
+            {
+                return serialized;
+            }
+        }
+        redact_with_canonical_secrets(text.to_owned(), &self.secrets)
+    }
+
+    fn redact_json(&self, value: &mut Value) {
+        match value {
+            Value::String(text) => *text = self.redact_text(text),
+            Value::Array(entries) => {
+                for entry in entries {
+                    self.redact_json(entry);
+                }
+            }
+            Value::Object(entries) => {
+                let entries_vec = std::mem::take(entries);
+                for (key, mut entry) in entries_vec {
+                    self.redact_json(&mut entry);
+                    entries.insert(self.redact_text(&key), entry);
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
     }
 }
 
@@ -268,18 +359,6 @@ fn response_status_text(response: &reqwest::Response) -> String {
         .unwrap_or_default()
 }
 
-/// `parsePiMessagesErrorBody`: only a top-level object whose `error` is a
-/// non-array object is structured.
-fn parse_error_body(body: &str) -> Option<Map<String, Value>> {
-    let Value::Object(parsed) = crate::json::from_str::<Value>(body).ok()? else {
-        return None;
-    };
-    match parsed.get("error") {
-        Some(Value::Object(error)) => Some(error.clone()),
-        _ => None,
-    }
-}
-
 fn truncate_diagnostic_string(value: &str) -> String {
     if js_len(value) > 8192 {
         format!("{}…", owned_slice(value, 0, 8192))
@@ -288,23 +367,59 @@ fn truncate_diagnostic_string(value: &str) -> String {
     }
 }
 
-/// Build the exact upstream error text and `pi_messages_response_failure`
-/// diagnostic for a non-2xx response. Body and reason phrase are redacted
-/// before either is stored or truncated.
-fn response_failure(
+const ERROR_BODY_TOO_LARGE: &str = "response body exceeded 65536 bytes";
+
+/// Decode, redact and extract an HTTP error body in the settled order.
+fn redacted_error_body(
+    body: &str,
+    truncated: bool,
+    redactor: &CredentialRedactor,
+) -> (String, Option<Map<String, Value>>) {
+    if truncated {
+        return (String::from(ERROR_BODY_TOO_LARGE), None);
+    }
+    let Ok(mut parsed) = crate::json::from_str::<Value>(body) else {
+        return (redactor.redact_text(body), None);
+    };
+    redactor.redact_json(&mut parsed);
+    let error = match &parsed {
+        Value::Object(object) => match object.get("error") {
+            Some(Value::Object(error)) => Some(error.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let text = if body.contains('\\') {
+        crate::json::to_string(&parsed).unwrap_or_else(|_| redactor.redact_text(body))
+    } else {
+        redactor.redact_text(body)
+    };
+    (text, error)
+}
+
+/// The single post-prepare failure exit. Every server-controlled string in
+/// the raw failure is redacted here, before it can reach a message,
+/// diagnostic, serialized output or `Debug` representation.
+fn local_failure(
+    failure: RawFailure,
     model: &Model,
     url: &str,
-    response: &reqwest::Response,
-    body: &str,
-    headers: &Map<String, Value>,
+    redactor: &CredentialRedactor,
 ) -> LocalFailure {
-    let body = redact_api_key_and_bearer_header_values(body, headers);
-    let status_text =
-        redact_api_key_and_bearer_header_values(&response_status_text(response), headers);
-    let error = parse_error_body(&body).map(|mut error| {
-        redact_api_key_and_bearer_json_object(&mut error, headers);
-        error
-    });
+    let http = match failure {
+        RawFailure::Local(message) => {
+            return LocalFailure::new(redactor.redact_text(&message));
+        }
+        RawFailure::Http(http) => http,
+    };
+    let RawHttpFailure {
+        status,
+        reason,
+        body,
+        truncated,
+    } = http;
+    let status_text = redactor.redact_text(&reason);
+    let (body, error) = redacted_error_body(&body, truncated, redactor);
     let error_message = error
         .as_ref()
         .and_then(|error| error.get("message"))
@@ -319,27 +434,23 @@ fn response_failure(
         .as_deref()
         .filter(|code| !code.is_empty())
         .map_or_else(String::new, |code| format!(" ({code})"));
-    let message = format!(
-        "{} {}: {suffix}{code_suffix}",
-        response.status().as_u16(),
-        status_text
-    );
+    let message = redactor.redact_text(&format!("{status} {status_text}: {suffix}{code_suffix}"));
 
     let mut details = Map::new();
     details.insert(String::from("version"), Value::from(1));
     details.insert(
         String::from("provider"),
-        Value::from(model.provider.as_str()),
+        Value::from(redactor.redact_text(model.provider.as_str())),
     );
-    details.insert(String::from("model"), Value::from(model.id.clone()));
+    details.insert(
+        String::from("model"),
+        Value::from(redactor.redact_text(&model.id)),
+    );
     details.insert(
         String::from("url"),
-        Value::from(redact_url_for_diagnostics(url)),
+        Value::from(redactor.redact_text(&redact_url_for_diagnostics(url))),
     );
-    details.insert(
-        String::from("status"),
-        Value::from(response.status().as_u16()),
-    );
+    details.insert(String::from("status"), Value::from(status));
     details.insert(String::from("statusText"), Value::from(status_text));
     if let Some(error) = error {
         details.insert(String::from("error"), Value::Object(error));
@@ -358,7 +469,7 @@ fn response_failure(
             name: Some(String::from("PiMessagesResponseError")),
             message: message.clone(),
             stack: None,
-            code: code.map(DiagnosticCode::Text),
+            code: code.map(|code| DiagnosticCode::Text(redactor.redact_text(&code))),
         }),
         details: Some(details),
     };
@@ -367,7 +478,6 @@ fn response_failure(
         diagnostic: Some(Box::new(diagnostic)),
     }
 }
-
 #[derive(Clone, Copy, Debug, Deserialize)]
 enum PiDoneReason {
     #[serde(rename = "stop")]
@@ -388,49 +498,6 @@ impl From<PiDoneReason> for DoneReason {
     }
 }
 
-/// The terminal `toolCall` object. Its discriminator is part of the wire
-/// type even though the accumulator stores the block under its own tag.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireToolCall {
-    #[serde(rename = "type")]
-    kind: WireToolCallKind,
-    id: String,
-    name: String,
-    arguments: Map<String, Value>,
-    thought_signature: Option<String>,
-    namespace: Option<String>,
-    arguments_error: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-enum WireToolCallKind {
-    #[serde(rename = "toolCall")]
-    ToolCall,
-}
-
-impl From<WireToolCall> for ToolCall {
-    fn from(call: WireToolCall) -> Self {
-        let WireToolCall {
-            kind: WireToolCallKind::ToolCall,
-            id,
-            name,
-            arguments,
-            thought_signature,
-            namespace,
-            arguments_error,
-        } = call;
-        Self {
-            id,
-            name,
-            arguments,
-            thought_signature,
-            namespace,
-            arguments_error,
-        }
-    }
-}
-
 /// `PiMessagesRewriteImpact`; `Number` keeps the wire integer/floating
 /// representation instead of rounding it through a Rust integer type.
 #[derive(Debug, Deserialize)]
@@ -444,34 +511,6 @@ struct PiMessagesRewriteImpact {
     system_prompt_changed: bool,
 }
 
-impl PiMessagesRewriteImpact {
-    fn details(&self) -> Map<String, Value> {
-        let mut details = Map::new();
-        details.insert(
-            String::from("policyId"),
-            Value::from(self.policy_id.clone()),
-        );
-        details.insert(
-            String::from("policyVersion"),
-            Value::Number(self.policy_version.clone()),
-        );
-        details.insert(String::from("changed"), Value::from(self.changed));
-        details.insert(
-            String::from("tokenCountChange"),
-            Value::Number(self.token_count_change.clone()),
-        );
-        details.insert(
-            String::from("messageCountChange"),
-            Value::Number(self.message_count_change.clone()),
-        );
-        details.insert(
-            String::from("systemPromptChanged"),
-            Value::from(self.system_prompt_changed),
-        );
-        details
-    }
-}
-
 /// A wire `contentIndex`, distinguishing a missing field (`undefined` in
 /// upstream's error text) from JSON null.
 #[derive(Clone, Debug, Default)]
@@ -481,32 +520,16 @@ enum WireContentIndex {
     Value(Value),
 }
 
-impl<'de> Deserialize<'de> for WireContentIndex {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        Value::deserialize(deserializer).map(Self::Value)
-    }
-}
-
-/// Terminal metadata common to pi's `done` and `error` records.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
+/// Terminal metadata common to pi's `done` and `error` records. The error
+/// message is present only for `error` records in practice, but keeping it
+/// in this one shape lets one destructuring function redact every terminal
+/// string.
 struct TerminalFields {
     usage: Usage,
     response_id: Option<String>,
     response_model: Option<String>,
     provider_thinking_level: Option<String>,
     rewrite: Option<PiMessagesRewriteImpact>,
-}
-
-/// An error record is the common terminal metadata plus its optional message.
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ErrorTerminalFields {
-    #[serde(flatten)]
-    terminal: TerminalFields,
     error_message: Option<String>,
 }
 
@@ -514,114 +537,257 @@ struct ErrorTerminalFields {
 /// indexed stream records and terminal records. `contentIndex` stays a raw
 /// value until validation so range errors can keep pi's exact message for
 /// strings, nulls, fractions and negative numbers.
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
 enum PiMessagesEvent {
     Indexed(IndexedEvent),
     Terminal(TerminalEvent),
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type")]
 enum IndexedEvent {
-    #[serde(rename = "start")]
     Start {
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
     },
-    #[serde(rename = "text_start")]
     TextStart {
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
     },
-    #[serde(rename = "text_delta")]
     TextDelta {
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
         delta: String,
     },
-    #[serde(rename = "text_end")]
     TextEnd {
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
         content: String,
-        #[serde(rename = "contentSignature")]
         content_signature: Option<String>,
     },
-    #[serde(rename = "thinking_start")]
     ThinkingStart {
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
     },
-    #[serde(rename = "thinking_delta")]
     ThinkingDelta {
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
         delta: String,
     },
-    #[serde(rename = "thinking_end")]
     ThinkingEnd {
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
         content: String,
-        #[serde(rename = "contentSignature")]
         content_signature: Option<String>,
         redacted: Option<bool>,
     },
-    #[serde(rename = "toolcall_start")]
     ToolcallStart {
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
         id: String,
-        #[serde(rename = "toolName")]
         tool_name: String,
     },
-    #[serde(rename = "toolcall_delta")]
     ToolcallDelta {
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
         delta: String,
     },
-    #[serde(rename = "toolcall_end")]
     ToolcallEnd {
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
-        #[serde(rename = "toolCall")]
-        tool_call: WireToolCall,
+        tool_call: ToolCall,
     },
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(tag = "type")]
 enum TerminalEvent {
-    #[serde(rename = "done")]
     Done {
         reason: PiDoneReason,
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
-        #[serde(flatten)]
         fields: TerminalFields,
     },
-    #[serde(rename = "error")]
     Error {
         reason: ErrorReason,
-        #[serde(rename = "contentIndex")]
-        #[serde(default)]
         content_index: WireContentIndex,
-        #[serde(flatten)]
-        fields: ErrorTerminalFields,
+        fields: TerminalFields,
     },
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+enum PiMessagesRecordType {
+    #[serde(rename = "start")]
+    Start,
+    #[serde(rename = "text_start")]
+    TextStart,
+    #[serde(rename = "text_delta")]
+    TextDelta,
+    #[serde(rename = "text_end")]
+    TextEnd,
+    #[serde(rename = "thinking_start")]
+    ThinkingStart,
+    #[serde(rename = "thinking_delta")]
+    ThinkingDelta,
+    #[serde(rename = "thinking_end")]
+    ThinkingEnd,
+    #[serde(rename = "toolcall_start")]
+    ToolcallStart,
+    #[serde(rename = "toolcall_delta")]
+    ToolcallDelta,
+    #[serde(rename = "toolcall_end")]
+    ToolcallEnd,
+    #[serde(rename = "done")]
+    Done,
+    #[serde(rename = "error")]
+    Error,
+}
+
+/// Require a JSON value to be an object before handing it to serde. Serde's
+/// derived structs otherwise accept positional arrays as well.
+fn json_object<'a>(value: &'a Value, path: &str) -> Result<&'a Map<String, Value>, String> {
+    value
+        .as_object()
+        .ok_or_else(|| format!("pi-messages {path} must be a JSON object"))
+}
+
+/// Require an enum wire field to be a string before serde maps it to a unit
+/// enum. Serde otherwise also accepts externally tagged object and array
+/// spellings of unit variants.
+fn string_enum<T>(object: &Map<String, Value>, key: &str) -> Result<T, String>
+where
+    T: DeserializeOwned,
+{
+    let value = required_value(object, key)?;
+    let Some(text) = value.as_str() else {
+        return Err(format!("pi-messages field {key} must be a string"));
+    };
+    serde_json::from_value(Value::String(text.to_owned())).map_err(|error| error.to_string())
+}
+
+fn required_value<'a>(object: &'a Map<String, Value>, key: &str) -> Result<&'a Value, String> {
+    object
+        .get(key)
+        .ok_or_else(|| format!("missing field `{key}`"))
+}
+
+fn required<T>(object: &Map<String, Value>, key: &str) -> Result<T, String>
+where
+    T: DeserializeOwned,
+{
+    serde_json::from_value(required_value(object, key)?.clone()).map_err(|error| error.to_string())
+}
+
+fn optional<T>(object: &Map<String, Value>, key: &str) -> Result<Option<T>, String>
+where
+    T: DeserializeOwned,
+{
+    object.get(key).map_or_else(
+        || Ok(None),
+        |value| serde_json::from_value(value.clone()).map_err(|error| error.to_string()),
+    )
+}
+
+fn wire_content_index(object: &Map<String, Value>) -> WireContentIndex {
+    object
+        .get("contentIndex")
+        .cloned()
+        .map_or_else(WireContentIndex::default, WireContentIndex::Value)
+}
+
+fn decode_tool_call(object: &Map<String, Value>) -> Result<ToolCall, String> {
+    let value = required_value(object, "toolCall")?;
+    let call = json_object(value, "toolCall")?;
+    if call.get("type").and_then(Value::as_str) != Some("toolCall") {
+        return Err(String::from(
+            "pi-messages toolCall field type must be the string \"toolCall\"",
+        ));
+    }
+    serde_json::from_value(Value::Object(call.clone())).map_err(|error| error.to_string())
+}
+
+fn decode_terminal_fields(
+    object: &Map<String, Value>,
+    error_record: bool,
+) -> Result<TerminalFields, String> {
+    let usage_value = required_value(object, "usage")?;
+    let usage_object = json_object(usage_value, "usage")?;
+    let usage = serde_json::from_value(Value::Object(usage_object.clone()))
+        .map_err(|error| error.to_string())?;
+    let rewrite = object
+        .get("rewrite")
+        .map(|value| {
+            let rewrite = json_object(value, "rewrite")?;
+            serde_json::from_value(Value::Object(rewrite.clone()))
+                .map_err(|error| error.to_string())
+        })
+        .transpose()?;
+    Ok(TerminalFields {
+        usage,
+        response_id: optional(object, "responseId")?,
+        response_model: optional(object, "responseModel")?,
+        provider_thinking_level: optional(object, "providerThinkingLevel")?,
+        rewrite,
+        error_message: if error_record {
+            optional(object, "errorMessage")?
+        } else {
+            None
+        },
+    })
+}
+
+fn decode_wire_event(raw: &Value) -> Result<PiMessagesEvent, String> {
+    let object = json_object(raw, "record")?;
+    let record_type: PiMessagesRecordType = string_enum(object, "type")?;
+    match record_type {
+        PiMessagesRecordType::Start => Ok(PiMessagesEvent::Indexed(IndexedEvent::Start {
+            content_index: wire_content_index(object),
+        })),
+        PiMessagesRecordType::TextStart => Ok(PiMessagesEvent::Indexed(IndexedEvent::TextStart {
+            content_index: wire_content_index(object),
+        })),
+        PiMessagesRecordType::TextDelta => Ok(PiMessagesEvent::Indexed(IndexedEvent::TextDelta {
+            content_index: wire_content_index(object),
+            delta: required(object, "delta")?,
+        })),
+        PiMessagesRecordType::TextEnd => Ok(PiMessagesEvent::Indexed(IndexedEvent::TextEnd {
+            content_index: wire_content_index(object),
+            content: required(object, "content")?,
+            content_signature: optional(object, "contentSignature")?,
+        })),
+        PiMessagesRecordType::ThinkingStart => {
+            Ok(PiMessagesEvent::Indexed(IndexedEvent::ThinkingStart {
+                content_index: wire_content_index(object),
+            }))
+        }
+        PiMessagesRecordType::ThinkingDelta => {
+            Ok(PiMessagesEvent::Indexed(IndexedEvent::ThinkingDelta {
+                content_index: wire_content_index(object),
+                delta: required(object, "delta")?,
+            }))
+        }
+        PiMessagesRecordType::ThinkingEnd => {
+            Ok(PiMessagesEvent::Indexed(IndexedEvent::ThinkingEnd {
+                content_index: wire_content_index(object),
+                content: required(object, "content")?,
+                content_signature: optional(object, "contentSignature")?,
+                redacted: optional(object, "redacted")?,
+            }))
+        }
+        PiMessagesRecordType::ToolcallStart => {
+            Ok(PiMessagesEvent::Indexed(IndexedEvent::ToolcallStart {
+                content_index: wire_content_index(object),
+                id: required(object, "id")?,
+                tool_name: required(object, "toolName")?,
+            }))
+        }
+        PiMessagesRecordType::ToolcallDelta => {
+            Ok(PiMessagesEvent::Indexed(IndexedEvent::ToolcallDelta {
+                content_index: wire_content_index(object),
+                delta: required(object, "delta")?,
+            }))
+        }
+        PiMessagesRecordType::ToolcallEnd => {
+            Ok(PiMessagesEvent::Indexed(IndexedEvent::ToolcallEnd {
+                content_index: wire_content_index(object),
+                tool_call: decode_tool_call(object)?,
+            }))
+        }
+        PiMessagesRecordType::Done => Ok(PiMessagesEvent::Terminal(TerminalEvent::Done {
+            reason: string_enum(object, "reason")?,
+            content_index: wire_content_index(object),
+            fields: decode_terminal_fields(object, false)?,
+        })),
+        PiMessagesRecordType::Error => Ok(PiMessagesEvent::Terminal(TerminalEvent::Error {
+            reason: string_enum(object, "reason")?,
+            content_index: wire_content_index(object),
+            fields: decode_terminal_fields(object, true)?,
+        })),
+    }
 }
 
 impl IndexedEvent {
@@ -716,7 +882,7 @@ impl EventConverter {
         &mut self,
         event: PiMessagesEvent,
         sender: &mut AssistantStreamSender,
-        headers: &Map<String, Value>,
+        redactor: &CredentialRedactor,
     ) -> Result<Option<ServerTerminal>, String> {
         let stream_start = matches!(event, PiMessagesEvent::Indexed(IndexedEvent::Start { .. }));
         let type_name = event.type_name();
@@ -734,7 +900,7 @@ impl EventConverter {
                 Ok(None)
             }
             PiMessagesEvent::Terminal(event) => {
-                Self::terminal(sender, event, headers).await.map(Some)
+                Self::terminal(sender, event, redactor).await.map(Some)
             }
         }
     }
@@ -742,27 +908,30 @@ impl EventConverter {
     async fn terminal(
         sender: &mut AssistantStreamSender,
         event: TerminalEvent,
-        headers: &Map<String, Value>,
+        redactor: &CredentialRedactor,
     ) -> Result<ServerTerminal, String> {
         match event {
-            TerminalEvent::Done { reason, fields, .. } => {
-                terminal_metadata(sender, fields, headers).await?;
+            TerminalEvent::Done {
+                reason,
+                content_index: _,
+                fields,
+            } => {
+                terminal_metadata(sender, fields, redactor).await?;
                 Ok(ServerTerminal::Done {
                     reason: DoneReason::from(reason),
                 })
             }
-            TerminalEvent::Error { reason, fields, .. } => {
-                let ErrorTerminalFields {
-                    terminal,
-                    error_message,
-                } = fields;
-                terminal_metadata(sender, terminal, headers).await?;
+            TerminalEvent::Error {
+                reason,
+                content_index: _,
+                fields,
+            } => {
+                let error_message = terminal_metadata(sender, fields, redactor)
+                    .await?
+                    .unwrap_or_default();
                 Ok(ServerTerminal::Error {
                     reason,
-                    error_message: redact_api_key_and_bearer_header_values(
-                        &error_message.unwrap_or_default(),
-                        headers,
-                    ),
+                    error_message,
                 })
             }
         }
@@ -985,7 +1154,7 @@ impl EventConverter {
                     )
                     .await
             }
-            EndBlock::ToolCall(call) => sender.toolcall_end_direct(index, call.into()).await,
+            EndBlock::ToolCall(call) => sender.toolcall_end_direct(index, call).await,
         }
         .map_err(|_| closed())
     }
@@ -1135,7 +1304,7 @@ enum EndBlock {
         content_signature: Option<String>,
         redacted: Option<bool>,
     },
-    ToolCall(WireToolCall),
+    ToolCall(ToolCall),
 }
 
 impl EndBlock {
@@ -1163,21 +1332,66 @@ fn invalid_content_index<T>(raw: &WireContentIndex, event_type: &str) -> Result<
 async fn terminal_metadata(
     sender: &mut AssistantStreamSender,
     fields: TerminalFields,
-    headers: &Map<String, Value>,
-) -> Result<(), String> {
-    send(sender, Metadata::Usage(fields.usage)).await?;
-    if let Some(response_id) = fields.response_id {
-        send(sender, Metadata::ResponseId(response_id)).await?;
+    redactor: &CredentialRedactor,
+) -> Result<Option<String>, String> {
+    let TerminalFields {
+        usage,
+        response_id,
+        response_model,
+        provider_thinking_level,
+        rewrite,
+        error_message,
+    } = fields;
+    send(sender, Metadata::Usage(usage)).await?;
+    if let Some(response_id) = response_id {
+        send(
+            sender,
+            Metadata::ResponseId(redactor.redact_text(&response_id)),
+        )
+        .await?;
     }
-    if let Some(response_model) = fields.response_model {
-        send(sender, Metadata::ResponseModel(response_model)).await?;
+    if let Some(response_model) = response_model {
+        send(
+            sender,
+            Metadata::ResponseModel(redactor.redact_text(&response_model)),
+        )
+        .await?;
     }
-    if let Some(level) = fields.provider_thinking_level {
-        send(sender, Metadata::ProviderThinkingLevel(level)).await?;
+    if let Some(level) = provider_thinking_level {
+        send(
+            sender,
+            Metadata::ProviderThinkingLevel(redactor.redact_text(&level)),
+        )
+        .await?;
     }
-    if let Some(rewrite) = fields.rewrite {
-        let mut details = rewrite.details();
-        redact_api_key_and_bearer_json_object(&mut details, headers);
+    if let Some(rewrite) = rewrite {
+        let PiMessagesRewriteImpact {
+            policy_id,
+            policy_version,
+            changed,
+            token_count_change,
+            message_count_change,
+            system_prompt_changed,
+        } = rewrite;
+        let mut details = Map::new();
+        details.insert(
+            String::from("policyId"),
+            Value::from(redactor.redact_text(&policy_id)),
+        );
+        details.insert(String::from("policyVersion"), Value::Number(policy_version));
+        details.insert(String::from("changed"), Value::from(changed));
+        details.insert(
+            String::from("tokenCountChange"),
+            Value::Number(token_count_change),
+        );
+        details.insert(
+            String::from("messageCountChange"),
+            Value::Number(message_count_change),
+        );
+        details.insert(
+            String::from("systemPromptChanged"),
+            Value::from(system_prompt_changed),
+        );
         send(
             sender,
             Metadata::Diagnostic(AssistantMessageDiagnostic {
@@ -1189,5 +1403,5 @@ async fn terminal_metadata(
         )
         .await?;
     }
-    Ok(())
+    Ok(error_message.map(|message| redactor.redact_text(&message)))
 }

@@ -50,8 +50,10 @@ where
     redact_with_canonical_secrets(text, &secrets)
 }
 
+/// Sort, deduplicate and order secret values longest-first for overlap-safe
+/// replacement.
 #[cfg(feature = "http")]
-fn canonical_secret_values<I, S>(secrets: I) -> Vec<String>
+pub(crate) fn canonical_secret_values<I, S>(secrets: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
@@ -68,8 +70,10 @@ where
     secrets
 }
 
+/// Replace exact, form-encoded and JSON-string-encoded occurrences of an
+/// already canonicalized secret list.
 #[cfg(feature = "http")]
-fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
+pub(crate) fn redact_with_canonical_secrets(mut text: String, secrets: &[String]) -> String {
     for secret in secrets {
         let encoded = form_encode(secret);
         text = text.replace(secret, "<redacted>");
@@ -119,8 +123,10 @@ pub(crate) fn redact_key_and_bearer_header_values(
     redact_secret_values(error.to_owned(), secrets.iter().map(String::as_str))
 }
 
+/// Collect the full and normalized forms of credential-bearing key and
+/// bearer headers without redacting anything yet.
 #[cfg(feature = "http")]
-fn key_and_bearer_header_secrets(
+pub(crate) fn key_and_bearer_header_secrets(
     headers: &serde_json::Map<String, Value>,
     key_header_names: &[&str],
 ) -> Vec<String> {
@@ -148,52 +154,6 @@ pub(crate) fn redact_api_key_and_bearer_header_values(
     headers: &serde_json::Map<String, Value>,
 ) -> String {
     redact_key_and_bearer_header_values(error, headers, &["api-key", "x-api-key"])
-}
-
-/// Apply the same credential redaction to every string inside decoded
-/// provider JSON. Structured values are decoded after raw-body redaction,
-/// so escaped renderings can otherwise reconstitute a secret.
-#[cfg(feature = "http")]
-fn redact_json_values(value: &mut Value, secrets: &[String]) {
-    match value {
-        Value::String(text) => {
-            *text = redact_with_canonical_secrets(std::mem::take(text), secrets);
-        }
-        Value::Array(values) => {
-            for item in values {
-                redact_json_values(item, secrets);
-            }
-        }
-        Value::Object(values) => {
-            redact_json_object(values, secrets);
-        }
-        Value::Null | Value::Bool(_) | Value::Number(_) => {}
-    }
-}
-
-/// Redact every string and key directly inside a decoded provider JSON
-/// object, recursively.
-#[cfg(feature = "http")]
-pub(crate) fn redact_api_key_and_bearer_json_object(
-    values: &mut serde_json::Map<String, Value>,
-    headers: &serde_json::Map<String, Value>,
-) {
-    let secrets = canonical_secret_values(
-        key_and_bearer_header_secrets(headers, &["api-key", "x-api-key"])
-            .iter()
-            .map(String::as_str),
-    );
-    redact_json_object(values, &secrets);
-}
-
-#[cfg(feature = "http")]
-fn redact_json_object(values: &mut serde_json::Map<String, Value>, secrets: &[String]) {
-    let entries = std::mem::take(values);
-    for (key, mut item) in entries {
-        redact_json_values(&mut item, secrets);
-        let key = redact_with_canonical_secrets(key, secrets);
-        values.insert(key, item);
-    }
 }
 
 #[cfg(test)]

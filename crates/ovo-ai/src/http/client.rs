@@ -515,6 +515,20 @@ async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendErr
     }
 }
 
+/// Convert a JavaScript `ByteString` header value to bytes: code points up
+/// through U+00FF map to that single byte rather than to UTF-8. Wider values
+/// are left to the ASCII-only parser, which rejects them as before.
+fn byte_string_header_value(value: &str) -> Result<HeaderValue, InvalidHeaderValue> {
+    let bytes = value
+        .chars()
+        .map(|character| u8::try_from(character as u32))
+        .collect::<Result<Vec<_>, _>>();
+    match bytes {
+        Ok(bytes) if !value.is_ascii() => HeaderValue::from_bytes(&bytes),
+        _ => HeaderValue::from_str(value),
+    }
+}
+
 /// The POST with the caller's headers and a JSON content type unless the
 /// caller set one.
 fn request(
@@ -532,7 +546,7 @@ fn request(
             }
         })?;
         let header_value =
-            HeaderValue::from_str(value).map_err(|source| SendError::InvalidHeaderValue {
+            byte_string_header_value(value).map_err(|source| SendError::InvalidHeaderValue {
                 name: (*name).to_owned(),
                 source,
             })?;
@@ -575,16 +589,35 @@ fn now_ms() -> f64 {
 /// keeps enough for the JSON error object to parse.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
-/// Read at most `cap` bytes of the response body, lossy-decoded.
+/// Read at most `cap` bytes of the response body, lossy-decoded. The boolean
+/// reports whether bytes beyond the cap existed.
 pub(crate) async fn read_capped_body(
     response: &mut reqwest::Response,
     cap: usize,
     token: &CancellationToken,
-) -> Result<String, SendError> {
+) -> Result<(String, bool), SendError> {
     let mut out: Vec<u8> = Vec::new();
+    let mut truncated = false;
+    let content_length = response.content_length();
+    let cap_u64 = u64::try_from(cap).unwrap_or(u64::MAX);
     loop {
         if out.len() >= cap {
-            break;
+            if let Some(length) = content_length {
+                truncated = length > cap_u64;
+                break;
+            }
+            let next = tokio::select! {
+                biased;
+                () = token.cancelled() => return Err(SendError::Aborted),
+                next = response.chunk() => next,
+            };
+            match next {
+                Ok(Some(_)) | Err(_) => {
+                    truncated = true;
+                    break;
+                }
+                Ok(None) => break,
+            }
         }
         let next = tokio::select! {
             biased;
@@ -594,13 +627,18 @@ pub(crate) async fn read_capped_body(
         match next {
             Ok(Some(chunk)) => {
                 let remaining = cap - out.len();
-                out.extend(chunk.iter().copied().take(remaining));
+                if chunk.len() > remaining {
+                    truncated = true;
+                    out.extend(chunk.iter().copied().take(remaining));
+                    break;
+                }
+                out.extend(chunk.iter().copied());
             }
             Ok(None) => break,
             Err(source) => return Err(SendError::Request(source)),
         }
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok((String::from_utf8_lossy(&out).into_owned(), truncated))
 }
 
 /// The typed transport error for a response-less attempt, when one was
@@ -655,7 +693,7 @@ async fn finish_error(
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
+    let (body, _) = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
     Ok(HttpError {

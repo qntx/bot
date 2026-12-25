@@ -115,7 +115,7 @@ impl MistralConversationsApi {
         notify_response(&options.base, &response, model).await;
         let status = response.status();
         if !status.is_success() {
-            let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
+            let (body, _) = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, signal)
                 .await
                 .map_err(|error| error.to_string())?;
             let detail = error_detail(&response, &body, &request.headers);

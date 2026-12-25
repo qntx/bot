@@ -19,9 +19,10 @@ use ovo_ai::stream::{AssistantMessageEvent, AssistantStream};
 use ovo_ai::transcript::normalize_context;
 use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
-use ovo_ai::types::message::Message;
+use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_ai::types::model::{AnyModel, Model, ThinkingLevel};
 use ovo_testkit::support::{js_value_eq, vector};
+use proptest::prelude::*;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::method;
@@ -425,6 +426,85 @@ async fn pi_messages_redacts_before_diagnostics_and_truncation() {
     );
 }
 
+async fn unauthorized_message(body: String) -> AssistantMessage {
+    let server = serve(ResponseTemplate::new(401).set_body_string(body)).await;
+    let (api, model, context, options) = fixture(server.uri());
+    api.stream(&model, normalize_context(&context), options)
+        .result()
+        .await
+}
+
+fn response_body_detail(message: &AssistantMessage) -> &str {
+    message
+        .diagnostics
+        .as_ref()
+        .and_then(|diagnostics| diagnostics.first())
+        .and_then(|diagnostic| diagnostic.details.as_ref())
+        .and_then(|details| details["body"].as_str())
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn pi_messages_error_body_transport_cap_boundary() {
+    let exact = "a".repeat(65_536);
+    let message = unauthorized_message(exact.clone()).await;
+    assert!(
+        message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.ends_with(&exact)),
+        "exactly capped bodies remain visible"
+    );
+    assert!(response_body_detail(&message).ends_with('…'));
+
+    for (name, body) in [
+        ("one-past-cap", "a".repeat(65_537)),
+        (
+            "secret-crosses-cap",
+            format!("{}synthetic", " ".repeat(65_528)),
+        ),
+    ] {
+        assert_eq!(body.len(), 65_537, "{name}");
+        let capped = unauthorized_message(body).await;
+        assert_eq!(
+            capped.error_message.as_deref(),
+            Some("401 Unauthorized: response body exceeded 65536 bytes"),
+            "{name}"
+        );
+        assert_eq!(
+            response_body_detail(&capped),
+            "response body exceeded 65536 bytes",
+            "{name}"
+        );
+        let serialized = json!(capped).to_string();
+        assert!(!serialized.contains("synthetic"), "{name}: {serialized}");
+        assert!(!serialized.contains("syntheti"), "{name}: {serialized}");
+    }
+}
+
+#[tokio::test]
+async fn pi_messages_error_body_redacts_before_diagnostic_utf16_cut() {
+    let body = format!("{}Bearer syntheticzzzz", "a".repeat(8185));
+    let message = unauthorized_message(body).await;
+    let serialized = json!(message).to_string();
+    assert!(!serialized.contains("synthetic"), "{serialized}");
+    assert!(response_body_detail(&message).ends_with('…'));
+}
+
+#[tokio::test]
+async fn pi_messages_json_error_body_fallback_uses_redacted_compact_json() {
+    let message = unauthorized_message(r#"{"error":"synth\u0065tic"}"#.to_owned()).await;
+    assert_eq!(response_body_detail(&message), r#"{"error":"<redacted>"}"#);
+    assert!(
+        message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.ends_with(r#"{"error":"<redacted>"}"#)),
+        "{}",
+        message.error_message.as_deref().unwrap_or_default()
+    );
+}
+
 fn sse_records(records: &[&str]) -> String {
     let mut body = String::new();
     for record in records {
@@ -433,6 +513,280 @@ fn sse_records(records: &[&str]) -> String {
         body.push_str("\r\n\r\n");
     }
     body
+}
+
+fn unicode_escape(character: char) -> String {
+    format!("\\u{:04x}", character as u32)
+}
+
+fn json_string_spelling(secret: &str, escapes: &[bool]) -> String {
+    let mut out = String::new();
+    for (index, character) in secret.chars().enumerate() {
+        if escapes.get(index).copied().unwrap_or(false) {
+            out.push_str(&unicode_escape(character));
+        } else {
+            match character {
+                '"' => out.push_str("\\\""),
+                '\\' => out.push_str("\\\\"),
+                character if character.is_control() => {
+                    out.push_str(&unicode_escape(character));
+                }
+                character => out.push(character),
+            }
+        }
+    }
+    out
+}
+
+fn assert_secret_free_text(text: &str, secret: &str, path: &str, depth: usize) {
+    assert!(
+        !text.contains(secret),
+        "{path}: credential is visible in {text}"
+    );
+    if depth > 0
+        && let Ok(decoded) = serde_json::from_str::<Value>(text)
+    {
+        assert_secret_free_value(&decoded, secret, path, depth - 1);
+    }
+}
+
+fn assert_secret_free_value(value: &Value, secret: &str, path: &str, depth: usize) {
+    match value {
+        Value::String(text) => assert_secret_free_text(text, secret, path, depth),
+        Value::Array(entries) => {
+            for (index, entry) in entries.iter().enumerate() {
+                assert_secret_free_value(entry, secret, &format!("{path}/{index}"), depth);
+            }
+        }
+        Value::Object(entries) => {
+            for (key, entry) in entries {
+                assert_secret_free_text(key, secret, &format!("{path}/<key>"), depth);
+                assert_secret_free_value(entry, secret, &format!("{path}/{key}"), depth);
+            }
+        }
+        Value::Null | Value::Bool(_) | Value::Number(_) => {}
+    }
+}
+
+fn quoted_debug_strings(debug: &str) -> Vec<String> {
+    let bytes = debug.as_bytes();
+    let mut strings = Vec::new();
+    let mut start = 0;
+    while start < bytes.len() {
+        if bytes[start] != b'"' {
+            start += 1;
+            continue;
+        }
+        let mut end = start + 1;
+        let mut escaped = false;
+        while end < bytes.len() {
+            if escaped {
+                escaped = false;
+            } else if bytes[end] == b'\\' {
+                escaped = true;
+            } else if bytes[end] == b'"' {
+                break;
+            }
+            end += 1;
+        }
+        if end < bytes.len()
+            && let Ok(text) = serde_json::from_str::<String>(&debug[start..=end])
+        {
+            strings.push(text);
+        }
+        start = end.saturating_add(1);
+    }
+    strings
+}
+
+fn assert_message_secret_free(message: &AssistantMessage, secret: &str) {
+    let serialized = json!(message).to_string();
+    assert!(
+        !serialized.contains(secret),
+        "serialized message contains the credential: {serialized}"
+    );
+    let decoded: Value = serde_json::from_str(&serialized)
+        .unwrap_or_else(|error| panic!("message serialization is not JSON: {error}"));
+    assert_secret_free_value(&decoded, secret, "message", 4);
+    let debug = format!("{message:?}");
+    assert!(
+        !debug.contains(secret),
+        "debug message contains the credential: {debug}"
+    );
+    for text in quoted_debug_strings(&debug) {
+        assert_secret_free_text(&text, secret, "debug", 4);
+    }
+}
+
+async fn message_with_secret_response(
+    secret: &str,
+    response: ResponseTemplate,
+) -> AssistantMessage {
+    let server = serve(response).await;
+    let (api, model, context, mut options) = fixture(server.uri());
+    options.api_key = Some(secrecy::SecretString::from(secret.to_owned()));
+    api.stream(&model, normalize_context(&context), options)
+        .result()
+        .await
+}
+
+async fn message_with_secret_raw_response(secret: &str, response: &[u8]) -> AssistantMessage {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("bind local listener: {error}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("local listener address: {error}"));
+    let (api, model, context, mut options) = fixture(format!("http://{address}"));
+    options.api_key = Some(secrecy::SecretString::from(secret.to_owned()));
+    let stream = api.stream(&model, normalize_context(&context), options);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut socket, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|error| panic!("accept local connection: {error}"));
+        socket
+            .read_exact(&mut [0; 4])
+            .await
+            .unwrap_or_else(|error| panic!("read local request: {error}"));
+        socket
+            .write_all(response)
+            .await
+            .unwrap_or_else(|error| panic!("write local response: {error}"));
+        stream.result().await
+    })
+    .await
+    .unwrap_or_else(|error| panic!("raw response exchange timed out: {error}"))
+}
+
+fn latin1_bytes(text: &str) -> Vec<u8> {
+    text.chars()
+        .map(|character| u8::try_from(character as u32).unwrap_or(b'?'))
+        .collect()
+}
+
+async fn run_secret_property(secret: &str, escapes: &[bool]) {
+    let spelling = json_string_spelling(secret, escapes);
+    let object_error =
+        format!(r#"{{"error":{{"message":"{spelling}","code":"perm"}},"{spelling}":"top-level"}}"#);
+    let string_error = format!(r#"{{"error":"{spelling}"}}"#);
+    for body in [object_error, string_error] {
+        let message =
+            message_with_secret_response(secret, ResponseTemplate::new(401).set_body_string(body))
+                .await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Error,
+            "{}",
+            message.error_message.as_deref().unwrap_or_default()
+        );
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|error| error.starts_with("401 Unauthorized: ")),
+            "{}",
+            message.error_message.as_deref().unwrap_or_default()
+        );
+        assert_message_secret_free(&message, secret);
+    }
+
+    let usage = r#"{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0,"cost":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"total":0}}"#;
+    let terminal = format!(
+        r#"{{"type":"error","reason":"error","usage":{usage},"responseId":"{spelling}","responseModel":"{spelling}","providerThinkingLevel":"{spelling}","errorMessage":"{spelling}","rewrite":{{"policyId":"{spelling}","policyVersion":2,"changed":true,"tokenCountChange":0,"messageCountChange":0,"systemPromptChanged":false}}}}"#
+    );
+    let terminal_message = message_with_secret_response(
+        secret,
+        ResponseTemplate::new(200).set_body_raw(
+            sse_records(&[r#"{"type":"start"}"#, &terminal]),
+            "text/event-stream",
+        ),
+    )
+    .await;
+    assert_eq!(
+        terminal_message.provider_thinking_level.as_deref(),
+        Some("<redacted>"),
+        "{terminal_message:?}"
+    );
+    assert_eq!(
+        terminal_message.error_message.as_deref(),
+        Some("<redacted>"),
+        "{terminal_message:?}"
+    );
+    assert_message_secret_free(&terminal_message, secret);
+
+    let invalid_reason =
+        format!(r#"{{"type":"error","reason":"{spelling}","usage":{usage},"errorMessage":"x"}}"#);
+    let invalid_index =
+        format!(r#"{{"type":"text_delta","contentIndex":"{spelling}","delta":"x"}}"#);
+    for (body, expected) in [
+        (
+            sse_records(&[r#"{"type":"start"}"#, &invalid_reason]),
+            "unknown variant",
+        ),
+        (
+            sse_records(&[
+                r#"{"type":"start"}"#,
+                r#"{"type":"text_start","contentIndex":0}"#,
+                &invalid_index,
+            ]),
+            "Invalid contentIndex",
+        ),
+    ] {
+        let message = message_with_secret_response(
+            secret,
+            ResponseTemplate::new(200).set_body_raw(body, "text/event-stream"),
+        )
+        .await;
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|error| error.contains(expected)),
+            "{}",
+            message.error_message.as_deref().unwrap_or_default()
+        );
+        assert_message_secret_free(&message, secret);
+    }
+
+    let mut response = b"HTTP/1.1 401 ".to_vec();
+    response.extend(latin1_bytes(secret));
+    response.extend(b"\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied");
+    let message = message_with_secret_raw_response(secret, &response).await;
+    assert!(
+        message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.starts_with("401 ") && error.ends_with("denied")),
+        "{}",
+        message.error_message.as_deref().unwrap_or_default()
+    );
+    assert_message_secret_free(&message, secret);
+}
+
+fn secret_and_escapes() -> impl Strategy<Value = (String, Vec<bool>)> {
+    (
+        "[a-z0-9]{2,8}",
+        "[a-z0-9]{1,4}",
+        prop::collection::vec(any::<bool>(), 32),
+    )
+        .prop_map(|(head, tail, escapes)| (format!("{head}\"\\é{tail}"), escapes))
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(16))]
+    #[test]
+    fn pi_messages_server_text_never_reconstitutes_request_credentials(
+        (secret, escapes) in secret_and_escapes()
+    ) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(run_secret_property(&secret, &escapes));
+    }
 }
 
 #[tokio::test]
@@ -504,12 +858,27 @@ async fn pi_messages_rejects_invalid_block_order() {
 }
 
 #[tokio::test]
-async fn pi_messages_rejects_toolcall_type_conflicts() {
-    for tool_call in [
+async fn pi_messages_rejects_malformed_toolcall_records() {
+    let malformed_calls = [
         r#"{"type":"text","id":"tc-1","name":"read","arguments":{}}"#,
         r#"{"id":"tc-1","name":"read","arguments":{}}"#,
-    ] {
-        let end = format!(r#"{{"type":"toolcall_end","contentIndex":0,"toolCall":{tool_call}}}"#);
+        r#"{"type":{"toolCall":null},"id":"tc-1","name":"read","arguments":{"path":"final"}}"#,
+        r#"{"type":["toolCall"],"id":"tc-1","name":"read","arguments":{"path":"final"}}"#,
+    ];
+    let mut end_records: Vec<String> = malformed_calls
+        .iter()
+        .map(|tool_call| {
+            format!(r#"{{"type":"toolcall_end","contentIndex":0,"toolCall":{tool_call}}}"#)
+        })
+        .collect();
+    end_records.push(
+        r#"{"type":"toolcall_end","contentIndex":0,"toolCall":["toolCall","tc-1","read",{"path":"final"},null,null,null]}"#.to_owned(),
+    );
+    end_records.push(
+        r#"["toolcall_end",0,{"type":"toolCall","id":"tc-1","name":"read","arguments":{"path":"final"}}]"#.to_owned(),
+    );
+
+    for end in end_records {
         let body = sse_records(&[
             r#"{"type":"start"}"#,
             r#"{"type":"toolcall_start","contentIndex":0,"id":"tc-1","toolName":"read"}"#,
@@ -523,12 +892,13 @@ async fn pi_messages_rejects_toolcall_type_conflicts() {
             .stream(&model, normalize_context(&context), options)
             .result()
             .await;
-        assert_eq!(message.stop_reason, StopReason::Error);
+        assert_eq!(message.stop_reason, StopReason::Error, "{end}");
+        assert!(message.error_message.is_some(), "{end}");
         assert_eq!(
-            message.error_message.as_deref(),
-            Some("data did not match any variant of untagged enum PiMessagesEvent")
+            message.content,
+            Vec::new(),
+            "malformed tool call must not execute: {end}"
         );
-        assert_eq!(message.content, Vec::new());
     }
 }
 

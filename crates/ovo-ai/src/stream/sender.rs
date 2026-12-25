@@ -444,6 +444,7 @@ impl AssistantStreamSender {
     /// argument text — is authoritative.
     /// # Errors
     /// Returns `Err(StreamClosed)` when the consumer is gone.
+    #[cfg(feature = "http")]
     pub(crate) async fn toolcall_end_direct(
         &mut self,
         index: usize,
@@ -490,6 +491,7 @@ impl AssistantStreamSender {
     /// a delta; the terminal event ends the stream immediately afterwards.
     /// # Errors
     /// Returns `Err(StreamClosed)` when the consumer is gone.
+    #[cfg(feature = "http")]
     pub(crate) async fn replace_then_error(
         mut self,
         message: AssistantMessage,
