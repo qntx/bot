@@ -874,14 +874,6 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn lock_path(path: &Path) -> PathBuf {
-        let real = std::fs::canonicalize(path).unwrap();
-        let mut lock = real.as_os_str().to_os_string();
-        lock.push(".lock");
-        PathBuf::from(lock)
-    }
-
-    #[cfg(unix)]
     #[test]
     fn writer_that_lost_its_lock_keeps_the_new_bytes() {
         let temp = tempfile::tempdir().unwrap();
@@ -903,16 +895,13 @@ mod tests {
         let b_bytes = std::cell::RefCell::new(Vec::new());
 
         let result = store_a.modify("first", |_| {
-            crate::storage::set_epoch_time(&lock_path(&path)).unwrap();
+            let real = std::fs::canonicalize(&path).unwrap();
+            crate::storage::set_epoch_time(&crate::storage::lock_path(&real)).unwrap();
             store_b.set("second", second).unwrap();
             *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
             Some(first)
         });
 
-        assert!(
-            result.is_err(),
-            "writer that lost its lock unexpectedly succeeded"
-        );
         let error = result.unwrap_err();
         assert!(
             matches!(

@@ -356,6 +356,13 @@ fn lock_mtime(lock: &Path) -> io::Result<SystemTime> {
     fs::metadata(lock)?.modified()
 }
 
+#[cfg(test)]
+pub(crate) fn lock_path(file: &Path) -> PathBuf {
+    let mut name = file.as_os_str().to_os_string();
+    name.push(".lock");
+    PathBuf::from(name)
+}
+
 #[cfg(all(test, unix))]
 pub(crate) fn set_epoch_time(path: &Path) -> io::Result<()> {
     let times = rustix::fs::Timestamps {
@@ -723,12 +730,6 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(entries, vec![std::ffi::OsString::from("x.json")]);
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-    }
-
-    fn lock_path(file: &Path) -> PathBuf {
-        let mut name = file.as_os_str().to_os_string();
-        name.push(".lock");
-        PathBuf::from(name)
     }
 
     #[test]

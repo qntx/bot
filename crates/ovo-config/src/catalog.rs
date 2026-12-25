@@ -418,13 +418,6 @@ mod tests {
         .unwrap()
     }
 
-    fn lock_path(path: &Path) -> PathBuf {
-        let real = std::fs::canonicalize(path).unwrap();
-        let mut lock = real.as_os_str().to_os_string();
-        lock.push(".lock");
-        PathBuf::from(lock)
-    }
-
     #[test]
     fn invalid_utf8_is_rejected_without_mutation() {
         let temp = tempfile::tempdir().unwrap();
@@ -463,7 +456,8 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("models-store.json");
         std::fs::write(&path, "{}").unwrap();
-        let lock = lock_path(&path);
+        let real = std::fs::canonicalize(&path).unwrap();
+        let lock = crate::storage::lock_path(&real);
         std::fs::create_dir(&lock).unwrap();
         let before = std::fs::read(&path).unwrap();
         let mut options = auth_lock_options();
@@ -930,17 +924,14 @@ mod tests {
             let call = gate_calls.get() + 1;
             gate_calls.set(call);
             if call == final_call {
-                crate::storage::set_epoch_time(&lock_path(&path)).unwrap();
+                let real = std::fs::canonicalize(&path).unwrap();
+                crate::storage::set_epoch_time(&crate::storage::lock_path(&real)).unwrap();
                 store_b.write("beta", &empty_entry()).unwrap();
                 *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
             }
             false
         });
 
-        assert!(
-            result.is_err(),
-            "writer that lost its lock unexpectedly succeeded"
-        );
         let error = result.unwrap_err();
         assert!(
             matches!(

@@ -1650,13 +1650,6 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
-    fn lock_path(path: &Path) -> PathBuf {
-        let mut lock = path.as_os_str().to_os_string();
-        lock.push(".lock");
-        PathBuf::from(lock)
-    }
-
-    #[cfg(unix)]
     #[test]
     fn writer_that_lost_its_lock_keeps_the_new_bytes() {
         let temp = tempfile::tempdir().unwrap();
@@ -1668,16 +1661,12 @@ mod tests {
                 "alpha".to_owned(),
                 serde_json::json!({"command": "alpha-command"}),
             );
-            crate::storage::set_epoch_time(&lock_path(&path)).unwrap();
+            crate::storage::set_epoch_time(&crate::storage::lock_path(&path)).unwrap();
             McpConfig::add(&path, "beta", &McpServer::stdio("beta", "beta-command")).unwrap();
             *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
             Ok((true, ()))
         });
 
-        assert!(
-            result.is_err(),
-            "writer that lost its lock unexpectedly succeeded"
-        );
         let error = result.unwrap_err();
         assert!(
             matches!(
