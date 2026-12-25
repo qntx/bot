@@ -468,7 +468,7 @@ async fn invalid_header_value_fails_before_sending() {
             &|| 0.5,
         )
         .await
-        .unwrap_or_else(|error| panic!("wide SDK header text must send: {error}"));
+        .unwrap_or_else(|wide_error| panic!("wide SDK header text must send: {wide_error}"));
     let requests = server.received_requests().await.unwrap_or_default();
     assert_eq!(requests.len(), 1);
     assert_eq!(

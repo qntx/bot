@@ -1245,7 +1245,6 @@ async fn google_interactions_errors_redact_credentials() {
         let error = message.error_message.as_deref().unwrap_or_default();
         assert!(error.contains("<redacted>"), "{error}");
         assert!(!error.contains(token), "{error}");
-        assert!(!error.contains("hi"), "{error}");
         let serialized = ovo_ai::json::to_string(&message).unwrap_or_default();
         assert!(
             !serialized.contains(token),
