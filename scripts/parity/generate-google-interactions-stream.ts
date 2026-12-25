@@ -405,6 +405,7 @@ const unicodeWhitespaceModelMessage =
 const unicodeNonspaceModelMessage = "rate limit exceeded for model gemini-π (usage per month)";
 const largeJsonUnicodeWhitespaceModelBody = `{"error":${largePadding}{"message":${JSON.stringify(unicodeWhitespaceModelMessage)}}}`;
 const largeJsonUnicodeNonspaceModelBody = `{"error":${largePadding}{"message":${JSON.stringify(unicodeNonspaceModelMessage)}}}`;
+const largeJsonDoubleZeroLimitBody = `{"error":${largePadding}{"message":"Rate limit exceeded for model gemini-4-argon (limit: 00 tokens per day)"}}`;
 const longFactPadding = "x".repeat(1200);
 const longDetailTypeQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"${longFactPadding}type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"9"}]}]}}`;
 const longQuotaIdQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"${longFactPadding}PerDay-suffix","quotaValue":"9"}]}]}}`;
@@ -934,6 +935,14 @@ const CASES: Case[] = [
     name: "http-429-large-json-model-unicode-nonspace-is-final",
     responses: [
       failure(429, largeJsonUnicodeNonspaceModelBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-double-zero-limit-is-monthly-allowance",
+    responses: [
+      failure(429, largeJsonDoubleZeroLimitBody),
       success(textFrames("unreachable", "completed")),
     ],
     maxRetries: 1,
