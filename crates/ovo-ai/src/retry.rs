@@ -6,7 +6,7 @@
 //! Error-text classification keeps the upstream pattern fragments
 //! verbatim and translates them into Rust regexes with the exact boolean
 //! `.test()` semantics of JS non-unicode `/i` matching
-//! (`js_fragment_to_rust`): per-letter case classes instead of Unicode
+//! (`crate::js_regex`): per-letter case classes instead of Unicode
 //! folding, the JS `.`/`\s`/`\S` classes, and the look-arounds as
 //! boundary classes.
 
@@ -15,6 +15,7 @@ use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::js_regex::compile_i_patterns;
 use crate::types::content::StopReason;
 use crate::types::message::AssistantMessage;
 
@@ -112,100 +113,11 @@ const RETRYABLE_FRAGMENTS: &[&str] = &[
     "subscription_sharing_user_unavailable",
 ];
 
-/// The JS `\s` class as a Rust regex class: JS includes U+FEFF and
-/// excludes U+0085, unlike the Rust Unicode `\s`.
-const JS_SPACE_CLASS: &str = r"[\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
-/// The JS `\S` class (negation of [`JS_SPACE_CLASS`]).
-const JS_NON_SPACE_CLASS: &str = r"[^\t\n\x0B\x0C\r \u{A0}\u{1680}\u{2000}-\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}\u{FEFF}]";
-/// A single JS `.` as a Rust class: JS excludes the line terminators
-/// `\n\r\u{2028}\u{2029}` and matches one UTF-16 unit, so a whole astral
-/// character is never one `.`; Rust strings carry no lone surrogates, so
-/// excluding astral scalars reproduces the `.test()` semantics.
-const JS_DOT_CLASS: &str = r"[^\n\r\u{2028}\u{2029}\u{10000}-\u{10FFFF}]";
-/// Under an unbounded `*`/`+` repetition the UTF-16 unit count does not
-/// matter for `.test()`: JS can spend two iterations on an astral scalar
-/// and Rust one, reaching the same positions.
-const JS_DOT_REPEATED_CLASS: &str = r"[^\n\r\u{2028}\u{2029}]";
-
-/// Translate one upstream regex fragment into the exact Rust regex with
-/// the same boolean `.test()` semantics under the JS non-unicode `i`
-/// flag. Handles exactly the constructs the upstream fragments use:
-/// ASCII letters (per-letter classes — the JS non-unicode `i` flag folds
-/// no non-ASCII letters, unlike Rust's Unicode-aware `(?i)`), `.`, `\s`,
-/// `\S`, the three look-arounds, operators and literals. Look-arounds
-/// become consuming boundary classes, which is exact for the
-/// exists-a-match question `.test()` asks. Anything else (e.g. a `[`
-/// class or `{}` repetition in a future upstream edit) yields `None` so
-/// the compile test flags it.
-fn js_fragment_to_rust(fragment: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut rest = fragment;
-    'outer: while !rest.is_empty() {
-        for (lookaround, replacement) in [
-            ("(?<![a-z0-9])", "(?:^|[^a-zA-Z0-9])"),
-            ("(?<![a-z0-9_])", "(?:^|[^a-zA-Z0-9_])"),
-            ("(?![a-z0-9])", "(?:[^a-zA-Z0-9]|$)"),
-            ("(?![a-z0-9_])", "(?:[^a-zA-Z0-9_]|$)"),
-            ("(?![0-9])", "(?:[^0-9]|$)"),
-        ] {
-            if let Some(tail) = rest.strip_prefix(lookaround) {
-                out.push_str(replacement);
-                rest = tail;
-                continue 'outer;
-            }
-        }
-        let c = rest.chars().next()?;
-        rest = &rest[c.len_utf8()..];
-        match c {
-            'a'..='z' | 'A'..='Z' => {
-                out.push('[');
-                out.push(c.to_ascii_lowercase());
-                out.push(c.to_ascii_uppercase());
-                out.push(']');
-            }
-            '.' if rest.starts_with('*') || rest.starts_with('+') => {
-                out.push_str(JS_DOT_REPEATED_CLASS);
-            }
-            '.' => out.push_str(JS_DOT_CLASS),
-            '\\' => {
-                let escaped = rest.chars().next()?;
-                rest = &rest[escaped.len_utf8()..];
-                match escaped {
-                    's' => out.push_str(JS_SPACE_CLASS),
-                    'S' => out.push_str(JS_NON_SPACE_CLASS),
-                    punctuation if punctuation.is_ascii_punctuation() => {
-                        out.push('\\');
-                        out.push(punctuation);
-                    }
-                    _ => return None,
-                }
-            }
-            '(' | ')' | '?' | '*' | '+' | '|' => out.push(c),
-            '^' => out.push('^'),
-            '[' | ']' | '{' | '}' | '$' => return None,
-            literal if literal.is_ascii() && !literal.is_ascii_control() => out.push(literal),
-            _ => return None,
-        }
-    }
-    Some(out)
-}
-
-/// Compile the upstream fragments: each must translate, then the joined
-/// alternation compiles without `(?i)` — case-insensitivity is encoded
-/// per letter by the translation.
-fn compile_patterns(fragments: &[&str]) -> Option<regex::Regex> {
-    let translated = fragments
-        .iter()
-        .map(|fragment| js_fragment_to_rust(fragment))
-        .collect::<Option<Vec<_>>>()?;
-    regex::Regex::new(&translated.join("|")).ok()
-}
-
 static NON_RETRYABLE: LazyLock<Option<regex::Regex>> =
-    LazyLock::new(|| compile_patterns(NON_RETRYABLE_FRAGMENTS));
+    LazyLock::new(|| compile_i_patterns(NON_RETRYABLE_FRAGMENTS));
 
 static RETRYABLE: LazyLock<Option<regex::Regex>> =
-    LazyLock::new(|| compile_patterns(RETRYABLE_FRAGMENTS));
+    LazyLock::new(|| compile_i_patterns(RETRYABLE_FRAGMENTS));
 
 fn matches(pattern: &LazyLock<Option<regex::Regex>>, text: &str) -> bool {
     pattern.as_ref().is_some_and(|regex| regex.is_match(text))
@@ -417,6 +329,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     use super::*;
+    use crate::js_regex::js_i_fragment_to_rust;
     use crate::types::api::{Api, ProviderId};
     use crate::types::content::{AssistantContentBlock, StopReason, TextContent};
     use crate::types::usage::{Usage, UsageCost};
@@ -561,7 +474,7 @@ mod tests {
     fn every_fragment_translates() {
         for fragment in NON_RETRYABLE_FRAGMENTS.iter().chain(RETRYABLE_FRAGMENTS) {
             assert!(
-                js_fragment_to_rust(fragment).is_some(),
+                js_i_fragment_to_rust(fragment).is_some(),
                 "fragment does not translate: {fragment}"
             );
         }

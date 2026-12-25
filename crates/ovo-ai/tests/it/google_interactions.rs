@@ -1085,7 +1085,7 @@ async fn google_interactions_cancellation_midstream() {
         assert_eq!(message.stop_reason, StopReason::Aborted);
         assert_eq!(
             message.error_message.as_deref(),
-            Some("Request was aborted")
+            Some("This operation was aborted")
         );
         assert_eq!(
             ovo_ai::json::to_string(&message.content).unwrap_or_default(),

@@ -305,7 +305,7 @@ const CASES: Case[] = [
     responses: [success(`${textFrames("answer", "completed")}event: done\ndata: [DONE]\n\n`)],
   },
   {
-    name: "empty-response-id-is-not-metadata",
+    name: "empty-response-id-is-preserved",
     responses: [
       success(
         [
@@ -499,6 +499,29 @@ const CASES: Case[] = [
   },
   { name: "http-401-array", responses: [failure(401, array401)] },
   { name: "http-403-scope", responses: [failure(403, scope403)] },
+  {
+    name: "http-403-regex-case-fold-is-generic-plan",
+    responses: [
+      failure(
+        403,
+        JSON.stringify({ error: { message: "Request had insufficient authentication ſcopes." } }),
+      ),
+    ],
+  },
+  {
+    name: "http-429-regex-line-terminator-is-per-minute",
+    responses: [
+      failure(
+        429,
+        JSON.stringify({
+          error: { message: "You've reached your monthly Google AI Ultra \r allowance." },
+        }),
+        { "retry-after": "0" },
+      ),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
+  },
   { name: "http-403-service-disabled", responses: [failure(403, disabled403)] },
   {
     name: "http-403-errorinfo-scope",

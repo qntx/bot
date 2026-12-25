@@ -502,7 +502,7 @@
       }
     },
     {
-      "name": "empty-response-id-is-not-metadata",
+      "name": "empty-response-id-is-preserved",
       "responses": [
         {
           "status": 200,
@@ -3022,6 +3022,162 @@
         },
         "stopReason": "error",
         "errorMessage": "403 Request had insufficient authentication scopes. Run /login to sign in again."
+      }
+    },
+    {
+      "name": "http-403-regex-case-fold-is-generic-plan",
+      "responses": [
+        {
+          "status": 403,
+          "headers": {
+            "content-type": "application/json"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22526571756573742068616420696e73756666696369656e742061757468656e7469636174696f6e20c5bf636f7065732e227d7d"
+          ]
+        }
+      ],
+      "calls": 1,
+      "responseStatuses": [
+        403
+      ],
+      "events": [
+        {
+          "type": "error",
+          "reason": "error"
+        }
+      ],
+      "providerEvents": [],
+      "message": {
+        "role": "assistant",
+        "content": [],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "error",
+        "errorMessage": "403 Request had insufficient authentication ſcopes. Your Google account does not have an eligible Google AI Ultra plan. Upgrade at https://ai.dev/ultra, or use a Gemini API key."
+      }
+    },
+    {
+      "name": "http-429-regex-line-terminator-is-per-minute",
+      "responses": [
+        {
+          "status": 429,
+          "headers": {
+            "content-type": "application/json",
+            "retry-after": "0"
+          },
+          "chunks": [
+            "7b226572726f72223a7b226d657373616765223a22596f75277665207265616368656420796f7572206d6f6e74686c7920476f6f676c6520414920556c747261205c7220616c6c6f77616e63652e227d7d"
+          ]
+        },
+        {
+          "status": 200,
+          "headers": {
+            "content-type": "text/event-stream"
+          },
+          "chunks": [
+            "6576656e743a20737465702e73746172740a646174613a207b226576656e745f74797065223a22737465702e7374617274222c22696e646578223a302c2273746570223a7b2274797065223a226d6f64656c5f6f7574707574227d7d0a0a6576656e743a20737465702e64656c74610a646174613a207b226576656e745f74797065223a22737465702e64656c7461222c22696e646578223a302c2264656c7461223a7b2274797065223a2274657874222c2274657874223a2272657472696564227d7d0a0a6576656e743a20737465702e73746f700a646174613a207b226576656e745f74797065223a22737465702e73746f70222c22696e646578223a307d0a0a6576656e743a20696e746572616374696f6e2e636f6d706c657465640a646174613a207b226576656e745f74797065223a22696e746572616374696f6e2e636f6d706c65746564222c22696e746572616374696f6e223a7b22737461747573223a22636f6d706c65746564227d7d0a0a"
+          ]
+        }
+      ],
+      "maxRetries": 1,
+      "calls": 2,
+      "responseStatuses": [
+        429,
+        200
+      ],
+      "events": [
+        {
+          "type": "start"
+        },
+        {
+          "type": "text_start",
+          "contentIndex": 0
+        },
+        {
+          "type": "text_delta",
+          "contentIndex": 0,
+          "delta": "retried"
+        },
+        {
+          "type": "text_end",
+          "contentIndex": 0,
+          "content": "retried"
+        },
+        {
+          "type": "done",
+          "reason": "stop"
+        }
+      ],
+      "providerEvents": [
+        {
+          "event_type": "step.start",
+          "index": 0,
+          "step": {
+            "type": "model_output"
+          }
+        },
+        {
+          "event_type": "step.delta",
+          "index": 0,
+          "delta": {
+            "type": "text",
+            "text": "retried"
+          }
+        },
+        {
+          "event_type": "step.stop",
+          "index": 0
+        },
+        {
+          "event_type": "interaction.completed",
+          "interaction": {
+            "status": "completed"
+          }
+        }
+      ],
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "retried"
+          }
+        ],
+        "api": "google-interactions",
+        "provider": "google-ai-ultra",
+        "model": "gemini-4-hydrogen",
+        "usage": {
+          "input": 0,
+          "output": 0,
+          "cacheRead": 0,
+          "cacheWrite": 0,
+          "totalTokens": 0,
+          "cost": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "total": 0
+          }
+        },
+        "stopReason": "stop",
+        "rawStopReason": "completed"
       }
     },
     {

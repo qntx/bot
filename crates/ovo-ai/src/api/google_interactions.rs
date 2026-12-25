@@ -29,6 +29,7 @@ use crate::http::headers::{HeaderRecord, header_record, provider_headers_to_reco
 use crate::http::retry::{RetryDecision, now_ms, provider_retry_decision};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
+use crate::js_regex::compile_i_pattern;
 use crate::json::is_truthy;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -644,7 +645,7 @@ async fn fold_response(
     loop {
         let next = tokio::select! {
             biased;
-            () = signal.cancelled() => return Err(String::from("Request was aborted")),
+            () = signal.cancelled() => return Err(String::from("This operation was aborted")),
             next = events.next() => next,
         };
         let Some(event) = next else { break };
@@ -1303,24 +1304,22 @@ fn regex_is_match(regex: &std::sync::LazyLock<Option<Regex>>, text: &str) -> boo
 }
 
 static ALLOWANCE_MESSAGE: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
-    Regex::new(r"(?i)reached (?:your monthly|today's) .*?(?:allowance|limit)").ok()
+    compile_i_pattern(r"reached (?:your monthly|today's) .*?(?:allowance|limit)")
 });
 static SANITIZED_RATE_LIMIT: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
-    Regex::new(
-        r"(?i)rate limit exceeded(?: for model \S+)? \((?:limit: ([0-9]+) )?(?:tokens|requests|usage|allowance) per (?:month|day)\)",
+    compile_i_pattern(
+        r"rate limit exceeded(?: for model \S+)? \((?:limit: (\d+) )?(?:tokens|requests|usage|allowance) per (?:month|day)\)",
     )
-    .ok()
 });
 static QUOTA_ID_ALLOWANCE: std::sync::LazyLock<Option<Regex>> =
     std::sync::LazyLock::new(|| Regex::new(r"Month|Per30Days|Week|PerDay").ok());
 static NOT_SUPPORTED_FOR_QUOTA: std::sync::LazyLock<Option<Regex>> =
     std::sync::LazyLock::new(|| {
-        Regex::new(
-            r"(?i)not supported for per-user quota|(?:isn't|aren't) supported for this request",
+        compile_i_pattern(
+            r"not supported for per-user quota|(?:isn't|aren't) supported for this request",
         )
-        .ok()
     });
 static INSUFFICIENT_AUTHENTICATION_SCOPES: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| Regex::new(r"(?i)insufficient authentication scopes").ok());
+    std::sync::LazyLock::new(|| compile_i_pattern(r"insufficient authentication scopes"));
 static OAUTH_CLIENT_NOT_AUTHORIZED: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| Regex::new(r"(?i)oauth client is not authorized").ok());
+    std::sync::LazyLock::new(|| compile_i_pattern(r"oauth client is not authorized"));
