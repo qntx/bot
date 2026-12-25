@@ -814,7 +814,12 @@
       ],
       "vectors": ["vectors/config/mcp.json"],
       "rust": ["crates/ovo-config/src/mcp.rs", "crates/ovo-config/tests/it/mcp_vectors.rs"],
-      "classes": ["config-dir-name", "engine-error-text", "url-normalization"]
+      "classes": ["config-dir-name", "engine-error-text", "url-normalization"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "CONFIG-INTEROP",

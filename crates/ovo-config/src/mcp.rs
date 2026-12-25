@@ -21,24 +21,6 @@ use crate::storage::{
 const DEFAULT_TIMEOUT_SECONDS: f64 = 60.0;
 const STATELESS_PROTOCOL_VERSION: &str = "2026-07-28";
 const OVERRIDE_KEYS: [&str; 3] = ["enabled", "exposure", "toolExposure"];
-/// Server object keys the typed model owns; everything else is preserved.
-const SCHEMA_KEYS: [&str; 15] = [
-    "command",
-    "args",
-    "env",
-    "cwd",
-    "url",
-    "headers",
-    "oauth",
-    "auth",
-    "type",
-    "description",
-    "enabled",
-    "timeout",
-    "protocol",
-    "exposure",
-    "toolExposure",
-];
 
 /// How a server's tools reach the model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -215,16 +197,24 @@ impl std::fmt::Debug for RedactedMap<'_> {
     }
 }
 
-/// Debug form of a URL without its password or query, both of which carry
-/// credentials in MCP configurations.
+/// Debug form of a URL reduced to its origin: userinfo, path, query and
+/// fragment all carry credentials in MCP configurations.
 struct RedactedUrl<'a>(&'a Url);
 
 impl std::fmt::Debug for RedactedUrl<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let mut sanitized = self.0.clone();
-        let _password_result = sanitized.set_password(None);
-        sanitized.set_query(None);
-        std::fmt::Debug::fmt(sanitized.as_str(), f)
+        let url = self.0;
+        let Some(host) = url.host_str() else {
+            return write!(f, "\"{}:<redacted>\"", url.scheme());
+        };
+        let host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host.to_owned()
+        };
+        let port = url.port().map_or(String::new(), |port| format!(":{port}"));
+        let origin = format!("{}://{host}{port}", url.scheme());
+        std::fmt::Debug::fmt(&origin, f)
     }
 }
 
@@ -329,9 +319,6 @@ pub struct McpServer {
     pub tool_exposure: Vec<(String, Exposure)>,
     /// Transport and its settings.
     pub transport: McpTransport,
-    /// Raw validated object the entry was loaded from, so a write-back keeps
-    /// keys this crate does not model. Empty for constructor-built servers.
-    raw: Map<String, Value>,
 }
 
 impl std::fmt::Debug for McpServer {
@@ -376,7 +363,6 @@ impl McpServer {
                 env: Map::new(),
                 cwd: None,
             },
-            raw: Map::new(),
         }
     }
 
@@ -403,7 +389,6 @@ impl McpServer {
                 oauth: None,
                 auth_provider: None,
             },
-            raw: Map::new(),
         }
     }
 
@@ -504,17 +489,6 @@ fn valid_name(name: &str) -> bool {
 
 fn namespace(name: &str) -> String {
     format!("mcp__{}", name.replace('-', "_"))
-}
-
-/// JavaScript truthiness, which pi's raw configuration checks apply.
-fn js_truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(value) => value.as_f64() != Some(0.0),
-        Value::String(value) => !value.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
 }
 
 fn array_index(key: &str) -> Option<u32> {
@@ -999,7 +973,6 @@ impl LoadState {
             exposure: validated.exposure,
             tool_exposure: validated.tool_exposure,
             transport: validated.transport,
-            raw: validated.raw.clone(),
         };
         let entry = StateServer {
             raw: validated.raw,
@@ -1092,7 +1065,10 @@ fn load_full_entry(state: &mut LoadState, path: &Path, project: bool, name: &str
     }
     if project
         && validated.raw.contains_key("url")
-        && validated.raw.get("auth").is_some_and(js_truthy)
+        && validated
+            .raw
+            .get("auth")
+            .is_some_and(ovo_ai::json::is_truthy)
     {
         state.errors.push(McpConfigError::invalid(
             path,
@@ -1317,22 +1293,7 @@ fn server_json(server: &McpServer) -> Result<Map<String, Value>, String> {
         }
         insert_field(&mut object, "toolExposure", Value::Object(tool_exposure));
     }
-    // Overlay the typed serialization on the raw object the server was
-    // loaded from: keys this crate does not model survive a write-back in
-    // their original positions, while schema keys are derived from the
-    // typed fields alone.
-    let mut merged = Map::new();
-    for (key, value) in &server.raw {
-        if let Some(typed) = object.shift_remove(key) {
-            merged.insert(key.clone(), typed);
-        } else if !SCHEMA_KEYS.contains(&key.as_str()) {
-            merged.insert(key.clone(), value.clone());
-        }
-    }
-    for (key, value) in object {
-        merged.insert(key, value);
-    }
-    Ok(merged)
+    Ok(object)
 }
 
 fn validated_server_json(
@@ -1655,6 +1616,12 @@ fn validate_edit_entry(
             .map_err(|message| McpConfigError::invalid(path, message))?;
         return Ok(());
     }
+    if !valid_name(name) {
+        return Err(McpConfigError::invalid(
+            path,
+            format!("invalid server name \"{name}\" (use letters, digits, \"_\" and \"-\")"),
+        ));
+    }
     if let Some(key) = server
         .keys()
         .find(|key| !OVERRIDE_KEYS.contains(&key.as_str()))
@@ -1674,7 +1641,11 @@ fn validate_edit_entry(
             field_error(name, "enabled must be a boolean"),
         ));
     }
-    validate_exposures(server)
+    // Aliases are validated on a copy so the file keeps the spelling the
+    // user wrote.
+    let mut normalized = server.clone();
+    resolve_exposure_aliases(&mut normalized);
+    validate_exposures(&normalized)
         .map_err(|error| McpConfigError::invalid(path, field_error(name, &error)))?;
     Ok(())
 }

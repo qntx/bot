@@ -108,6 +108,11 @@ pub fn to_string_pretty<T: ?Sized + Serialize>(value: &T) -> Result<String, Json
 /// produces. As in JavaScript, a string indent is truncated to ten UTF-16
 /// code units and an empty indent means compact output.
 ///
+/// One exception: when the truncation cuts through a surrogate pair,
+/// JavaScript keeps the lone high surrogate as the tenth code unit while
+/// this helper drops the character, because a Rust string cannot hold a
+/// lone surrogate.
+///
 /// # Errors
 /// Returns the `serde_json` error when serialization fails.
 pub fn to_string_pretty_with_indent<T: ?Sized + Serialize>(

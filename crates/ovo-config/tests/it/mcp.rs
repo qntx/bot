@@ -523,33 +523,108 @@ fn trusted_layers_and_edits_match_pi() {
         invalid_utf8
     );
 
-    // A loaded definition round-trips unknown fields through add.
+    // Unknown members survive an in-place update but not a whole-entry add.
     write(
         &edit_path,
-        "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"command\": \"run\",\n      \"future\": {\"kept\": true}\n    }\n  }\n}",
+        "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"url\": \"https://example.com/mcp\",\n      \"future\": {\"kept\": true},\n      \"oauth\": {\"callbackPort\": 1, \"futureOauth\": 123},\n      \"auth\": {\"provider\": \"user-provider\", \"futureAuth\": 456}\n    },\n    \"beta\": {\n      \"command\": \"other\",\n      \"futureBeta\": {\"kept\": true}\n    }\n  }\n}",
     );
+    let pristine = read(&edit_path);
+    McpConfig::update(&edit_path, "alpha", &patch(&[("enabled", json!(false))]))
+        .unwrap_or_else(|error| panic!("update keeps unknown: {error}"));
+    let updated: Value = serde_json::from_str(&read(&edit_path))
+        .unwrap_or_else(|error| panic!("parse updated: {error}"));
+    let updated_alpha = &updated["mcpServers"]["alpha"];
+    assert_eq!(updated_alpha["future"]["kept"], json!(true));
+    assert_eq!(updated_alpha["oauth"]["futureOauth"], json!(123));
+    assert_eq!(updated_alpha["auth"]["futureAuth"], json!(456));
+    assert_eq!(updated_alpha["enabled"], json!(false));
+    assert_eq!(
+        updated["mcpServers"]["beta"]["futureBeta"]["kept"],
+        json!(true)
+    );
+
     let loaded_alpha = {
         let agent = AgentDir::new(temp.path().join("rt"));
         fs::create_dir_all(agent.path()).unwrap_or_else(|error| panic!("mkdir rt: {error}"));
         fs::copy(&edit_path, agent.path().join("mcp.json"))
             .unwrap_or_else(|error| panic!("copy: {error}"));
-        let config = McpConfig::load(&agent, &cwd, false);
-        config
+        McpConfig::load(&agent, &cwd, false)
             .servers
             .into_iter()
             .find(|server| server.name == "alpha")
             .unwrap_or_else(|| panic!("alpha loads"))
     };
+    fs::write(&edit_path, &pristine).unwrap_or_else(|error| panic!("restore: {error}"));
     let mut modified = loaded_alpha;
     modified.timeout_seconds = 30.0;
     assert!(matches!(
         McpConfig::add(&edit_path, "alpha", &modified),
         Ok(true)
     ));
-    let roundtripped = read(&edit_path);
-    assert!(roundtripped.contains("\"future\""), "{roundtripped}");
-    assert!(roundtripped.contains("\"kept\": true"), "{roundtripped}");
-    assert!(roundtripped.contains("\"timeout\": 30"), "{roundtripped}");
+    let replaced_text = read(&edit_path);
+    let replaced: Value = serde_json::from_str(&replaced_text)
+        .unwrap_or_else(|error| panic!("parse replaced: {error}"));
+    let replaced_alpha = &replaced["mcpServers"]["alpha"];
+    assert_eq!(replaced_alpha["timeout"], json!(30));
+    assert!(replaced_alpha.get("future").is_none(), "{replaced_text}");
+    assert!(
+        replaced_alpha["oauth"].get("futureOauth").is_none(),
+        "{replaced_text}"
+    );
+    assert!(
+        replaced_alpha["auth"].get("futureAuth").is_none(),
+        "{replaced_text}"
+    );
+    assert_eq!(
+        replaced["mcpServers"]["beta"]["futureBeta"]["kept"],
+        json!(true)
+    );
+
+    // Derived equality compares typed fields only: modify, save, reload compares equal.
+    {
+        let agent = AgentDir::new(temp.path().join("rt-eq"));
+        fs::create_dir_all(agent.path()).unwrap_or_else(|error| panic!("mkdir eq: {error}"));
+        write(
+            &agent.path().join("mcp.json"),
+            "{\n  \"mcpServers\": {\n    \"alpha\": {\"command\": \"run\", \"timeout\": 10}\n  }\n}",
+        );
+        let before = McpConfig::load(&agent, &cwd, false)
+            .servers
+            .into_iter()
+            .find(|server| server.name == "alpha")
+            .unwrap_or_else(|| panic!("alpha loads"));
+        let mut changed = before.clone();
+        changed.timeout_seconds = 30.0;
+        assert_ne!(before, changed);
+        McpConfig::add(&agent.path().join("mcp.json"), "alpha", &changed)
+            .unwrap_or_else(|error| panic!("add eq: {error}"));
+        let reloaded = McpConfig::load(&agent, &cwd, false)
+            .servers
+            .into_iter()
+            .find(|server| server.name == "alpha")
+            .unwrap_or_else(|| panic!("alpha reloads"));
+        assert_eq!(reloaded, changed);
+    }
+
+    // Override patches accept exposure aliases and validate server names.
+    write(
+        &edit_path,
+        "{\n  \"mcpServers\": {\n    \"alpha\": {\n      \"enabled\": false,\n      \"toolExposure\": {\"*\": \"codemode-deferred\"}\n    }\n  }\n}",
+    );
+    McpConfig::update(&edit_path, "alpha", &patch(&[("enabled", json!(true))]))
+        .unwrap_or_else(|error| panic!("update alias override: {error}"));
+    let aliased = read(&edit_path);
+    assert!(aliased.contains("codemode-deferred"), "{aliased}");
+    write(
+        &edit_path,
+        "{\n  \"mcpServers\": {\n    \"bad name\": {\"enabled\": false}\n  }\n}",
+    );
+    let before_bad_name = read(&edit_path);
+    assert!(matches!(
+        McpConfig::update(&edit_path, "bad name", &patch(&[("enabled", json!(true))])),
+        Err(McpConfigError::Invalid { .. })
+    ));
+    assert_eq!(read(&edit_path), before_bad_name);
 
     // New MCP files are owner-only because they can carry secrets.
     #[cfg(unix)]
@@ -569,7 +644,7 @@ fn trusted_layers_and_edits_match_pi() {
     // Debug redacts secrets everywhere they can appear.
     let mut secret_server = McpServer::http(
         "alpha",
-        "https://user:secret-password@example.com/mcp?key=secret-query-token"
+        "https://secret-user:secret-password@example.com/secret-path?key=secret-query-token#secret-fragment"
             .parse()
             .unwrap_or_else(|error| panic!("url: {error}")),
     );
@@ -606,8 +681,11 @@ fn trusted_layers_and_edits_match_pi() {
         (
             &secret_server,
             &[
+                "secret-user",
                 "secret-password",
+                "secret-path",
                 "secret-query-token",
+                "secret-fragment",
                 "secret-client-value",
                 "secret-metadata-token",
                 "secret-header-value",
