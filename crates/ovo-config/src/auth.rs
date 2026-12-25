@@ -908,10 +908,11 @@ mod tests {
             Some(first)
         });
 
-        let error = match result {
-            Err(error) => error,
-            Ok(_) => panic!("writer that lost its lock unexpectedly succeeded"),
-        };
+        assert!(
+            result.is_err(),
+            "writer that lost its lock unexpectedly succeeded"
+        );
+        let error = result.unwrap_err();
         assert!(
             matches!(
                 error,

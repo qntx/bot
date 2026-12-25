@@ -451,10 +451,7 @@ impl FileLock {
             })?;
             match outcome {
                 Acquire::Acquired(mtime) => {
-                    return Ok(Self {
-                        lock: lock.clone(),
-                        mtime,
-                    });
+                    return Ok(Self { lock, mtime });
                 }
                 Acquire::RetryNow => continue,
                 Acquire::Held => {}
@@ -771,10 +768,11 @@ mod tests {
         set_epoch_time(&lock_path).unwrap();
 
         let error = lock.verify().unwrap_err();
-        match error {
-            LockError::Lost { lock: lost } => assert_eq!(lost, lock_path),
-            other => panic!("expected lost lock, got {other:?}"),
-        }
+        assert!(
+            matches!(&error, LockError::Lost { lock: lost } if lost == &lock_path),
+            "expected lost lock at {}, got {error:?}",
+            lock_path.display()
+        );
         drop(lock);
         assert!(lock_path.is_dir());
         fs::remove_dir(lock_path).unwrap();
@@ -790,10 +788,11 @@ mod tests {
         fs::remove_dir(&lock_path).unwrap();
 
         let error = lock.verify().unwrap_err();
-        match error {
-            LockError::Lost { lock: lost } => assert_eq!(lost, lock_path),
-            other => panic!("expected lost lock, got {other:?}"),
-        }
+        assert!(
+            matches!(&error, LockError::Lost { lock: lost } if lost == &lock_path),
+            "expected lost lock at {}, got {error:?}",
+            lock_path.display()
+        );
         drop(lock);
         assert!(!lock_path.exists());
     }
