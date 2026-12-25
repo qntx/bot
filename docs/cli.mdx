@@ -69,18 +69,21 @@ exit 1.
 JSON. The first record is the session header (including its id and working
 directory, even with `--no-session`), followed by every subscribed runtime
 event in order: agent/turn/message lifecycle, reduced assistant stream
-updates, tool execution, retry, compaction and settlement. One record is one
-`JSON.stringify`-byte-compatible object plus LF; there are no partial lines
-or extra stdout records. Events are streamed while a prompt runs, and each
-prompt is drained before the next starts. Diagnostics are never mixed into
-stdout: startup and runtime failures are plain text on stderr with exit 1.
+updates, tool execution, retry, compaction and settlement. A completed write
+is one `JSON.stringify`-byte-compatible object plus LF, with no extra stdout
+records interleaved; a forced exit can leave the final line truncated. Events
+are streamed while a prompt runs, and each prompt is drained before the next
+starts. Diagnostics are never mixed into stdout: except for stdout writer
+failures, startup and runtime failures are plain text on stderr with exit 1.
 An in-band assistant error, abort or truncated (`length`) response remains a
 JSON event and exits 0, unlike text mode. Stdout accepts bounded
-backpressure; a permanent stdout, projection or prompt failure stops the
-prompt, disposes the runtime once, flushes what was already accepted, and
-exits 1. A first signal still ends the run with 143/129/130 after child-process
-cleanup and the final flush. A repeated signal forces immediate exit without
-waiting for that cleanup or flush.
+backpressure. A projection or prompt failure stops the prompt, disposes the
+runtime once, attempts to flush accepted output, and exits 1. A permanent
+stdout failure can exit 1 without a stderr diagnostic; its final flush is
+attempted but delivery is not guaranteed. A first signal starts shutdown:
+ovo kills child processes, disposes the runtime, attempts the final flush,
+and exits 143/129/130 when that cleanup completes. A repeated signal forces
+immediate exit without waiting for that cleanup or flush.
 
 ```bash
 ovo --mode json "Summarize this repository"
