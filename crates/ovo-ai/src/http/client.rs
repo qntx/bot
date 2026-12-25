@@ -553,15 +553,15 @@ fn header_record(headers: &HeaderMap) -> HeaderRecord {
 }
 
 /// The backoff sleep, cancelled by `token`. Node's timer range is 32-bit
-/// milliseconds; an overflow (including infinity or NaN) becomes a 1 ms
-/// timer rather than a panic.
+/// milliseconds; values below 1 ms, overflow, infinity and NaN all become
+/// a 1 ms timer rather than an immediate sleep or a panic.
 pub(crate) async fn backoff(delay_ms: f64, token: &CancellationToken) -> Result<(), SendError> {
     let unclamped = if delay_ms.is_nan() {
         f64::NAN
     } else {
         delay_ms.max(0.0)
     };
-    let delay = if !unclamped.is_finite() || unclamped > 2_147_483_647.0 {
+    let delay = if !unclamped.is_finite() || !(1.0..=2_147_483_647.0).contains(&unclamped) {
         1.0
     } else {
         unclamped
@@ -700,4 +700,33 @@ async fn finish_error(
         content_type,
         retry_delay_cap: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::task::Poll;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn backoff_uses_node_timer_minimum() {
+        for delay in [0.0, 0.5, -1.0, f64::NAN, f64::INFINITY, 1e30] {
+            let token = CancellationToken::new();
+            let mut sleep = Box::pin(backoff(delay, &token));
+            assert!(
+                matches!(futures::poll!(sleep.as_mut()), Poll::Pending),
+                "delay {delay} must wait for Node's one-millisecond minimum"
+            );
+            tokio::task::yield_now().await;
+            assert!(
+                matches!(futures::poll!(sleep.as_mut()), Poll::Pending),
+                "delay {delay} completed before one millisecond"
+            );
+            tokio::time::advance(Duration::from_millis(1)).await;
+            assert!(
+                matches!(futures::poll!(sleep.as_mut()), Poll::Ready(Ok(()))),
+                "delay {delay} did not complete at one millisecond"
+            );
+        }
+    }
 }
