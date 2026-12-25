@@ -1299,7 +1299,7 @@ struct ParsedProviderError {
     /// The display-safe rendering, bounded like other provider errors.
     display_message: String,
     reason: Option<String>,
-    quota_limit: Option<f64>,
+    quota_limit_zero: bool,
     quota_allowance: bool,
     /// Whether `message` is the prefix of a longer wire string rather than
     /// the complete provider text.
@@ -1323,7 +1323,7 @@ impl ParsedProviderError {
     fn new(
         message: String,
         reason: Option<String>,
-        quota_limit: Option<f64>,
+        quota_limit_zero: bool,
         quota_allowance: bool,
         message_incomplete: bool,
         message_utf16_len: usize,
@@ -1339,7 +1339,7 @@ impl ParsedProviderError {
             facts,
             display_message,
             reason,
-            quota_limit,
+            quota_limit_zero,
             quota_allowance,
             message_incomplete,
             message_utf16_len,
@@ -1459,7 +1459,7 @@ fn classify_rate_limit(error: &ParsedProviderError, headers: &HeaderRecord) -> R
     // for a model or feature outside the plan.
     let upgrade_only = error.facts.upgrade_tier && !error.facts.retry_in && wait.is_none();
     if error.facts.sanitized_limit_zero
-        || (!allowance_message && (error.quota_limit == Some(0.0) || upgrade_only))
+        || (!allowance_message && (error.quota_limit_zero || upgrade_only))
     {
         return RateLimit::NotOnPlan;
     }
@@ -1525,7 +1525,7 @@ fn parse_error_body_scan(
         let mut parsed = ParsedProviderError::new(
             message.text.clone(),
             scan.facts.reason.clone(),
-            scan.facts.quota_limit,
+            scan.facts.quota_limit_zero,
             scan.facts.quota_allowance,
             message.truncated,
             message.utf16_len,
@@ -1536,7 +1536,7 @@ fn parse_error_body_scan(
     let fallback_text = js_trim(&scan.prefix).to_owned();
     let fallback_len = crate::text::js_len(&fallback_text);
     let mut fallback =
-        ParsedProviderError::new(fallback_text, None, None, false, true, fallback_len);
+        ParsedProviderError::new(fallback_text, None, false, false, true, fallback_len);
     fallback.facts = scan.facts.body_facts;
     fallback
 }
@@ -1554,7 +1554,7 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
     let fallback = || {
         let message = trimmed.to_owned();
         let len = crate::text::js_len(&message);
-        ParsedProviderError::new(message, None, None, false, false, len)
+        ParsedProviderError::new(message, None, false, false, false, len)
     };
     let Ok(parsed) = crate::json::from_str::<Value>(&json_text.unwrap_or_default()) else {
         return fallback();
@@ -1612,12 +1612,13 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
             _ => None,
         })
         .filter(|value| value.is_finite());
+    let quota_limit_zero = limit == Some(0.0);
     let message = message.to_owned();
     let message_len = crate::text::js_len(&message);
     ParsedProviderError::new(
         message,
         reason,
-        limit,
+        quota_limit_zero,
         violation.is_some_and(is_allowance_violation),
         false,
         message_len,

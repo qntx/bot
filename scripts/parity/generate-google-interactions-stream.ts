@@ -400,6 +400,13 @@ const largeJsonUnicodeNonspaceModelBody = `{"error":${largePadding}{"message":${
 const longFactPadding = "x".repeat(1200);
 const longDetailTypeQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"${longFactPadding}type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"9"}]}]}}`;
 const longQuotaIdQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"${longFactPadding}PerDay-suffix","quotaValue":"9"}]}]}}`;
+const longQuotaValue = "0".repeat(1200);
+const longNonzeroQuotaValue = `${"0".repeat(1199)}1`;
+const longQuotaValueBody = (quotaValue: string): string =>
+  `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"OtherQuota","quotaValue":"${quotaValue}"}]}]}}`;
+const longZeroStringQuotaBody = longQuotaValueBody(longQuotaValue);
+const longNonzeroStringQuotaBody = longQuotaValueBody(longNonzeroQuotaValue);
+const longZeroPrimitiveQuotaBody = `{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"OtherQuota","quotaValue":0.${"0".repeat(180)}e12}]}]}}`;
 
 const chunksEvery = (text: string, size: number): string[] => {
   const bytes = Buffer.from(text, "utf8");
@@ -829,6 +836,30 @@ const CASES: Case[] = [
     responses: [
       failure(429, longQuotaIdQuotaBody),
       success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-long-zero-quota-string-is-not-on-plan",
+    responses: [
+      failure(429, longZeroStringQuotaBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-long-zero-quota-primitive-is-not-on-plan",
+    responses: [
+      failure(429, longZeroPrimitiveQuotaBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-long-nonzero-quota-string-retries",
+    responses: [
+      failure(429, longNonzeroStringQuotaBody),
+      success(textFrames("retried", "completed")),
     ],
     maxRetries: 1,
   },

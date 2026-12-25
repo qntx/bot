@@ -5,18 +5,16 @@ use std::collections::VecDeque;
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::http::client::SendError;
 use crate::http::error_body::MAX_PROVIDER_ERROR_BODY_CHARS;
-use crate::text::{is_js_whitespace, js_number_from_str, js_trim};
+use crate::text::is_js_whitespace;
 
 const MAX_DEPTH: usize = 64;
 const KEY_CAP: usize = 256;
 const FACT_CAP: usize = 1024;
 const MESSAGE_CAP: usize = MAX_PROVIDER_ERROR_BODY_CHARS * 3 + 3;
-const PRIMITIVE_CAP: usize = 128;
 
 /// JSON's four structural whitespace bytes — unlike ECMAScript trim
 /// whitespace, form feed and vertical tab are invalid here.
@@ -120,6 +118,217 @@ impl UnicodeWhitespaceScan {
     }
 }
 
+#[derive(Default)]
+struct Utf8ScalarScan {
+    pending: [u8; 4],
+    len: usize,
+    expected: usize,
+}
+
+impl Utf8ScalarScan {
+    fn feed(&mut self, byte: u8) -> Option<char> {
+        if byte < 0x80 {
+            self.len = 0;
+            self.expected = 0;
+            return Some(char::from(byte));
+        }
+        if self.len == 0 {
+            self.expected = match byte {
+                0xC2..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                0xF0..=0xF4 => 4,
+                _ => 0,
+            };
+            if self.expected == 0 {
+                return Some('\u{FFFD}');
+            }
+            if let Some(slot) = self.pending.first_mut() {
+                *slot = byte;
+            }
+            self.len = 1;
+            return None;
+        }
+        let Some(slot) = self.pending.get_mut(self.len) else {
+            self.len = 0;
+            self.expected = 0;
+            return Some('\u{FFFD}');
+        };
+        *slot = byte;
+        self.len += 1;
+        if self.len < self.expected {
+            return None;
+        }
+        let bytes = self.pending.get(..self.len).unwrap_or(&[]);
+        let character = std::str::from_utf8(bytes)
+            .ok()
+            .and_then(|text| text.chars().next())
+            .unwrap_or('\u{FFFD}');
+        self.len = 0;
+        self.expected = 0;
+        Some(character)
+    }
+
+    const fn has_pending(&self) -> bool {
+        self.len != 0
+    }
+
+    const fn finish(&mut self) -> bool {
+        let incomplete = self.has_pending();
+        self.len = 0;
+        self.expected = 0;
+        incomplete
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NumberZeroState {
+    LeadingWhitespace,
+    DecimalStart,
+    Integer { can_prefix: bool },
+    Fraction { requires_digit: bool },
+    ExponentStart,
+    ExponentSign,
+    ExponentDigits,
+    RadixStart { radix: u8 },
+    RadixDigits { radix: u8 },
+    TrailingWhitespace,
+    Failed,
+}
+
+/// Streaming recognizer for the strings ECMAScript `Number()` evaluates to
+/// exactly zero. Nonzero, infinite and invalid inputs all collapse to false
+/// because the classifier only tests `limit === 0`; that keeps the scan
+/// constant-memory without approximating nonzero magnitudes.
+struct JsNumberZeroScan {
+    utf8: Utf8ScalarScan,
+    state: NumberZeroState,
+}
+
+impl JsNumberZeroScan {
+    fn new() -> Self {
+        Self {
+            utf8: Utf8ScalarScan::default(),
+            state: NumberZeroState::LeadingWhitespace,
+        }
+    }
+
+    fn feed_byte(&mut self, byte: u8) {
+        if byte < 0x80 && self.utf8.has_pending() {
+            self.feed_char('\u{FFFD}');
+        }
+        if let Some(character) = self.utf8.feed(byte) {
+            self.feed_char(character);
+        }
+    }
+
+    fn feed_char(&mut self, character: char) {
+        if self.state == NumberZeroState::Failed {
+            return;
+        }
+        if is_js_whitespace(character) {
+            self.state = match self.state {
+                NumberZeroState::LeadingWhitespace | NumberZeroState::TrailingWhitespace => {
+                    self.state
+                }
+                NumberZeroState::Integer { .. }
+                | NumberZeroState::Fraction {
+                    requires_digit: false,
+                }
+                | NumberZeroState::ExponentDigits
+                | NumberZeroState::RadixDigits { .. } => NumberZeroState::TrailingWhitespace,
+                _ => NumberZeroState::Failed,
+            };
+            return;
+        }
+        self.state = match self.state {
+            NumberZeroState::LeadingWhitespace => match character {
+                '+' | '-' => NumberZeroState::DecimalStart,
+                '0' => NumberZeroState::Integer { can_prefix: true },
+                '.' => NumberZeroState::Fraction {
+                    requires_digit: true,
+                },
+                _ => NumberZeroState::Failed,
+            },
+            NumberZeroState::DecimalStart => match character {
+                '0' => NumberZeroState::Integer { can_prefix: false },
+                '.' => NumberZeroState::Fraction {
+                    requires_digit: true,
+                },
+                _ => NumberZeroState::Failed,
+            },
+            NumberZeroState::Integer { can_prefix } => match character {
+                '0' => NumberZeroState::Integer { can_prefix: false },
+                '.' => NumberZeroState::Fraction {
+                    requires_digit: false,
+                },
+                'e' | 'E' => NumberZeroState::ExponentStart,
+                'x' | 'X' if can_prefix => NumberZeroState::RadixStart { radix: 16 },
+                'o' | 'O' if can_prefix => NumberZeroState::RadixStart { radix: 8 },
+                'b' | 'B' if can_prefix => NumberZeroState::RadixStart { radix: 2 },
+                _ => NumberZeroState::Failed,
+            },
+            NumberZeroState::Fraction { requires_digit } => match character {
+                '0' => NumberZeroState::Fraction {
+                    requires_digit: false,
+                },
+                'e' | 'E' if !requires_digit => NumberZeroState::ExponentStart,
+                _ => NumberZeroState::Failed,
+            },
+            NumberZeroState::ExponentStart => match character {
+                '+' | '-' => NumberZeroState::ExponentSign,
+                '0'..='9' => NumberZeroState::ExponentDigits,
+                _ => NumberZeroState::Failed,
+            },
+            NumberZeroState::ExponentSign => match character {
+                '0'..='9' => NumberZeroState::ExponentDigits,
+                _ => NumberZeroState::Failed,
+            },
+            NumberZeroState::ExponentDigits => {
+                if character.is_ascii_digit() {
+                    NumberZeroState::ExponentDigits
+                } else {
+                    NumberZeroState::Failed
+                }
+            }
+            NumberZeroState::RadixStart { radix } | NumberZeroState::RadixDigits { radix } => {
+                match ascii_digit_value(character, radix) {
+                    Some(0) => NumberZeroState::RadixDigits { radix },
+                    _ => NumberZeroState::Failed,
+                }
+            }
+            NumberZeroState::TrailingWhitespace | NumberZeroState::Failed => {
+                NumberZeroState::Failed
+            }
+        };
+    }
+
+    fn finish(mut self) -> bool {
+        if self.utf8.finish() {
+            self.feed_char('\u{FFFD}');
+        }
+        matches!(
+            self.state,
+            NumberZeroState::Integer { .. }
+                | NumberZeroState::Fraction {
+                    requires_digit: false,
+                }
+                | NumberZeroState::ExponentDigits
+                | NumberZeroState::RadixDigits { .. }
+                | NumberZeroState::TrailingWhitespace
+        )
+    }
+}
+
+fn ascii_digit_value(character: char, radix: u8) -> Option<u8> {
+    let digit = match character {
+        '0'..='9' => u8::try_from(u32::from(character) - u32::from('0')).ok()?,
+        'a'..='f' => u8::try_from(u32::from(character) - u32::from('a') + 10).ok()?,
+        'A'..='F' => u8::try_from(u32::from(character) - u32::from('A') + 10).ok()?,
+        _ => return None,
+    };
+    (digit < radix).then_some(digit)
+}
+
 /// The bounded result of reading an error response body.
 pub(crate) struct ErrorBodyScan {
     /// Lossy-decoded prefix of the wire body, capped by the caller.
@@ -141,8 +350,8 @@ pub(crate) struct ErrorJsonFacts {
     pub(crate) reason: Option<String>,
     /// The selected quota violation is one of the period quota ids.
     pub(crate) quota_allowance: bool,
-    /// The selected quota value as a finite JavaScript number.
-    pub(crate) quota_limit: Option<f64>,
+    /// The selected quota value is exactly zero under JavaScript `Number()`.
+    pub(crate) quota_limit_zero: bool,
     /// Classification facts for the decoded `error.message`, scanned over
     /// its complete contents even when only a prefix is retained.
     pub(crate) message_facts: MessageFacts,
@@ -159,6 +368,7 @@ pub(crate) struct ScannedText {
     pub(crate) utf16_len: usize,
     tail: ByteTail,
     quota_id_allowance: bool,
+    quota_limit_zero: bool,
 }
 
 /// Read the complete error body with constant memory, retaining only the
@@ -257,12 +467,7 @@ struct DetailScan {
 #[derive(Default)]
 struct ViolationScan {
     quota_id_allowance: bool,
-    quota_value: Option<QuotaValue>,
-}
-
-enum QuotaValue {
-    Number(f64),
-    Text(String),
+    quota_limit_zero: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -299,6 +504,7 @@ struct OpenString {
     bytes: Vec<u8>,
     tail: ByteTail,
     quota_id_allowance: bool,
+    number_zero_scan: Option<JsNumberZeroScan>,
     cap: usize,
     truncated: bool,
     escape: Escape,
@@ -327,6 +533,8 @@ impl OpenString {
             bytes: Vec::new(),
             tail: ByteTail::new(),
             quota_id_allowance: false,
+            number_zero_scan: matches!(capture, Capture::ViolationQuotaValue)
+                .then(JsNumberZeroScan::new),
             cap,
             truncated: false,
             escape: Escape::None,
@@ -342,6 +550,9 @@ impl OpenString {
             self.quota_id_allowance |= QUOTA_ID_ALLOWANCE_PATTERNS
                 .iter()
                 .any(|pattern| self.tail.ends_with(pattern, false));
+        }
+        if let Some(scan) = &mut self.number_zero_scan {
+            scan.feed_byte(byte);
         }
         if byte & 0xC0 != 0x80 {
             self.utf16_len = self
@@ -415,6 +626,7 @@ impl OpenString {
                 utf16_len: self.utf16_len,
                 tail: self.tail,
                 quota_id_allowance: self.quota_id_allowance,
+                quota_limit_zero: self.number_zero_scan.is_some_and(JsNumberZeroScan::finish),
             },
             facts,
         )
@@ -422,9 +634,158 @@ impl OpenString {
 }
 
 struct OpenPrimitive {
-    text: String,
     capture: Capture,
-    truncated: bool,
+    scan: JsonPrimitiveScan,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JsonPrimitiveState {
+    Start,
+    Literal { literal: usize, index: usize },
+    LiteralComplete,
+    NumberStart,
+    IntegerZero,
+    IntegerDigits,
+    FractionStart,
+    FractionDigits,
+    ExponentStart,
+    ExponentSign,
+    ExponentDigits,
+    Invalid,
+}
+
+/// Streaming validator for JSON `true`/`false`/`null`/number primitives.
+/// Besides validity it tracks only whether the numeric significand is zero;
+/// magnitudes do not affect the quota classifier.
+struct JsonPrimitiveScan {
+    state: JsonPrimitiveState,
+    numeric: bool,
+    significand_nonzero: bool,
+}
+
+impl JsonPrimitiveScan {
+    const LITERALS: [&[u8]; 3] = [b"true", b"false", b"null"];
+
+    const fn new() -> Self {
+        Self {
+            state: JsonPrimitiveState::Start,
+            numeric: false,
+            significand_nonzero: false,
+        }
+    }
+
+    fn feed(&mut self, byte: u8) {
+        if self.state == JsonPrimitiveState::Invalid {
+            return;
+        }
+        self.state = match self.state {
+            JsonPrimitiveState::Start => match byte {
+                b't' => Self::literal(0),
+                b'f' => Self::literal(1),
+                b'n' => Self::literal(2),
+                b'-' => {
+                    self.numeric = true;
+                    JsonPrimitiveState::NumberStart
+                }
+                b'0' => {
+                    self.numeric = true;
+                    JsonPrimitiveState::IntegerZero
+                }
+                b'1'..=b'9' => {
+                    self.numeric = true;
+                    self.significand_nonzero = true;
+                    JsonPrimitiveState::IntegerDigits
+                }
+                _ => JsonPrimitiveState::Invalid,
+            },
+            JsonPrimitiveState::Literal { literal, index } => {
+                let Some(expected) = Self::LITERALS.get(literal).and_then(|text| text.get(index))
+                else {
+                    self.state = JsonPrimitiveState::Invalid;
+                    return;
+                };
+                if byte != *expected {
+                    JsonPrimitiveState::Invalid
+                } else if index + 1 == Self::LITERALS.get(literal).map_or(0, |text| text.len()) {
+                    JsonPrimitiveState::LiteralComplete
+                } else {
+                    JsonPrimitiveState::Literal {
+                        literal,
+                        index: index + 1,
+                    }
+                }
+            }
+            JsonPrimitiveState::NumberStart => match byte {
+                b'0' => JsonPrimitiveState::IntegerZero,
+                b'1'..=b'9' => {
+                    self.significand_nonzero = true;
+                    JsonPrimitiveState::IntegerDigits
+                }
+                _ => JsonPrimitiveState::Invalid,
+            },
+            JsonPrimitiveState::IntegerZero => match byte {
+                b'.' => JsonPrimitiveState::FractionStart,
+                b'e' | b'E' => JsonPrimitiveState::ExponentStart,
+                _ => JsonPrimitiveState::Invalid,
+            },
+            JsonPrimitiveState::IntegerDigits => match byte {
+                b'0'..=b'9' => JsonPrimitiveState::IntegerDigits,
+                b'.' => JsonPrimitiveState::FractionStart,
+                b'e' | b'E' => JsonPrimitiveState::ExponentStart,
+                _ => JsonPrimitiveState::Invalid,
+            },
+            JsonPrimitiveState::FractionStart => match byte {
+                b'0'..=b'9' => {
+                    self.significand_nonzero |= byte != b'0';
+                    JsonPrimitiveState::FractionDigits
+                }
+                _ => JsonPrimitiveState::Invalid,
+            },
+            JsonPrimitiveState::FractionDigits => match byte {
+                b'0'..=b'9' => {
+                    self.significand_nonzero |= byte != b'0';
+                    JsonPrimitiveState::FractionDigits
+                }
+                b'e' | b'E' => JsonPrimitiveState::ExponentStart,
+                _ => JsonPrimitiveState::Invalid,
+            },
+            JsonPrimitiveState::ExponentStart => match byte {
+                b'+' | b'-' => JsonPrimitiveState::ExponentSign,
+                b'0'..=b'9' => JsonPrimitiveState::ExponentDigits,
+                _ => JsonPrimitiveState::Invalid,
+            },
+            JsonPrimitiveState::ExponentSign => match byte {
+                b'0'..=b'9' => JsonPrimitiveState::ExponentDigits,
+                _ => JsonPrimitiveState::Invalid,
+            },
+            JsonPrimitiveState::ExponentDigits => {
+                if byte.is_ascii_digit() {
+                    JsonPrimitiveState::ExponentDigits
+                } else {
+                    JsonPrimitiveState::Invalid
+                }
+            }
+            JsonPrimitiveState::LiteralComplete | JsonPrimitiveState::Invalid => {
+                JsonPrimitiveState::Invalid
+            }
+        };
+    }
+
+    const fn literal(literal: usize) -> JsonPrimitiveState {
+        JsonPrimitiveState::Literal { literal, index: 1 }
+    }
+
+    const fn finish(&self) -> (bool, bool) {
+        let valid = matches!(
+            self.state,
+            JsonPrimitiveState::LiteralComplete
+                | JsonPrimitiveState::IntegerZero
+                | JsonPrimitiveState::IntegerDigits
+                | JsonPrimitiveState::FractionDigits
+                | JsonPrimitiveState::ExponentDigits
+        );
+        (valid, valid && self.numeric && !self.significand_nonzero)
+    }
 }
 
 /// Boolean facts of the classification text upstream tests with regular
@@ -1239,7 +1600,7 @@ impl ErrorJsonScanner {
                 message: None,
                 reason: None,
                 quota_allowance: false,
-                quota_limit: None,
+                quota_limit_zero: false,
                 message_facts: MessageFacts::default(),
                 body_facts: MessageFacts::default(),
             },
@@ -1410,13 +1771,9 @@ impl ErrorJsonScanner {
             }
             b'0'..=b'9' | b'-' | b'a'..=b'z' => {
                 let capture = self.capture_for_value();
-                let mut primitive = OpenPrimitive {
-                    text: String::new(),
-                    capture,
-                    truncated: false,
-                };
-                primitive.text.push(char::from(byte));
-                self.primitive = Some(primitive);
+                let mut scan = JsonPrimitiveScan::new();
+                scan.feed(byte);
+                self.primitive = Some(OpenPrimitive { capture, scan });
             }
             _ => self.invalid = true,
         }
@@ -1624,15 +1981,7 @@ impl ErrorJsonScanner {
             self.invalid = true;
             return true;
         };
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.') {
-            if primitive.text.len() < PRIMITIVE_CAP {
-                primitive.text.push(char::from(byte));
-            } else {
-                primitive.truncated = true;
-            }
-        } else {
-            self.invalid = true;
-        }
+        primitive.scan.feed(byte);
         true
     }
 
@@ -1640,23 +1989,13 @@ impl ErrorJsonScanner {
         let Some(primitive) = self.primitive.take() else {
             return;
         };
-        if primitive.truncated {
+        let (valid, zero) = primitive.scan.finish();
+        if !valid {
             self.invalid = true;
             return;
         }
-        match primitive.text.as_str() {
-            "true" | "false" | "null" => {}
-            number => {
-                let Ok(Value::Number(value)) = crate::json::from_str::<Value>(number) else {
-                    self.invalid = true;
-                    return;
-                };
-                if primitive.capture == Capture::ViolationQuotaValue
-                    && let Some(value) = value.as_f64()
-                {
-                    self.record_quota_value(QuotaValue::Number(value));
-                }
-            }
+        if primitive.capture == Capture::ViolationQuotaValue {
+            self.record_quota_value_zero(zero);
         }
         self.after_value();
     }
@@ -1692,19 +2031,17 @@ impl ErrorJsonScanner {
                 }
             }
             Capture::ViolationQuotaValue => {
-                if !text.truncated
-                    && let Some(violation) = self.nearest_violation()
-                {
-                    violation.quota_value = Some(QuotaValue::Text(text.text));
+                if let Some(violation) = self.nearest_violation() {
+                    violation.quota_limit_zero = text.quota_limit_zero;
                 }
             }
             Capture::None => {}
         }
     }
 
-    fn record_quota_value(&mut self, value: QuotaValue) {
+    fn record_quota_value_zero(&mut self, zero: bool) {
         if let Some(violation) = self.nearest_violation() {
-            violation.quota_value = Some(value);
+            violation.quota_limit_zero = zero;
         }
     }
 
@@ -1749,18 +2086,7 @@ impl ErrorJsonScanner {
             return;
         };
         self.facts.quota_allowance = violation.quota_id_allowance;
-        let limit = violation
-            .quota_value
-            .as_ref()
-            .and_then(|value| match value {
-                QuotaValue::Number(value) => Some(*value),
-                QuotaValue::Text(text) => {
-                    (!js_trim(text).is_empty()).then(|| js_number_from_str(text))
-                }
-            });
-        if limit.is_some_and(f64::is_finite) {
-            self.facts.quota_limit = limit;
-        }
+        self.facts.quota_limit_zero = violation.quota_limit_zero;
     }
 }
 
@@ -1799,7 +2125,7 @@ mod tests {
                 "size {size}"
             );
             assert!(facts.quota_allowance, "size {size}");
-            assert_eq!(facts.quota_limit, Some(5.0), "size {size}");
+            assert!(!facts.quota_limit_zero, "size {size}");
         }
     }
 
@@ -1953,7 +2279,7 @@ mod tests {
         let facts = scan_chunks(&body, 3);
         assert!(facts.valid);
         assert!(facts.quota_allowance);
-        assert_eq!(facts.quota_limit, Some(7.0));
+        assert!(!facts.quota_limit_zero);
     }
 
     #[test]
@@ -2010,6 +2336,84 @@ mod tests {
     }
 
     #[test]
+    fn js_number_zero_scan_matches_number_edges() {
+        for (text, expected) in [
+            ("0", true),
+            ("-0", true),
+            ("+0", true),
+            ("00.000e-999", true),
+            ("0x000", true),
+            ("0o0", true),
+            ("0b0", true),
+            ("\u{2028}0\u{2028}", true),
+            ("", false),
+            (" \t", false),
+            ("1", false),
+            ("0.1", false),
+            ("1e-999", false),
+            ("+0x0", false),
+            ("00x0", false),
+            ("0x", false),
+            (".", false),
+            ("0e", false),
+            ("0 0", false),
+            ("Infinity", false),
+            ("NaN", false),
+        ] {
+            let mut scan = JsNumberZeroScan::new();
+            for byte in text.as_bytes() {
+                scan.feed_byte(*byte);
+            }
+            assert_eq!(scan.finish(), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn json_primitive_scan_validates_number_grammar() {
+        for (text, valid, zero) in [
+            ("true", true, false),
+            ("false", true, false),
+            ("null", true, false),
+            ("tru", false, false),
+            ("0", true, true),
+            ("-0", true, true),
+            ("0.000e12", true, true),
+            ("0e999999999999999999999", true, true),
+            ("1", true, false),
+            ("1e999999999999999999999", true, false),
+            ("01", false, false),
+            ("1.", false, false),
+            ("1e", false, false),
+            ("+1", false, false),
+        ] {
+            let mut scan = JsonPrimitiveScan::new();
+            for byte in text.as_bytes() {
+                scan.feed(*byte);
+            }
+            assert_eq!(scan.finish(), (valid, zero), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn scanner_reads_zero_quota_values_past_the_fact_caps() {
+        let zero_string = "0".repeat(FACT_CAP + 100);
+        let string_body = format!(
+            "{{\"error\":{{\"message\":\"quota\",\"details\":[{{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{{\"quotaId\":\"GenerateRequestsPerDayPerUserPerProject\",\"quotaValue\":\"{zero_string}\"}}]}}]}}}}"
+        );
+        let string_facts = scan_chunks(&string_body, 3);
+        assert!(string_facts.valid);
+        assert!(string_facts.quota_limit_zero);
+
+        let fraction_zeros = "0".repeat(228);
+        let primitive_body = format!(
+            "{{\"error\":{{\"message\":\"quota\",\"details\":[{{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{{\"quotaId\":\"GenerateRequestsPerDayPerUserPerProject\",\"quotaValue\":0.{fraction_zeros}e12}}]}}]}}}}"
+        );
+        let primitive_facts = scan_chunks(&primitive_body, 3);
+        assert!(primitive_facts.valid);
+        assert!(primitive_facts.quota_limit_zero);
+    }
+
+    #[test]
     fn scanner_reads_type_suffixes_and_quota_ids_past_the_fact_cap() {
         let type_padding = "x".repeat(FACT_CAP + 100);
         let type_body = format!(
@@ -2018,7 +2422,7 @@ mod tests {
         let type_facts = scan_chunks(&type_body, 3);
         assert!(type_facts.valid);
         assert!(type_facts.quota_allowance);
-        assert_eq!(type_facts.quota_limit, Some(7.0));
+        assert!(!type_facts.quota_limit_zero);
 
         let quota_padding = "x".repeat(FACT_CAP + 100);
         let quota_body = format!(
@@ -2027,7 +2431,7 @@ mod tests {
         let quota_facts = scan_chunks(&quota_body, 3);
         assert!(quota_facts.valid);
         assert!(quota_facts.quota_allowance);
-        assert_eq!(quota_facts.quota_limit, Some(7.0));
+        assert!(!quota_facts.quota_limit_zero);
     }
 
     #[test]
