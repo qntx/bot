@@ -776,6 +776,38 @@ async fn google_interactions_null_content_type_uses_fetch_string_default() {
 }
 
 #[tokio::test]
+async fn google_interactions_rejects_wide_header_before_dispatch() {
+    let server = serve_completed().await;
+    let (model, context) = fixture(server.uri());
+    let api = new_api();
+    let mut options = token_options("wide-header-marker-token");
+    options.base.headers = serde_json::from_value(serde_json::json!({
+        "Authorization": "Bearer wide-header-marker-token",
+        "x-wide": "Ā"
+    }))
+    .ok();
+    let message = api
+        .stream_with(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(message.stop_reason, StopReason::Error);
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some(
+            "Cannot convert argument to a ByteString because the character at index 0 has a value of 256 which is greater than 255."
+        )
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "an invalid fetch header must not reach the network"
+    );
+}
+
+#[tokio::test]
 async fn google_interactions_plain_fetch_redirects() {
     // A POST-preserving redirect is followed before the response reaches the
     // adapter, while cross-origin authorization is stripped by the transport.

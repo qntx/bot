@@ -528,10 +528,7 @@ async fn send_interactions(
     {
         // Undici adds this for a string body after a caller suppresses the
         // adapter's JSON content type with `null`.
-        pairs.push((
-            "content-type",
-            b"text/plain;charset=UTF-8".to_vec(),
-        ));
+        pairs.push(("content-type", b"text/plain;charset=UTF-8".to_vec()));
     }
     loop {
         let attempt = http
