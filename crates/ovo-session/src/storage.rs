@@ -36,11 +36,13 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::entry::Entry;
 use crate::lines::{is_header, parse_session_lines};
 use crate::list::{ListProgressFn, SessionInfo, read_session_header};
 use crate::paths;
 use crate::session::{
-    AppendError, BranchError, LoadError, NewEntry, NewSessionError, NewSessionOptions, Session,
+    AppendError, BranchError, BranchExportError, LoadError, NewEntry, NewSessionError,
+    NewSessionOptions, Session,
 };
 use crate::sources::Sources;
 
@@ -827,6 +829,127 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     file.write_all(bytes)
 }
 
+fn export_io(path: &Path, source: std::io::Error) -> BranchExportError {
+    BranchExportError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+#[cfg(unix)]
+fn same_file_metadata(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file_metadata(_left: &fs::Metadata, _right: &fs::Metadata) -> bool {
+    false
+}
+
+fn files_alias(output: &Path, source: &Path) -> bool {
+    if let (Ok(output), Ok(source)) = (fs::metadata(output), fs::metadata(source)) {
+        if output.is_file() && source.is_file() && same_file_metadata(&output, &source) {
+            return true;
+        }
+    }
+    match (fs::canonicalize(output), fs::canonicalize(source)) {
+        (Ok(output), Ok(source)) => paths::paths_equal(&output, &source),
+        _ => false,
+    }
+}
+
+fn check_export_destination(
+    output: &Path,
+    source: Option<&Path>,
+    cwd: &Path,
+    home: &Path,
+) -> Result<(), BranchExportError> {
+    if let Some(source) = source {
+        let source_path = paths::resolve_host_path(source, cwd, home);
+        if paths::paths_equal(output, &source_path) || files_alias(output, &source_path) {
+            return Err(BranchExportError::SourceConflict {
+                output: output.to_path_buf(),
+                source_file: source_path,
+            });
+        }
+    }
+
+    match fs::symlink_metadata(output) {
+        Ok(_) => {
+            let metadata = fs::metadata(output).map_err(|error| export_io(output, error))?;
+            if !metadata.is_file() {
+                return Err(export_io(
+                    output,
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "export destination is not a file",
+                    ),
+                ));
+            }
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(output)
+                .map_err(|error| export_io(output, error))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(export_io(output, error)),
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn sync_dir(path: &Path) -> std::io::Result<()> {
+    fs::File::open(path)?.sync_all()
+}
+
+#[cfg(not(unix))]
+fn sync_dir(_path: &Path) -> std::io::Result<()> {
+    Ok(())
+}
+
+fn publish_export(path: &Path, bytes: &[u8]) -> Result<(), BranchExportError> {
+    let Some(parent) = path.parent() else {
+        return Err(export_io(
+            path,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "export destination has no parent directory",
+            ),
+        ));
+    };
+    fs::create_dir_all(parent).map_err(|error| export_io(path, error))?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(parent).map_err(|error| export_io(path, error))?;
+    temporary
+        .write_all(bytes)
+        .map_err(|error| export_io(path, error))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| export_io(path, error))?;
+    temporary
+        .persist(path)
+        .map_err(|error| export_io(path, error.error))?;
+    sync_dir(parent).map_err(|error| export_io(path, error))
+}
+
+fn default_export_file_name(timestamp: &str) -> String {
+    let encoded: String = timestamp
+        .chars()
+        .map(|character| {
+            if matches!(character, ':' | '.') {
+                '-'
+            } else {
+                character
+            }
+        })
+        .collect();
+    format!("session-{encoded}.jsonl")
+}
+
 /// A session plus, when persisted, its file (upstream `SessionManager`).
 ///
 /// Blocking: every method performing I/O uses blocking `std::fs` calls on
@@ -883,6 +1006,42 @@ impl SessionManager {
     #[must_use]
     pub fn uses_default_session_dir(&self) -> bool {
         self.custom_session_dir().is_none()
+    }
+
+    /// Export the active branch as one complete version 3 JSONL file.
+    ///
+    /// Relative output paths resolve against `cwd`; a leading `~` component
+    /// resolves against `home`. Parents are created recursively, the bytes
+    /// are written to a private temporary sibling, and the destination is
+    /// replaced atomically. Existing destinations must be readable and
+    /// writable files and must not alias the source session file.
+    ///
+    /// # Errors
+    /// Returns [`BranchExportError`] for invalid trailing entries,
+    /// serialization failures, source aliases, unusable destinations, and
+    /// I/O failures. Errors before the atomic replacement leave the previous
+    /// destination untouched.
+    pub fn export_jsonl(
+        &self,
+        cwd: &Path,
+        home: &Path,
+        output: Option<&Path>,
+        trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
+    ) -> Result<PathBuf, BranchExportError> {
+        let timestamp = self.session.export_timestamp();
+        let output = match output {
+            Some(output) => paths::resolve_host_path(output, cwd, home),
+            None => paths::resolve_host_path(
+                Path::new(&default_export_file_name(&timestamp)),
+                cwd,
+                home,
+            ),
+        };
+        let output = std::path::absolute(&output).map_err(|error| export_io(&output, error))?;
+        check_export_destination(&output, self.session_file(), cwd, home)?;
+        let jsonl = self.session.serialize_branch_at(trailing, &timestamp)?;
+        publish_export(&output, jsonl.as_bytes())?;
+        Ok(output)
     }
 
     /// Append an entry and persist it. Blocking.

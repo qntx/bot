@@ -4,13 +4,18 @@
 #![cfg(unix)]
 // parity: SESSION-EXPORT
 
+use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use ovo_agent::AgentMessage;
 use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::message::UserMessage;
-use ovo_session::{BranchExportError, Entry, NewEntry, NewSessionOptions, Session, Sources};
+use ovo_session::{
+    BranchExportError, CreateOptions, Entry, NewEntry, NewSessionOptions, OpenOptions, Session,
+    SessionManager, SessionStore, Sources,
+};
 use serde_json::{Map, Value};
 
 const T0: i64 = 1_767_323_045_678;
@@ -170,4 +175,245 @@ fn branch_export_round_trips() {
     assert_eq!(empty_records.len(), 2);
     assert_eq!(empty_records[0]["id"], "empty-export");
     assert_eq!(empty_records[1]["parentId"], Value::Null);
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("cwd");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&cwd).expect("cwd");
+    fs::create_dir_all(&home).expect("home");
+    let session_dir = temp.path().join("sessions");
+    let store = SessionStore::new(temp.path().join("agent"), ExportSources::new());
+    let mut create = CreateOptions::default();
+    create.session_dir = Some(session_dir.clone());
+    create.id = Some("file-export".to_owned());
+    let mut persisted = store
+        .create("/project", create)
+        .expect("create persisted session");
+    let persisted_root = persisted
+        .append(NewEntry::Message(user("root")))
+        .expect("append persisted root");
+    persisted
+        .append(NewEntry::Message(user("mainline sibling")))
+        .expect("append persisted sibling");
+    persisted
+        .branch(&persisted_root)
+        .expect("branch persisted root");
+    let persisted_fork = persisted
+        .append(NewEntry::Message(user("fork child")))
+        .expect("append persisted fork");
+    let source_file = persisted
+        .session_file()
+        .expect("persisted source file")
+        .to_path_buf();
+    let source_before = fs::read(&source_file).expect("source bytes");
+
+    let relative_output = Path::new("exports").join("branch.jsonl");
+    let exported_path = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&relative_output),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect("export persisted branch");
+    assert_eq!(exported_path, cwd.join("exports").join("branch.jsonl"));
+    assert!(exported_path.is_absolute());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&exported_path)
+                .expect("export metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    let reopened = store
+        .open(&exported_path, OpenOptions::default())
+        .expect("reopen persisted export");
+    let reopened_ids: Vec<String> = reopened
+        .session()
+        .branch_path(None)
+        .iter()
+        .filter_map(|entry| entry.id().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        reopened_ids,
+        vec![persisted_root.clone(), persisted_fork.clone()]
+    );
+    drop(reopened);
+    let restarted = store
+        .open(&exported_path, OpenOptions::default())
+        .expect("restart reopens complete export");
+    assert_eq!(restarted.session().session_id(), "file-export");
+
+    let first_export = fs::read(&exported_path).expect("first export bytes");
+    let repeated_path = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&relative_output),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect("repeat export");
+    assert_eq!(repeated_path, exported_path);
+    assert_eq!(
+        fs::read(&exported_path).expect("repeated export bytes"),
+        first_export
+    );
+    assert_eq!(
+        records(&String::from_utf8(first_export).expect("utf8")).len(),
+        3
+    );
+    assert_eq!(
+        fs::read(&source_file).expect("source after repeated export"),
+        source_before
+    );
+
+    let memory_manager = SessionManager::in_memory(session);
+    let tilde_output = Path::new("~").join("exports").join("memory.jsonl");
+    let memory_path = memory_manager
+        .export_jsonl(&cwd, &home, Some(&tilde_output), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect("export memory branch");
+    assert_eq!(memory_path, home.join("exports").join("memory.jsonl"));
+    let reopened_memory = store
+        .open(&memory_path, OpenOptions::default())
+        .expect("reopen memory export");
+    let memory_ids: Vec<String> = reopened_memory
+        .session()
+        .branch_path(None)
+        .iter()
+        .filter_map(|entry| entry.id().map(str::to_owned))
+        .collect();
+    assert_eq!(memory_ids, vec![root.clone(), fork.clone()]);
+
+    let default_path = persisted
+        .export_jsonl(&cwd, &home, None, |_parent, _timestamp| Vec::new())
+        .expect("default export path");
+    assert_eq!(
+        default_path,
+        cwd.join("session-2026-01-02T03-04-05-678Z.jsonl")
+    );
+
+    let direct_alias = persisted
+        .export_jsonl(&cwd, &home, Some(&source_file), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect_err("direct source alias is rejected");
+    assert!(matches!(
+        direct_alias,
+        BranchExportError::SourceConflict { .. }
+    ));
+    let symlink_alias = temp.path().join("source-alias.jsonl");
+    std::os::unix::fs::symlink(&source_file, &symlink_alias).expect("source symlink");
+    let symlink_conflict = persisted
+        .export_jsonl(&cwd, &home, Some(&symlink_alias), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect_err("symlink source alias is rejected");
+    assert!(matches!(
+        symlink_conflict,
+        BranchExportError::SourceConflict { .. }
+    ));
+    let hard_alias = temp.path().join("source-hard.jsonl");
+    fs::hard_link(&source_file, &hard_alias).expect("source hard link");
+    let hard_conflict = persisted
+        .export_jsonl(&cwd, &home, Some(&hard_alias), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect_err("hard-link source alias is rejected");
+    assert!(matches!(
+        hard_conflict,
+        BranchExportError::SourceConflict { .. }
+    ));
+    assert_eq!(
+        fs::read(&source_file).expect("source after aliases"),
+        source_before
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let unreadable_output = temp.path().join("unreadable.jsonl");
+        fs::write(
+            &unreadable_output,
+            b"previous
+",
+        )
+        .expect("unreadable output");
+        fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o000))
+            .expect("make output unreadable");
+        if fs::File::open(&unreadable_output).is_err() {
+            let failed = persisted.export_jsonl(
+                &cwd,
+                &home,
+                Some(&unreadable_output),
+                |_parent, _timestamp| Vec::new(),
+            );
+            fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o600))
+                .expect("restore unreadable output");
+            assert!(matches!(failed, Err(BranchExportError::Io { .. })));
+            assert_eq!(
+                fs::read(&unreadable_output).expect("unreadable output bytes"),
+                b"previous
+"
+            );
+        } else {
+            fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o600))
+                .expect("restore unreadable output");
+        }
+    }
+
+    let blocked_parent = temp.path().join("not-a-directory");
+    fs::write(&blocked_parent, "file").expect("blocking parent file");
+    let blocked_output = blocked_parent.join("out.jsonl");
+    let io_error = persisted
+        .export_jsonl(&cwd, &home, Some(&blocked_output), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect_err("unwritable destination parent is rejected");
+    assert!(matches!(io_error, BranchExportError::Io { .. }));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let protected_dir = temp.path().join("protected");
+        fs::create_dir_all(&protected_dir).expect("protected dir");
+        let protected_output = protected_dir.join("export.jsonl");
+        fs::write(
+            &protected_output,
+            b"previous
+",
+        )
+        .expect("previous output");
+        fs::set_permissions(&protected_dir, fs::Permissions::from_mode(0o500))
+            .expect("protect directory");
+        let write_probe = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(protected_dir.join("probe"));
+        if let Err(_probe_error) = write_probe {
+            let failed = persisted.export_jsonl(
+                &cwd,
+                &home,
+                Some(&protected_output),
+                |_parent, _timestamp| Vec::new(),
+            );
+            fs::set_permissions(&protected_dir, fs::Permissions::from_mode(0o700))
+                .expect("restore protected directory");
+            assert!(matches!(failed, Err(BranchExportError::Io { .. })));
+            assert_eq!(
+                fs::read(&protected_output).expect("previous output after failure"),
+                b"previous
+"
+            );
+        } else {
+            fs::set_permissions(&protected_dir, fs::Permissions::from_mode(0o700))
+                .expect("restore protected directory");
+        }
+    }
 }

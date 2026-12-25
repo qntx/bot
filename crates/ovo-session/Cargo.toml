@@ -18,6 +18,7 @@ serde      = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order", "float_roundtrip"] }
 thiserror  = { workspace = true }
 uuid       = { workspace = true }
+tempfile   = { workspace = true }
 
 [[test]]
 name = "it"
@@ -26,7 +27,6 @@ path = "tests/it/main.rs"
 [dev-dependencies]
 ovo-testkit = { path = "../ovo-testkit", version = "=0.10.0" }
 proptest    = { workspace = true }
-tempfile    = { workspace = true }
 
 [lints]
 workspace = true

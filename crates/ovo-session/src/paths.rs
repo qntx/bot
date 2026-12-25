@@ -72,6 +72,70 @@ pub(crate) fn file_name(iso_timestamp: &str, id: &str) -> String {
     format!("{encoded}_{id}.jsonl")
 }
 
+fn push_component(path: &mut PathBuf, component: Component<'_>) {
+    match component {
+        Component::Prefix(prefix) => path.push(prefix.as_os_str()),
+        Component::RootDir => path.push(component.as_os_str()),
+        Component::CurDir => {}
+        Component::ParentDir => {
+            if path.as_os_str().is_empty() || !path.pop() {
+                path.push("..");
+            }
+        }
+        Component::Normal(part) => path.push(part),
+    }
+}
+
+/// Lexically normalize a host path without touching the filesystem.
+pub(crate) fn lexical(path: &Path) -> PathBuf {
+    let absolute = path.is_absolute();
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::ParentDir if !absolute => push_component(&mut out, component),
+            Component::ParentDir => {
+                let before = out.clone();
+                if !out.pop() {
+                    out = before;
+                }
+                if out.as_os_str().is_empty() && absolute {
+                    out.push(Path::new("/"));
+                }
+            }
+            _ => push_component(&mut out, component),
+        }
+    }
+    out
+}
+
+fn expand_home(path: &Path, home: &Path) -> PathBuf {
+    let mut components = path.components();
+    let expands = matches!(
+        components.next(),
+        Some(Component::Normal(part)) if part == "~"
+    );
+    if !expands {
+        return path.to_path_buf();
+    }
+    let mut out = home.to_path_buf();
+    for component in components {
+        push_component(&mut out, component);
+    }
+    out
+}
+
+/// Resolve `input` against `base`, expanding a leading `~` component with
+/// `home`, then lexically removing `.` and resolving `..` as Node `resolve`.
+pub(crate) fn resolve_host_path(input: &Path, base: &Path, home: &Path) -> PathBuf {
+    let input = expand_home(input, home);
+    let base = expand_home(base, home);
+    if input.is_absolute() {
+        lexical(&input)
+    } else {
+        lexical(&base.join(input))
+    }
+}
+
 /// `pathsEqual`: compare normalised paths; on Windows both sides are
 /// lowercased (`getPathComparisonKey`).
 #[must_use]
