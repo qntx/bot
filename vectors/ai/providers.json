@@ -5177,5 +5177,441 @@
         ]
       }
     }
-  ]
+  ],
+  "anthropicFederation": {
+    "assertion": "assertion",
+    "context": {
+      "messages": [
+        {
+          "role": "user",
+          "content": "hi",
+          "timestamp": 0
+        }
+      ]
+    },
+    "model": {
+      "id": "m",
+      "name": "m",
+      "api": "anthropic-messages",
+      "provider": "anthropic",
+      "baseUrl": null,
+      "input": [
+        "text"
+      ],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "reasoning": false,
+      "contextWindow": 1000,
+      "maxTokens": 100
+    },
+    "cases": [
+      {
+        "name": "cache-reuse",
+        "driver": "sequential",
+        "workspaces": [
+          "ws",
+          "ws"
+        ],
+        "tokenResponses": [
+          {
+            "access_token": "reuse-token",
+            "expires_in": 130
+          }
+        ],
+        "exchanges": [
+          {
+            "headers": {
+              "anthropic-beta": "oauth-2025-04-20,oidc-federation-2026-04-01",
+              "content-type": "application/json",
+              "user-agent": "Anthropic/JS 0.129.0"
+            },
+            "body": {
+              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+              "assertion": "assertion",
+              "federation_rule_id": "rule",
+              "organization_id": "org",
+              "service_account_id": "sa",
+              "workspace_id": "ws"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer reuse-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer reuse-token",
+              "content-type": "application/json"
+            }
+          }
+        ]
+      },
+      {
+        "name": "advisory-renewal",
+        "driver": "sequential",
+        "workspaces": [
+          "ws",
+          "ws",
+          "ws"
+        ],
+        "tokenResponses": [
+          {
+            "access_token": "advisory-token-1",
+            "expires_in": 119.9
+          },
+          {
+            "access_token": "advisory-token-2",
+            "expires_in": 130
+          }
+        ],
+        "exchanges": [
+          {
+            "headers": {
+              "anthropic-beta": "oauth-2025-04-20,oidc-federation-2026-04-01",
+              "content-type": "application/json",
+              "user-agent": "Anthropic/JS 0.129.0"
+            },
+            "body": {
+              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+              "assertion": "assertion",
+              "federation_rule_id": "rule",
+              "organization_id": "org",
+              "service_account_id": "sa",
+              "workspace_id": "ws"
+            }
+          },
+          {
+            "headers": {
+              "anthropic-beta": "oauth-2025-04-20,oidc-federation-2026-04-01",
+              "content-type": "application/json",
+              "user-agent": "Anthropic/JS 0.129.0"
+            },
+            "body": {
+              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+              "assertion": "assertion",
+              "federation_rule_id": "rule",
+              "organization_id": "org",
+              "service_account_id": "sa",
+              "workspace_id": "ws"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer advisory-token-1",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer advisory-token-1",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer advisory-token-1",
+              "content-type": "application/json"
+            }
+          }
+        ]
+      },
+      {
+        "name": "simultaneous-expiry",
+        "driver": "simultaneous-expiry",
+        "workspaces": [
+          "ws",
+          "ws",
+          "ws"
+        ],
+        "tokenResponses": [
+          {
+            "access_token": "mandatory-token-1",
+            "expires_in": 29.9
+          },
+          {
+            "access_token": "mandatory-token-2",
+            "expires_in": 130
+          }
+        ],
+        "exchanges": [
+          {
+            "headers": {
+              "anthropic-beta": "oauth-2025-04-20,oidc-federation-2026-04-01",
+              "content-type": "application/json",
+              "user-agent": "Anthropic/JS 0.129.0"
+            },
+            "body": {
+              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+              "assertion": "assertion",
+              "federation_rule_id": "rule",
+              "organization_id": "org",
+              "service_account_id": "sa",
+              "workspace_id": "ws"
+            }
+          },
+          {
+            "headers": {
+              "anthropic-beta": "oauth-2025-04-20,oidc-federation-2026-04-01",
+              "content-type": "application/json",
+              "user-agent": "Anthropic/JS 0.129.0"
+            },
+            "body": {
+              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+              "assertion": "assertion",
+              "federation_rule_id": "rule",
+              "organization_id": "org",
+              "service_account_id": "sa",
+              "workspace_id": "ws"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer mandatory-token-1",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer mandatory-token-2",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer mandatory-token-2",
+              "content-type": "application/json"
+            }
+          }
+        ]
+      },
+      {
+        "name": "configuration-change",
+        "driver": "sequential",
+        "workspaces": [
+          "ws",
+          "changed",
+          "ws"
+        ],
+        "tokenResponses": [
+          {
+            "access_token": "config-token-a",
+            "expires_in": 3600
+          },
+          {
+            "access_token": "config-token-b",
+            "expires_in": 3600
+          },
+          {
+            "access_token": "config-token-a2",
+            "expires_in": 3600
+          }
+        ],
+        "exchanges": [
+          {
+            "headers": {
+              "anthropic-beta": "oauth-2025-04-20,oidc-federation-2026-04-01",
+              "content-type": "application/json",
+              "user-agent": "Anthropic/JS 0.129.0"
+            },
+            "body": {
+              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+              "assertion": "assertion",
+              "federation_rule_id": "rule",
+              "organization_id": "org",
+              "service_account_id": "sa",
+              "workspace_id": "ws"
+            }
+          },
+          {
+            "headers": {
+              "anthropic-beta": "oauth-2025-04-20,oidc-federation-2026-04-01",
+              "content-type": "application/json",
+              "user-agent": "Anthropic/JS 0.129.0"
+            },
+            "body": {
+              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+              "assertion": "assertion",
+              "federation_rule_id": "rule",
+              "organization_id": "org",
+              "service_account_id": "sa",
+              "workspace_id": "changed"
+            }
+          },
+          {
+            "headers": {
+              "anthropic-beta": "oauth-2025-04-20,oidc-federation-2026-04-01",
+              "content-type": "application/json",
+              "user-agent": "Anthropic/JS 0.129.0"
+            },
+            "body": {
+              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+              "assertion": "assertion",
+              "federation_rule_id": "rule",
+              "organization_id": "org",
+              "service_account_id": "sa",
+              "workspace_id": "ws"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer config-token-a",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer config-token-b",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer config-token-a2",
+              "content-type": "application/json"
+            }
+          }
+        ]
+      },
+      {
+        "name": "late-old-configuration",
+        "driver": "late-config",
+        "workspaces": [
+          "ws",
+          "changed"
+        ],
+        "tokenResponses": [
+          {
+            "access_token": "late-token-a",
+            "expires_in": 3600
+          },
+          {
+            "access_token": "current-token-b",
+            "expires_in": 3600
+          }
+        ],
+        "exchanges": [
+          {
+            "headers": {
+              "anthropic-beta": "oauth-2025-04-20,oidc-federation-2026-04-01",
+              "content-type": "application/json",
+              "user-agent": "Anthropic/JS 0.129.0"
+            },
+            "body": {
+              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+              "assertion": "assertion",
+              "federation_rule_id": "rule",
+              "organization_id": "org",
+              "service_account_id": "sa",
+              "workspace_id": "ws"
+            }
+          },
+          {
+            "headers": {
+              "anthropic-beta": "oauth-2025-04-20,oidc-federation-2026-04-01",
+              "content-type": "application/json",
+              "user-agent": "Anthropic/JS 0.129.0"
+            },
+            "body": {
+              "grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+              "assertion": "assertion",
+              "federation_rule_id": "rule",
+              "organization_id": "org",
+              "service_account_id": "sa",
+              "workspace_id": "changed"
+            }
+          }
+        ],
+        "messages": [
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer current-token-b",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer late-token-a",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "headers": {
+              "accept": "application/json",
+              "anthropic-beta": "oauth-2025-04-20",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer current-token-b",
+              "content-type": "application/json"
+            }
+          }
+        ]
+      }
+    ]
+  }
 }

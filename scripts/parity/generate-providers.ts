@@ -5,7 +5,8 @@
  * OpenCode providers it also records the outgoing request headers of synthetic stream and
  * stream-simple calls. Run with `node scripts/parity/generate-providers.ts`.
  */
-import { readdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 type Json = Record<string, unknown>;
@@ -143,17 +144,23 @@ type CapturedRequest = {
   body: string;
 };
 
+/** Headers safe to freeze: SDK telemetry and pi's platform-dependent UA stay out. */
+function frozenHeaders(
+  headersInit: ConstructorParameters<typeof Headers>[0],
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  for (const [key, value] of new Headers(headersInit)) {
+    if (!key.startsWith("x-stainless-") && !(key === "user-agent" && value.startsWith("pi/"))) {
+      headers[key] = value;
+    }
+  }
+  return headers;
+}
+
 /** A `fetch` double that records the request the real provider dispatch assembles. */
 function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
   return async (url: string | URL | Request, init?: RequestInit) => {
-    const headers: Record<string, string> = {};
-    for (const [key, value] of new Headers(init?.headers)) {
-      // `x-stainless-*` is SDK telemetry; pi's default `user-agent` embeds the host platform and
-      // Node version, so freezing it would make the vectors machine-dependent.
-      if (!key.startsWith("x-stainless-") && !(key === "user-agent" && value.startsWith("pi/"))) {
-        headers[key] = value;
-      }
-    }
+    const headers = frozenHeaders(init?.headers);
     recorded.push({
       url: url instanceof URL ? url.href : typeof url === "string" ? url : url.url,
       method: init?.method ?? (url instanceof Request ? url.method : "GET"),
@@ -162,6 +169,257 @@ function captureFetch(recorded: CapturedRequest[]): typeof globalThis.fetch {
     });
     return new Response(SSE, { status: 200, headers: { "content-type": "text/event-stream" } });
   };
+}
+
+type FederationTokenResponse = {
+  access_token: string;
+  expires_in: number;
+};
+
+type FederationTokenResponses = [FederationTokenResponse, ...FederationTokenResponse[]];
+
+type FederationRecorded = {
+  exchanges: Json[];
+  messages: Json[];
+};
+
+const ANTHROPIC_FEDERATION_SSE = [
+  "event: message_start",
+  'data: {"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"m","content":[],"stop_reason":null,"stop_sequence":null,"usage":{"input_tokens":1,"output_tokens":0}}}',
+  "",
+  "event: message_delta",
+  'data: {"type":"message_delta","delta":{"stop_reason":"end_turn","stop_sequence":null},"usage":{"output_tokens":1}}',
+  "",
+  "event: message_stop",
+  'data: {"type":"message_stop"}',
+  "",
+  "",
+].join("\n");
+
+function federationJsonResponse(body: FederationTokenResponse): Response {
+  return Response.json(body, { status: 200 });
+}
+
+function deferredResponse(): {
+  promise: Promise<Response>;
+  resolve: (response: Response) => void;
+} {
+  let resolveDeferred!: (response: Response) => void;
+  const promise = new Promise<Response>((resolve) => {
+    resolveDeferred = resolve;
+  });
+  return { promise, resolve: resolveDeferred };
+}
+
+function jsonObject(value: unknown): value is Json {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parsedJsonObject(text: string): Json {
+  const parsed: unknown = JSON.parse(text);
+  if (!jsonObject(parsed)) {
+    throw new Error("federation exchange body is not a JSON object");
+  }
+  return parsed;
+}
+
+/**
+ * The SDK-shaped fetch double for federation scenarios. Token-exchange requests capture their JSON
+ * body; inference requests capture headers only because `AI-API-ANTHROPIC` owns the body.
+ */
+function federationFetch(
+  recorded: FederationRecorded,
+  tokenResponses: FederationTokenResponses,
+  deferFirstExchange: boolean,
+): { fetch: typeof globalThis.fetch; releaseFirstExchange: () => void } {
+  let exchangeIndex = 0;
+  const firstExchange = deferredResponse();
+  const fetch: typeof globalThis.fetch = async (url, init) => {
+    const requestUrl = url instanceof URL ? url.href : typeof url === "string" ? url : url.url;
+    const headers = frozenHeaders(init?.headers);
+    const body = typeof init?.body === "string" ? init.body : await new Response(init?.body).text();
+    if (requestUrl.includes("/v1/oauth/token")) {
+      const response = tokenResponses[exchangeIndex];
+      exchangeIndex += 1;
+      recorded.exchanges.push({
+        headers,
+        body: parsedJsonObject(body),
+      });
+      if (response === undefined) {
+        return Response.json({ error: "unexpected token exchange" }, { status: 500 });
+      }
+      if (deferFirstExchange && exchangeIndex === 1) {
+        return firstExchange.promise;
+      }
+      return federationJsonResponse(response);
+    }
+    recorded.messages.push({ headers });
+    return new Response(ANTHROPIC_FEDERATION_SSE, {
+      status: 200,
+      headers: { "content-type": "text/event-stream" },
+    });
+  };
+  return {
+    fetch,
+    releaseFirstExchange: () => firstExchange.resolve(federationJsonResponse(tokenResponses[0])),
+  };
+}
+
+type FederationScenario = {
+  name: string;
+  driver: "sequential" | "simultaneous-expiry" | "late-config";
+  workspaces: string[];
+  tokenResponses: FederationTokenResponses;
+};
+
+/** Flush resolved fetch/file promises so an advisory renewal has its deterministic place. */
+async function flushFederationPromises(): Promise<void> {
+  return new Promise((resolve) => {
+    setImmediate(resolve);
+  });
+}
+
+/** Capture one SDK 0.129.0 federation/cache scenario through pi's real adapter. */
+async function captureAnthropicFederation(provider: Provider): Promise<Json> {
+  const directory = mkdtempSync(join(tmpdir(), "ovo-federation-vector-"));
+  const tokenFile = join(directory, "identity.jwt");
+  writeFileSync(tokenFile, "assertion");
+  const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+  const model = {
+    id: "m",
+    name: "m",
+    api: "anthropic-messages",
+    provider: "anthropic",
+    baseUrl: "https://federation.invalid",
+    input: ["text"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    reasoning: false,
+    contextWindow: 1000,
+    maxTokens: 100,
+  };
+  const baseEnv = {
+    ANTHROPIC_FEDERATION_RULE_ID: "rule",
+    ANTHROPIC_ORGANIZATION_ID: "org",
+    ANTHROPIC_IDENTITY_TOKEN_FILE: tokenFile,
+    ANTHROPIC_SERVICE_ACCOUNT_ID: "sa",
+    ANTHROPIC_WORKSPACE_ID: "ws",
+  };
+  const scenarios: FederationScenario[] = [
+    {
+      name: "cache-reuse",
+      driver: "sequential",
+      workspaces: ["ws", "ws"],
+      tokenResponses: [{ access_token: "reuse-token", expires_in: 130 }],
+    },
+    {
+      name: "advisory-renewal",
+      driver: "sequential",
+      workspaces: ["ws", "ws", "ws"],
+      tokenResponses: [
+        { access_token: "advisory-token-1", expires_in: 119.9 },
+        { access_token: "advisory-token-2", expires_in: 130 },
+      ],
+    },
+    {
+      name: "simultaneous-expiry",
+      driver: "simultaneous-expiry",
+      workspaces: ["ws", "ws", "ws"],
+      tokenResponses: [
+        { access_token: "mandatory-token-1", expires_in: 29.9 },
+        { access_token: "mandatory-token-2", expires_in: 130 },
+      ],
+    },
+    {
+      name: "configuration-change",
+      driver: "sequential",
+      workspaces: ["ws", "changed", "ws"],
+      tokenResponses: [
+        { access_token: "config-token-a", expires_in: 3600 },
+        { access_token: "config-token-b", expires_in: 3600 },
+        { access_token: "config-token-a2", expires_in: 3600 },
+      ],
+    },
+    {
+      name: "late-old-configuration",
+      driver: "late-config",
+      workspaces: ["ws", "changed"],
+      tokenResponses: [
+        { access_token: "late-token-a", expires_in: 3600 },
+        { access_token: "current-token-b", expires_in: 3600 },
+      ],
+    },
+  ];
+
+  const captureScenario = async (scenario: FederationScenario): Promise<Json> => {
+    const recorded: FederationRecorded = { exchanges: [], messages: [] };
+    const defer = scenario.driver === "late-config";
+    const { fetch, releaseFirstExchange } = federationFetch(
+      recorded,
+      scenario.tokenResponses,
+      defer,
+    );
+    const start = (workspace: string) =>
+      provider.stream(model, context, {
+        env: { ...baseEnv, ANTHROPIC_WORKSPACE_ID: workspace },
+        maxRetries: 0,
+        fetch,
+      });
+    if (scenario.driver === "sequential") {
+      for (const workspace of scenario.workspaces) {
+        // oxlint-disable-next-line no-await-in-loop -- one request order per scenario
+        await start(workspace).result();
+        // oxlint-disable-next-line no-await-in-loop -- the advisory exchange is part of the order
+        await flushFederationPromises();
+      }
+    } else if (scenario.driver === "simultaneous-expiry") {
+      await start("ws").result();
+      await flushFederationPromises();
+      const first = start("ws");
+      const second = start("ws");
+      await Promise.all([first.result(), second.result()]);
+      await flushFederationPromises();
+    } else {
+      const old = start("ws");
+      while (recorded.exchanges.length === 0) {
+        // oxlint-disable-next-line no-await-in-loop -- waits for the recorded request edge
+        await flushFederationPromises();
+      }
+      await start("changed").result();
+      releaseFirstExchange();
+      await old.result();
+      await start("changed").result();
+      await flushFederationPromises();
+    }
+    return {
+      name: scenario.name,
+      driver: scenario.driver,
+      workspaces: scenario.workspaces,
+      tokenResponses: scenario.tokenResponses,
+      exchanges: recorded.exchanges,
+      messages: recorded.messages,
+    };
+  };
+
+  const realNow = Date.now;
+  // Pin the SDK clock. Fractional lifetimes then place a token inside each renewal window without
+  // waiting for wall time, so the Rust replay reproduces the same windows on its system clock.
+  Date.now = () => 1_700_000_000_000;
+  try {
+    const capturedCases: Json[] = [];
+    for (const scenario of scenarios) {
+      // oxlint-disable-next-line no-await-in-loop -- the SDK cache client is process-global
+      capturedCases.push(await captureScenario(scenario));
+    }
+    return {
+      assertion: "assertion",
+      context,
+      model: { ...model, baseUrl: null },
+      cases: capturedCases,
+    };
+  } finally {
+    Date.now = realNow;
+    rmSync(directory, { recursive: true, force: true });
+  }
 }
 
 /** Capture one direct-provider request for every chat API a provider serves. */
@@ -710,6 +968,11 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
 if (cases.length !== registered.size) {
   throw new Error(`builtinProviders() lacks some of ${[...registered].join(", ")}`);
 }
+const anthropicProvider = builtin.find((provider) => provider.id === "anthropic");
+if (anthropicProvider === undefined) {
+  throw new Error("builtinProviders() lacks anthropic");
+}
+const anthropicFederation = await captureAnthropicFederation(anthropicProvider);
 
 const target = "vectors/ai/providers.json";
 writeFileSync(
@@ -722,6 +985,7 @@ writeFileSync(
         upstream: "@earendil-works/pi-ai@1.10.0",
       },
       cases,
+      anthropicFederation,
     },
     null,
     2,
