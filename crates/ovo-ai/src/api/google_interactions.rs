@@ -10,6 +10,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -54,6 +55,9 @@ use crate::types::message::Message;
 use crate::types::model::Model;
 use crate::types::tool::ToolChoice;
 use crate::types::usage::Usage;
+
+const PHASE_REQUEST: u8 = 0;
+const PHASE_BODY: u8 = 1;
 
 /// `InteractionsToolChoice` — the closed enum the Interactions API accepts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -179,11 +183,19 @@ impl GoogleInteractionsApi {
                 // Cancellation races the entire provider operation rather
                 // than only socket waits. Dropping the future aborts transport
                 // and prevents a pending hook from reaching a later dispatch.
+                let phase = AtomicU8::new(PHASE_REQUEST);
                 let outcome = {
-                    let mut work = Box::pin(run(&http, &model, &context, &options, &mut sender));
+                    let mut work =
+                        Box::pin(run(&http, &model, &context, &options, &mut sender, &phase));
                     let outcome = tokio::select! {
                         biased;
-                        () = signal.cancelled() => Err(String::from("Request aborted")),
+                        () = signal.cancelled() => Err(String::from(
+                            if phase.load(Ordering::Relaxed) == PHASE_BODY {
+                                "This operation was aborted"
+                            } else {
+                                "Request aborted"
+                            },
+                        )),
                         outcome = &mut work => outcome,
                     };
                     drop(work);
@@ -235,6 +247,7 @@ async fn run(
     context: &TranscriptContext,
     options: &GoogleInteractionsOptions,
     sender: &mut AssistantStreamSender,
+    phase: &AtomicU8,
 ) -> Result<DoneReason, String> {
     let base = &options.base;
     let caller_headers = base.headers.as_ref();
@@ -264,6 +277,7 @@ async fn run(
     if matches!(response.status().as_u16(), 204 | 205) {
         return Err(format!("{} response has no body", model.provider));
     }
+    phase.store(PHASE_BODY, Ordering::Relaxed);
     sender
         .start()
         .await
@@ -1093,27 +1107,18 @@ impl StepConverter {
             (
                 OpenBlock::Thinking {
                     index,
-                    thinking,
+                    thinking: _,
                     signature,
                 },
                 "thought_signature",
             ) => {
-                let signature = signature.get_or_insert_with(String::new);
-                signature.push_str(
-                    delta
-                        .and_then(|delta| delta.get("signature"))
-                        .and_then(Value::as_str)
-                        .unwrap_or_default(),
-                );
+                let piece = delta
+                    .and_then(|delta| delta.get("signature"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                signature.get_or_insert_with(String::new).push_str(piece);
                 sender
-                    .patch(
-                        *index,
-                        AssistantContentBlock::Thinking(ThinkingContent {
-                            thinking: thinking.clone(),
-                            thinking_signature: Some(signature.clone()),
-                            redacted: None,
-                        }),
-                    )
+                    .thinking_signature_append(*index, piece)
                     .await
                     .map_err(|_| super::stream_support::closed())?;
             }

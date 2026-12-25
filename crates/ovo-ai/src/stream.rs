@@ -162,6 +162,10 @@ impl AssistantStream {
                 self.acc.ensure_block(index, block);
                 None
             }
+            Item::ThinkingSignatureAppend { index, signature } => {
+                self.acc.append_thinking_signature(index, &signature);
+                None
+            }
             Item::ToolcallStart { index, call } => {
                 self.acc.toolcall_start(index, call);
                 Some(AssistantMessageEvent::ToolcallStart {

@@ -52,6 +52,12 @@ pub(crate) enum Item {
         index: usize,
         block: AssistantContentBlock,
     },
+    /// Append one provider signature fragment without cloning the thinking
+    /// block or the signature accumulated so far.
+    ThinkingSignatureAppend {
+        index: usize,
+        signature: String,
+    },
     /// Replace the live message wholesale (no wire event).
     Replace(Box<AssistantMessage>),
     /// `toolcall_start`: the consumer puts the call on its live block before
@@ -288,6 +294,28 @@ impl AssistantStreamSender {
         self.emit(AssistantMessageEvent::ThinkingDelta {
             content_index: index,
             delta: delta.to_owned(),
+        })
+        .await
+    }
+
+    /// Append one provider `thoughtSignature` fragment to the open thinking
+    /// block at `index` without a wire event, mirroring upstream's direct
+    /// assignment while moving only the new fragment through the channel.
+    /// # Errors
+    /// Returns `Err(StreamClosed)` when the consumer is gone.
+    #[cfg(feature = "http")]
+    pub(crate) async fn thinking_signature_append(
+        &mut self,
+        index: usize,
+        signature: &str,
+    ) -> Result<(), StreamClosed> {
+        self.check(
+            self.is_open(index, BlockKind::Thinking),
+            "thinking_signature_append for a non-open thinking block",
+        );
+        self.send(Item::ThinkingSignatureAppend {
+            index,
+            signature: signature.to_owned(),
         })
         .await
     }

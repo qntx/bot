@@ -1218,7 +1218,10 @@ async fn google_interactions_cancellation_interrupts_pending_hooks() {
         .await
         .unwrap_or_else(|_| panic!("pending provider-event hook outlived cancellation"));
     assert_eq!(message.stop_reason, StopReason::Aborted);
-    assert_eq!(message.error_message.as_deref(), Some("Request aborted"));
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("This operation was aborted")
+    );
     assert_eq!(
         server.received_requests().await.unwrap_or_default().len(),
         1,

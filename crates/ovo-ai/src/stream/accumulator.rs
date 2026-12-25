@@ -196,6 +196,18 @@ impl AssistantMessageAccumulator {
         self.tool_calls.clear();
     }
 
+    /// Internal: append one provider thinking-signature fragment. The
+    /// upstream assignment concatenates onto any initial signature; no wire
+    /// event is emitted for this provider-private field.
+    pub(crate) fn append_thinking_signature(&mut self, index: usize, signature: &str) {
+        if let Some(AssistantContentBlock::Thinking(block)) = self.message.content.get_mut(index) {
+            block
+                .thinking_signature
+                .get_or_insert_with(String::new)
+                .push_str(signature);
+        }
+    }
+
     /// Internal: set the authoritative block fields (`Patch` channel item).
     /// For tool calls this also restarts the fold; when no further argument
     /// text follows, the patched arguments remain authoritative, mirroring
