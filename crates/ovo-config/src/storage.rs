@@ -511,10 +511,12 @@ impl FileLock {
         &self.lock
     }
 
-    /// Verifies that the lock directory is still the one this guard created.
+    /// Verifies that the lock directory still has the time this guard recorded.
     ///
     /// Verification and the atomic rename it guards are separate system calls, so a
-    /// takeover exactly between them cannot be excluded.
+    /// takeover exactly between them cannot be excluded. A takeover that completes
+    /// while a suspended creator has not yet read the first directory time also
+    /// cannot be distinguished.
     pub(crate) fn verify(&self) -> Result<(), LockError> {
         match lock_mtime(&self.lock) {
             Ok(mtime) if mtime == self.mtime => Ok(()),
