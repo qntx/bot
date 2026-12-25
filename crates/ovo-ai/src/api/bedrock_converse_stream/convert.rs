@@ -143,7 +143,7 @@ static UNPADDED_BASE64_ENGINE: base64::engine::general_purpose::GeneralPurpose =
 /// the engines check alphabet, length and padding. Used for image data,
 /// redacted reasoning and every schema blob, so one canonical base64 string
 /// is the only blob form inside preparation.
-fn canonical_base64(data: &str) -> Result<String, BedrockPrepareError> {
+pub(super) fn canonical_base64(data: &str) -> Result<String, BedrockPrepareError> {
     if !data.is_ascii() {
         return Err(BedrockPrepareError::InvalidBase64);
     }

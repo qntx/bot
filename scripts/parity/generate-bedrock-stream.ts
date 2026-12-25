@@ -1,0 +1,475 @@
+import { writeFileSync } from "node:fs";
+// Serve binary AWS EventStream frames to the published Bedrock adapter on loopback.
+import { createServer } from "node:http";
+import type { Server } from "node:http";
+
+import { normalizeContext } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Context, Model, SimpleStreamOptions } from "@earendil-works/pi-ai";
+import { stream, streamSimple } from "@earendil-works/pi-ai/api/bedrock-converse-stream";
+import type { BedrockOptions } from "@earendil-works/pi-ai/api/bedrock-converse-stream";
+
+for (const name of Object.keys(process.env)) {
+  if (name.startsWith("AWS_") || name.toLowerCase().includes("proxy")) {
+    Reflect.deleteProperty(process.env, name);
+  }
+}
+
+const model: Model<"bedrock-converse-stream"> = {
+  id: "anthropic.claude-sonnet-4-5-v1:0",
+  name: "Claude Sonnet 4.5",
+  api: "bedrock-converse-stream",
+  provider: "amazon-bedrock",
+  baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com",
+  input: ["text"],
+  cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  reasoning: true,
+  contextWindow: 200_000,
+  maxTokens: 64_000,
+};
+const context: Context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+
+function xor32(left: number, right: number) {
+  let result = 0;
+  let place = 1;
+  let a = left;
+  let b = right;
+  while (a > 0 || b > 0) {
+    if (a % 2 !== b % 2) {
+      result += place;
+    }
+    a = Math.floor(a / 2);
+    b = Math.floor(b / 2);
+    place *= 2;
+  }
+  return result;
+}
+const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) {
+    c = c % 2 === 1 ? xor32(0xedb88320, Math.floor(c / 2)) : Math.floor(c / 2);
+  }
+  return c;
+});
+function crc32(bytes: Buffer) {
+  let c = 0xffffffff;
+  for (const byte of bytes) {
+    const tableValue = crcTable[xor32(c, byte) % 256];
+    if (tableValue === undefined) {
+      throw new Error("crc table index out of range");
+    }
+    c = xor32(tableValue, Math.floor(c / 256));
+  }
+  return 0xffffffff - c;
+}
+function header(name: string, value: string) {
+  const n = Buffer.from(name);
+  const v = Buffer.from(value);
+  const length = Buffer.alloc(2);
+  length.writeUInt16BE(v.length);
+  return Buffer.concat([Buffer.from([n.length]), n, Buffer.from([7]), length, v]);
+}
+function frame(type: string, payload: unknown, messageType = "event", typeHeader = ":event-type") {
+  const body = Buffer.from(JSON.stringify(payload));
+  const headers = Buffer.concat([
+    header(":message-type", messageType),
+    header(typeHeader, type),
+    header(":content-type", "application/json"),
+  ]);
+  const prelude = Buffer.alloc(12);
+  prelude.writeUInt32BE(16 + headers.length + body.length, 0);
+  prelude.writeUInt32BE(headers.length, 4);
+  prelude.writeUInt32BE(crc32(prelude.subarray(0, 8)), 8);
+  const withoutFinalCrc = Buffer.concat([prelude, headers, body]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(withoutFinalCrc));
+  return Buffer.concat([withoutFinalCrc, crc]);
+}
+const event = (type: string, payload: unknown) => frame(type, payload);
+const exception = (type: string, payload: unknown) =>
+  frame(type, payload, "exception", ":exception-type");
+const messageStart = event("messageStart", { role: "assistant" });
+const metadata = (usage: Record<string, unknown>) => event("metadata", { usage });
+const stop = (stopReason: string) => event("messageStop", { stopReason });
+const textDelta = (contentBlockIndex: number, text: string) =>
+  event("contentBlockDelta", { contentBlockIndex, delta: { text } });
+const blockStop = (contentBlockIndex: number) => event("contentBlockStop", { contentBlockIndex });
+
+function split(body: Buffer) {
+  const sizes = [1, 2, 5, 17, 64, 3, 128];
+  const chunks: string[] = [];
+  let offset = 0;
+  for (let index = 0; offset < body.length; index++) {
+    const size = sizes[index % sizes.length];
+    if (size === undefined) {
+      throw new Error("chunk size index out of range");
+    }
+    chunks.push(body.subarray(offset, offset + size).toString("base64"));
+    offset += size;
+  }
+  return chunks;
+}
+function textBody(text: string) {
+  return split(Buffer.from(text));
+}
+
+const interleaved = Buffer.concat([
+  messageStart,
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { text: "think" } },
+  }),
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { signature: "sig" } },
+  }),
+  textDelta(1, "hello"),
+  event("contentBlockStart", {
+    contentBlockIndex: 2,
+    start: { toolUse: { toolUseId: "call-1", name: "read" } },
+  }),
+  event("contentBlockDelta", {
+    contentBlockIndex: 2,
+    delta: { toolUse: { input: '{"path":"fi' } },
+  }),
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { signature: ".2" } },
+  }),
+  textDelta(1, " world"),
+  event("contentBlockDelta", {
+    contentBlockIndex: 2,
+    delta: { toolUse: { input: 'le"}' } },
+  }),
+  blockStop(0),
+  blockStop(1),
+  blockStop(2),
+  stop("tool_use"),
+  metadata({
+    inputTokens: 11,
+    outputTokens: 7,
+    cacheReadInputTokens: 3,
+    cacheWriteInputTokens: 5,
+    totalTokens: 21,
+    cacheDetails: [
+      { ttl: "1h", inputTokens: 2 },
+      { ttl: "5m", inputTokens: 3 },
+    ],
+  }),
+]);
+
+const redacted = Buffer.concat([
+  messageStart,
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { text: "think" } },
+  }),
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { signature: "sig" } },
+  }),
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { redactedContent: "AAECAw==" } },
+  }),
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { redactedContent: "BAU=" } },
+  }),
+  event("contentBlockDelta", {
+    contentBlockIndex: 0,
+    delta: { reasoningContent: { text: "late" } },
+  }),
+  blockStop(0),
+  stop("end_turn"),
+  metadata({ inputTokens: 4, outputTokens: 9 }),
+]);
+
+const simple = Buffer.concat([
+  messageStart,
+  textDelta(0, "hi"),
+  blockStop(0),
+  stop("end_turn"),
+  metadata({ inputTokens: 2, outputTokens: 1, totalTokens: 3 }),
+]);
+
+function stopCase(reason: string) {
+  return Buffer.concat([messageStart, textDelta(0, "x"), blockStop(0), stop(reason)]);
+}
+function exceptionCase(type: string) {
+  return Buffer.concat([
+    messageStart,
+    textDelta(0, "partial"),
+    exception(type, {
+      message: `${type} happened`,
+      originalStatusCode: 432,
+      originalMessage: "original",
+    }),
+  ]);
+}
+
+function rawFrame(type: string, payloadText: string) {
+  const body = Buffer.from(payloadText);
+  const headers = Buffer.concat([
+    header(":message-type", "event"),
+    header(":event-type", type),
+    header(":content-type", "application/json"),
+  ]);
+  const prelude = Buffer.alloc(12);
+  prelude.writeUInt32BE(16 + headers.length + body.length, 0);
+  prelude.writeUInt32BE(headers.length, 4);
+  prelude.writeUInt32BE(crc32(prelude.subarray(0, 8)), 8);
+  const withoutFinalCrc = Buffer.concat([prelude, headers, body]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(withoutFinalCrc));
+  return Buffer.concat([withoutFinalCrc, crc]);
+}
+
+const validPrefix = Buffer.concat([messageStart, textDelta(0, "partial")]);
+const truncatedFrame = event("contentBlockStop", { contentBlockIndex: 0 }).subarray(0, 13);
+const badCrcText = Buffer.from(textDelta(0, "bad"));
+const badCrcLast = badCrcText.at(-1);
+if (badCrcLast === undefined) {
+  throw new Error("bad-crc frame is empty");
+}
+badCrcText[badCrcText.length - 1] = badCrcLast % 2 === 1 ? badCrcLast - 1 : badCrcLast + 1;
+
+type Case = {
+  name: string;
+  chunks: string[];
+  status?: number;
+  contentType?: string;
+  simple?: boolean;
+  abort?: "before";
+};
+const cases: Case[] = [
+  { name: "interleaved-tools-cache", chunks: split(interleaved) },
+  { name: "redacted-reasoning", chunks: split(redacted) },
+  { name: "simple", simple: true, chunks: split(simple) },
+  ...[
+    "end_turn",
+    "stop_sequence",
+    "max_tokens",
+    "model_context_window_exceeded",
+    "tool_use",
+    "content_filter",
+  ].map((reason) => ({ name: `stop-${reason}`, chunks: split(stopCase(reason)) })),
+  {
+    name: "user-start",
+    chunks: split(Buffer.concat([event("messageStart", { role: "user" })])),
+  },
+  {
+    name: "missing-stop",
+    chunks: split(Buffer.concat([messageStart, textDelta(0, "partial"), blockStop(0)])),
+  },
+  {
+    name: "malformed-json",
+    chunks: split(Buffer.concat([messageStart, rawFrame("contentBlockDelta", "{bad")])),
+  },
+  ...[
+    "internalServerException",
+    "modelStreamErrorException",
+    "validationException",
+    "throttlingException",
+    "serviceUnavailableException",
+  ].map((type) => ({ name: `stream-${type}`, chunks: split(exceptionCase(type)) })),
+  {
+    name: "denied-text",
+    status: 403,
+    contentType: "text/plain",
+    chunks: textBody("data retention mode default is not available"),
+  },
+  {
+    name: "denied-json-unknown",
+    status: 403,
+    chunks: textBody(JSON.stringify({ message: "plain denied" })),
+  },
+  {
+    name: "denied-validation-retention",
+    status: 400,
+    chunks: textBody(
+      JSON.stringify({
+        __type: "com.amazonaws.bedrockruntime#ValidationException",
+        message: "data retention mode 'default' is not available for this model",
+      }),
+    ),
+  },
+  {
+    name: "truncated-frame",
+    chunks: split(Buffer.concat([validPrefix, truncatedFrame])),
+  },
+  {
+    name: "bad-crc",
+    chunks: split(Buffer.concat([messageStart, badCrcText])),
+  },
+  { name: "empty", chunks: [] },
+  { name: "abort-before", abort: "before", chunks: split(simple) },
+];
+
+function blobToBase64(value: unknown): unknown {
+  if (value instanceof Uint8Array) {
+    return Buffer.from(value).toString("base64");
+  }
+  if (Array.isArray(value)) {
+    return value.map(blobToBase64);
+  }
+  if (typeof value === "object" && value !== null) {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, entry]) => [key, blobToBase64(entry)]),
+    );
+  }
+  return value;
+}
+type ScrubbedDiagnostic = Omit<NonNullable<AssistantMessage["diagnostics"]>[number], "timestamp">;
+type ScrubbedMessage = Omit<AssistantMessage, "timestamp" | "durationMs" | "diagnostics"> & {
+  diagnostics?: ScrubbedDiagnostic[];
+};
+
+function scrubMessage(message: AssistantMessage): ScrubbedMessage {
+  const { timestamp: _timestamp, durationMs: _durationMs, diagnostics, ...rest } = message;
+  const scrubbed: ScrubbedMessage = { ...rest };
+  if (diagnostics !== undefined) {
+    scrubbed.diagnostics = diagnostics.map((diagnostic) => {
+      const { timestamp: _diagnosticTimestamp, ...entry } = diagnostic;
+      return entry;
+    });
+  }
+  return scrubbed;
+}
+function selectedHeaders(headers: Record<string, string | string[] | undefined>) {
+  const out: Record<string, string> = {};
+  const { authorization } = headers;
+  if (typeof authorization === "string") {
+    out["authorization"] = "<redacted>";
+  }
+  const contentType = headers["content-type"];
+  if (typeof contentType === "string") {
+    out["content-type"] = contentType;
+  }
+  const custom = headers["x-custom"];
+  if (typeof custom === "string") {
+    out["x-custom"] = custom;
+  }
+  const reserved = headers["x-amz-date"];
+  if (typeof reserved === "string") {
+    out["x-amz-date"] = reserved;
+  }
+  return out;
+}
+
+async function capture(test: Case) {
+  const requests: unknown[] = [];
+  const server: Server = createServer((request, response) => {
+    const body: Buffer[] = [];
+    request.on("data", (part: Buffer) => {
+      body.push(part);
+    });
+    request.on("end", () => {
+      requests.push({
+        path: request.url,
+        method: request.method,
+        headers: selectedHeaders(request.headers),
+        body: Buffer.concat(body).toString(),
+      });
+      const status = test.status ?? 200;
+      response.writeHead(status, {
+        "content-type":
+          test.contentType ??
+          (status === 200 ? "application/vnd.amazon.eventstream" : "application/json"),
+        "x-amzn-requestid": `rid-${test.name}`,
+      });
+      for (const chunk of test.chunks) {
+        response.write(Buffer.from(chunk, "base64"));
+      }
+      response.end();
+    });
+  });
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => {
+      resolve();
+    });
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") {
+    throw new Error("loopback server has no port");
+  }
+  const wireModel = { ...model, baseUrl: `http://127.0.0.1:${address.port}` };
+  const controller = new AbortController();
+  if (test.abort === "before") {
+    controller.abort();
+  }
+  const providerEvents: unknown[] = [];
+  const options: BedrockOptions = {
+    apiKey: "synthetic-bedrock-key",
+    bearerToken: "synthetic-bedrock-token",
+    env: { AWS_BEDROCK_FORCE_HTTP1: "1" },
+    signal: controller.signal,
+    headers: {
+      "x-custom": "vector",
+      authorization: "Bearer caller-must-not-win",
+      "x-amz-date": "caller-must-not-win",
+    },
+    onProviderStreamEvent(data) {
+      providerEvents.push(blobToBase64(structuredClone(data)));
+    },
+  };
+  const transcript = normalizeContext(context);
+  let result: ReturnType<typeof stream>;
+  if (test.simple === true) {
+    const simpleOptions: SimpleStreamOptions = { reasoning: "high" };
+    if (options.apiKey !== undefined) {
+      simpleOptions.apiKey = options.apiKey;
+    }
+    if (options.env !== undefined) {
+      simpleOptions.env = options.env;
+    }
+    if (options.signal !== undefined) {
+      simpleOptions.signal = options.signal;
+    }
+    if (options.headers !== undefined) {
+      simpleOptions.headers = options.headers;
+    }
+    if (options.onProviderStreamEvent !== undefined) {
+      simpleOptions.onProviderStreamEvent = options.onProviderStreamEvent;
+    }
+    result = streamSimple(wireModel, transcript, simpleOptions);
+  } else {
+    result = stream(wireModel, transcript, options);
+  }
+  const events: unknown[] = [];
+  const push = result.push.bind(result);
+  result.push = (event) => {
+    if ("partial" in event) {
+      const { partial: snapshot, ...fields } = event;
+      events.push(
+        "contentIndex" in event && event.type.startsWith("toolcall_")
+          ? { ...fields, block: structuredClone(snapshot.content[event.contentIndex]) }
+          : fields,
+      );
+    } else {
+      events.push({ type: event.type, reason: event.reason });
+    }
+    push(event);
+  };
+  const message = scrubMessage(await result.result());
+  await new Promise<void>((resolve) => {
+    server.close(() => {
+      resolve();
+    });
+  });
+  return { ...test, requests, providerEvents, events, message };
+}
+
+const document = {
+  generator: {
+    script: "scripts/parity/generate-bedrock-stream.ts",
+    node: process.version,
+    upstream: "@earendil-works/pi-ai@1.10.0",
+  },
+  model,
+  context,
+  cases: [] as unknown[],
+};
+document.cases.push(...(await Promise.all(cases.map(capture))));
+const target = "vectors/ai/bedrock-stream.json";
+writeFileSync(target, `${JSON.stringify(document, null, 2)}\n`);
+console.log(target, document.cases.length);

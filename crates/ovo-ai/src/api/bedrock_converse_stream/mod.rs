@@ -4,6 +4,9 @@
 //! Transport, signing and provider registration are separate surfaces.
 
 mod convert;
+mod stream;
+
+pub use stream::BedrockConverseStreamApi;
 
 use serde_json::{Map, Value, json};
 
