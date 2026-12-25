@@ -5,6 +5,11 @@ ovo agent harness. It owns the pi-compatible agent-directory layout, path
 rules, atomic file replacement, lock directories, and the persisted
 configuration formats shared with pi.
 
+For the auth, trust, settings, and catalog stores, a writer verifies that its
+lock directory is still the one it created immediately before replacing the
+file. A removed or replaced lock fails the write with a lost-lock error instead
+of overwriting the newer holder's bytes.
+
 The public surface covers:
 
 - `AgentDir`: agent/session/project layout resolution and read-only
