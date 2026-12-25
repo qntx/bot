@@ -55,6 +55,7 @@ jobs:
         target:
           [
             streaming_json,
+            rpc_jsonl,
             schema_coerce,
             sse_parser,
             sse_chunking,

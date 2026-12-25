@@ -6,6 +6,7 @@
  * stream-simple calls. Run with `node scripts/parity/generate-providers.ts`.
  */
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -58,12 +59,27 @@ type ModelsRegistry = {
   ) => { result: () => Promise<unknown> };
 };
 
+type MutableModelsRegistry = ModelsRegistry & {
+  setProvider: (provider: Provider) => void;
+};
+
 function isModelsModule(value: unknown): value is { builtinModels: () => ModelsRegistry } {
   return (
     typeof value === "object" &&
     value !== null &&
     "builtinModels" in value &&
     typeof value.builtinModels === "function"
+  );
+}
+
+function isCreateModelsModule(
+  value: unknown,
+): value is { createModels: (options?: Json) => MutableModelsRegistry } {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "createModels" in value &&
+    typeof value.createModels === "function"
   );
 }
 
@@ -82,8 +98,11 @@ const EXPECTED_PROVIDERS = [
   "azure",
   "baseten",
   "cerebras",
+  "cloudflare-ai-gateway",
+  "cloudflare-workers-ai",
   "deepseek",
   "fireworks",
+  "github-copilot",
   "google",
   "google-vertex",
   "groq",
@@ -470,6 +489,101 @@ async function captureAnthropicFederation(provider: Provider): Promise<Json> {
   }
 }
 
+type WireRequest = {
+  method: string;
+  path: string;
+  headers: Record<string, string>;
+  body: string;
+};
+
+/**
+ * Record one or more identical loopback HTTP requests. SDK and undici transport headers are left
+ * out for the same machine-independence reason as in `captureFetch`; application headers stay
+ * byte-frozen.
+ */
+async function captureWireRequest(
+  invoke: (origin: string) => Promise<unknown>,
+  label: string,
+  times = 1,
+): Promise<WireRequest> {
+  const recorded: WireRequest[] = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => {
+      chunks.push(chunk);
+    });
+    request.on("end", () => {
+      const headers: Record<string, string> = {};
+      for (const [key, raw] of Object.entries(request.headers)) {
+        const value = Array.isArray(raw) ? raw.join(",") : raw;
+        if (
+          value === undefined ||
+          key.startsWith("x-stainless-") ||
+          (key === "user-agent" && value.startsWith("pi/")) ||
+          [
+            "accept-encoding",
+            "accept-language",
+            "cache-control",
+            "connection",
+            "content-length",
+            "host",
+            "pragma",
+            "sec-fetch-mode",
+          ].includes(key)
+        ) {
+          continue;
+        }
+        headers[key] = value;
+      }
+      recorded.push({
+        method: request.method ?? "GET",
+        path: request.url ?? "/",
+        headers,
+        body: Buffer.concat(chunks).toString("utf8"),
+      });
+      response.writeHead(200, { "content-type": "text/event-stream" });
+      response.end(SSE);
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  if (typeof address === "string" || address === null) {
+    throw new Error(`${label}: loopback server has no port`);
+  }
+  try {
+    for (let index = 0; index < times; index += 1) {
+      // oxlint-disable-next-line no-await-in-loop -- repeated requests are sequential by design
+      await invoke(`http://127.0.0.1:${address.port}`);
+    }
+  } finally {
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => (error === undefined ? resolve() : reject(error)));
+    });
+  }
+  const [request, ...repeated] = recorded;
+  if (request === undefined || repeated.length !== times - 1) {
+    throw new Error(`${label}: ${recorded.length} loopback requests, expected ${times}`);
+  }
+  for (const entry of repeated) {
+    if (JSON.stringify(entry) !== JSON.stringify(request)) {
+      throw new Error(`${label}: repeated request differs`);
+    }
+  }
+  return request;
+}
+
+/** Move a catalog base URL to the loopback origin without rewriting its path. */
+function loopbackBaseUrl(baseUrl: string | undefined, origin: string): string {
+  if (baseUrl === undefined) {
+    throw new Error("catalog model has no baseUrl to rebase");
+  }
+  const path = baseUrl.replace(/^https?:\/\/[^/]+/, "");
+  return `${origin}${path}`;
+}
+
 /** Capture one direct-provider request for every chat API a provider serves. */
 async function captureApiRequests(provider: Provider): Promise<Json> {
   const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
@@ -505,6 +619,351 @@ async function captureApiRequests(provider: Provider): Promise<Json> {
     });
   }
   return { context, options, cases: captured };
+}
+
+const copilotToolResult = (image: boolean) => ({
+  role: "toolResult",
+  toolCallId: "c1",
+  toolName: "read",
+  content: image
+    ? [{ type: "image", data: "aGk=", mimeType: "image/png" }]
+    : [{ type: "text", text: "ok" }],
+  isError: false,
+  timestamp: 0,
+});
+
+/**
+ * Copilot's dynamic headers on every chat protocol, plus one non-Copilot control per protocol. Both
+ * sides go through the real adapters against a loopback server, so the frozen headers are the bytes
+ * pi puts on the wire rather than a reconstruction of ovo's own dispatch.
+ */
+async function captureCopilotHeaders(
+  copilot: Provider,
+  controls: Record<string, Provider>,
+): Promise<Json> {
+  const usage = {
+    input: 0,
+    output: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 0,
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+  };
+  const user = { role: "user", content: "hi", timestamp: 0 };
+  const assistant = {
+    role: "assistant",
+    content: [{ type: "toolCall", id: "c1", name: "read", arguments: { path: "a" } }],
+    api: "openai-completions",
+    provider: "github-copilot",
+    model: "m",
+    usage,
+    stopReason: "toolUse",
+    timestamp: 0,
+  };
+  const scenarios = [
+    { name: "empty", context: { messages: [] }, apiKey: "sk-test" },
+    {
+      name: "oauth-shaped-token",
+      context: { messages: [] },
+      apiKey: "sk-ant-oat-test",
+    },
+    { name: "user-last", context: { messages: [user] }, apiKey: "sk-test" },
+    {
+      name: "after-tool",
+      context: { messages: [user, assistant, copilotToolResult(false)] },
+      apiKey: "sk-test",
+    },
+    {
+      name: "tool-image",
+      context: { messages: [user, assistant, copilotToolResult(true)] },
+      apiKey: "sk-test",
+    },
+  ];
+  const preferredModel: Record<string, string> = {
+    "anthropic-messages": "claude-haiku-4.5",
+    "openai-completions": "gemini-4-carbon",
+    "openai-responses": "grok-4.5",
+  };
+  const cases: Json[] = [];
+  for (const [api, controlProvider] of Object.entries(controls)) {
+    const wanted = preferredModel[api];
+    if (wanted === undefined) {
+      throw new Error(`github-copilot/${api}: no preferred model recorded`);
+    }
+    const model = copilot.getModels().find((entry) => entry.api === api && entry.id === wanted);
+    if (model === undefined) {
+      throw new Error(`github-copilot/${api}: catalog lacks ${wanted}`);
+    }
+    for (const scenario of scenarios) {
+      // oxlint-disable-next-line no-await-in-loop -- one loopback capture per scenario, in order
+      const request = await captureWireRequest(async (origin) => {
+        const target = {
+          ...model,
+          baseUrl: loopbackBaseUrl(model.baseUrl, origin),
+        };
+        await copilot
+          .stream(target, scenario.context, { apiKey: scenario.apiKey, maxRetries: 0 })
+          .result();
+      }, `github-copilot/${api}/${scenario.name}`);
+      cases.push({
+        name: `${api}-${scenario.name}`,
+        control: false,
+        provider: "github-copilot",
+        api,
+        modelId: model.id,
+        modelBaseUrl: model.baseUrl ?? null,
+        context: scenario.context,
+        apiKey: scenario.apiKey,
+        method: request.method,
+        path: request.path,
+        requestHeaders: request.headers,
+        requestBody: request.body,
+      });
+    }
+
+    const controlModel = controlProvider.getModels().find((entry) => entry.api === api);
+    if (controlModel === undefined) {
+      throw new Error(`${controlProvider.id}: no ${api} control model`);
+    }
+    const controlContext = scenarios[0]?.context;
+    // oxlint-disable-next-line no-await-in-loop -- one loopback control per protocol, in order
+    const request = await captureWireRequest(async (origin) => {
+      const target = {
+        ...controlModel,
+        baseUrl: loopbackBaseUrl(controlModel.baseUrl, origin),
+      };
+      await controlProvider
+        .stream(target, controlContext, { apiKey: "sk-test", maxRetries: 0 })
+        .result();
+    }, `${controlProvider.id}/${api}/control`);
+    cases.push({
+      name: `${api}-control`,
+      control: true,
+      provider: controlProvider.id,
+      api,
+      modelId: controlModel.id,
+      modelBaseUrl: controlModel.baseUrl ?? null,
+      context: controlContext,
+      apiKey: "sk-test",
+      method: request.method,
+      path: request.path,
+      requestHeaders: request.headers,
+      requestBody: request.body,
+    });
+  }
+  return { cases };
+}
+
+/**
+ * Cloudflare routes through pi's real `Models` auth resolution. The inputs deliberately mix stored
+ * credentials and ambient env per field; the frozen wire shows the materialized endpoint and the
+ * auth header shape that leaves the process.
+ */
+async function captureCloudflareRoutes(gateway: Provider, workers: Provider): Promise<Json> {
+  const module: unknown = await import(import.meta.resolve("@earendil-works/pi-ai/models"));
+  if (!isCreateModelsModule(module)) {
+    throw new Error("pi-ai models module has no createModels");
+  }
+  const context = { messages: [{ role: "user", content: "hi", timestamp: 0 }] };
+  const storedIds = {
+    CLOUDFLARE_ACCOUNT_ID: "stored-account",
+    CLOUDFLARE_GATEWAY_ID: "stored-gateway",
+  };
+  const ambientIds = {
+    CLOUDFLARE_ACCOUNT_ID: "ambient-account",
+    CLOUDFLARE_GATEWAY_ID: "ambient-gateway",
+  };
+  const storedCredential = {
+    type: "api_key",
+    key: "stored-token",
+    env: storedIds,
+  };
+  type RouteDefinition = {
+    name: string;
+    provider: Provider;
+    api: string;
+    credential: Json;
+    env: Json;
+    options: Json;
+    repeat?: number;
+    streamMethod?: "stream" | "streamSimple";
+  };
+  const definitions: RouteDefinition[] = [
+    {
+      name: "gateway-anthropic-stored",
+      provider: gateway,
+      api: "anthropic-messages",
+      credential: storedCredential,
+      env: {},
+      options: {},
+      repeat: 2,
+    },
+    {
+      name: "gateway-anthropic-stored-simple",
+      provider: gateway,
+      api: "anthropic-messages",
+      credential: storedCredential,
+      env: {},
+      options: {},
+      streamMethod: "streamSimple",
+    },
+    {
+      name: "gateway-completions-stored-key-ambient-ids",
+      provider: gateway,
+      api: "openai-completions",
+      credential: { type: "api_key", key: "stored-token" },
+      env: ambientIds,
+      options: {},
+    },
+    {
+      name: "gateway-responses-ambient-key-stored-ids",
+      provider: gateway,
+      api: "openai-responses",
+      credential: { type: "api_key", env: storedIds },
+      env: { CLOUDFLARE_API_KEY: "ambient-token" },
+      options: {},
+    },
+    {
+      name: "gateway-anthropic-caller-headers",
+      provider: gateway,
+      api: "anthropic-messages",
+      credential: storedCredential,
+      env: {},
+      options: {
+        headers: {
+          "cf-aig-authorization": "Bearer caller-token",
+          Authorization: "Bearer caller-authorization",
+          "x-api-key": "caller-key",
+        },
+      },
+    },
+    {
+      name: "gateway-anthropic-request-key-suppressed",
+      provider: gateway,
+      api: "anthropic-messages",
+      credential: storedCredential,
+      env: {},
+      options: {
+        apiKey: "request-token",
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: "request-account",
+          CLOUDFLARE_GATEWAY_ID: "request-gateway",
+        },
+      },
+    },
+    {
+      name: "gateway-completions-request-env-wins",
+      provider: gateway,
+      api: "openai-completions",
+      credential: storedCredential,
+      env: {},
+      options: {
+        env: {
+          CLOUDFLARE_ACCOUNT_ID: "request-account",
+          CLOUDFLARE_GATEWAY_ID: "request-gateway",
+        },
+      },
+    },
+    {
+      name: "workers-completions-stored-key-ambient-account",
+      provider: workers,
+      api: "openai-completions",
+      credential: { type: "api_key", key: "stored-token" },
+      env: ambientIds,
+      options: {},
+    },
+  ];
+  const cases: Json[] = [];
+  for (const definition of definitions) {
+    const model = definition.provider.getModels().find((entry) => entry.api === definition.api);
+    if (model === undefined) {
+      throw new Error(`${definition.provider.id}: no ${definition.api} model`);
+    }
+    const { credential } = definition;
+    const memoryStore = {
+      // oxlint-disable-next-line require-await -- the store reads an in-memory credential
+      read: async (providerId: string) =>
+        providerId === definition.provider.id ? credential : undefined,
+      // oxlint-disable-next-line require-await -- the store lists an in-memory credential
+      list: async () => [{ providerId: definition.provider.id, type: credential["type"] }],
+      modify: async (_providerId: string, modify: (current: unknown) => unknown) =>
+        await modify(credential),
+      // oxlint-disable-next-line require-await -- the in-memory delete has no work
+      delete: async () => undefined,
+    };
+    const caseEnv = definition.env;
+    const registry = module.createModels({
+      credentials: memoryStore,
+      authContext: {
+        // oxlint-disable-next-line require-await -- the context reads an in-memory snapshot
+        env: async (name: string) => {
+          const value = caseEnv[name];
+          return typeof value === "string" && value.length > 0 ? value : undefined;
+        },
+        // oxlint-disable-next-line require-await -- Cloudflare resolution reads no files
+        fileExists: async () => false,
+      },
+    });
+    registry.setProvider(definition.provider);
+    // oxlint-disable-next-line no-await-in-loop -- one loopback capture per route case, in order
+    const request = await captureWireRequest(
+      async (origin) => {
+        const target = {
+          ...model,
+          baseUrl: loopbackBaseUrl(model.baseUrl, origin),
+        };
+        const options = { maxRetries: 0, ...definition.options };
+        const stream =
+          definition.streamMethod === "streamSimple"
+            ? registry.streamSimple(target, context, options)
+            : registry.stream(target, context, options);
+        await stream.result();
+      },
+      `${definition.provider.id}/${definition.name}`,
+      definition.repeat ?? 1,
+    );
+    cases.push({
+      name: definition.name,
+      provider: definition.provider.id,
+      api: definition.api,
+      modelId: model.id,
+      modelBaseUrl: model.baseUrl ?? null,
+      context,
+      env: definition.env,
+      credential: definition.credential,
+      options: definition.options,
+      repeat: definition.repeat ?? 1,
+      streamMethod: definition.streamMethod ?? "stream",
+      method: request.method,
+      path: request.path,
+      requestHeaders: request.headers,
+    });
+  }
+  const directModel = gateway.getModels().find((entry) => entry.api === "anthropic-messages");
+  if (directModel === undefined) {
+    throw new Error("cloudflare-ai-gateway: no anthropic-messages direct model");
+  }
+  const directRequest = await captureWireRequest(async (origin) => {
+    const target = {
+      ...directModel,
+      baseUrl: loopbackBaseUrl(directModel.baseUrl, origin),
+    };
+    await gateway.stream(target, context, { apiKey: "sk-test", maxRetries: 0 }).result();
+  }, "cloudflare-ai-gateway/direct-unresolved");
+  return {
+    cases,
+    directUnresolved: {
+      provider: gateway.id,
+      api: "anthropic-messages",
+      modelId: directModel.id,
+      modelBaseUrl: directModel.baseUrl ?? null,
+      context,
+      apiKey: "sk-test",
+      method: directRequest.method,
+      path: directRequest.path,
+      requestHeaders: directRequest.headers,
+    },
+  };
 }
 
 /**
@@ -776,6 +1235,71 @@ const ANTHROPIC_CASES: EnvCase[] = [
   ],
 ];
 
+/** Cloudflare's independent key/account/gateway resolution branches. */
+const CLOUDFLARE_CASES: EnvCase[] = [
+  [
+    "ambient-all",
+    {
+      KEY: "ambient-key",
+      CLOUDFLARE_ACCOUNT_ID: "ambient-account",
+      CLOUDFLARE_GATEWAY_ID: "ambient-gateway",
+    },
+    undefined,
+  ],
+  [
+    "stored-key-ambient-ids",
+    { CLOUDFLARE_ACCOUNT_ID: "ambient-account", CLOUDFLARE_GATEWAY_ID: "ambient-gateway" },
+    { type: "api_key", key: "stored-key" },
+  ],
+  [
+    "ambient-key-stored-ids",
+    { KEY: "ambient-key" },
+    {
+      type: "api_key",
+      env: { CLOUDFLARE_ACCOUNT_ID: "stored-account", CLOUDFLARE_GATEWAY_ID: "stored-gateway" },
+    },
+  ],
+  [
+    "empty-stored-key-no-fallback",
+    {
+      KEY: "ambient-key",
+      CLOUDFLARE_ACCOUNT_ID: "ambient-account",
+      CLOUDFLARE_GATEWAY_ID: "ambient-gateway",
+    },
+    {
+      type: "api_key",
+      key: "",
+      env: { CLOUDFLARE_ACCOUNT_ID: "stored-account", CLOUDFLARE_GATEWAY_ID: "stored-gateway" },
+    },
+  ],
+  [
+    "empty-stored-account-no-fallback",
+    {
+      KEY: "ambient-key",
+      CLOUDFLARE_ACCOUNT_ID: "ambient-account",
+      CLOUDFLARE_GATEWAY_ID: "ambient-gateway",
+    },
+    {
+      type: "api_key",
+      key: "stored-key",
+      env: { CLOUDFLARE_ACCOUNT_ID: "", CLOUDFLARE_GATEWAY_ID: "stored-gateway" },
+    },
+  ],
+  [
+    "empty-stored-gateway-no-fallback",
+    {
+      KEY: "ambient-key",
+      CLOUDFLARE_ACCOUNT_ID: "ambient-account",
+      CLOUDFLARE_GATEWAY_ID: "ambient-gateway",
+    },
+    {
+      type: "api_key",
+      key: "stored-key",
+      env: { CLOUDFLARE_ACCOUNT_ID: "stored-account", CLOUDFLARE_GATEWAY_ID: "" },
+    },
+  ],
+];
+
 const ADC_HOME = "/home/vertex-adc";
 const ADC_ENV = { HOME: ADC_HOME };
 const ADC_DEFAULT = `${ADC_HOME}/.config/gcloud/application_default_credentials.json`;
@@ -848,8 +1372,11 @@ const PRIMARY_KEY: Record<string, string> = {
   azure: "AZURE_OPENAI_API_KEY",
   baseten: "BASETEN_API_KEY",
   cerebras: "CEREBRAS_API_KEY",
+  "cloudflare-ai-gateway": "CLOUDFLARE_API_KEY",
+  "cloudflare-workers-ai": "CLOUDFLARE_API_KEY",
   deepseek: "DEEPSEEK_API_KEY",
   fireworks: "FIREWORKS_API_KEY",
+  "github-copilot": "COPILOT_GITHUB_TOKEN",
   google: "GEMINI_API_KEY",
   "google-vertex": "GOOGLE_CLOUD_API_KEY",
   groq: "GROQ_API_KEY",
@@ -952,12 +1479,23 @@ function forProvider(env: Json, provider: string): Json {
 }
 
 const cases: Json[] = [];
+const providersById = new Map(builtin.map((provider) => [provider.id, provider]));
+const controlProvider = (id: string): Provider => {
+  const provider = providersById.get(id);
+  if (provider === undefined) {
+    throw new Error(`builtinProviders() lacks control provider ${id}`);
+  }
+  return provider;
+};
 for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
   const { apiKey } = provider.auth;
   const resolutions: Json[] = [];
   for (const [name, rawEnv, credential, files] of [
     ...COMMON_CASES,
     ...(provider.id === "anthropic" ? ANTHROPIC_CASES : []),
+    ...(provider.id === "cloudflare-ai-gateway" || provider.id === "cloudflare-workers-ai"
+      ? CLOUDFLARE_CASES
+      : []),
     ...(provider.id === "google-vertex" ? VERTEX_CASES : []),
     ...(QWEN_ALIAS_CASES[provider.id] ?? []),
   ]) {
@@ -996,6 +1534,20 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
       ? null
       : // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
         await captureApiRequests(provider);
+  const cloudflareRoutes =
+    provider.id === "cloudflare-ai-gateway"
+      ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
+        await captureCloudflareRoutes(provider, controlProvider("cloudflare-workers-ai"))
+      : undefined;
+  const copilotHeaders =
+    provider.id === "github-copilot"
+      ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
+        await captureCopilotHeaders(provider, {
+          "anthropic-messages": controlProvider("anthropic"),
+          "openai-completions": controlProvider("deepseek"),
+          "openai-responses": controlProvider("openai"),
+        })
+      : undefined;
   const openCodeHeaders =
     provider.id === "opencode" || provider.id === "opencode-go"
       ? // oxlint-disable-next-line no-await-in-loop -- one provider's captures at a time, in order
@@ -1010,6 +1562,8 @@ for (const provider of builtin.filter((entry) => registered.has(entry.id))) {
     oauth: provider.auth.oauth?.name ?? null,
     resolutions,
     apiRequests,
+    ...(cloudflareRoutes === undefined ? {} : { cloudflareRoutes }),
+    ...(copilotHeaders === undefined ? {} : { copilotHeaders }),
     ...(openCodeHeaders === undefined ? {} : { openCodeHeaders }),
   });
 }

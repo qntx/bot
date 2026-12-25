@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
 use super::convert::from_claude_code_name;
-use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_oauth_token};
+use super::{AnthropicMessagesSettings, AnthropicOptions, build_request, is_claude_oauth_token};
 use crate::api::constrained_sampling::is_strict_tool_limit_error_message;
 use crate::api::stream_support::{
     PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
@@ -201,7 +201,8 @@ async fn run(
     if !federated && !has_request_auth(base) {
         return Err(format!("No API key for provider: {}", model.provider));
     }
-    let oauth = is_oauth_token(
+    let oauth = is_claude_oauth_token(
+        model,
         base.api_key
             .as_ref()
             .map_or_default(ExposeSecret::expose_secret),

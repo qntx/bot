@@ -10,6 +10,7 @@ use ovo_harness::{AgentSession, AgentSessionRuntime, RebindSession, SessionEvent
 use tokio::sync::watch;
 
 use crate::event_json::to_json_event;
+use crate::jsonl::JsonlEncoder;
 use crate::output::{StdoutWriteError, StdoutWriter};
 
 /// The print output mode.
@@ -266,9 +267,7 @@ async fn write_session_event(
     event: &SessionEvent,
 ) -> Result<(), ForwardError> {
     let projected = to_json_event(event)?;
-    let mut line = ovo_ai::json::to_string(&projected)?;
-    line.push('\n');
-    writer.write(line).await?;
+    writer.write(JsonlEncoder::encode(&projected)?).await?;
     Ok(())
 }
 
@@ -379,15 +378,13 @@ fn listen(
     force_exit: ForceExit,
 ) -> std::io::Result<(watch::Receiver<u8>, tokio::task::JoinHandle<()>)> {
     use tokio::signal::unix::{SignalKind, signal};
-    let mut term = signal(SignalKind::terminate())?;
-    let mut hup = signal(SignalKind::hangup())?;
+    let mut shutdown = crate::rpc::shutdown_signals()?;
     let mut int = signal(SignalKind::interrupt())?;
     let (sender, code) = watch::channel(0);
     let task = handle.spawn(async move {
         loop {
             let exit = tokio::select! {
-                _ = term.recv() => 143,
-                _ = hup.recv() => 129,
+                Some(signal) = shutdown.next() => signal.code(),
                 _ = int.recv() => 130,
             };
             if sender.send_replace(exit) != 0 {
@@ -430,9 +427,7 @@ async fn run_prompts(
             .read_session(|manager| manager.session().header().as_map().clone())
             .await
             .map_err(|error| ForwardError::Prompt(error.to_string()))?;
-        let mut line = ovo_ai::json::to_string(&header)?;
-        line.push('\n');
-        writer.write(line).await?;
+        writer.write(JsonlEncoder::encode(&header)?).await?;
         writer.drain().await?;
         Some(Arc::new(tokio::sync::Mutex::new(Some(
             runtime.session().subscribe(),

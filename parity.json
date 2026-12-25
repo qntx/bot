@@ -428,8 +428,11 @@
         "packages/ai/src/providers/anthropic.ts",
         "packages/ai/src/providers/baseten.ts",
         "packages/ai/src/providers/cerebras.ts",
+        "packages/ai/src/providers/cloudflare-ai-gateway.ts",
+        "packages/ai/src/providers/cloudflare-workers-ai.ts",
         "packages/ai/src/providers/deepseek.ts",
         "packages/ai/src/providers/fireworks.ts",
+        "packages/ai/src/providers/github-copilot.ts",
         "packages/ai/src/providers/google.ts",
         "packages/ai/src/providers/google-vertex.ts",
         "packages/ai/src/providers/groq.ts",
@@ -459,6 +462,8 @@
         "packages/ai/src/providers/zai.ts",
         "packages/ai/src/providers/zai-coding-cn.ts",
         "packages/ai/src/providers/opencode-headers.ts",
+        "packages/ai/src/providers/cloudflare-auth.ts",
+        "packages/ai/src/providers/cloudflare-stream.ts",
         "packages/ai/src/auth/helpers.ts"
       ],
       "vectors": ["vectors/ai/providers.json"],
@@ -467,7 +472,42 @@
       "audit": {
         "round": 1,
         "status": "missing",
-        "issues": [221, 250, 256, 268, 270, 271]
+        "issues": [221, 250, 256, 270, 271]
+      }
+    },
+    {
+      "id": "AI-API-COPILOT-HEADERS",
+      "upstream": [
+        "packages/ai/src/providers/github-copilot.ts",
+        "packages/ai/src/api/github-copilot-headers.ts",
+        "packages/ai/src/api/anthropic-messages.ts",
+        "packages/ai/src/api/openai-completions.ts",
+        "packages/ai/src/api/openai-responses.ts"
+      ],
+      "vectors": ["vectors/ai/providers.json"],
+      "rust": ["crates/ovo-ai/tests/it/providers.rs"],
+      "classes": ["sdk-headers"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "AI-API-CLOUDFLARE",
+      "upstream": [
+        "packages/ai/src/providers/cloudflare-ai-gateway.ts",
+        "packages/ai/src/providers/cloudflare-workers-ai.ts",
+        "packages/ai/src/providers/cloudflare-auth.ts",
+        "packages/ai/src/providers/cloudflare-stream.ts"
+      ],
+      "vectors": ["vectors/ai/providers.json"],
+      "rust": ["crates/ovo-ai/tests/it/providers.rs"],
+      "classes": ["sdk-headers"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
       }
     },
     {
@@ -1167,6 +1207,34 @@
         "round": 1,
         "status": "partial",
         "issues": [338]
+      }
+    },
+    {
+      "id": "RPC-FRAMING",
+      "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
+      "vectors": [],
+      "rust": ["crates/ovo-rpc/tests/jsonl.rs"],
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
+    },
+    {
+      "id": "RPC-SHUTDOWN",
+      "upstream": [
+        "packages/coding-agent/src/modes/rpc/rpc-mode.ts",
+        "packages/coding-agent/src/modes/rpc/rpc-types.ts",
+        "packages/coding-agent/src/core/output-guard.ts"
+      ],
+      "vectors": [],
+      "rust": ["crates/ovo-cli/tests/rpc_shutdown.rs"],
+      "classes": ["engine-error-text", "input-limits"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
       }
     },
     {

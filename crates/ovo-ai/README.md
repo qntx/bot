@@ -17,8 +17,9 @@ vectors.
 
 ## Providers and protocols
 
-The crate ships 36 built-in providers — `ant-ling`, `anthropic`,
-`azure`, `baseten`, `cerebras`, `deepseek`, `fireworks`, `google`,
+The crate ships 39 built-in providers — `ant-ling`, `anthropic`,
+`azure`, `baseten`, `cerebras`, `cloudflare-ai-gateway`,
+`cloudflare-workers-ai`, `deepseek`, `fireworks`, `github-copilot`, `google`,
 `google-vertex`, `groq`, `huggingface`, `kimi-coding`, `meta`, `minimax`,
 `minimax-cn`, `mistral`, `moonshotai`, `moonshotai-cn`, `nvidia`, `openai`,
 `opencode`, `opencode-go`, `openrouter`, `qwen-token-plan`,
@@ -43,6 +44,22 @@ across concurrent requests, and renews it with the Anthropic SDK thresholds.
 Assertions are limited to 16 KiB of UTF-16 text, exchange responses to 1 MiB,
 and the whole exchange to 15 seconds; cancellation and malformed or denied
 inputs stop before inference. SDK profile discovery stays disabled.
+
+GitHub Copilot chat models use `COPILOT_GITHUB_TOKEN` and dispatch the
+Anthropic Messages, OpenAI Completions and OpenAI Responses protocols. The
+adapters send Copilot's per-request initiator, intent and vision headers on
+each protocol; on Anthropic the Copilot bearer-token branch runs before
+Claude OAuth handling, so Claude identity headers and tool renaming stay off.
+
+The Cloudflare providers resolve `CLOUDFLARE_API_KEY`,
+`CLOUDFLARE_ACCOUNT_ID` and, for AI Gateway only, `CLOUDFLARE_GATEWAY_ID`
+independently from a stored credential first and the injected environment
+second. Workers AI sends the resolved key as ordinary bearer auth. AI Gateway
+sends `cf-aig-authorization` while suppressing the protocol's default
+`Authorization` and `x-api-key` headers unless the caller explicitly overrides
+them. Request dispatch materializes account and gateway placeholders in each
+catalog URL from the effective request environment without mutating the
+catalog model.
 
 The `mistral` provider resolves the request key, stored credential or
 `MISTRAL_API_KEY` in that order. It streams text, thinking, interleaved tool

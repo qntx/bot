@@ -634,7 +634,7 @@ pub fn collect_paths(dir: &Path, out: &mut Vec<PathBuf>) {
 /// stat command`). Zombies are dead: in a container whose init does not
 /// reap, a killed tool's processes stay as zombies, which `kill -0` still
 /// reports as present.
-fn live_group_members(group: i64) -> Vec<String> {
+pub(super) fn live_group_members(group: i64) -> Vec<String> {
     // A missing `ps` must fail the test, not read as "no survivors".
     let ps = Command::new("ps")
         .args(["-eo", "pid,pgid,stat,args"])
