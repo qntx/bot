@@ -1690,6 +1690,9 @@
 			},
 			"options": {
 				"headers": {
+					"1": "one",
+					"2": "two",
+					"10": "ten",
 					"Authorization": "Bearer interactions-test-token",
 					"x-first": "one",
 					"user-agent": "override-agent/2.0",
@@ -1707,6 +1710,9 @@
 				"url": "https://generativelanguage.googleapis.com/v1beta/interactions:createPerUserQuota",
 				"method": "POST",
 				"headers": {
+					"1": "one",
+					"2": "two",
+					"10": "ten",
 					"content-type": "application/json",
 					"Authorization": "Bearer interactions-test-token",
 					"x-first": "one",
@@ -1714,6 +1720,9 @@
 					"X-Last": "two"
 				},
 				"headerOrder": [
+					"1",
+					"2",
+					"10",
 					"content-type",
 					"Authorization",
 					"x-first",

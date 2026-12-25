@@ -704,7 +704,10 @@ async fn google_interactions_preserves_header_order_on_the_wire() {
         "user-agent": "override-agent/2.0",
         "accept": null,
         "x-trim": " \ttrimmed\t ",
-        "X-Last": "two"
+        "X-Last": "two",
+        "2": "two",
+        "1": "one",
+        "10": "ten"
     }))
     .ok();
     let message = api
@@ -717,7 +720,11 @@ async fn google_interactions_preserves_header_order_on_the_wire() {
         .unwrap_or_else(|e| panic!("header-order server join: {e}"));
     let request_text = String::from_utf8_lossy(&request);
     let head = request_text.split("\r\n\r\n").next().unwrap_or_default();
+    let lines = head.lines().collect::<Vec<_>>();
     let positions = [
+        "1:",
+        "2:",
+        "10:",
         "content-type:",
         "authorization:",
         "x-first:",
@@ -728,7 +735,9 @@ async fn google_interactions_preserves_header_order_on_the_wire() {
     ]
     .into_iter()
     .map(|name| {
-        head.find(name)
+        lines
+            .iter()
+            .position(|line| line.starts_with(name))
             .unwrap_or_else(|| panic!("missing {name} in\n{head}"))
     })
     .collect::<Vec<_>>();

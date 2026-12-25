@@ -41,8 +41,8 @@ pub(super) fn request_policy(options: &StreamOptions) -> RequestPolicy {
 
 /// String-valued request headers as name/value pairs.
 pub(super) fn header_pairs(headers: &Map<String, Value>) -> Vec<(&str, &str)> {
-    headers
-        .iter()
+    crate::json::js_entries(headers)
+        .into_iter()
         .filter_map(|(name, value)| {
             value
                 .as_str()
@@ -54,8 +54,8 @@ pub(super) fn header_pairs(headers: &Map<String, Value>) -> Vec<(&str, &str)> {
 /// Validate request headers the way constructing fetch `Headers` with
 /// `append` does. The error text carries no secret header value.
 pub(super) fn validate_fetch_headers(headers: &Map<String, Value>) -> Result<(), String> {
-    for (name, value) in headers
-        .iter()
+    for (name, value) in crate::json::js_entries(headers)
+        .into_iter()
         .filter_map(|(name, value)| value.as_str().map(|v| (name.as_str(), v)))
     {
         if let Some(error) = byte_string_error(name).or_else(|| byte_string_error(value)) {

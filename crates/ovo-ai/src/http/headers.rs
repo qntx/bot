@@ -168,14 +168,15 @@ pub type ProviderHeaders = Map<String, Value>;
 
 /// `providerHeadersToRecord`: later sources override; a `null` removes
 /// the name; the surviving entry keeps its last-written display case.
-/// `undefined` when nothing is left.
+/// Iteration follows JavaScript object property order. `undefined` when
+/// nothing is left.
 #[must_use]
 pub fn provider_headers_to_record(
     sources: &[Option<&ProviderHeaders>],
 ) -> Option<Map<String, Value>> {
     let mut merged: Vec<(String, (String, String))> = Vec::new();
     for source in sources.iter().copied().flatten() {
-        for (name, value) in source {
+        for (name, value) in crate::json::js_entries(source) {
             let normalized = name.to_lowercase();
             merged.retain(|(k, _)| k != &normalized);
             if let Some(v) = value.as_str() {
@@ -186,9 +187,15 @@ pub fn provider_headers_to_record(
     if merged.is_empty() {
         return None;
     }
-    let mut out = Map::new();
+    let mut unordered = Map::new();
     for (_, (display, value)) in merged {
-        out.insert(display, Value::String(value));
+        unordered.insert(display, Value::String(value));
+    }
+    // `Object.fromEntries` exposes canonical array-index names in numeric
+    // order before the remaining insertion-ordered names.
+    let mut out = Map::new();
+    for (name, value) in crate::json::js_entries(&unordered) {
+        out.insert(name.clone(), value.clone());
     }
     Some(out)
 }
@@ -198,7 +205,6 @@ mod tests {
     #[cfg(feature = "http")]
     use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
-    #[cfg(feature = "http")]
     use super::*;
 
     #[cfg(feature = "http")]
@@ -242,5 +248,17 @@ mod tests {
         assert_eq!(get_view.get("ALPHA"), Some("a, b"));
         assert_eq!(get_view.get("set-cookie"), Some("x=1, y=2"));
         assert_eq!(get_view.get("x-latin"), Some("café"));
+    }
+
+    #[test]
+    fn provider_headers_expose_javascript_numeric_key_order() {
+        let mut caller = Map::new();
+        caller.insert(String::from("zeta"), Value::from("z"));
+        caller.insert(String::from("2"), Value::from("two"));
+        caller.insert(String::from("10"), Value::from("ten"));
+        caller.insert(String::from("1"), Value::from("one"));
+        let merged = provider_headers_to_record(&[Some(&caller)]).unwrap_or_default();
+        let keys = merged.keys().map(String::as_str).collect::<Vec<_>>();
+        assert_eq!(keys, ["1", "2", "10", "zeta"]);
     }
 }
