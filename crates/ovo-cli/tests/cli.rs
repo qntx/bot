@@ -309,26 +309,38 @@ fn rpc_state_is_local_and_bad_records_do_not_stop_dispatch() {
         .map(|line| serde_json::from_str(line).expect("response"))
         .collect();
     assert_eq!(rows.len(), 9);
-    for (i, row) in rows[..7].iter().enumerate() {
+    let mut invalid = 0;
+    let mut syntax = 0;
+    for row in rows.iter().filter(|row| row["command"] == "parse") {
         let error = row["error"].as_str().expect("error");
         assert!(error.starts_with("Failed to parse command: "));
-        if i >= 2 {
-            assert_eq!(error, "Failed to parse command: Invalid command envelope");
+        if error == "Failed to parse command: Invalid command envelope" {
+            invalid += 1;
+        } else {
+            assert_ne!(error, "Failed to parse command: ");
+            syntax += 1;
         }
         assert_eq!(
             *row,
             serde_json::json!({"type":"response","success":false,"command":"parse","error":error})
         );
     }
+    assert_eq!((invalid, syntax), (5, 2));
+    let response = |command: &str| {
+        rows.iter()
+            .find(|row| row["command"] == command)
+            .expect("response")
+    };
     assert_eq!(
-        rows[7],
+        *response("other"),
         serde_json::json!({"type":"response","id":"a","command":"other","success":false,"error":"Unknown command: other"})
     );
-    let data = &rows[8]["data"];
+    let state = response("get_state");
+    let data = &state["data"];
     assert_eq!(data["model"]["id"], "faux-1");
     assert!(data["sessionId"].is_string());
     assert_eq!(
-        rows[8],
+        *state,
         serde_json::json!({
             "id":"🐈\u{2028}\u{2029}","type":"response","command":"get_state","success":true,
             "data":{"model":data["model"],"thinkingLevel":"off","isStreaming":false,"isCompacting":false,
