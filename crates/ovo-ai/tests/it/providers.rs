@@ -1662,6 +1662,118 @@ async fn cloudflare_missing_ids_make_no_http() {
     );
 }
 
+async fn cloudflare_empty_stored_key_makes_no_http() {
+    let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    credentials
+        .modify(
+            "cloudflare-ai-gateway",
+            Box::new(move |_| {
+                Box::pin(async move {
+                    Some(Credential::ApiKey(ApiKeyCredential {
+                        key: Some(secrecy::SecretString::from(String::new())),
+                        env: json!({
+                            "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                            "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+                        })
+                        .as_object()
+                        .cloned(),
+                    }))
+                })
+            }),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("store empty key: {error}"));
+    let ambient: Arc<dyn Env> = Arc::new(MapEnv::new([
+        (String::from("CLOUDFLARE_API_KEY"), String::from("ambient-token")),
+        (
+            String::from("CLOUDFLARE_ACCOUNT_ID"),
+            String::from("ambient-account"),
+        ),
+        (
+            String::from("CLOUDFLARE_GATEWAY_ID"),
+            String::from("ambient-gateway"),
+        ),
+    ]));
+    let mut create = CreateModelsOptions::default();
+    create.credentials = Some(credentials);
+    create.env = Some(ambient);
+    create.file_read = Some(no_files());
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let mut model = models
+        .get_models(Some("cloudflare-ai-gateway"))
+        .into_iter()
+        .find(|model| model.api.as_str() == "anthropic-messages")
+        .unwrap_or_else(|| panic!("cloudflare anthropic model"));
+    let server = serve_sse().await;
+    model.base_url = local_model_base_url(&server, &model.base_url, "cloudflare-ai-gateway");
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut options = StreamOptions::default();
+    options.max_retries = Some(0);
+    let message = models.stream(&model, &context, Some(options)).result().await;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Provider is not configured: cloudflare-ai-gateway"),
+        "empty stored key error"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "empty stored key fell back to ambient auth and produced HTTP"
+    );
+}
+
+async fn cloudflare_denied_store_makes_no_http() {
+    let ambient: Arc<dyn Env> = Arc::new(MapEnv::new([
+        (String::from("CLOUDFLARE_API_KEY"), String::from("ambient-token")),
+        (
+            String::from("CLOUDFLARE_ACCOUNT_ID"),
+            String::from("ambient-account"),
+        ),
+        (
+            String::from("CLOUDFLARE_GATEWAY_ID"),
+            String::from("ambient-gateway"),
+        ),
+    ]));
+    let mut create = CreateModelsOptions::default();
+    create.credentials = Some(Arc::new(DenyStore));
+    create.env = Some(ambient);
+    create.file_read = Some(no_files());
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let mut model = models
+        .get_models(Some("cloudflare-ai-gateway"))
+        .into_iter()
+        .find(|model| model.api.as_str() == "anthropic-messages")
+        .unwrap_or_else(|| panic!("cloudflare anthropic model"));
+    let server = serve_sse().await;
+    model.base_url = local_model_base_url(&server, &model.base_url, "cloudflare-ai-gateway");
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut options = StreamOptions::default();
+    options.max_retries = Some(0);
+    let message = models.stream(&model, &context, Some(options)).result().await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("Credential store read failed for cloudflare-ai-gateway"),
+        "denied store surfaces the store wrap: {error}"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "denied store fell back to ambient auth and produced HTTP"
+    );
+}
+
 async fn cloudflare_direct_call_keeps_placeholders(entry: &Value) {
     let provider = ovo_ai::providers::cloudflare_ai_gateway(&http())
         .unwrap_or_else(|e| panic!("cloudflare provider: {e}"));
@@ -1708,6 +1820,68 @@ async fn cloudflare_direct_call_keeps_placeholders(entry: &Value) {
         recorded_request_headers(request),
         expected_headers.clone(),
         "direct unresolved headers"
+    );
+}
+
+/// Auth resolution runs again for each request, and endpoint expansion never
+/// writes back into the catalog template a later request starts from.
+async fn cloudflare_reresolves_credentials_without_touching_template() {
+    let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let mut create = CreateModelsOptions::default();
+    create.credentials = Some(Arc::clone(&credentials));
+    create.env = Some(empty_env());
+    create.file_read = Some(no_files());
+    let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+    let server = serve_sse().await;
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    for (account, gateway) in [("first-account", "first-gateway"), ("second-account", "second-gateway")]
+    {
+        credentials
+            .modify(
+                "cloudflare-ai-gateway",
+                Box::new(move |_| {
+                    Box::pin(async move {
+                        Some(Credential::ApiKey(ApiKeyCredential {
+                            key: Some(secrecy::SecretString::from(String::from("stored-token"))),
+                            env: json!({
+                                "CLOUDFLARE_ACCOUNT_ID": account,
+                                "CLOUDFLARE_GATEWAY_ID": gateway
+                            })
+                            .as_object()
+                            .cloned(),
+                        }))
+                    })
+                }),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("store {account}: {error}"));
+        let mut model = models
+            .get_models(Some("cloudflare-ai-gateway"))
+            .into_iter()
+            .find(|model| model.api.as_str() == "openai-completions")
+            .unwrap_or_else(|| panic!("cloudflare completions model"));
+        model.base_url = local_model_base_url(&server, &model.base_url, "cloudflare-ai-gateway");
+        let mut options = StreamOptions::default();
+        options.max_retries = Some(0);
+        let _ = models
+            .stream(&model, &context, Some(options))
+            .result()
+            .await;
+    }
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 2, "re-resolution request count");
+    assert_eq!(
+        requests[0].url.path(),
+        "/v1/first-account/first-gateway/compat/chat/completions",
+        "first credential path"
+    );
+    assert_eq!(
+        requests[1].url.path(),
+        "/v1/second-account/second-gateway/compat/chat/completions",
+        "second credential path"
     );
 }
 
@@ -1776,6 +1950,9 @@ async fn cloudflare_routes() {
         replay_cloudflare_route(entry).await;
     }
     cloudflare_missing_ids_make_no_http().await;
+    cloudflare_empty_stored_key_makes_no_http().await;
+    cloudflare_denied_store_makes_no_http().await;
+    cloudflare_reresolves_credentials_without_touching_template().await;
     cloudflare_direct_call_keeps_placeholders(&case["cloudflareRoutes"]["directUnresolved"]).await;
     cloudflare_cancellation_reaches_adapter().await;
 }
@@ -1851,6 +2028,43 @@ async fn copilot_headers() {
             "{name}: body"
         );
     }
+
+    let provider = providers
+        .iter()
+        .find(|provider| provider.id() == "github-copilot")
+        .unwrap_or_else(|| panic!("github-copilot provider"));
+    let provider_models = provider.get_models();
+    let catalog_model = provider_models
+        .iter()
+        .find(|model| model.api.as_str() == "anthropic-messages")
+        .unwrap_or_else(|| panic!("github-copilot anthropic model"));
+    let server = serve_sse().await;
+    let mut model = catalog_model.clone();
+    model.base_url = local_model_base_url(&server, &model.base_url, "github-copilot");
+    let context: Context = serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"));
+    let mut options = StreamOptions::default();
+    options.api_key = Some(secrecy::SecretString::from(String::new()));
+    options.max_retries = Some(0);
+    let message = provider
+        .stream(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("No API key for provider: github-copilot"),
+        "empty Copilot token error"
+    );
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "empty Copilot token produced HTTP"
+    );
 }
 
 /// parity: AI-API-MISTRAL
