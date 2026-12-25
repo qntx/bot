@@ -732,6 +732,8 @@ async fn anthropic_federation() {
 
     federated_exchange_is_shared_and_wire_exact().await;
     stored_key_suppresses_federation_exchange().await;
+    federation_cache_key_includes_base_url().await;
+    federated_inference_error_redacts_bearer().await;
     federation_cache_vectors_match_sdk().await;
     late_old_federation_completion_does_not_replace_current().await;
     over_limit_assertion_sends_zero_requests().await;
@@ -747,8 +749,9 @@ async fn anthropic_federation() {
 
 async fn federated_exchange_is_shared_and_wire_exact() {
     let exact_assertion = "a".repeat(16 * 1024);
+    let file_assertion = format!(" \n{exact_assertion}\t\r");
     let server = serve_anthropic_federation(std::time::Duration::from_millis(200)).await;
-    let models = builtin_models(anthropic_federation_options(&exact_assertion), &http())
+    let models = builtin_models(anthropic_federation_options(&file_assertion), &http())
         .unwrap_or_else(|e| panic!("models: {e}"));
     let model = anthropic_federation_model(&server);
     let context = anthropic_federation_context();
@@ -764,6 +767,15 @@ async fn federated_exchange_is_shared_and_wire_exact() {
         second.error_message.is_none(),
         "second federated stream: {}",
         second.error_message.unwrap_or_default()
+    );
+    let simple = models
+        .stream_simple(&model, &anthropic_federation_context(), None)
+        .result()
+        .await;
+    assert!(
+        simple.error_message.is_none(),
+        "simple federated stream: {}",
+        simple.error_message.unwrap_or_default()
     );
 
     let requests = server.received_requests().await.unwrap_or_default();
@@ -794,7 +806,7 @@ async fn federated_exchange_is_shared_and_wire_exact() {
         .iter()
         .filter(|request| request.url.path() == "/v1/messages")
         .collect();
-    assert_eq!(message_requests.len(), 2, "both inference requests sent");
+    assert_eq!(message_requests.len(), 3, "both inference paths sent");
     for request in message_requests {
         assert_eq!(
             request_header(request, "authorization").as_deref(),
@@ -860,6 +872,100 @@ async fn stored_key_suppresses_federation_exchange() {
         request_header(message_requests[0], "x-api-key").as_deref(),
         Some("stored-key"),
         "stored key authenticates inference"
+    );
+}
+
+async fn federation_cache_key_includes_base_url() {
+    let first_server = serve_anthropic_federation_series(
+        vec![("first-url-token", 3600.0)],
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    let second_server = serve_anthropic_federation_series(
+        vec![("second-url-token", 3600.0)],
+        std::time::Duration::ZERO,
+        std::time::Duration::ZERO,
+    )
+    .await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let first_model = anthropic_federation_model(&first_server);
+    let second_model = anthropic_federation_model(&second_server);
+    for (model, name) in [(&first_model, "first"), (&second_model, "second")] {
+        let message = models
+            .stream(model, &anthropic_federation_context(), None)
+            .result()
+            .await;
+        assert!(
+            message.error_message.is_none(),
+            "{name} base-url stream: {}",
+            message.error_message.unwrap_or_default()
+        );
+    }
+    for (server, token) in [
+        (&first_server, "Bearer first-url-token"),
+        (&second_server, "Bearer second-url-token"),
+    ] {
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.url.path() == "/v1/oauth/token")
+                .count(),
+            1,
+            "each effective base URL performs its own exchange"
+        );
+        let message = requests
+            .iter()
+            .find(|request| request.url.path() == "/v1/messages")
+            .unwrap_or_else(|| panic!("base-url inference request"));
+        assert_eq!(
+            request_header(message, "authorization").as_deref(),
+            Some(token),
+            "the base URL uses its own bearer"
+        );
+    }
+}
+
+async fn federated_inference_error_redacts_bearer() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(r#"{"access_token":"fed token%","expires_in":3600}"#),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(400)
+                .set_body_string(r#"{"message":"echo Bearer fed token% and fed+token%25"}"#),
+        )
+        .mount(&server)
+        .await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&server);
+    let message = models
+        .stream(&model, &anthropic_federation_context(), None)
+        .result()
+        .await;
+    let error = message.error_message.unwrap_or_default();
+    assert!(
+        error.contains("echo"),
+        "the safe part of the service error remains: {error}"
+    );
+    assert!(
+        !error.contains("fed token%"),
+        "the raw bearer is redacted: {error}"
+    );
+    assert!(
+        !error.contains("fed+token%25"),
+        "the form-encoded bearer is redacted: {error}"
     );
 }
 
