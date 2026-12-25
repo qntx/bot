@@ -279,14 +279,14 @@ impl OpenString {
             return;
         }
         if (0xDC00..0xE000).contains(&value) {
-            if let Some(high) = self.pending_high_surrogate.take() {
-                let combined = 0x1_0000 + ((high - 0xD800) << 10) + (value - 0xDC00);
-                if let Some(character) = char::from_u32(combined) {
-                    self.push_raw_char(character);
-                }
-            } else {
-                self.push_raw_char('\u{FFFD}');
-            }
+            let character = self
+                .pending_high_surrogate
+                .take()
+                .and_then(|high| {
+                    char::from_u32(0x1_0000 + ((high - 0xD800) << 10) + (value - 0xDC00))
+                })
+                .unwrap_or('\u{FFFD}');
+            self.push_raw_char(character);
             return;
         }
         self.flush_pending_surrogate();
@@ -317,6 +317,10 @@ struct OpenPrimitive {
 
 /// Boolean facts of the classification text upstream tests with regular
 /// expressions and exact substring searches.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "each field is an independent upstream predicate"
+)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MessageFacts {
     pub(crate) allowance_message: bool,
@@ -381,6 +385,10 @@ impl MessageFacts {
 /// intentionally specialized: a general streaming capture-regex engine would
 /// be much larger, while the only capture used upstream is whether the first
 /// sanitized rate-limit match has exactly `limit: 0`.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "scan bits mirror the independent fact fields"
+)]
 struct MessageScan {
     tail: ByteTail,
     position: u64,
@@ -532,7 +540,7 @@ enum SanitizedState {
 }
 
 impl SanitizedState {
-    fn key(self) -> (u8, usize, usize, bool) {
+    const fn key(self) -> (u8, usize, usize, bool) {
         match self {
             Self::Prefix { index, .. } => (0, index, 0, false),
             Self::AfterPrefix { .. } => (1, 0, 0, false),
@@ -565,7 +573,7 @@ impl SanitizedState {
         }
     }
 
-    fn start(self) -> u64 {
+    const fn start(self) -> u64 {
         match self {
             Self::Prefix { start, .. }
             | Self::AfterPrefix { start }
@@ -598,7 +606,7 @@ struct SanitizedRateLimitScan {
 }
 
 impl SanitizedRateLimitScan {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             states: Vec::new(),
             scratch: Vec::new(),
@@ -640,7 +648,7 @@ impl SanitizedRateLimitScan {
     fn push_unit_start(states: &mut Vec<SanitizedState>, lower: u8, start: u64, exact_zero: bool) {
         const UNITS: [&[u8]; 4] = [b"tokens", b"requests", b"usage", b"allowance"];
         for (unit, text) in UNITS.iter().enumerate() {
-            if lower == text[0] {
+            if text.first().copied() == Some(lower) {
                 Self::push_state(
                     states,
                     SanitizedState::Unit {
@@ -654,51 +662,100 @@ impl SanitizedRateLimitScan {
         }
     }
 
+    fn push_period_start(
+        states: &mut Vec<SanitizedState>,
+        lower: u8,
+        start: u64,
+        exact_zero: bool,
+    ) {
+        const PERIODS: [&[u8]; 2] = [b"month", b"day"];
+        for (period, text) in PERIODS.iter().enumerate() {
+            if text.first().copied() == Some(lower) {
+                Self::push_state(
+                    states,
+                    SanitizedState::Period {
+                        period,
+                        index: 1,
+                        start,
+                        exact_zero,
+                    },
+                );
+            }
+        }
+    }
+
+    fn advance_literal(
+        states: &mut Vec<SanitizedState>,
+        literal: &[u8],
+        index: usize,
+        lower: u8,
+        continue_state: impl FnOnce(usize) -> SanitizedState,
+        complete_state: impl FnOnce() -> SanitizedState,
+    ) {
+        if literal.get(index).copied() != Some(lower) {
+            return;
+        }
+        if index + 1 == literal.len() {
+            Self::push_state(states, complete_state());
+        } else {
+            Self::push_state(states, continue_state(index + 1));
+        }
+    }
+
     fn advance(&mut self, state: SanitizedState, lower: u8, byte: u8) {
+        match state {
+            SanitizedState::Prefix { .. }
+            | SanitizedState::AfterPrefix { .. }
+            | SanitizedState::ModelIntro { .. }
+            | SanitizedState::ModelStart { .. }
+            | SanitizedState::ModelToken { .. }
+            | SanitizedState::EndedSpace { .. } => {
+                self.advance_prefix(state, lower, byte);
+            }
+            SanitizedState::AfterOpen { .. }
+            | SanitizedState::LimitIntro { .. }
+            | SanitizedState::DigitsStart { .. }
+            | SanitizedState::Digits { .. }
+            | SanitizedState::AfterDigits { .. }
+            | SanitizedState::Unit { .. } => {
+                self.advance_capture(state, lower, byte);
+            }
+            SanitizedState::Per { .. }
+            | SanitizedState::PeriodStart { .. }
+            | SanitizedState::Period { .. }
+            | SanitizedState::Close { .. } => {
+                self.advance_period(state, lower);
+            }
+        }
+    }
+
+    fn advance_prefix(&mut self, state: SanitizedState, lower: u8, byte: u8) {
         const PREFIX: &[u8] = b"rate limit exceeded";
         const MODEL_INTRO: &[u8] = b" for model ";
-        const LIMIT_INTRO: &[u8] = b"limit: ";
-        const PER: &[u8] = b" per ";
-        const PERIODS: [&[u8]; 2] = [b"month", b"day"];
-        const UNITS: [&[u8]; 4] = [b"tokens", b"requests", b"usage", b"allowance"];
         let states = &mut self.scratch;
         match state {
-            SanitizedState::Prefix { index, start } => {
-                if lower == PREFIX[index] {
-                    if index + 1 == PREFIX.len() {
-                        Self::push_state(states, SanitizedState::AfterPrefix { start });
-                    } else {
-                        Self::push_state(
-                            states,
-                            SanitizedState::Prefix {
-                                index: index + 1,
-                                start,
-                            },
-                        );
-                    }
-                }
-            }
+            SanitizedState::Prefix { index, start } => Self::advance_literal(
+                states,
+                PREFIX,
+                index,
+                lower,
+                |next| SanitizedState::Prefix { index: next, start },
+                || SanitizedState::AfterPrefix { start },
+            ),
             SanitizedState::AfterPrefix { start } => {
                 if lower == b' ' {
                     Self::push_state(states, SanitizedState::EndedSpace { start });
                     Self::push_state(states, SanitizedState::ModelIntro { index: 1, start });
                 }
             }
-            SanitizedState::ModelIntro { index, start } => {
-                if lower == MODEL_INTRO[index] {
-                    if index + 1 == MODEL_INTRO.len() {
-                        Self::push_state(states, SanitizedState::ModelStart { start });
-                    } else {
-                        Self::push_state(
-                            states,
-                            SanitizedState::ModelIntro {
-                                index: index + 1,
-                                start,
-                            },
-                        );
-                    }
-                }
-            }
+            SanitizedState::ModelIntro { index, start } => Self::advance_literal(
+                states,
+                MODEL_INTRO,
+                index,
+                lower,
+                |next| SanitizedState::ModelIntro { index: next, start },
+                || SanitizedState::ModelStart { start },
+            ),
             SanitizedState::ModelStart { start } => {
                 if !is_ascii_js_whitespace(byte) {
                     Self::push_state(states, SanitizedState::ModelToken { start });
@@ -711,32 +768,32 @@ impl SanitizedRateLimitScan {
                     Self::push_state(states, SanitizedState::EndedSpace { start });
                 }
             }
-            SanitizedState::EndedSpace { start } => {
-                if lower == b'(' {
-                    Self::push_state(states, SanitizedState::AfterOpen { start });
-                }
+            SanitizedState::EndedSpace { start } if lower == b'(' => {
+                Self::push_state(states, SanitizedState::AfterOpen { start });
             }
+            _ => {}
+        }
+    }
+
+    fn advance_capture(&mut self, state: SanitizedState, lower: u8, byte: u8) {
+        const LIMIT_INTRO: &[u8] = b"limit: ";
+        const UNITS: [&[u8]; 4] = [b"tokens", b"requests", b"usage", b"allowance"];
+        let states = &mut self.scratch;
+        match state {
             SanitizedState::AfterOpen { start } => {
                 if lower == b'l' {
                     Self::push_state(states, SanitizedState::LimitIntro { index: 1, start });
                 }
                 Self::push_unit_start(states, lower, start, false);
             }
-            SanitizedState::LimitIntro { index, start } => {
-                if lower == LIMIT_INTRO[index] {
-                    if index + 1 == LIMIT_INTRO.len() {
-                        Self::push_state(states, SanitizedState::DigitsStart { start });
-                    } else {
-                        Self::push_state(
-                            states,
-                            SanitizedState::LimitIntro {
-                                index: index + 1,
-                                start,
-                            },
-                        );
-                    }
-                }
-            }
+            SanitizedState::LimitIntro { index, start } => Self::advance_literal(
+                states,
+                LIMIT_INTRO,
+                index,
+                lower,
+                |next| SanitizedState::LimitIntro { index: next, start },
+                || SanitizedState::DigitsStart { start },
+            ),
             SanitizedState::DigitsStart { start } => {
                 if byte.is_ascii_digit() {
                     Self::push_state(
@@ -762,7 +819,7 @@ impl SanitizedRateLimitScan {
                 }
             }
             SanitizedState::AfterDigits { start, exact_zero } => {
-                Self::push_unit_start(states, lower, start, exact_zero)
+                Self::push_unit_start(states, lower, start, exact_zero);
             }
             SanitizedState::Unit {
                 unit,
@@ -770,64 +827,53 @@ impl SanitizedRateLimitScan {
                 start,
                 exact_zero,
             } => {
-                let literal = UNITS[unit];
-                if lower == literal[index] {
-                    if index + 1 == literal.len() {
-                        Self::push_state(
-                            states,
-                            SanitizedState::Per {
-                                index: 0,
-                                start,
-                                exact_zero,
-                            },
-                        );
-                    } else {
-                        Self::push_state(
-                            states,
-                            SanitizedState::Unit {
-                                unit,
-                                index: index + 1,
-                                start,
-                                exact_zero,
-                            },
-                        );
-                    }
-                }
+                let Some(literal) = UNITS.get(unit).copied() else {
+                    return;
+                };
+                Self::advance_literal(
+                    states,
+                    literal,
+                    index,
+                    lower,
+                    |next| SanitizedState::Unit {
+                        unit,
+                        index: next,
+                        start,
+                        exact_zero,
+                    },
+                    || SanitizedState::Per {
+                        index: 0,
+                        start,
+                        exact_zero,
+                    },
+                );
             }
+            _ => {}
+        }
+    }
+
+    fn advance_period(&mut self, state: SanitizedState, lower: u8) {
+        const PER: &[u8] = b" per ";
+        const PERIODS: [&[u8]; 2] = [b"month", b"day"];
+        match state {
             SanitizedState::Per {
                 index,
                 start,
                 exact_zero,
-            } => {
-                if lower == PER[index] {
-                    if index + 1 == PER.len() {
-                        Self::push_state(states, SanitizedState::PeriodStart { start, exact_zero });
-                    } else {
-                        Self::push_state(
-                            states,
-                            SanitizedState::Per {
-                                index: index + 1,
-                                start,
-                                exact_zero,
-                            },
-                        );
-                    }
-                }
-            }
+            } => Self::advance_literal(
+                &mut self.scratch,
+                PER,
+                index,
+                lower,
+                |next| SanitizedState::Per {
+                    index: next,
+                    start,
+                    exact_zero,
+                },
+                || SanitizedState::PeriodStart { start, exact_zero },
+            ),
             SanitizedState::PeriodStart { start, exact_zero } => {
-                for (period, text) in PERIODS.iter().enumerate() {
-                    if lower == text[0] {
-                        Self::push_state(
-                            states,
-                            SanitizedState::Period {
-                                period,
-                                index: 1,
-                                start,
-                                exact_zero,
-                            },
-                        );
-                    }
-                }
+                Self::push_period_start(&mut self.scratch, lower, start, exact_zero);
             }
             SanitizedState::Period {
                 period,
@@ -835,33 +881,39 @@ impl SanitizedRateLimitScan {
                 start,
                 exact_zero,
             } => {
-                let literal = PERIODS[period];
-                if lower == literal[index] {
-                    if index + 1 == literal.len() {
-                        Self::push_state(states, SanitizedState::Close { start, exact_zero });
-                    } else {
-                        Self::push_state(
-                            states,
-                            SanitizedState::Period {
-                                period,
-                                index: index + 1,
-                                start,
-                                exact_zero,
-                            },
-                        );
-                    }
-                }
+                let Some(literal) = PERIODS.get(period).copied() else {
+                    return;
+                };
+                Self::advance_literal(
+                    &mut self.scratch,
+                    literal,
+                    index,
+                    lower,
+                    |next| SanitizedState::Period {
+                        period,
+                        index: next,
+                        start,
+                        exact_zero,
+                    },
+                    || SanitizedState::Close { start, exact_zero },
+                );
             }
             SanitizedState::Close { start, exact_zero } => {
-                if lower == b')' {
-                    let replace = self.best.is_none_or(|(best_start, best_zero)| {
-                        start < best_start || (start == best_start && exact_zero && !best_zero)
-                    });
-                    if replace {
-                        self.best = Some((start, exact_zero));
-                    }
-                }
+                self.complete_match(start, exact_zero, lower);
             }
+            _ => {}
+        }
+    }
+
+    fn complete_match(&mut self, start: u64, exact_zero: bool, lower: u8) {
+        if lower != b')' {
+            return;
+        }
+        let replace = self.best.is_none_or(|(best_start, best_zero)| {
+            start < best_start || (start == best_start && exact_zero && !best_zero)
+        });
+        if replace {
+            self.best = Some((start, exact_zero));
         }
     }
 
@@ -870,7 +922,7 @@ impl SanitizedRateLimitScan {
     }
 }
 
-fn is_ascii_js_whitespace(byte: u8) -> bool {
+const fn is_ascii_js_whitespace(byte: u8) -> bool {
     matches!(byte, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | b' ')
 }
 
@@ -952,7 +1004,6 @@ impl ErrorInputScanner {
             return false;
         };
         let expected = match first {
-            0x00..=0x7f => 1,
             0xc2..=0xdf => 2,
             0xe0..=0xef => 3,
             0xf0..=0xf4 => 4,
@@ -998,12 +1049,14 @@ impl ErrorInputScanner {
             return;
         }
         if self.at_line_start {
-            let expected = b"data:"[self.data_prefix];
+            let Some(&expected) = b"data:".get(self.data_prefix) else {
+                self.at_line_start = false;
+                self.data_prefix = 0;
+                return;
+            };
             if byte == expected {
                 self.data_prefix += 1;
-                if self.data_prefix == b"data:".len() {
-                    self.in_data = true;
-                }
+                self.in_data = self.data_prefix == b"data:".len();
                 return;
             }
             self.at_line_start = false;
@@ -1104,14 +1157,12 @@ impl ErrorJsonScanner {
             State::ObjectKey { allow_end } => {
                 if byte == b'"' {
                     self.string = Some(OpenString::new(true, Capture::None));
-                    true
                 } else if byte == b'}' && allow_end {
                     self.close_container();
-                    true
                 } else {
                     self.invalid = true;
-                    true
                 }
+                true
             }
             State::ObjectColon => {
                 if byte == b':' {
@@ -1171,17 +1222,7 @@ impl ErrorJsonScanner {
                 let capture = self.capture_for_value();
                 self.string = Some(OpenString::new(false, capture));
             }
-            b'0'..=b'9' | b'-' => {
-                let capture = self.capture_for_value();
-                let mut primitive = OpenPrimitive {
-                    text: String::new(),
-                    capture,
-                    truncated: false,
-                };
-                primitive.text.push(char::from(byte));
-                self.primitive = Some(primitive);
-            }
-            b'a'..=b'z' => {
+            b'0'..=b'9' | b'-' | b'a'..=b'z' => {
                 let capture = self.capture_for_value();
                 let mut primitive = OpenPrimitive {
                     text: String::new(),
@@ -1272,9 +1313,9 @@ impl ErrorJsonScanner {
 
     /// Upstream uses only the first item of a top-level JSON array body.
     fn extraction_active(&self) -> bool {
-        self.stack.first().map_or(true, |root| {
-            root.kind != ContainerKind::Array || root.next_index == 0
-        })
+        self.stack
+            .first()
+            .is_none_or(|root| root.kind != ContainerKind::Array || root.next_index == 0)
     }
 
     fn capture_for_value(&self) -> Capture {

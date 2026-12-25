@@ -569,6 +569,10 @@ fn convert_content(content: &UserContentBlock) -> Value {
 /// One response attempt under the interactions-specific error contract.
 /// Final classified 429s carry no status upstream and therefore do not retry;
 /// transport failures of plain `fetch` do not retry either.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the transport, request, retry, cancellation, and credential scopes are distinct upstream inputs"
+)]
 async fn send_interactions(
     http: &Arc<HttpClient>,
     url: &str,
@@ -729,8 +733,8 @@ impl CredentialRedactor {
         redact_with_canonical_secrets(text.to_owned(), &self.secrets)
     }
 
-    fn redact_incomplete_text(&self, text: String) -> String {
-        redact_secret_prefixes_at_end(self.redact_text(&text), &self.secrets)
+    fn redact_incomplete_text(&self, text: &str) -> String {
+        redact_secret_prefixes_at_end(self.redact_text(text), &self.secrets)
     }
 }
 
@@ -909,6 +913,11 @@ fn type_read_error(value: Option<&Value>) -> Option<String> {
 /// they were spelled (`1`, `1.0` or `1e2`). Absent optional counts remain
 /// zero; fractional wire values are outside the schema and do not become a
 /// different integer here.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "the guard below restricts the input to integral values in u64 range"
+)]
 fn json_count(value: Option<&Value>) -> u64 {
     let Some(value) = value else { return 0 };
     if let Some(value) = value.as_u64() {
@@ -1340,7 +1349,7 @@ impl ParsedProviderError {
     /// Scrub before the classifier composes or truncates display text.
     fn redact(&mut self, redactor: &CredentialRedactor) {
         self.message = if self.message_incomplete {
-            redactor.redact_incomplete_text(std::mem::take(&mut self.message))
+            redactor.redact_incomplete_text(&self.message)
         } else {
             redactor.redact_text(&self.message)
         };
