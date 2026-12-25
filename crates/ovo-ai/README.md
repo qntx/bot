@@ -31,6 +31,19 @@ families: `anthropic-messages`, `azure-openai-responses`,
 `google-vertex` and `mistral-conversations`. Model catalogs for every provider
 are embedded at `catalog/<provider>.json`.
 
+Anthropic workload identity federation is the last Anthropic credential
+source: stored or explicit keys, `ANTHROPIC_AUTH_TOKEN`,
+`ANTHROPIC_OAUTH_TOKEN` and `ANTHROPIC_API_KEY` all win. Federation is
+configured by `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID` and
+`ANTHROPIC_IDENTITY_TOKEN_FILE`; `ANTHROPIC_SERVICE_ACCOUNT_ID` and
+`ANTHROPIC_WORKSPACE_ID` are optional. The built-in adapter reads the identity
+file fresh for each JWT-bearer exchange, keeps the resulting bearer token only
+in memory for the current endpoint and configuration, shares one exchange
+across concurrent requests, and renews it with the Anthropic SDK thresholds.
+Assertions are limited to 16 KiB of UTF-16 text, exchange responses to 1 MiB,
+and the whole exchange to 15 seconds; cancellation and malformed or denied
+inputs stop before inference. SDK profile discovery stays disabled.
+
 The `mistral` provider resolves the request key, stored credential or
 `MISTRAL_API_KEY` in that order. It streams text, thinking, interleaved tool
 calls and usage with cache-adjusted costs. The native adapter
