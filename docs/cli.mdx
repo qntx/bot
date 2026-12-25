@@ -78,8 +78,9 @@ An in-band assistant error, abort or truncated (`length`) response remains a
 JSON event and exits 0, unlike text mode. Stdout accepts bounded
 backpressure; a permanent stdout, projection or prompt failure stops the
 prompt, disposes the runtime once, flushes what was already accepted, and
-exits 1. A signal still ends the run with 143/129/130 after child-process
-cleanup and the final flush.
+exits 1. A first signal still ends the run with 143/129/130 after child-process
+cleanup and the final flush. A repeated signal forces immediate exit without
+waiting for that cleanup or flush.
 
 ```bash
 ovo --mode json "Summarize this repository"
