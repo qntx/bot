@@ -1,7 +1,7 @@
 //! The `bedrock-converse-stream` request-preparation and bearer-streaming adapter.
 //!
 //! This module prepares the exact `ConverseStream` path and body bytes.
-//! [`BedrockConverseStreamApi`] sends them with a bearer token and folds the
+//! `BedrockConverseStreamApi` sends them with a bearer token and folds the
 //! binary AWS event stream. Signing and provider registration are separate
 //! surfaces.
 
