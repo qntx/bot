@@ -700,6 +700,25 @@ fn trusted_layers_and_edits_match_pi() {
         }
     }
 
+    // Debug prints the exact URL origin of an IPv6 loopback server.
+    let ipv6_server = McpServer::http(
+        "gamma",
+        "http://secret-v6-user:secret-v6-pass@[::1]:8080/secret-v6-path?secret-v6-query#secret-v6-fragment"
+            .parse()
+            .unwrap_or_else(|error| panic!("url: {error}")),
+    );
+    let ipv6_debug = format!("{ipv6_server:?}");
+    assert!(ipv6_debug.contains("http://[::1]:8080"), "{ipv6_debug}");
+    for sentinel in [
+        "secret-v6-user",
+        "secret-v6-pass",
+        "secret-v6-path",
+        "secret-v6-query",
+        "secret-v6-fragment",
+    ] {
+        assert!(!ipv6_debug.contains(sentinel), "{sentinel} in {ipv6_debug}");
+    }
+
     // A trusted project entry carrying both url and auth keys is rejected
     // whatever transport validates, and the global definition survives.
     {

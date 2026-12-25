@@ -203,18 +203,7 @@ struct RedactedUrl<'a>(&'a Url);
 
 impl std::fmt::Debug for RedactedUrl<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let url = self.0;
-        let Some(host) = url.host_str() else {
-            return write!(f, "\"{}:<redacted>\"", url.scheme());
-        };
-        let host = if host.contains(':') {
-            format!("[{host}]")
-        } else {
-            host.to_owned()
-        };
-        let port = url.port().map_or(String::new(), |port| format!(":{port}"));
-        let origin = format!("{}://{host}{port}", url.scheme());
-        std::fmt::Debug::fmt(&origin, f)
+        std::fmt::Debug::fmt(&self.0.origin().ascii_serialization(), f)
     }
 }
 
