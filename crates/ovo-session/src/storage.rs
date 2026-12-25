@@ -924,17 +924,7 @@ fn publish_export(path: &Path, parent: &Path, bytes: &[u8]) -> Result<(), Branch
 }
 
 fn default_export_file_name(timestamp: &str) -> String {
-    let encoded: String = timestamp
-        .chars()
-        .map(|character| {
-            if matches!(character, ':' | '.') {
-                '-'
-            } else {
-                character
-            }
-        })
-        .collect();
-    format!("session-{encoded}.jsonl")
+    format!("session-{}.jsonl", paths::encode_timestamp(timestamp))
 }
 
 /// A session plus, when persisted, its file (upstream `SessionManager`).

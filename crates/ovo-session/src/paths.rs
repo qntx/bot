@@ -49,14 +49,19 @@ pub(crate) fn default_session_dir(agent_dir: &Path, cwd: &str) -> PathBuf {
     agent_dir.join("sessions").join(encode_cwd(cwd))
 }
 
+/// An ISO timestamp with every `:` and `.` replaced by `-` for use in a file name.
+#[must_use]
+pub(crate) fn encode_timestamp(iso_timestamp: &str) -> String {
+    iso_timestamp
+        .chars()
+        .map(|c| if matches!(c, ':' | '.') { '-' } else { c })
+        .collect()
+}
+
 /// `{timestamp with every ":" and "." replaced by "-"}_{id}.jsonl`.
 #[must_use]
 pub(crate) fn file_name(iso_timestamp: &str, id: &str) -> String {
-    let encoded: String = iso_timestamp
-        .chars()
-        .map(|c| if matches!(c, ':' | '.') { '-' } else { c })
-        .collect();
-    format!("{encoded}_{id}.jsonl")
+    format!("{}_{id}.jsonl", encode_timestamp(iso_timestamp))
 }
 
 /// Lexically normalize a host path without touching the filesystem.

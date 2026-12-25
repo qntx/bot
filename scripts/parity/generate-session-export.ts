@@ -85,7 +85,15 @@ const forkRecords = (): JsonObject[] => [
   message("fork0001", "root0001", "fork child"),
 ];
 
-const fill = (value: Json, parentId: string | null, timestamp: string): Json => {
+function fillObject(entry: JsonObject, parentId: string | null, timestamp: string): JsonObject {
+  const out: JsonObject = {};
+  for (const [key, child] of Object.entries(entry)) {
+    out[key] = fill(child, parentId, timestamp);
+  }
+  return out;
+}
+
+function fill(value: Json, parentId: string | null, timestamp: string): Json {
   if (value === "$parentId") {
     return parentId;
   }
@@ -96,22 +104,10 @@ const fill = (value: Json, parentId: string | null, timestamp: string): Json => 
     return value.map((item) => fill(item, parentId, timestamp));
   }
   if (value !== null && typeof value === "object") {
-    const out: JsonObject = {};
-    for (const [key, child] of Object.entries(value)) {
-      out[key] = fill(child, parentId, timestamp);
-    }
-    return out;
+    return fillObject(value, parentId, timestamp);
   }
   return value;
-};
-
-const fillObject = (entry: JsonObject, parentId: string | null, timestamp: string): JsonObject => {
-  const out: JsonObject = {};
-  for (const [key, child] of Object.entries(entry)) {
-    out[key] = fill(child, parentId, timestamp);
-  }
-  return out;
-};
+}
 
 function asSessionEntries(records: ReadonlyArray<JsonObject>): SessionEntry[] {
   // oxlint-disable-next-line no-unsafe-type-assertion -- vector literals are upstream-shaped by construction
