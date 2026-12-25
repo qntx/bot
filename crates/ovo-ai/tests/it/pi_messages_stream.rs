@@ -553,6 +553,43 @@ async fn pi_messages_cancellation_replaces_open_partial() {
     .unwrap();
 }
 
+// A truncated error body is a transport failure, not a pi-messages HTTP
+// response diagnostic: upstream's `response.text()` rejects before the
+// PiMessagesResponseError constructor can run.
+#[tokio::test]
+async fn pi_messages_error_body_read_failure_is_terminal() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (api, model, context, options) =
+        fixture(format!("http://{}", listener.local_addr().unwrap()));
+    let stream = api.stream(&model, normalize_context(&context), options);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        socket.read_exact(&mut [0; 4]).await.unwrap();
+        socket
+            .write_all(b"HTTP/1.1 500 Internal Server Error\r\nContent-Length: 100\r\n\r\npartial")
+            .await
+            .unwrap();
+        drop(socket);
+        let message = stream.result().await;
+        assert_eq!(message.stop_reason, StopReason::Error);
+        assert_eq!(message.content, Vec::new());
+        assert!(message.diagnostics.is_none());
+        assert!(
+            !message
+                .error_message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("500 Internal Server Error"),
+            "body truncation became a response diagnostic: {:?}",
+            message.error_message
+        );
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn pi_messages_local_failures_are_terminal() {
     let (api, model, context, mut options) = fixture(String::from("http://127.0.0.1:0"));
