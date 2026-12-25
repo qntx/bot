@@ -1172,7 +1172,12 @@
       "upstream": ["packages/coding-agent/src/modes/rpc/jsonl.ts"],
       "vectors": [],
       "rust": ["crates/ovo-rpc/tests/jsonl.rs"],
-      "classes": []
+      "classes": [],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "RPC-SHUTDOWN",
@@ -1183,7 +1188,12 @@
       ],
       "vectors": [],
       "rust": ["crates/ovo-cli/tests/rpc_shutdown.rs"],
-      "classes": ["engine-error-text", "input-limits"]
+      "classes": ["engine-error-text", "input-limits"],
+      "audit": {
+        "round": 1,
+        "status": "proven",
+        "issues": []
+      }
     },
     {
       "id": "HARNESS-PRINT-CONFIG",
