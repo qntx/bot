@@ -22,6 +22,9 @@ use crate::api::stream_support::{
     PayloadMerge, STREAM_CAPACITY, closed, finish, header_pairs, initial_message, notify_response,
     request_policy, send,
 };
+use crate::auth::env::Env;
+use crate::auth::federation::{FederationTokens, OAUTH_API_BETA_HEADER, config_from_env};
+use crate::auth::file_read::FileRead;
 use crate::cost::{apply_openrouter_reported_cost, calculate_cost, is_openrouter_model};
 use crate::http::client::{HttpClient, HttpError, SendError};
 use crate::http::retry::jitter;
@@ -48,11 +51,20 @@ const ANTHROPIC_MESSAGE_EVENTS: [&str; 6] = [
     "content_block_stop",
 ];
 
+/// Host capabilities and the token cache of one federation-aware adapter.
+/// Clones of the adapter share the cache; replacing the injection replaces it.
+#[derive(Clone, Debug)]
+struct FederationRuntime {
+    env: Arc<dyn Env>,
+    tokens: FederationTokens,
+}
+
 /// The `anthropic-messages` chat API.
 #[derive(Clone, Debug)]
 pub struct AnthropicMessagesApi {
     http: Arc<HttpClient>,
     settings: AnthropicMessagesSettings,
+    federation: Option<FederationRuntime>,
 }
 
 impl AnthropicMessagesApi {
@@ -64,6 +76,7 @@ impl AnthropicMessagesApi {
             settings: AnthropicMessagesSettings {
                 claude_code_tool_names: None,
             },
+            federation: None,
         }
     }
 
@@ -71,7 +84,22 @@ impl AnthropicMessagesApi {
     /// option wins.
     #[must_use]
     pub const fn with_settings(http: Arc<HttpClient>, settings: AnthropicMessagesSettings) -> Self {
-        Self { http, settings }
+        Self {
+            http,
+            settings,
+            federation: None,
+        }
+    }
+
+    /// Enable Anthropic workload-identity federation through the host's
+    /// environment and file-read capabilities.
+    #[must_use]
+    pub fn with_federation(mut self, env: Arc<dyn Env>, files: Arc<dyn FileRead>) -> Self {
+        self.federation = Some(FederationRuntime {
+            env,
+            tokens: FederationTokens::new(Arc::clone(&self.http), files),
+        });
+        self
     }
 }
 
@@ -91,10 +119,20 @@ impl AnthropicMessagesApi {
         let base = initial_message(model);
         let model = model.clone();
         let http = Arc::clone(&self.http);
+        let federation = self.federation.clone();
         let fallback = base.clone();
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
-            let outcome = run(&http, &model, &context, &options, &signal, &mut sender).await;
+            let outcome = run(
+                &http,
+                &model,
+                &context,
+                &options,
+                federation.as_ref(),
+                &signal,
+                &mut sender,
+            )
+            .await;
             finish(sender, outcome, signal.is_cancelled()).await;
         })
         .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
@@ -135,11 +173,31 @@ async fn run(
     model: &Model,
     context: &TranscriptContext,
     options: &AnthropicOptions,
+    federation: Option<&FederationRuntime>,
     signal: &CancellationToken,
     sender: &mut AssistantStreamSender,
 ) -> Result<DoneReason, String> {
+    let federation = federation.and_then(|runtime| {
+        (model.provider.as_str() == "anthropic" && !has_request_auth(&options.base))
+            .then(|| config_from_env(options.base.env.as_ref(), runtime.env.as_ref()))
+            .flatten()
+            .map(|config| (runtime, config))
+    });
+    let mut federated_options = None;
+    if let Some((runtime, config)) = federation {
+        let token = runtime
+            .tokens
+            .token(&model.base_url, &config, signal)
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut owned = options.clone();
+        insert_bearer_header(&mut owned.base.headers, &token);
+        federated_options = Some(owned);
+    }
+    let federated = federated_options.is_some();
+    let options = federated_options.as_ref().unwrap_or(options);
     let base = &options.base;
-    if !has_request_auth(base) {
+    if !federated && !has_request_auth(base) {
         return Err(format!("No API key for provider: {}", model.provider));
     }
     let oauth = is_oauth_token(
@@ -153,7 +211,10 @@ async fn run(
         if signal.is_cancelled() {
             return Err(String::from("This operation was aborted"));
         }
-        let request = build_request(model, context, options, disable_preferred_strict_tools)?;
+        let mut request = build_request(model, context, options, disable_preferred_strict_tools)?;
+        if federated {
+            append_federation_beta(&mut request.headers);
+        }
         if let Some(level) = &request.provider_thinking_level {
             send(sender, Metadata::ProviderThinkingLevel(level.clone())).await?;
         }
@@ -256,6 +317,33 @@ fn sdk_error_message(error: &HttpError) -> String {
         (Some(status), true) => format!("{status} status code (no body)"),
         (None, _) => message,
     }
+}
+
+/// Put the federated bearer through the existing header-owned bearer path.
+fn insert_bearer_header(headers: &mut Option<Map<String, Value>>, token: &str) {
+    headers.get_or_insert_with(Map::new).insert(
+        "authorization".into(),
+        Value::from(format!("Bearer {token}")),
+    );
+}
+
+/// `prepareRequest`: token auth carries the OAuth beta after every header
+/// source has merged, preserving feature beta values already present.
+fn append_federation_beta(headers: &mut Map<String, Value>) {
+    for (name, value) in headers.iter_mut() {
+        if name.eq_ignore_ascii_case("anthropic-beta")
+            && let Some(existing) = value.as_str()
+        {
+            let present = existing
+                .split(',')
+                .any(|feature| crate::text::js_trim(feature) == OAUTH_API_BETA_HEADER);
+            if !present {
+                *value = Value::from(format!("{existing},{OAUTH_API_BETA_HEADER}"));
+            }
+            return;
+        }
+    }
+    headers.insert("anthropic-beta".into(), Value::from(OAUTH_API_BETA_HEADER));
 }
 
 /// `hasRequestAuth`: an API key or an auth header pi accepts.

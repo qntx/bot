@@ -42,7 +42,7 @@ pub fn builtin_providers(
 ) -> Result<Vec<SpecProvider>, ModelsError> {
     Ok(vec![
         ant_ling(http)?,
-        anthropic(http)?,
+        anthropic_with_injection(http, AnthropicMessagesSettings::default(), env, file_read)?,
         azure(http, env)?,
         baseten(http)?,
         cerebras(http)?,
@@ -111,16 +111,36 @@ pub fn anthropic_with_settings(
     http: &Arc<HttpClient>,
     settings: AnthropicMessagesSettings,
 ) -> Result<SpecProvider, ModelsError> {
+    anthropic_inner(http, settings, None)
+}
+
+/// The Anthropic provider used by `builtinProviders`, with the host's env
+/// and file-read capabilities available to workload identity federation.
+fn anthropic_with_injection(
+    http: &Arc<HttpClient>,
+    settings: AnthropicMessagesSettings,
+    env: &Arc<dyn Env>,
+    file_read: &Arc<dyn FileRead>,
+) -> Result<SpecProvider, ModelsError> {
+    anthropic_inner(http, settings, Some((env, file_read)))
+}
+
+fn anthropic_inner(
+    http: &Arc<HttpClient>,
+    settings: AnthropicMessagesSettings,
+    injection: Option<(&Arc<dyn Env>, &Arc<dyn FileRead>)>,
+) -> Result<SpecProvider, ModelsError> {
     let api_key = ApiKeyAuth::custom("Anthropic API key", Arc::new(resolve_anthropic_auth));
+    let mut api = AnthropicMessagesApi::with_settings(Arc::clone(http), settings);
+    if let Some((env, file_read)) = injection {
+        api = api.with_federation(Arc::clone(env), Arc::clone(file_read));
+    }
     provider(
         "anthropic",
         "Anthropic",
         Some("https://api.anthropic.com"),
         api_key,
-        ApiDispatch::Single(Arc::new(AnthropicMessagesApi::with_settings(
-            Arc::clone(http),
-            settings,
-        ))),
+        ApiDispatch::Single(Arc::new(api)),
     )
 }
 
@@ -1101,10 +1121,7 @@ fn resolve_anthropic_auth_inner(
         };
         federation.insert(String::from(name), Value::from(value));
     }
-    for name in [
-        "ANTHROPIC_SERVICE_ACCOUNT_ID",
-        "ANTHROPIC_WORKSPACE_ID",
-    ] {
+    for name in ["ANTHROPIC_SERVICE_ACCOUNT_ID", "ANTHROPIC_WORKSPACE_ID"] {
         if let Some(value) = env_get(env, name) {
             federation.insert(String::from(name), Value::from(value));
         }

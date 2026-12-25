@@ -26,7 +26,7 @@ use ovo_ai::types::context::Context;
 use ovo_ai::types::model::Model;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value, json};
-use wiremock::matchers::method;
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ADC_VECTOR_HOME: &str = "/home/vertex-adc";
@@ -247,6 +247,103 @@ async fn static_chat_credentials() {
     request_key_beats_stored_through_models().await;
 }
 
+fn anthropic_federation_context() -> Context {
+    serde_json::from_value(json!({
+        "messages": [{ "role": "user", "content": "hi", "timestamp": 0 }]
+    }))
+    .unwrap_or_else(|e| panic!("context: {e}"))
+}
+
+fn anthropic_federation_model(server: &MockServer) -> Model {
+    serde_json::from_value(json!({
+        "id": "claude-test",
+        "name": "Claude Test",
+        "api": "anthropic-messages",
+        "provider": "anthropic",
+        "baseUrl": server.uri(),
+        "input": ["text"],
+        "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 },
+        "reasoning": false,
+        "contextWindow": 200000,
+        "maxTokens": 8192
+    }))
+    .unwrap_or_else(|e| panic!("model: {e}"))
+}
+
+fn anthropic_federation_options(assertion: &str) -> CreateModelsOptions {
+    let mut create = CreateModelsOptions::default();
+    create.env = Some(Arc::new(MapEnv::new([
+        (
+            String::from("ANTHROPIC_FEDERATION_RULE_ID"),
+            String::from("fdrl_test"),
+        ),
+        (
+            String::from("ANTHROPIC_ORGANIZATION_ID"),
+            String::from("org-test"),
+        ),
+        (
+            String::from("ANTHROPIC_IDENTITY_TOKEN_FILE"),
+            String::from("/identity.jwt"),
+        ),
+        (
+            String::from("ANTHROPIC_SERVICE_ACCOUNT_ID"),
+            String::from("svac_test"),
+        ),
+        (
+            String::from("ANTHROPIC_WORKSPACE_ID"),
+            String::from("wrkspc_test"),
+        ),
+    ])));
+    create.file_read = Some(Arc::new(MapFileRead::new([(
+        String::from("/identity.jwt"),
+        assertion.as_bytes().to_vec(),
+    )])));
+    create
+}
+
+/// Serve the federation token exchange and one successful Anthropic stream.
+async fn serve_anthropic_federation(token_delay: std::time::Duration) -> MockServer {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(r#"{"access_token":"federated-token","expires_in":3600}"#)
+                .set_delay(token_delay),
+        )
+        .mount(&server)
+        .await;
+    let sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n",
+        "\n",
+        "event: message_delta\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":1}}\n",
+        "\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n",
+        "\n"
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .mount(&server)
+        .await;
+    server
+}
+
+fn request_header(request: &wiremock::Request, name: &str) -> Option<String> {
+    request
+        .headers
+        .get(name)
+        .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned())
+}
+
 /// parity: AI-AUTH-APIKEY
 /// Anthropic workload identity federation: environment resolution is last,
 /// carries no request auth itself, and incomplete configuration is absent.
@@ -327,6 +424,155 @@ async fn anthropic_federation() {
     .await
     .unwrap_or_else(|error| panic!("incomplete resolve: {error}"));
     assert!(incomplete.is_none(), "incomplete federation is absent");
+
+    let exact_assertion = "a".repeat(16 * 1024);
+    {
+        let server = serve_anthropic_federation(std::time::Duration::from_millis(200)).await;
+        let models = builtin_models(anthropic_federation_options(&exact_assertion), &http())
+            .unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server);
+        let context = anthropic_federation_context();
+        let first = models.stream(&model, &context, None);
+        let second = models.stream(&model, &context, None);
+        let (first, second) = futures::future::join(first.result(), second.result()).await;
+        assert!(
+            first.error_message.is_none(),
+            "first federated stream: {}",
+            first.error_message.unwrap_or_default()
+        );
+        assert!(
+            second.error_message.is_none(),
+            "second federated stream: {}",
+            second.error_message.unwrap_or_default()
+        );
+
+        let requests = server.received_requests().await.unwrap_or_default();
+        let token_requests: Vec<&wiremock::Request> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/oauth/token")
+            .collect();
+        assert_eq!(
+            token_requests.len(),
+            1,
+            "concurrent requests share one exchange"
+        );
+        let exchange_body = String::from_utf8_lossy(&token_requests[0].body).into_owned();
+        let expected_body = format!(
+            "{{\"grant_type\":\"urn:ietf:params:oauth:grant-type:jwt-bearer\",\"assertion\":\"{exact_assertion}\",\"federation_rule_id\":\"fdrl_test\",\"organization_id\":\"org-test\",\"service_account_id\":\"svac_test\",\"workspace_id\":\"wrkspc_test\"}}"
+        );
+        assert!(
+            exchange_body == expected_body,
+            "exchange body uses the SDK field order"
+        );
+        assert_eq!(
+            request_header(token_requests[0], "anthropic-beta").as_deref(),
+            Some("oauth-2025-04-20,oidc-federation-2026-04-01"),
+            "exchange beta headers"
+        );
+
+        let message_requests: Vec<&wiremock::Request> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/messages")
+            .collect();
+        assert_eq!(message_requests.len(), 2, "both inference requests sent");
+        for request in message_requests {
+            assert_eq!(
+                request_header(request, "authorization").as_deref(),
+                Some("Bearer federated-token"),
+                "federated bearer"
+            );
+            assert_eq!(
+                request_header(request, "x-api-key"),
+                None,
+                "federation sends no API key"
+            );
+            assert_eq!(
+                request_header(request, "anthropic-beta").as_deref(),
+                Some("oauth-2025-04-20"),
+                "federated bearer carries the OAuth beta without Claude Code identity"
+            );
+        }
+    }
+
+    {
+        let server = serve_anthropic_federation(std::time::Duration::ZERO).await;
+        let over_limit = format!("{exact_assertion}a");
+        let models = builtin_models(anthropic_federation_options(&over_limit), &http())
+            .unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server);
+        let message = models
+            .stream(&model, &anthropic_federation_context(), None)
+            .result()
+            .await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Error,
+            "over-limit assertion stops before inference"
+        );
+        let error = message.error_message.unwrap_or_default();
+        assert!(
+            error.contains("exceeds the 16 KiB assertion limit"),
+            "over-limit error: {error}"
+        );
+        assert!(!error.contains("/identity.jwt"), "error redacts the path");
+        assert!(
+            server
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty(),
+            "over-limit assertion sends zero requests"
+        );
+    }
+
+    {
+        let server = serve_anthropic_federation(std::time::Duration::ZERO).await;
+        let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+        credentials
+            .modify(
+                "anthropic",
+                Box::new(move |_| {
+                    Box::pin(async move {
+                        Some(Credential::ApiKey(ApiKeyCredential {
+                            key: Some(secrecy::SecretString::from(String::from("stored-key"))),
+                            env: None,
+                        }))
+                    })
+                }),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("store anthropic credential: {error}"));
+        let mut create = anthropic_federation_options(&exact_assertion);
+        create.credentials = Some(credentials);
+        let models = builtin_models(create, &http()).unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server);
+        let message = models
+            .stream(&model, &anthropic_federation_context(), None)
+            .result()
+            .await;
+        assert!(
+            message.error_message.is_none(),
+            "stored-key stream: {}",
+            message.error_message.unwrap_or_default()
+        );
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.url.path() != "/v1/oauth/token"),
+            "a stored key suppresses the exchange"
+        );
+        let message_requests: Vec<&wiremock::Request> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/messages")
+            .collect();
+        assert_eq!(message_requests.len(), 1, "stored-key inference sent");
+        assert_eq!(
+            request_header(message_requests[0], "x-api-key").as_deref(),
+            Some("stored-key"),
+            "stored key authenticates inference"
+        );
+    }
 }
 
 /// A `CredentialStore` whose reads and writes fail, as a store the
