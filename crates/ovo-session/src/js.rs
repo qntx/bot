@@ -1,28 +1,12 @@
-//! ECMAScript `Date` semantics: `toISOString`, the ISO-only `Date` parser,
-//! and `new Date(value).getTime()`.
+//! ECMAScript `Date` serialization and value coercion. ISO parsing is
+//! shared through `ovo_ai::text`.
 
-#![expect(
-    clippy::cognitive_complexity,
-    reason = "the ISO date grammar is inherently branchy"
-)]
-
+use ovo_ai::text::js_iso_date_parse as parse_date;
 use serde_json::Value;
 
 /// Largest time value a JS `Date` can hold (`+275760-09-13T00:00:00.000Z`).
 const MAX_TIME_MS: i64 = 8_640_000_000_000_000;
 const MS_PER_DAY: i64 = 86_400_000;
-
-/// Days since the Unix epoch of the first of `month` (1-based) in `year`,
-/// using the proleptic Gregorian calendar (Howard Hinnant's algorithm).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let adjusted_year = year - i64::from(month <= 2);
-    let era = adjusted_year.div_euclid(400);
-    let year_of_era = adjusted_year - era * 400;
-    let month_prime = if month > 2 { month - 3 } else { month + 9 };
-    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
-}
 
 /// Civil year/month/day for a count of days since the Unix epoch.
 const fn civil_from_days(z: i64) -> (i64, i64, i64) {
@@ -92,164 +76,10 @@ pub(crate) fn date_value(value: &Value) -> Option<i64> {
     }
 }
 
-fn take_two(bytes: &[u8], pos: &mut usize) -> Option<i64> {
-    let pair = bytes.get(*pos..*pos + 2)?;
-    if !pair.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    *pos += 2;
-    parse_digits(pair)
-}
-
-/// V8's ISO date-time parser (not the legacy parser). Date-only and
-/// date-time forms without an offset read as UTC — a documented deviation
-/// from V8, which uses local time for offset-less date-times; vectors are
-/// generated with `TZ=UTC` where both agree. Forms outside the ISO grammar
-/// that V8's legacy parser accepts (`Jan 1 2025`, `2025/01/01`) are `None`.
-#[must_use]
-pub(crate) fn parse_date(text: &str) -> Option<i64> {
-    let bytes = text.as_bytes();
-    let mut pos = 0usize;
-
-    let negative = match bytes.first() {
-        Some(b'+') => {
-            pos += 1;
-            false
-        }
-        Some(b'-') => {
-            pos += 1;
-            true
-        }
-        _ => false,
-    };
-    let signed = matches!(bytes.first(), Some(b'+' | b'-'));
-    let digits = if signed { 6 } else { 4 };
-    let year_text = bytes.get(pos..pos + digits)?;
-    if !year_text.iter().all(u8::is_ascii_digit) {
-        return None;
-    }
-    let magnitude: i64 = parse_digits(year_text)?;
-    pos += digits;
-    if negative && magnitude == 0 {
-        return None;
-    }
-    let year = if negative { -magnitude } else { magnitude };
-
-    let mut month = 1i64;
-    let mut day = 1i64;
-    let mut precision = 1;
-    if bytes.get(pos) == Some(&b'-') {
-        pos += 1;
-        month = take_two(bytes, &mut pos)?;
-        precision = 2;
-        if bytes.get(pos) == Some(&b'-') {
-            pos += 1;
-            day = take_two(bytes, &mut pos)?;
-            precision = 3;
-        }
-    }
-
-    let mut hour = 0i64;
-    let mut minute = 0i64;
-    let mut second = 0i64;
-    let mut millis = 0i64;
-    let mut offset_ms = 0i64;
-    let mut has_time = false;
-
-    let separator = matches!(bytes.get(pos), Some(b'T' | b't' | b' '));
-    if separator {
-        if precision < 3 {
-            return None;
-        }
-        pos += 1;
-        has_time = true;
-        hour = take_two(bytes, &mut pos)?;
-        if bytes.get(pos) != Some(&b':') {
-            return None;
-        }
-        pos += 1;
-        minute = take_two(bytes, &mut pos)?;
-        if bytes.get(pos) == Some(&b':') {
-            pos += 1;
-            second = take_two(bytes, &mut pos)?;
-        }
-        if bytes.get(pos) == Some(&b'.') {
-            pos += 1;
-            let start = pos;
-            while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
-                pos += 1;
-            }
-            let count = pos - start;
-            if count == 0 {
-                return None;
-            }
-            let significant = bytes.get(start..start + count.min(3))?;
-            millis = parse_digits(significant)?;
-            millis *= 10i64.pow(3 - u32::try_from(count.min(3)).unwrap_or(3));
-        }
-        match bytes.get(pos) {
-            Some(b'Z' | b'z') => pos += 1,
-            Some(b'+' | b'-') => {
-                let sign = if bytes.get(pos) == Some(&b'-') {
-                    -1i64
-                } else {
-                    1
-                };
-                pos += 1;
-                let offset_hour = take_two(bytes, &mut pos)?;
-                if bytes.get(pos) == Some(&b':') {
-                    pos += 1;
-                }
-                let offset_minute = take_two(bytes, &mut pos)?;
-                if !(0..=23).contains(&offset_hour) || !(0..=59).contains(&offset_minute) {
-                    return None;
-                }
-                offset_ms = sign * (offset_hour * 3_600_000 + offset_minute * 60_000);
-            }
-            _ => {}
-        }
-    }
-
-    if pos != bytes.len() {
-        return None;
-    }
-
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    if has_time {
-        if !(0..=24).contains(&hour) || !(0..=59).contains(&minute) || !(0..=59).contains(&second) {
-            return None;
-        }
-        if hour == 24 && (minute != 0 || second != 0 || millis != 0) {
-            return None;
-        }
-    }
-
-    let days = days_from_civil(year, month, 1) + (day - 1);
-    let time = days
-        .checked_mul(MS_PER_DAY)?
-        .checked_add(hour * 3_600_000 + minute * 60_000 + second * 1000 + millis)?
-        .checked_sub(offset_ms)?;
-    if time.abs() > MAX_TIME_MS {
-        return None;
-    }
-    Some(time)
-}
-
-fn parse_digits(digits: &[u8]) -> Option<i64> {
-    let mut value = 0i64;
-    for byte in digits {
-        value = value
-            .checked_mul(10)?
-            .checked_add(i64::from(byte.checked_sub(b'0')?))?;
-    }
-    Some(value)
-}
-
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
+    use ovo_ai::text::js_iso_date_parse as parse_date;
+    use serde_json::{Value, json};
 
     use super::*;
 
@@ -370,9 +200,10 @@ mod vectors {
     #![expect(clippy::shadow_unrelated, reason = "loop bindings shadow per case")]
     #![expect(clippy::excessive_nesting, reason = "case tables nest by shape")]
 
+    use ovo_ai::text::js_iso_date_parse as parse_date;
     use serde_json::Value;
 
-    use super::{date_value, parse_date, to_iso_string};
+    use super::{date_value, to_iso_string};
 
     fn cases() -> Vec<Value> {
         ovo_testkit::support::vector_cases("vectors/session/js-date.json")

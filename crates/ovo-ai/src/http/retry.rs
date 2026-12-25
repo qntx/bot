@@ -61,7 +61,7 @@ fn server_delay_ms(headers: &HeaderRecord, now_ms: f64) -> Option<f64> {
         if let Ok(n) = v.parse::<f64>() {
             return Some(n * 1000.0);
         }
-        let parsed = httpdate_ms(v);
+        let parsed = js_date_ms(v);
         if let Some(date) = parsed {
             return Some(date - now_ms);
         }
@@ -72,6 +72,7 @@ fn server_delay_ms(headers: &HeaderRecord, now_ms: f64) -> Option<f64> {
 /// Codex's `getRetryAfterDelayMs`: unlike pi's shared provider retry,
 /// numeric headers use `Number`, an empty `retry-after-ms` is still a value,
 /// and negative server delays clamp to zero before validation.
+#[cfg(feature = "http")]
 pub(crate) fn codex_retry_after_delay_ms(
     retry_after_ms: Option<&str>,
     retry_after: Option<&str>,
@@ -88,42 +89,72 @@ pub(crate) fn codex_retry_after_delay_ms(
     if seconds.is_finite() {
         return Some((seconds * 1000.0).max(0.0));
     }
-    httpdate_ms(value).map(|date| (date - now_ms).max(0.0))
+    js_date_ms(value).map(|date| (date - now_ms).max(0.0))
 }
 
-/// `Date.parse` for an HTTP-date — RFC 1123 `day, DD mon YYYY HH:MM:SS GMT`.
+/// `Date.parse` for the date forms a retry header can carry: RFC 1123
+/// `day, DD mon YYYY HH:MM:SS GMT` and ISO calendar date-times. Years are
+/// bounded to their written widths before calendar arithmetic, so malformed
+/// large years are invalid instead of overflowing.
+fn js_date_ms(text: &str) -> Option<f64> {
+    httpdate_ms(text)
+        .or_else(|| crate::text::js_iso_date_parse(text).map(|milliseconds| milliseconds as f64))
+}
+
+/// RFC 1123 `day, DD mon YYYY HH:MM:SS GMT`.
 fn httpdate_ms(text: &str) -> Option<f64> {
-    let t = text.trim();
-    // RFC 1123: "Sun, 06 Nov 1994 08:49:37 GMT"
-    let after_comma = t.split_once(',')?.1.trim();
+    let after_comma = text.trim().split_once(',')?.1.trim();
     let mut parts = after_comma.split_whitespace();
-    let day: i64 = parts.next()?.parse().ok()?;
+    let day = parse_bounded_digits(parts.next()?.as_bytes(), 2)?;
     let month_name = parts.next()?;
     let month = i64::try_from(
         [
             "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         ]
         .iter()
-        .position(|m| *m == month_name)?,
+        .position(|month| *month == month_name)?,
     )
-    .ok()?;
-    let year: i64 = parts.next()?.parse().ok()?;
-    let mut hms = parts.next()?.split(':');
-    let h: i64 = hms.next()?.parse().ok()?;
-    let min: i64 = hms.next()?.parse().ok()?;
-    let s: i64 = hms.next()?.parse().ok()?;
-    let days = days_from_civil(year, month + 1, day);
-    Some(((days * 86_400) + h * 3600 + min * 60 + s) as f64 * 1000.0)
+    .ok()?
+        + 1;
+    let year = parse_bounded_digits(parts.next()?.as_bytes(), 4)?;
+    let hms = parts.next()?.as_bytes();
+    if parts.next() != Some("GMT")
+        || parts.next().is_some()
+        || hms.len() != 8
+        || hms.get(2) != Some(&b':')
+        || hms.get(5) != Some(&b':')
+    {
+        return None;
+    }
+    let hour = parse_bounded_digits(hms.get(0..2)?, 2)?;
+    let minute = parse_bounded_digits(hms.get(3..5)?, 2)?;
+    let second = parse_bounded_digits(hms.get(6..8)?, 2)?;
+    if !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&minute)
+        || !(0..=59).contains(&second)
+    {
+        return None;
+    }
+    let days = crate::text::js_days_from_civil(year, month, 1) + (day - 1);
+    let time = days
+        .checked_mul(86_400_000)?
+        .checked_add(hour * 3_600_000 + minute * 60_000 + second * 1_000)?;
+    if time.abs() > 8_640_000_000_000_000 {
+        return None;
+    }
+    Some(time as f64)
 }
 
-const fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
+/// Parse exactly `width` ASCII digits. The width bound is what makes the
+/// later calendar arithmetic overflow-free for every accepted input.
+fn parse_bounded_digits(digits: &[u8], width: usize) -> Option<i64> {
+    if digits.len() != width || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    digits.iter().try_fold(0i64, |value, digit| {
+        value.checked_mul(10)?.checked_add(i64::from(digit - b'0'))
+    })
 }
 
 /// Exponential backoff with jitter:

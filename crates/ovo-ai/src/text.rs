@@ -351,9 +351,6 @@ fn radix_number(digits: &str, radix: Radix) -> Option<f64> {
             }
         }
     }
-    if bits_seen == 0 {
-        return Some(0.0);
-    }
     if bits_seen <= 53 {
         return Some(significand as f64);
     }
@@ -368,46 +365,209 @@ fn radix_number(digits: &str, radix: Radix) -> Option<f64> {
     Some((significand as f64) * 2f64.powi(i32::from(exponent)))
 }
 
-/// One complete ECMAScript decimal literal, including its optional sign and
-/// exponent. Radix literals are handled separately: `Number("+0x1")` is NaN.
+/// One complete ECMAScript decimal literal. Rust's float parser owns the
+/// sign, fraction, exponent and trailing-input grammar; alphabetic tokens
+/// other than an exponent marker are JavaScript `NaN` inputs that Rust would
+/// otherwise accept as its case-insensitive `inf`/`infinity` spellings.
 fn decimal_number(text: &str) -> Option<f64> {
-    let bytes = text.as_bytes();
-    let mut index = usize::from(matches!(bytes.first(), Some(b'+' | b'-')));
-    let integer_start = index;
-    while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-        index += 1;
-    }
-    let integer_digits = index - integer_start;
-    let fraction_digits = if bytes.get(index) == Some(&b'.') {
-        index += 1;
-        let fraction_start = index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-        index - fraction_start
-    } else {
-        0
-    };
-    if integer_digits + fraction_digits == 0 {
-        return None;
-    }
-    if matches!(bytes.get(index), Some(b'e' | b'E')) {
-        index += 1;
-        if matches!(bytes.get(index), Some(b'+' | b'-')) {
-            index += 1;
-        }
-        let exponent_start = index;
-        while bytes.get(index).is_some_and(u8::is_ascii_digit) {
-            index += 1;
-        }
-        if index == exponent_start {
-            return None;
-        }
-    }
-    if index != text.len() {
+    if text
+        .bytes()
+        .any(|byte| byte.is_ascii_alphabetic() && !matches!(byte, b'e' | b'E'))
+    {
         return None;
     }
     text.parse::<f64>().ok()
+}
+
+/// Largest time value a JS `Date` can hold (`+275760-09-13T00:00:00.000Z`).
+const MAX_JS_TIME_MS: i64 = 8_640_000_000_000_000;
+const MS_PER_DAY: i64 = 86_400_000;
+
+fn take_two_digits(bytes: &[u8], pos: &mut usize) -> Option<i64> {
+    let pair = bytes.get(*pos..*pos + 2)?;
+    if !pair.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    *pos += 2;
+    parse_date_digits(pair)
+}
+
+/// V8's ISO date-time parser (not the legacy parser).
+///
+/// Date-only and date-time forms without an offset read as UTC — a
+/// documented deviation from V8, which uses local time for offset-less
+/// date-times; vectors are generated with `TZ=UTC` where both agree. Forms
+/// outside the ISO grammar that V8's legacy parser accepts (`Jan 1 2025`,
+/// `2025/01/01`) are `None`.
+#[must_use]
+pub fn js_iso_date_parse(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    let mut pos = 0usize;
+
+    let negative = match bytes.first() {
+        Some(b'+') => {
+            pos += 1;
+            false
+        }
+        Some(b'-') => {
+            pos += 1;
+            true
+        }
+        _ => false,
+    };
+    let signed = matches!(bytes.first(), Some(b'+' | b'-'));
+    let digits = if signed { 6 } else { 4 };
+    let year_text = bytes.get(pos..pos + digits)?;
+    if !year_text.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let magnitude: i64 = parse_date_digits(year_text)?;
+    pos += digits;
+    if negative && magnitude == 0 {
+        return None;
+    }
+    let year = if negative { -magnitude } else { magnitude };
+
+    let mut month = 1i64;
+    let mut day = 1i64;
+    let mut precision = 1;
+    if bytes.get(pos) == Some(&b'-') {
+        pos += 1;
+        month = take_two_digits(bytes, &mut pos)?;
+        precision = 2;
+        if bytes.get(pos) == Some(&b'-') {
+            pos += 1;
+            day = take_two_digits(bytes, &mut pos)?;
+            precision = 3;
+        }
+    }
+
+    let time = if matches!(bytes.get(pos), Some(b'T' | b't' | b' ')) {
+        if precision < 3 {
+            return None;
+        }
+        pos += 1;
+        iso_time_and_offset(bytes, &mut pos)?
+    } else {
+        IsoTime::default()
+    };
+
+    if pos != bytes.len() {
+        return None;
+    }
+
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    if !(0..=24).contains(&time.hour)
+        || !(0..=59).contains(&time.minute)
+        || !(0..=59).contains(&time.second)
+        || (time.hour == 24 && (time.minute != 0 || time.second != 0 || time.millis != 0))
+    {
+        return None;
+    }
+
+    let days = js_days_from_civil(year, month, 1) + (day - 1);
+    let time_ms = days.checked_mul(MS_PER_DAY)?.checked_add(
+        time.hour * 3_600_000 + time.minute * 60_000 + time.second * 1000 + time.millis,
+    )?;
+    let time_ms = time_ms.checked_sub(time.offset_ms)?;
+    if time_ms.abs() > MAX_JS_TIME_MS {
+        return None;
+    }
+    Some(time_ms)
+}
+
+#[derive(Default)]
+struct IsoTime {
+    hour: i64,
+    minute: i64,
+    second: i64,
+    millis: i64,
+    offset_ms: i64,
+}
+
+/// `HH:mm` with optional seconds, fraction and zone in an ISO date-time.
+/// `pos` ends at the first trailing byte.
+fn iso_time_and_offset(bytes: &[u8], pos: &mut usize) -> Option<IsoTime> {
+    let hour = take_two_digits(bytes, pos)?;
+    if bytes.get(*pos) != Some(&b':') {
+        return None;
+    }
+    *pos += 1;
+    let minute = take_two_digits(bytes, pos)?;
+    let second = if bytes.get(*pos) == Some(&b':') {
+        *pos += 1;
+        take_two_digits(bytes, pos)?
+    } else {
+        0
+    };
+    let mut millis = 0;
+    if bytes.get(*pos) == Some(&b'.') {
+        *pos += 1;
+        let start = *pos;
+        while bytes.get(*pos).is_some_and(u8::is_ascii_digit) {
+            *pos += 1;
+        }
+        let count = *pos - start;
+        if count == 0 {
+            return None;
+        }
+        let significant = bytes.get(start..start + count.min(3))?;
+        millis = parse_date_digits(significant)?;
+        millis *= 10i64.pow(3 - u32::try_from(count.min(3)).unwrap_or(3));
+    }
+    let mut offset_ms = 0;
+    match bytes.get(*pos) {
+        Some(b'Z' | b'z') => *pos += 1,
+        Some(b'+' | b'-') => {
+            let sign = if bytes.get(*pos) == Some(&b'-') {
+                -1i64
+            } else {
+                1
+            };
+            *pos += 1;
+            let offset_hour = take_two_digits(bytes, pos)?;
+            if bytes.get(*pos) == Some(&b':') {
+                *pos += 1;
+            }
+            let offset_minute = take_two_digits(bytes, pos)?;
+            if !(0..=23).contains(&offset_hour) || !(0..=59).contains(&offset_minute) {
+                return None;
+            }
+            offset_ms = sign * (offset_hour * 3_600_000 + offset_minute * 60_000);
+        }
+        _ => {}
+    }
+    Some(IsoTime {
+        hour,
+        minute,
+        second,
+        millis,
+        offset_ms,
+    })
+}
+
+/// Days since the Unix epoch of the first of `month` (1-based) in `year`,
+/// using the proleptic Gregorian calendar (Howard Hinnant's algorithm).
+pub(crate) fn js_days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let adjusted_year = year - i64::from(month <= 2);
+    let era = adjusted_year.div_euclid(400);
+    let year_of_era = adjusted_year - era * 400;
+    let month_prime = if month > 2 { month - 3 } else { month + 9 };
+    let day_of_year = (153 * month_prime + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    era * 146_097 + day_of_era - 719_468
+}
+
+fn parse_date_digits(digits: &[u8]) -> Option<i64> {
+    let mut value = 0i64;
+    for byte in digits {
+        value = value
+            .checked_mul(10)?
+            .checked_add(i64::from(byte.checked_sub(b'0')?))?;
+    }
+    Some(value)
 }
 
 #[cfg(test)]

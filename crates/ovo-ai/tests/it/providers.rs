@@ -742,12 +742,22 @@ fn local_model_base_url(server: &MockServer, base_url: &str, provider: &str) -> 
     format!("{}{path}", server.uri())
 }
 
-fn captured_api_options(value: &Value) -> StreamOptions {
+fn captured_api_options(provider: &str, value: &Value) -> StreamOptions {
     let mut options = StreamOptions::default();
-    let api_key = value["apiKey"]
-        .as_str()
-        .unwrap_or_else(|| panic!("captured options apiKey"));
-    options.api_key = Some(secrecy::SecretString::from(String::from(api_key)));
+    let api_key = if provider == "openai-codex" {
+        assert!(
+            value.get("apiKey").is_none(),
+            "openai-codex recorded its bearer credential"
+        );
+        codex_token("synthetic")
+    } else {
+        String::from(
+            value["apiKey"]
+                .as_str()
+                .unwrap_or_else(|| panic!("captured options apiKey")),
+        )
+    };
+    options.api_key = Some(secrecy::SecretString::from(api_key));
     let max_retries = value["maxRetries"]
         .as_u64()
         .unwrap_or_else(|| panic!("captured options maxRetries"));
@@ -950,7 +960,7 @@ async fn replay_api_requests(providers: &[SpecProvider]) {
             let stream = provider.stream(
                 &model,
                 normalize_context(&context),
-                captured_api_options(&request_cases["options"]),
+                captured_api_options(provider_id, &request_cases["options"]),
             );
             // The response is only a local double. A non-matching protocol may
             // report it as a stream error; the already-captured request is the

@@ -170,7 +170,17 @@ const responseCase = (
   name: string,
   responses: ScriptedResponse[],
   extra: Partial<Case> = {},
-): Case => ({ name, model: model(), responses, ...extra });
+): Case => {
+  const options =
+    name === "default-zero-retries" ? extra.options : { maxRetries: 0, ...extra.options };
+  return {
+    name,
+    model: model(),
+    responses,
+    ...extra,
+    ...(options === undefined ? {} : { options }),
+  };
+};
 const successResponses = (body: string): ScriptedResponse[] => [{ sse: body }];
 const TEXT = successResponses(sse(created, textReply("Hello"), done({}, true)));
 const SUCCESS = sse(created, textReply("recovered"), completed());
@@ -359,6 +369,14 @@ const CASES: Case[] = [
     { options: { maxRetries: 1 } },
   ),
   responseCase(
+    "exact-abort-message-not-retried",
+    [
+      { status: 400, body: JSON.stringify({ error: { message: "Request was aborted" } }) },
+      { sse: SUCCESS },
+    ],
+    { options: { maxRetries: 1 } },
+  ),
+  responseCase(
     "terminal-usage-limit-no-retry",
     [{ status: 429, body: "Monthly usage limit reached" }],
     { options: { maxRetries: 1 } },
@@ -432,13 +450,25 @@ const CASES: Case[] = [
             code: "usage_limit_reached",
             message: "backend wording",
             plan_type: "TEAM",
-            resets_at: 4_102_444_800,
+            resets_at: 1,
           },
         }),
       },
     ],
     { options: { maxRetries: 2 } },
   ),
+  responseCase("usage-limit-reset-numeric-string", [
+    {
+      status: 429,
+      body: JSON.stringify({
+        error: {
+          code: "usage_limit_reached",
+          message: "backend wording",
+          resets_at: "1",
+        },
+      }),
+    },
+  ]),
   responseCase(
     "retry-429-ms-header-preferred",
     [
@@ -448,6 +478,29 @@ const CASES: Case[] = [
         headers: { "retry-after-ms": "1", "retry-after": "10" },
       },
       { sse: SUCCESS },
+    ],
+    { options: { maxRetries: 1 } },
+  ),
+  responseCase(
+    "retry-after-malformed-huge-date",
+    [
+      {
+        status: 500,
+        body: "temporary",
+        headers: { "retry-after": "Sun, 06 Nov 9223372036854775807 08:49:37 GMT" },
+      },
+      { sse: SUCCESS },
+    ],
+    { options: { maxRetries: 1 } },
+  ),
+  responseCase(
+    "retry-after-iso-date-over-cap",
+    [
+      {
+        status: 429,
+        body: JSON.stringify({ error: { message: "busy" } }),
+        headers: { "retry-after": "2099-01-01T00:00:00Z" },
+      },
     ],
     { options: { maxRetries: 1 } },
   ),
@@ -701,13 +754,14 @@ for (const testCase of CASES) {
   if (testCase.abort === "before") {
     controller.abort();
   }
-  if (testCase.abort === "during-retry-sleep") {
-    setTimeout(() => controller.abort(), 10).unref();
-  }
   const providerEvents: Array<Record<string, unknown>> = [];
   const providerEventModels: Array<Record<string, unknown>> = [];
   const responseStatuses: unknown[] = [];
   let payloadCount = 0;
+  const realDateNow = Date.now;
+  if (testCase.name === "retry-after-iso-date-over-cap") {
+    Date.now = () => 0;
+  }
   const run = testCase.simple === true ? codexModule.streamSimple : codexModule.stream;
   const stream = run(
     testCase.model,
@@ -719,7 +773,6 @@ for (const testCase of CASES) {
       apiKey,
       transport: "sse",
       identity: { userAgent: { custom: "example/1" } },
-      maxRetries: 0,
       ...testCase.options,
       fetch,
       signal: controller.signal,
@@ -731,6 +784,9 @@ for (const testCase of CASES) {
         responseStatuses.push(response.status);
         if (testCase.abort === "on-response") {
           controller.abort();
+        }
+        if (testCase.abort === "during-retry-sleep" && response.status === 429) {
+          setTimeout(() => controller.abort(), 1).unref();
         }
       },
       onProviderStreamEvent: (
@@ -754,6 +810,7 @@ for (const testCase of CASES) {
   }
   // oxlint-disable-next-line no-await-in-loop -- cases run one at a time
   const { timestamp: _timestamp, durationMs: _durationMs, ...message } = await stream.result();
+  Date.now = realDateNow;
   results.push({
     ...testCase,
     context: testCase.context ?? CONTEXT,

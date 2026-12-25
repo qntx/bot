@@ -108,8 +108,7 @@ fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptio
     options.api_key = Some(secrecy::SecretString::from(token(account)));
     options.max_retries = case["options"]["maxRetries"]
         .as_u64()
-        .and_then(|count| u32::try_from(count).ok())
-        .or(Some(0));
+        .and_then(|count| u32::try_from(count).ok());
     options.max_retry_delay_ms = case["options"]["maxRetryDelayMs"].as_f64();
     options.timeout_ms = case["options"]["timeoutMs"].as_u64();
     options.identity =
@@ -118,17 +117,11 @@ fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptio
     if case["abort"].as_str() == Some("before") {
         signal.cancel();
     }
-    if case["abort"].as_str() == Some("during-retry-sleep") {
-        let cancel = signal.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            cancel.cancel();
-        });
-    }
     let response_statuses = Arc::new(Mutex::new(Vec::<Value>::new()));
     {
         let captured = Arc::clone(&response_statuses);
         let cancel_on_response = case["abort"].as_str() == Some("on-response");
+        let cancel_during_retry = case["abort"].as_str() == Some("during-retry-sleep");
         let token = signal.clone();
         options.on_response = Some(Arc::new(move |response, _model| {
             let captured = Arc::clone(&captured);
@@ -141,6 +134,13 @@ fn stream_options(case: &Value, identity: &Value, account: &str) -> (StreamOptio
                     .push(Value::from(status));
                 if cancel_on_response {
                     token.cancel();
+                }
+                if cancel_during_retry && status == 429 {
+                    let cancel = token.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                        cancel.cancel();
+                    });
                 }
             })
         }));
@@ -255,18 +255,21 @@ fn normalize_dynamic_message(name: &str, mut got: Value, mut want: Value) -> (Va
             value["errorMessage"] = Value::from("Invalid Codex SSE JSON: <engine>");
         }
     }
-    if name == "usage-limit-reset" {
+    if name == "retry-after-iso-date-over-cap" {
         for value in [&mut got, &mut want] {
             let error = value["errorMessage"].as_str().unwrap_or_default();
+            let prefix = "Server requested ";
+            let suffix = "s retry delay (max: 60s)";
+            let seconds = error
+                .strip_prefix(prefix)
+                .and_then(|rest| rest.strip_suffix(suffix))
+                .unwrap_or_else(|| panic!("{name}: retry-cap wording: {error}"));
             assert!(
-                error.starts_with(
-                    "You have hit your ChatGPT usage limit (team plan). Try again in ~"
-                ) && error.ends_with(" min."),
-                "{name}: reset wording: {error}"
+                seconds.parse::<u64>().is_ok(),
+                "{name}: retry-cap seconds: {error}"
             );
-            value["errorMessage"] = Value::from(
-                "You have hit your ChatGPT usage limit (team plan). Try again in ~<minutes> min.",
-            );
+            value["errorMessage"] =
+                Value::from("Server requested <seconds>s retry delay (max: 60s)");
         }
     }
     (got, want)
@@ -421,11 +424,20 @@ async fn replay_case(http: &Arc<HttpClient>, identity: &Value, case: &Value, acc
     let (base, capture) = stream_options(case, identity, account);
     let api = OpenAiCodexResponsesApi::new(Arc::clone(http));
     let mut stream = start_case_stream(&api, &model, context, case, base, name);
-    let mut events = Vec::new();
-    while let Some(event) = stream.next().await {
-        events.push(recorded(&event, stream.partial()));
-    }
-    let got_message = final_message(stream.result().await);
+    let collect = async {
+        let mut events = Vec::new();
+        while let Some(event) = stream.next().await {
+            events.push(recorded(&event, stream.partial()));
+        }
+        (events, final_message(stream.result().await))
+    };
+    let (events, got_message) = if name == "abort-during-retry-sleep" {
+        tokio::time::timeout(std::time::Duration::from_millis(500), collect)
+            .await
+            .unwrap_or_else(|_| panic!("{name}: cancellation slept through the server delay"))
+    } else {
+        collect.await
+    };
     let events = Value::Array(events);
     assert!(
         js_value_eq(&events, &case["events"]),
@@ -505,6 +517,241 @@ async fn codex_denial_redacts_token_account_and_header_echoes() {
     assert!(
         error.contains("<redacted>"),
         "error was not redacted: {error}"
+    );
+}
+
+#[derive(Clone, Copy)]
+enum BlockedHook {
+    Payload,
+    Response,
+    ProviderEvent,
+}
+
+impl BlockedHook {
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Payload => "payload",
+            Self::Response => "response",
+            Self::ProviderEvent => "provider-event",
+        }
+    }
+}
+
+/// Hooks can wait on a full downstream channel. Cancellation must drop each
+/// pending wait instead of leaving the producer without exactly one terminal.
+async fn assert_blocked_hook_cancellable(kind: BlockedHook) {
+    let vectors = vector("vectors/ai/codex-stream.json");
+    let case = vectors["cases"]
+        .as_array()
+        .and_then(|cases| {
+            cases
+                .iter()
+                .find(|case| case["name"].as_str() == Some("text-usage-end-turn"))
+        })
+        .unwrap_or_else(|| panic!("missing text case"));
+    let server = serve(case).await;
+    let mut model: Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = server.uri();
+    let context: Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let signal = CancellationToken::new();
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let mut base = StreamOptions::default();
+    base.api_key = Some(secrecy::SecretString::from(token("blocked-hook")));
+    base.max_retries = Some(0);
+    base.signal = Some(signal.clone());
+    match kind {
+        BlockedHook::Payload => {
+            let hook_entered = Arc::clone(&entered);
+            base.on_payload = Some(Arc::new(move |_body, _model| {
+                let hook_entered = Arc::clone(&hook_entered);
+                Box::pin(async move {
+                    hook_entered.notify_one();
+                    std::future::pending().await
+                })
+            }));
+        }
+        BlockedHook::Response => {
+            let hook_entered = Arc::clone(&entered);
+            base.on_response = Some(Arc::new(move |_response, _model| {
+                let hook_entered = Arc::clone(&hook_entered);
+                Box::pin(async move {
+                    hook_entered.notify_one();
+                    std::future::pending::<()>().await;
+                })
+            }));
+        }
+        BlockedHook::ProviderEvent => {
+            let hook_entered = Arc::clone(&entered);
+            base.on_provider_stream_event = Some(Arc::new(move |_event, _model| {
+                let hook_entered = Arc::clone(&hook_entered);
+                Box::pin(async move {
+                    hook_entered.notify_one();
+                    std::future::pending::<()>().await;
+                })
+            }));
+        }
+    }
+    let mut full = OpenAiCodexResponsesOptions::default();
+    full.base = base;
+    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let mut stream = api.stream_with(&model, normalize_context(&context), full);
+    tokio::time::timeout(std::time::Duration::from_secs(1), entered.notified())
+        .await
+        .unwrap_or_else(|_| panic!("{} hook did not start", kind.name()));
+    signal.cancel();
+    let saw_aborted = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+        let mut saw_aborted = false;
+        while let Some(event) = stream.next().await {
+            match event {
+                AssistantMessageEvent::Error { reason, .. } => {
+                    assert!(!saw_aborted, "{}: second terminal", kind.name());
+                    assert_eq!(
+                        reason,
+                        ovo_ai::stream::ErrorReason::Aborted,
+                        "{}: terminal was not an abort",
+                        kind.name()
+                    );
+                    saw_aborted = true;
+                }
+                AssistantMessageEvent::Done { .. } => {
+                    panic!("{}: unexpected done terminal", kind.name());
+                }
+                _ => {}
+            }
+        }
+        saw_aborted
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} hook survived cancellation", kind.name()));
+    assert!(saw_aborted, "{}: no terminal", kind.name());
+}
+
+#[tokio::test]
+async fn codex_blocked_hooks_are_cancellable() {
+    for kind in [
+        BlockedHook::Payload,
+        BlockedHook::Response,
+        BlockedHook::ProviderEvent,
+    ] {
+        assert_blocked_hook_cancellable(kind).await;
+    }
+}
+
+/// Terminal response ids and incomplete reasons are provider-controlled
+/// diagnostics too: the folded message must not retain echoed credentials
+/// even though the raw provider-event hook saw the unmodified event.
+#[tokio::test]
+async fn codex_terminal_diagnostics_redact_token_account_and_header_echoes() {
+    let account = "diagnostic-account";
+    let access = token(account);
+    let header_secret = "diagnostic-header-secret";
+    let response_id = format!("resp-{access}");
+    let reason = format!("max_output_tokens {account} {header_secret}");
+    let event = json!({
+        "type": "response.incomplete",
+        "response": {
+            "id": response_id,
+            "status": "incomplete",
+            "incomplete_details": {"reason": reason},
+            "output": [],
+            "usage": {
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "total_tokens": 2
+            }
+        }
+    });
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(format!("data: {event}\n\n")),
+        )
+        .mount(&server)
+        .await;
+    let vectors = vector("vectors/ai/codex-stream.json");
+    let case = &vectors["cases"][0];
+    let mut model: Model =
+        serde_json::from_value(case["model"].clone()).unwrap_or_else(|e| panic!("model: {e}"));
+    model.base_url = server.uri();
+    let context: Context =
+        serde_json::from_value(case["context"].clone()).unwrap_or_else(|e| panic!("context: {e}"));
+    let mut base = StreamOptions::default();
+    base.api_key = Some(secrecy::SecretString::from(access.clone()));
+    base.headers = Some(
+        json!({"x-diagnostic-secret": header_secret})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    );
+    base.max_retries = Some(0);
+    let raw_events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    {
+        let captured = Arc::clone(&raw_events);
+        base.on_provider_stream_event = Some(Arc::new(move |provider_event, _model| {
+            let captured = Arc::clone(&captured);
+            let captured_event = provider_event.clone();
+            Box::pin(async move {
+                captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(captured_event);
+            })
+        }));
+    }
+    let mut full = OpenAiCodexResponsesOptions::default();
+    full.base = base;
+    let api = OpenAiCodexResponsesApi::new(Arc::new(HttpClient::new(HttpClientConfig::default())));
+    let message = api
+        .stream_with(&model, normalize_context(&context), full)
+        .result()
+        .await;
+    let serialized = ovo_ai::json::to_string(&message).unwrap_or_else(|e| panic!("json: {e}"));
+    let debug = format!("{message:?}");
+    for secret in [&access, account, header_secret] {
+        assert!(
+            !serialized.contains(secret),
+            "serialized message leaked {secret}: {serialized}"
+        );
+        assert!(
+            !debug.contains(secret),
+            "debug message leaked {secret}: {debug}"
+        );
+    }
+    {
+        let raw_events = raw_events
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(raw_events.len(), 1, "raw provider event missing");
+        assert_eq!(
+            raw_events[0]["response"]["id"].as_str(),
+            Some(response_id.as_str()),
+            "raw provider event was redacted before its callback"
+        );
+        assert_eq!(
+            raw_events[0]["response"]["incomplete_details"]["reason"].as_str(),
+            Some(reason.as_str()),
+            "raw incomplete reason was redacted before its callback"
+        );
+    }
+    assert!(
+        message
+            .response_id
+            .as_deref()
+            .is_some_and(|id| id.contains("<redacted>")),
+        "response id was not redacted: {:?}",
+        message.response_id
+    );
+    assert!(
+        message
+            .raw_stop_reason
+            .as_deref()
+            .is_some_and(|raw| raw.contains("<redacted>")),
+        "raw stop reason was not redacted: {:?}",
+        message.raw_stop_reason
     );
 }
 

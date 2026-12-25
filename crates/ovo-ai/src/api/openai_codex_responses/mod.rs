@@ -31,6 +31,22 @@ use crate::types::tool::ToolChoice;
 mod stream;
 
 const INVALID_TOKEN: &str = "Failed to extract accountId from token";
+const ABORTED: &str = "Request was aborted";
+
+/// Race a callback wait with cancellation. The future arm is biased first so
+/// a hook that completes in the same poll as it cancels the signal still
+/// observes pi's completion ordering; an already-aborted signal also lets an
+/// immediately-ready hook complete, matching pi's pre-abort `onPayload`.
+async fn cancellable<T>(
+    future: impl Future<Output = T>,
+    signal: &tokio_util::sync::CancellationToken,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        output = future => Ok(output),
+        () = signal.cancelled() => Err(String::from(ABORTED)),
+    }
+}
 
 /// Codex reasoning summary mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -254,10 +270,15 @@ impl OpenAiCodexResponsesApi {
             effort,
             compat.supports_max_output_tokens,
         );
-        if let Some(hook) = &base.on_payload
-            && let Some(next) = hook(&body, model).await
-        {
-            body = next;
+        if let Some(hook) = &base.on_payload {
+            let next = if let Some(signal) = &base.signal {
+                cancellable(hook(&body, model), signal).await?
+            } else {
+                hook(&body, model).await
+            };
+            if let Some(next) = next {
+                body = next;
+            }
         }
         Ok(CodexRequest {
             url,

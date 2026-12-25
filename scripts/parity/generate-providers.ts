@@ -322,9 +322,13 @@ async function captureApiRequests(provider: Provider): Promise<Json> {
       path: `${url.pathname}${url.search}`,
     });
   }
+  const recordedOptions: Json = { ...invocationOptions };
+  if (codex) {
+    delete recordedOptions["apiKey"];
+  }
   return {
     context,
-    options: invocationOptions,
+    options: recordedOptions,
     cases: captured,
   };
 }
