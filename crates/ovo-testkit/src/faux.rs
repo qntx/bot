@@ -542,31 +542,6 @@ fn random_id(prefix: &str) -> String {
     format!("{prefix}:{}:{}", wall_ms(), base36(next_random()))
 }
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn random_ids_are_unique_and_keep_the_upstream_shape() {
-        let first = super::random_id("deferred");
-        let second = super::random_id("deferred");
-        assert_ne!(first, second, "same-millisecond ids remain unique");
-        for id in [first, second] {
-            let mut parts = id.splitn(3, ':');
-            assert_eq!(parts.next(), Some("deferred"), "prefix");
-            assert!(
-                parts.next().is_some_and(|part| !part.is_empty()),
-                "milliseconds"
-            );
-            assert!(
-                parts.next().is_some_and(|part| !part.is_empty()
-                    && part
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())),
-                "base36 random suffix"
-            );
-        }
-    }
-}
-
 /// `estimateTokens` — `Math.ceil(text.length / 4)`; `.length` is
 /// UTF-16 units.
 fn estimate_tokens(text: &str) -> u64 {
@@ -1738,5 +1713,30 @@ fn faux_auth(authenticated: bool) -> ProviderAuth {
             }),
         )),
         oauth: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn random_ids_are_unique_and_keep_the_upstream_shape() {
+        let first = super::random_id("deferred");
+        let second = super::random_id("deferred");
+        assert_ne!(first, second, "same-millisecond ids remain unique");
+        for id in [first, second] {
+            let mut parts = id.splitn(3, ':');
+            assert_eq!(parts.next(), Some("deferred"), "prefix");
+            assert!(
+                parts.next().is_some_and(|part| !part.is_empty()),
+                "milliseconds"
+            );
+            assert!(
+                parts.next().is_some_and(|part| !part.is_empty()
+                    && part
+                        .bytes()
+                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())),
+                "base36 random suffix"
+            );
+        }
     }
 }
