@@ -446,20 +446,21 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
     let parsed = aws_smithy_eventstream::smithy::parse_response_headers(message)
         .map_err(|error| malformed_wire(error.to_string()))?;
     let payload_bytes = message.payload();
-    let payload = if payload_bytes.is_empty() {
+    let mut payload = if payload_bytes.is_empty() {
         Value::Object(Map::new())
     } else {
         let text = std::str::from_utf8(payload_bytes)
             .map_err(|error| malformed_wire(format!("payload is not UTF-8: {error}")))?;
-        let mut payload: Value = crate::json::from_str(text)
-            .map_err(|error| malformed_wire(format!("payload is not JSON: {error}")))?;
-        canonicalize_redacted_content(&mut payload)?;
-        payload
+        crate::json::from_str(text)
+            .map_err(|error| malformed_wire(format!("payload is not JSON: {error}")))?
     };
     if !payload.is_object() {
         return Err(malformed_wire("payload is not a JSON object"));
     }
     let kind = parsed.smithy_type.as_str().to_owned();
+    if parsed.message_type.as_str() == "event" && kind == "contentBlockDelta" {
+        canonicalize_delta_redacted_content(&mut payload)?;
+    }
     let item = json!({ kind.clone(): payload });
     if parsed.message_type.as_str() == "exception" {
         let modeled = matches!(
@@ -493,27 +494,19 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
     Ok(FrameItem::Event(item))
 }
 
-/// Canonicalize every blob field named `redactedContent` in the payload. At
-/// the wire edge invalid base64 is malformed input, not a partial stream.
-fn canonicalize_redacted_content(value: &mut Value) -> Result<(), BedrockStreamError> {
-    match value {
-        Value::Object(map) => {
-            for (key, entry) in map.iter_mut() {
-                if key == "redactedContent" {
-                    canonicalize_redacted_entry(entry)?;
-                } else {
-                    canonicalize_redacted_content(entry)?;
-                }
-            }
-        }
-        Value::Array(entries) => {
-            for entry in entries {
-                canonicalize_redacted_content(entry)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+/// Canonicalize the one blob member of `contentBlockDelta` before the
+/// provider hook sees the SDK-shaped item.
+fn canonicalize_delta_redacted_content(payload: &mut Value) -> Result<(), BedrockStreamError> {
+    let Some(redacted) = payload
+        .get_mut("delta")
+        .and_then(Value::as_object_mut)
+        .and_then(|delta| delta.get_mut("reasoningContent"))
+        .and_then(Value::as_object_mut)
+        .and_then(|reasoning| reasoning.get_mut("redactedContent"))
+    else {
+        return Ok(());
+    };
+    canonicalize_redacted_entry(redacted)
 }
 
 fn canonicalize_redacted_entry(entry: &mut Value) -> Result<(), BedrockStreamError> {
