@@ -223,7 +223,6 @@ enum TokenAcquisition {
 }
 
 struct PendingExchange {
-    generation: u64,
     shared: SharedExchange,
     cancel: CancellationToken,
     waiters: AtomicUsize,
@@ -414,7 +413,6 @@ impl FederationTokens {
         .boxed()
         .shared();
         Arc::new(PendingExchange {
-            generation,
             shared,
             cancel,
             waiters: AtomicUsize::new(0),
@@ -445,13 +443,7 @@ fn finish_exchange(
     if current.key != *key {
         return;
     }
-    if current
-        .pending
-        .as_ref()
-        .is_some_and(|pending| pending.generation == generation)
-    {
-        current.pending = None;
-    }
+    current.pending = None;
     match result {
         Ok(token) => current.cached = Some(token.clone()),
         Err(_) if advisory => current.last_advisory_error = now,
@@ -661,18 +653,24 @@ fn exchange_send_error(error: SendError, assertion: &str) -> FederationError {
         SendError::Aborted => FederationError::Aborted,
         SendError::Timeout { .. } => FederationError::ExchangeTimeout,
         SendError::Provider(provider) => {
-            let status = provider.status.unwrap_or_default();
             let body = provider.body.as_deref().map_or_else(
                 || String::from("status code (no body)"),
                 |body| redact_sensitive_text(body, assertion),
             );
-            FederationError::ExchangeStatus { status, body }
+            match provider.status {
+                Some(status) => FederationError::ExchangeStatus { status, body },
+                None => FederationError::ExchangeTransport {
+                    message: provider.message,
+                },
+            }
         }
         other => FederationError::ExchangeTransport {
             message: match other {
                 SendError::Connect(source) | SendError::Request(source) => {
                     source.without_url().to_string()
                 }
+                SendError::InvalidProxy { .. } => String::from("Invalid proxy URL"),
+                SendError::ProxyResolution(_) => String::from("Proxy resolution failed"),
                 other => other.to_string(),
             },
         },
