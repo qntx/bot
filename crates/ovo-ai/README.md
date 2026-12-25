@@ -67,9 +67,9 @@ against pi's documented limits.
 through the shared HTTP client with bearer authentication. The bearer is the
 explicit `BedrockOptions::bearer_token`, then the resolved request API key,
 then `AWS_BEARER_TOKEN_BEDROCK` from scoped options before the injected
-ambient environment. Missing credentials fail before dispatch. Callers cannot override
-`authorization`, `host` or `x-amz-*` headers, redirects are not followed with
-the credential, and secrets are redacted from errors and diagnostics. The
+ambient environment. Missing credentials fail before dispatch. Callers cannot
+override `authorization`, `host` or `x-amz-*` headers. The client refuses
+redirects and redacts credentials in errors and diagnostics. The
 adapter decodes AWS EventStream frames incrementally with checksum validation
 and rejects an advertised frame over 16 MiB of payload plus 128 KiB of headers
 and 16 framing bytes. The provider hook receives modeled events before
@@ -85,9 +85,8 @@ interrupts pending hooks and reads, retains accepted partials and ends with
 `aborted`. Only failures can carry a `bedrock_response_failure` diagnostic.
 The adapter reads cache-aware usage even after the raw stop reason arrives.
 
-SigV4 signing, profiles, SDK retries,
-strict-tool fallback policy, custom fetch and provider registration are not
-part of this bearer transport.
+SigV4 signing, profiles, SDK retries, strict-tool fallback policy, custom
+fetch and provider registration are outside this bearer transport.
 
 For offline Codex requests, configure a provider with only
 `auth::resolve::openai_codex_oauth()`. Each `Models::get_auth` reads the current

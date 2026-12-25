@@ -471,7 +471,16 @@ async fn run_transport(
     bedrock.base = options;
     bedrock.bearer_token = bearer.map(|token| secrecy::SecretString::from(token.to_owned()));
     let mut stream = api.stream_with(&model, test_transcript(vectors), bedrock);
-    while stream.next().await.is_some() {}
+    let mut terminals = 0;
+    while let Some(event) = stream.next().await {
+        if matches!(
+            event,
+            AssistantMessageEvent::Error { .. } | AssistantMessageEvent::Done { .. }
+        ) {
+            terminals += 1;
+        }
+    }
+    assert_eq!(terminals, 1, "expected a single terminal event");
     let message = stream.result().await;
     let captured = lock(&served.captured).clone();
     (message, captured)
@@ -874,11 +883,18 @@ async fn aborted(mut stream: AssistantStream) -> AssistantMessage {
                 _ => {}
             }
         }
-        assert_eq!(terminals, [ErrorReason::Aborted]);
+        assert_eq!(terminals, [ErrorReason::Aborted], "expected one abort");
         let message = stream.result().await;
-        assert_eq!(message.stop_reason, StopReason::Aborted);
-        assert_eq!(message.error_message.as_deref(), Some("Request aborted"));
-        assert!(message.diagnostics.is_none());
+        assert_eq!(message.stop_reason, StopReason::Aborted, "cancelled stream");
+        assert_eq!(
+            message.error_message.as_deref(),
+            Some("Request aborted"),
+            "abort message"
+        );
+        assert!(
+            message.diagnostics.is_none(),
+            "abort must omit failure diagnostics"
+        );
         message
     })
     .await
@@ -908,19 +924,19 @@ async fn bedrock_cancel_pending_hooks() {
         let mut options = transport_options(Some("pending"), None);
         options.signal = Some(signal.clone());
         let entered = Arc::new(tokio::sync::Notify::new());
-        let ready = entered.clone();
+        let ready = Arc::clone(&entered);
         match hook {
             Hook::Payload => {
                 options.on_payload = Some(Arc::new(move |_, _| {
                     ready.notify_one();
                     Box::pin(std::future::pending())
-                }))
+                }));
             }
             Hook::Response => {
                 options.on_response = Some(Arc::new(move |_, _| {
                     ready.notify_one();
                     Box::pin(std::future::pending())
-                }))
+                }));
             }
             Hook::Provider => {
                 options.on_provider_stream_event = Some(Arc::new(move |event, _| {
@@ -932,7 +948,7 @@ async fn bedrock_cancel_pending_hooks() {
                     } else {
                         Box::pin(std::future::ready(()))
                     }
-                }))
+                }));
             }
         }
         let stream = test_api(MapEnv::default()).stream(&model, test_transcript(&vectors), options);
@@ -951,7 +967,7 @@ async fn bedrock_cancel_pending_hooks() {
                 json!([{"type":"thinking", "thinking":"[Reasoning redacted]", "redacted":true, "thinkingSignature":"YQ=="}])
             );
         } else {
-            assert!(message.content.is_empty());
+            assert_eq!(message.content, []);
         }
     }
 }
@@ -976,7 +992,7 @@ async fn bedrock_cancel_midstream_ends_owned_response() {
         Some(AssistantMessageEvent::Start)
     ));
     signal.cancel();
-    assert!(aborted(stream).await.content.is_empty());
+    assert_eq!(aborted(stream).await.content, []);
 }
 
 #[tokio::test]
@@ -1053,6 +1069,22 @@ async fn bedrock_malformed_modeled_fields_fail_closed() {
             "delta.text",
         ),
         (
+            "duplicate-open-index",
+            event_frame(
+                "contentBlockStart",
+                r#"{"contentBlockIndex":2,"start":{"toolUse":{"toolUseId":"new","name":"read"}}}"#,
+            ),
+            "already open",
+        ),
+        (
+            "invalid-tool-start",
+            event_frame(
+                "contentBlockStart",
+                r#"{"contentBlockIndex":1,"start":{"toolUse":{"name":null}}}"#,
+            ),
+            "toolUse.name",
+        ),
+        (
             "invalid-metrics",
             event_frame("metadata", r#"{"metrics":{"latencyMs":"42"}}"#),
             "metrics",
@@ -1103,6 +1135,7 @@ async fn bedrock_malformed_modeled_fields_fail_closed() {
     for (name, malformed, expected) in cases {
         let frames = vec![
             message_start_frame(),
+            reasoning_frame(2, "signature", "accepted"),
             malformed,
             event_frame(
                 "contentBlockDelta",
@@ -1120,6 +1153,10 @@ async fn bedrock_malformed_modeled_fields_fail_closed() {
             MapEnv::default(),
         )
         .await;
+        assert!(
+            matches!(message.content.as_slice(), [AssistantContentBlock::Thinking(block)] if block.thinking_signature.as_deref() == Some("accepted")),
+            "{name} lost the accepted block or folded a rejected event"
+        );
         assert_eq!(
             message.stop_reason,
             StopReason::Error,
@@ -1293,11 +1330,8 @@ async fn bedrock_secret_echoes_are_redacted_from_the_whole_message() {
                     .is_some_and(|text| text.contains("<redact"))
             );
             assert!(message.diagnostics.is_some());
-            let request = lock(&served.captured);
-            let headers = &request
-                .as_ref()
-                .unwrap_or_else(|| panic!("missing request"))
-                .headers;
+            let request = lock(&served.captured).take();
+            let headers = request.unwrap_or_else(|| panic!("missing request")).headers;
             assert_eq!(headers.get(&key.to_lowercase()), Some(&marker));
             assert_eq!(
                 headers.get("authorization"),
@@ -1359,23 +1393,28 @@ async fn bedrock_thinking_fragment_partitions() {
     let vectors = vector("vectors/ai/bedrock-stream.json");
     let signed = "abcd".repeat(256);
     let opaque = "efgh".repeat(256);
-    for width in [1024, 17, 1] {
+    for (width, reverse) in [(1024, false), (17, true), (1, false), (1, true)] {
         let mut frames = vec![message_start_frame(), reasoning_frame(2, "text", "open")];
         for (signed_part, opaque_part) in signed
             .as_bytes()
             .chunks(width)
             .zip(opaque.as_bytes().chunks(width))
         {
-            frames.push(reasoning_frame(
+            let signed_frame = reasoning_frame(
                 0,
                 "signature",
                 std::str::from_utf8(signed_part).unwrap_or_else(|_| panic!("ASCII")),
-            ));
-            frames.push(reasoning_frame(
+            );
+            let opaque_frame = reasoning_frame(
                 1,
                 "redactedContent",
                 &base64::engine::general_purpose::STANDARD.encode(opaque_part),
-            ));
+            );
+            if reverse && frames.len() > 2 {
+                frames.extend([opaque_frame, signed_frame]);
+            } else {
+                frames.extend([signed_frame, opaque_frame]);
+            }
         }
         frames.push(event_frame(
             "contentBlockStop",
@@ -1397,12 +1436,18 @@ async fn bedrock_thinking_fragment_partitions() {
                 AssistantMessageEvent::ThinkingDelta { delta, .. }
                     if delta == "[Reasoning redacted]" =>
                 {
-                    placeholders += 1
+                    placeholders += 1;
                 }
                 _ => {}
             }
-            if !matches!(event, AssistantMessageEvent::Done { .. }) {
-                assert!(stream.partial().content.get(1).is_none_or(|block| matches!(block, AssistantContentBlock::Thinking(b) if b.thinking_signature.is_none())), "private fragments must not be republished");
+            if !matches!(event, AssistantMessageEvent::Done { .. })
+                && let Some(AssistantContentBlock::Thinking(block)) =
+                    stream.partial().content.get(1)
+            {
+                assert!(
+                    block.thinking_signature.is_none(),
+                    "private fragments must not be republished"
+                );
             }
         }
         let message = stream.result().await;
@@ -1426,19 +1471,9 @@ async fn bedrock_private_redacted_storage_and_open_indices_are_bounded() {
     let one_byte = base64::engine::general_purpose::STANDARD.encode([7_u8]);
     let mut redacted_frames = vec![message_start_frame()];
     for _ in 0..16 {
-        redacted_frames.push(event_frame(
-            "contentBlockDelta",
-            &format!(
-                r#"{{"contentBlockIndex":0,"delta":{{"reasoningContent":{{"redactedContent":"{megabyte}"}}}}}}"#
-            ),
-        ));
+        redacted_frames.push(reasoning_frame(0, "redactedContent", &megabyte));
     }
-    redacted_frames.push(event_frame(
-        "contentBlockDelta",
-        &format!(
-            r#"{{"contentBlockIndex":0,"delta":{{"reasoningContent":{{"redactedContent":"{one_byte}"}}}}}}"#
-        ),
-    ));
+    redacted_frames.push(reasoning_frame(0, "redactedContent", &one_byte));
     let redacted_case = frames_case("redacted-storage-limit", &redacted_frames);
     let (redacted_message, _) = run_transport(
         &vectors,
@@ -1456,6 +1491,14 @@ async fn bedrock_private_redacted_storage_and_open_indices_are_bounded() {
             .is_some_and(|error| error.contains("retained redactedContent exceeds")),
         "aggregate redacted bytes must hit their limit: {:?}",
         redacted_message.error_message
+    );
+
+    let [AssistantContentBlock::Thinking(accepted)] = redacted_message.content.as_slice() else {
+        panic!("accepted opaque block lost")
+    };
+    assert_eq!(
+        accepted.thinking_signature.as_ref(),
+        Some(&base64::engine::general_purpose::STANDARD.encode(vec![7_u8; 16 * 1024 * 1024]))
     );
 
     let mut mixed = vec![message_start_frame()];
@@ -1499,18 +1542,16 @@ async fn bedrock_private_redacted_storage_and_open_indices_are_bounded() {
         else {
             panic!("accepted blocks lost")
         };
-        assert!(first.thinking_signature.as_ref() == Some(&megabyte));
-        assert!(last.thinking_signature.as_deref() == Some("s".repeat(7 * 1024 * 1024).as_str()));
+        assert_eq!(first.thinking_signature.as_ref(), Some(&megabyte));
+        assert_eq!(
+            last.thinking_signature.as_deref(),
+            Some("s".repeat(7 * 1024 * 1024).as_str())
+        );
     }
 
     let mut open_frames = vec![message_start_frame()];
     for index in 0..=1024 {
-        open_frames.push(event_frame(
-            "contentBlockDelta",
-            &format!(
-                r#"{{"contentBlockIndex":{index},"delta":{{"reasoningContent":{{"text":"x"}}}}}}"#
-            ),
-        ));
+        open_frames.push(reasoning_frame(index, "text", "x"));
     }
     let open_case = frames_case("open-index-limit", &open_frames);
     let (open_message, _) = run_transport(
@@ -1522,6 +1563,7 @@ async fn bedrock_private_redacted_storage_and_open_indices_are_bounded() {
     )
     .await;
     assert_eq!(open_message.stop_reason, StopReason::Error);
+    assert_eq!(open_message.content.len(), 1024);
     assert!(
         open_message
             .error_message

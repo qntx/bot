@@ -264,6 +264,10 @@ const cases: Case[] = [
             },
           },
         }),
+        event("contentBlockDelta", {
+          contentBlockIndex: 1,
+          delta: { citation: { location: { future: { value: 42 } } } },
+        }),
         event("contentBlockDelta", { contentBlockIndex: 1, delta: { future: { value: 42 } } }),
         event("contentBlockDelta", { contentBlockIndex: 1, delta: {} }),
         event("contentBlockStart", { contentBlockIndex: 2, start: { future: "opaque" } }),

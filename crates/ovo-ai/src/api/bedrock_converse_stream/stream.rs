@@ -89,21 +89,7 @@ impl BedrockConverseStreamApi {
             let outcome = api
                 .run(&model, &context, &options, &signal, &mut sender)
                 .await;
-            match outcome {
-                Err(Exit::Aborted) => finish(sender, Err("Request aborted".into()), true).await,
-                Err(Exit::Failed(error)) => {
-                    if let Some(diagnostic) = error.diagnostic
-                        && sender
-                            .metadata(Metadata::Diagnostic(*diagnostic))
-                            .await
-                            .is_err()
-                    {
-                        return;
-                    }
-                    finish(sender, Err(error.message), false).await;
-                }
-                Ok(reason) => finish(sender, Ok(reason), false).await,
-            }
+            publish(sender, outcome).await;
         })
         .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
     }
@@ -247,6 +233,24 @@ impl From<BedrockStreamError> for Exit {
     }
 }
 
+async fn publish(mut sender: AssistantStreamSender, outcome: Result<DoneReason, Exit>) {
+    match outcome {
+        Err(Exit::Aborted) => finish(sender, Err("Request aborted".into()), true).await,
+        Err(Exit::Failed(error)) => {
+            if let Some(diagnostic) = error.diagnostic
+                && sender
+                    .metadata(Metadata::Diagnostic(*diagnostic))
+                    .await
+                    .is_err()
+            {
+                return;
+            }
+            finish(sender, Err(error.message), false).await;
+        }
+        Ok(reason) => finish(sender, Ok(reason), false).await,
+    }
+}
+
 fn transport_exit(error: SendError, headers: &Map<String, Value>) -> Exit {
     match error {
         SendError::Aborted => Exit::Aborted,
@@ -292,12 +296,13 @@ async fn read_response_stream(
                 }
                 FrameItem::Event(event) => event,
             };
+            if call.signal.is_cancelled() {
+                return Err(Exit::Aborted);
+            }
             if let Some(hook) = &call.base.on_provider_stream_event {
                 let value = serde_json::to_value(&event)
                     .map_err(|error| malformed_wire(error.to_string()))?;
-                wait(call.signal, async { hook(&value, state.model).await }).await?;
-            } else if call.signal.is_cancelled() {
-                return Err(Exit::Aborted);
+                wait(call.signal, hook(&value, state.model)).await?;
             }
             state
                 .fold_event(event, call.request_headers, sender)
@@ -512,7 +517,7 @@ enum WireStart {
     ToolUse(WireToolUseStart),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WireToolUseStart {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -566,7 +571,7 @@ struct ServiceTier {
     r#type: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct Citation {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -576,7 +581,7 @@ struct Citation {
     #[serde(skip_serializing_if = "Option::is_none")]
     source_content: Option<Vec<CitationSource>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    location: Option<CitationLocation>,
+    location: Option<WireUnion<CitationLocation>>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -585,26 +590,33 @@ struct CitationSource {
     text: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 enum CitationLocation {
-    Web {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        url: Option<String>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        domain: Option<String>,
-    },
+    Web(WebLocation),
     DocumentChar(DocumentRange),
     DocumentChunk(DocumentRange),
     DocumentPage(DocumentRange),
-    SearchResultLocation {
-        #[serde(rename = "searchResultIndex", skip_serializing_if = "Option::is_none")]
-        search_result_index: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        start: Option<u64>,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        end: Option<u64>,
-    },
+    SearchResultLocation(SearchRange),
+}
+
+#[derive(Serialize, Deserialize)]
+struct WebLocation {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    domain: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SearchRange {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    search_result_index: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end: Option<u64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -697,30 +709,7 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
             .map_err(|error| malformed_wire(format!("invalid {kind} payload: {error}")))
     };
     if parsed.message_type.as_str() == "exception" {
-        let object = payload()?;
-        let code = match kind {
-            "internalServerException" => "InternalServerException",
-            "modelStreamErrorException" => "ModelStreamErrorException",
-            "validationException" => "ValidationException",
-            "throttlingException" => "ThrottlingException",
-            "serviceUnavailableException" => "ServiceUnavailableException",
-            _ => {
-                return Ok(FrameItem::Exception(StreamException::Unknown {
-                    error_type: kind.to_owned(),
-                    payload: Value::Object(object),
-                }));
-            }
-        };
-        let text = object
-            .get("message")
-            .or_else(|| object.get("Message"))
-            .and_then(Value::as_str)
-            .unwrap_or("Unknown")
-            .to_owned();
-        return Ok(FrameItem::Exception(StreamException::Modeled {
-            code: code.to_owned(),
-            message: text,
-        }));
+        return Ok(FrameItem::Exception(parse_exception(kind, payload()?)));
     }
 
     let event = match kind {
@@ -733,12 +722,7 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
                 content_block_index: wire_content_index(&object)?,
                 start: object
                     .get("start")
-                    .map(|start| {
-                        union(start, "start", |key, value| match key {
-                            "toolUse" => Ok(Some(WireStart::ToolUse(field(key, value)?))),
-                            _ => Ok(None),
-                        })
-                    })
+                    .map(|start| union(start, "start", parse_start))
                     .transpose()?,
             }
         }
@@ -767,23 +751,44 @@ fn decode_message(message: &Message) -> Result<FrameItem, BedrockStreamError> {
             let object = payload()?;
             BedrockEvent::Metadata {
                 usage: parse_usage(&object)?,
-                metrics: object
-                    .get("metrics")
-                    .map(|v| field("metrics", v))
-                    .transpose()?,
-                performance_config: object
-                    .get("performanceConfig")
-                    .map(|v| field("performanceConfig", v))
-                    .transpose()?,
-                service_tier: object
-                    .get("serviceTier")
-                    .map(|v| field("serviceTier", v))
-                    .transpose()?,
+                metrics: optional_field(&object, "metrics", "metadata.metrics")?,
+                performance_config: optional_field(
+                    &object,
+                    "performanceConfig",
+                    "metadata.performanceConfig",
+                )?,
+                service_tier: optional_field(&object, "serviceTier", "metadata.serviceTier")?,
             }
         }
         _ => return Ok(FrameItem::Skip),
     };
     Ok(FrameItem::Event(event))
+}
+
+fn parse_exception(kind: &str, object: Map<String, Value>) -> StreamException {
+    let code = match kind {
+        "internalServerException" => "InternalServerException",
+        "modelStreamErrorException" => "ModelStreamErrorException",
+        "validationException" => "ValidationException",
+        "throttlingException" => "ThrottlingException",
+        "serviceUnavailableException" => "ServiceUnavailableException",
+        _ => {
+            return StreamException::Unknown {
+                error_type: kind.to_owned(),
+                payload: Value::Object(object),
+            };
+        }
+    };
+    let text = object
+        .get("message")
+        .or_else(|| object.get("Message"))
+        .and_then(Value::as_str)
+        .unwrap_or("Unknown")
+        .to_owned();
+    StreamException::Modeled {
+        code: code.to_owned(),
+        message: text,
+    }
 }
 
 fn field<T: serde::de::DeserializeOwned>(
@@ -794,11 +799,11 @@ fn field<T: serde::de::DeserializeOwned>(
 }
 
 fn union<T>(
-    value: &Value,
+    input: &Value,
     name: &str,
     parse: impl Fn(&str, &Value) -> Result<Option<T>, BedrockStreamError>,
 ) -> Result<WireUnion<T>, BedrockStreamError> {
-    let object = value
+    let object = input
         .as_object()
         .ok_or_else(|| malformed_wire(format!("{name} is not an object")))?;
     let mut known = None;
@@ -823,6 +828,20 @@ fn union<T>(
     ))
 }
 
+fn parse_start(key: &str, value: &Value) -> Result<Option<WireStart>, BedrockStreamError> {
+    if key != "toolUse" {
+        return Ok(None);
+    }
+    let tool = value
+        .as_object()
+        .ok_or_else(|| malformed_wire("start.toolUse is not an object"))?;
+    Ok(Some(WireStart::ToolUse(WireToolUseStart {
+        tool_use_id: optional_field(tool, "toolUseId", "toolUse.toolUseId")?,
+        name: optional_field(tool, "name", "toolUse.name")?,
+        r#type: optional_field(tool, "type", "toolUse.type")?,
+    })))
+}
+
 fn parse_delta(key: &str, value: &Value) -> Result<Option<WireDelta>, BedrockStreamError> {
     Ok(Some(match key {
         "text" => WireDelta::Text(field("delta.text", value)?),
@@ -831,11 +850,38 @@ fn parse_delta(key: &str, value: &Value) -> Result<Option<WireDelta>, BedrockStr
                 .as_object()
                 .ok_or_else(|| malformed_wire("delta.toolUse is not an object"))?;
             WireDelta::ToolUse {
-                input: optional_string(tool, "input", "delta.toolUse.input")?,
+                input: optional_field(tool, "input", "delta.toolUse.input")?,
             }
         }
-        "citation" => WireDelta::Citation(field("delta.citation", value)?),
+        "citation" => {
+            let item = value
+                .as_object()
+                .ok_or_else(|| malformed_wire("delta.citation is not an object"))?;
+            WireDelta::Citation(Citation {
+                title: optional_field(item, "title", "citation.title")?,
+                source: optional_field(item, "source", "citation.source")?,
+                source_content: optional_field(item, "sourceContent", "citation.sourceContent")?,
+                location: item
+                    .get("location")
+                    .map(|v| union(v, "citation.location", parse_location))
+                    .transpose()?,
+            })
+        }
         "reasoningContent" => WireDelta::ReasoningContent(union(value, key, parse_reasoning)?),
+        _ => return Ok(None),
+    }))
+}
+
+fn parse_location(
+    key: &str,
+    value: &Value,
+) -> Result<Option<CitationLocation>, BedrockStreamError> {
+    Ok(Some(match key {
+        "web" => CitationLocation::Web(field(key, value)?),
+        "documentChar" => CitationLocation::DocumentChar(field(key, value)?),
+        "documentChunk" => CitationLocation::DocumentChunk(field(key, value)?),
+        "documentPage" => CitationLocation::DocumentPage(field(key, value)?),
+        "searchResultLocation" => CitationLocation::SearchResultLocation(field(key, value)?),
         _ => return Ok(None),
     }))
 }
@@ -869,15 +915,15 @@ fn parse_usage(object: &Map<String, Value>) -> Result<Option<WireUsage>, Bedrock
     let usage = usage
         .as_object()
         .ok_or_else(|| malformed_wire("metadata.usage is not an object"))?;
-    let input = optional_u64(usage, "inputTokens", "metadata.usage.inputTokens")?;
-    let output = optional_u64(usage, "outputTokens", "metadata.usage.outputTokens")?;
-    let total = optional_u64(usage, "totalTokens", "metadata.usage.totalTokens")?;
-    let cache_read = optional_u64(
+    let input = optional_field(usage, "inputTokens", "metadata.usage.inputTokens")?;
+    let output = optional_field(usage, "outputTokens", "metadata.usage.outputTokens")?;
+    let total = optional_field(usage, "totalTokens", "metadata.usage.totalTokens")?;
+    let cache_read = optional_field(
         usage,
         "cacheReadInputTokens",
         "metadata.usage.cacheReadInputTokens",
     )?;
-    let cache_write = optional_u64(
+    let cache_write = optional_field(
         usage,
         "cacheWriteInputTokens",
         "metadata.usage.cacheWriteInputTokens",
@@ -892,8 +938,8 @@ fn parse_usage(object: &Map<String, Value>) -> Result<Option<WireUsage>, Bedrock
                         .as_object()
                         .ok_or_else(|| malformed_wire("cacheDetails entry is not an object"))?;
                     Ok(WireCacheDetail {
-                        ttl: optional_string(entry, "ttl", "cacheDetails.ttl")?,
-                        input_tokens: optional_u64(
+                        ttl: optional_field(entry, "ttl", "cacheDetails.ttl")?,
+                        input_tokens: optional_field(
                             entry,
                             "inputTokens",
                             "cacheDetails.inputTokens",
@@ -923,46 +969,20 @@ fn required_string(
     key: &str,
     path: &str,
 ) -> Result<String, BedrockStreamError> {
-    optional_string(object, key, path)?.ok_or_else(|| malformed_wire(format!("{path} is missing")))
+    optional_field(object, key, path)?.ok_or_else(|| malformed_wire(format!("{path} is missing")))
 }
 
-fn optional_string(
+fn optional_field<T: serde::de::DeserializeOwned>(
     object: &Map<String, Value>,
     key: &str,
     path: &str,
-) -> Result<Option<String>, BedrockStreamError> {
-    object.get(key).map_or_else(
-        || Ok(None),
-        |value| {
-            value
-                .as_str()
-                .map(str::to_owned)
-                .map(Some)
-                .ok_or_else(|| malformed_wire(format!("{path} is not a string")))
-        },
-    )
-}
-
-fn optional_u64(
-    object: &Map<String, Value>,
-    key: &str,
-    path: &str,
-) -> Result<Option<u64>, BedrockStreamError> {
-    object.get(key).map_or_else(
-        || Ok(None),
-        |value| {
-            value
-                .as_u64()
-                .map(Some)
-                .ok_or_else(|| malformed_wire(format!("{path} is not a nonnegative integer")))
-        },
-    )
+) -> Result<Option<T>, BedrockStreamError> {
+    object.get(key).map(|value| field(path, value)).transpose()
 }
 
 fn wire_content_index(object: &Map<String, Value>) -> Result<usize, BedrockStreamError> {
-    optional_u64(object, "contentBlockIndex", "contentBlockIndex")?
-        .and_then(|index| usize::try_from(index).ok())
-        .ok_or_else(|| malformed_wire("contentBlockIndex is not a nonnegative integer"))
+    optional_field(object, "contentBlockIndex", "contentBlockIndex")?
+        .ok_or_else(|| malformed_wire("contentBlockIndex is missing"))
 }
 
 struct StreamFoldContext<'a> {
@@ -1024,6 +1044,19 @@ impl ThinkingState {
     }
 }
 
+fn open_slot(
+    open: &mut IndexMap<usize, OpenBlock>,
+    index: usize,
+) -> Result<Entry<'_, usize, OpenBlock>, BedrockStreamError> {
+    let full = open.len() == MAX_OPEN_BLOCKS;
+    match open.entry(index) {
+        Entry::Vacant(_) if full => Err(malformed_wire(format!(
+            "more than {MAX_OPEN_BLOCKS} open content blocks"
+        ))),
+        slot => Ok(slot),
+    }
+}
+
 impl<'a> FoldState<'a> {
     fn new(model: &'a Model) -> Self {
         Self {
@@ -1040,15 +1073,6 @@ impl<'a> FoldState<'a> {
             return Ok(());
         }
         Err(malformed_wire(format!("{event} before messageStart")))
-    }
-
-    fn ensure_open_slot(&self, provider_index: usize) -> Result<(), BedrockStreamError> {
-        if self.open.contains_key(&provider_index) || self.open.len() < MAX_OPEN_BLOCKS {
-            return Ok(());
-        }
-        Err(malformed_wire(format!(
-            "more than {MAX_OPEN_BLOCKS} open content blocks"
-        )))
     }
 
     async fn fold_event(
@@ -1113,7 +1137,11 @@ impl<'a> FoldState<'a> {
         let Some(WireUnion::Known(WireStart::ToolUse(tool))) = start else {
             return Ok(());
         };
-        self.ensure_open_slot(index)?;
+        let Entry::Vacant(slot) = open_slot(&mut self.open, index)? else {
+            return Err(malformed_wire(
+                "tool start on an already open content block",
+            ));
+        };
         let call = ToolCall {
             id: tool.tool_use_id.unwrap_or_default(),
             name: tool.name.unwrap_or_default(),
@@ -1126,13 +1154,10 @@ impl<'a> FoldState<'a> {
             .toolcall_start(call)
             .await
             .map_err(|_| BedrockStreamError::plain(closed()))?;
-        self.open.insert(
-            index,
-            OpenBlock {
-                content_index,
-                kind: OpenKind::Tool,
-            },
-        );
+        slot.insert(OpenBlock {
+            content_index,
+            kind: OpenKind::Tool,
+        });
         Ok(())
     }
 
@@ -1165,8 +1190,8 @@ impl<'a> FoldState<'a> {
         text: &str,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
-        self.ensure_open_slot(provider_index)?;
-        let open = match self.open.entry(provider_index) {
+        let slot = open_slot(&mut self.open, provider_index)?;
+        let open = match slot {
             Entry::Vacant(entry) => {
                 let content_index = sender
                     .text_start()
@@ -1216,7 +1241,7 @@ impl<'a> FoldState<'a> {
         delta: WireUnion<Reasoning>,
         sender: &mut AssistantStreamSender,
     ) -> Result<(), BedrockStreamError> {
-        self.ensure_open_slot(provider_index)?;
+        let slot = open_slot(&mut self.open, provider_index)?;
         let charge = match &delta {
             WireUnion::Known(Reasoning::Signature(text)) => text.len(),
             WireUnion::Known(Reasoning::RedactedContent(bytes)) => bytes.len(),
@@ -1228,7 +1253,7 @@ impl<'a> FoldState<'a> {
             )));
         }
         self.signature_bytes += charge;
-        let open = match self.open.entry(provider_index) {
+        let open = match slot {
             Entry::Vacant(entry) => {
                 let content_index = sender
                     .thinking_start()
@@ -1508,21 +1533,23 @@ fn stream_exception_error(
     let (code, message) = match exception {
         StreamException::Modeled { code, message } => {
             let message = format_bedrock_error(&message, Some(exception_prefix(&code)), None, None);
-            (Some(code), message)
+            (code, message)
         }
         StreamException::Unknown {
             error_type,
             payload,
         } => {
-            let message = crate::json::to_string(&payload).unwrap_or_default();
-            (Some(error_type), message)
+            let message = match crate::json::to_string(&payload) {
+                Ok(text) => text,
+                Err(error) => return malformed_wire(error.to_string()),
+            };
+            (error_type, message)
         }
-        StreamException::Error { code, message } => (Some(code), message),
+        StreamException::Error { code, message } => (code, message),
     };
-    let diagnostic =
-        failure_diagnostic(None, code.as_deref(), response_request_id, request_headers);
+    let diagnostic = failure_diagnostic(None, Some(&code), response_request_id, request_headers);
     BedrockStreamError {
-        message: redact_request_text(&message, request_headers),
+        message,
         diagnostic,
     }
 }
