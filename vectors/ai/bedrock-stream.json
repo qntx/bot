@@ -124,6 +124,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-interleaved-tools-cache"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -454,6 +460,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-redacted-reasoning"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -635,6 +647,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000},\"additionalModelRequestFields\":{\"thinking\":{\"type\":\"enabled\",\"budget_tokens\":16384,\"display\":\"summarized\"},\"anthropic_beta\":[\"interleaved-thinking-2025-05-14\"]}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-simple"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -757,6 +775,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-stop-end_turn"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -869,6 +893,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-stop-stop_sequence"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -980,6 +1010,12 @@
           },
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-stop-max_tokens"
+        ]
       ],
       "providerEvents": [
         {
@@ -1095,6 +1131,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-stop-model_context_window_exceeded"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -1206,6 +1248,12 @@
           },
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-stop-tool_use"
+        ]
       ],
       "providerEvents": [
         {
@@ -1319,6 +1367,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-stop-content_filter"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -1428,6 +1482,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-user-start"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -1502,6 +1562,12 @@
           },
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-missing-stop"
+        ]
       ],
       "providerEvents": [
         {
@@ -1611,6 +1677,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-missing-stop-open"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -1717,6 +1789,12 @@
           },
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-redacted-failure"
+        ]
       ],
       "providerEvents": [
         {
@@ -1843,6 +1921,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-malformed-json"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -1925,6 +2009,12 @@
           },
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-stream-internalServerException"
+        ]
       ],
       "providerEvents": [
         {
@@ -2032,6 +2122,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-stream-modelStreamErrorException"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -2137,6 +2233,12 @@
           },
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-stream-validationException"
+        ]
       ],
       "providerEvents": [
         {
@@ -2244,6 +2346,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-stream-throttlingException"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -2350,6 +2458,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-stream-serviceUnavailableException"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -2444,6 +2558,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          403,
+          "rid-denied-text"
+        ]
+      ],
       "providerEvents": [],
       "events": [
         {
@@ -2505,6 +2625,12 @@
           },
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
+      ],
+      "responses": [
+        [
+          403,
+          "rid-denied-json-unknown"
+        ]
       ],
       "providerEvents": [],
       "events": [
@@ -2569,6 +2695,12 @@
           },
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
+      ],
+      "responses": [
+        [
+          400,
+          "rid-denied-validation-retention"
+        ]
       ],
       "providerEvents": [],
       "events": [
@@ -2638,6 +2770,12 @@
           },
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-truncated-frame"
+        ]
       ],
       "providerEvents": [
         {
@@ -2737,6 +2875,12 @@
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
       ],
+      "responses": [
+        [
+          200,
+          "rid-bad-crc"
+        ]
+      ],
       "providerEvents": [
         {
           "messageStart": {
@@ -2799,6 +2943,12 @@
           },
           "body": "{\"messages\":[{\"role\":\"user\",\"content\":[{\"text\":\"hi\"},{\"cachePoint\":{\"type\":\"default\"}}]}],\"inferenceConfig\":{\"maxTokens\":64000}}"
         }
+      ],
+      "responses": [
+        [
+          200,
+          "rid-empty"
+        ]
       ],
       "providerEvents": [],
       "events": [
@@ -2869,6 +3019,7 @@
         "VCbCQQ=="
       ],
       "requests": [],
+      "responses": [],
       "providerEvents": [],
       "events": [
         {

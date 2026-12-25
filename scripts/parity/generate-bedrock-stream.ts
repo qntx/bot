@@ -419,6 +419,7 @@ async function capture(test: Case) {
     controller.abort();
   }
   const providerEvents: unknown[] = [];
+  const responses: unknown[] = [];
   const options: BedrockOptions = {
     apiKey: "synthetic-bedrock-key",
     bearerToken: "synthetic-bedrock-token",
@@ -428,6 +429,9 @@ async function capture(test: Case) {
       "x-custom": "vector",
       authorization: "Bearer caller-must-not-win",
       "x-amz-date": "caller-must-not-win",
+    },
+    onResponse({ status, headers }) {
+      responses.push([status, headers["x-amzn-requestid"]]);
     },
     onProviderStreamEvent(data) {
       providerEvents.push(blobToBase64(structuredClone(data)));
@@ -448,6 +452,9 @@ async function capture(test: Case) {
     }
     if (options.headers !== undefined) {
       simpleOptions.headers = options.headers;
+    }
+    if (options.onResponse !== undefined) {
+      simpleOptions.onResponse = options.onResponse;
     }
     if (options.onProviderStreamEvent !== undefined) {
       simpleOptions.onProviderStreamEvent = options.onProviderStreamEvent;
@@ -477,7 +484,7 @@ async function capture(test: Case) {
       resolve();
     });
   });
-  return { ...test, requests, providerEvents, events, message };
+  return { ...test, requests, responses, providerEvents, events, message };
 }
 
 const document = {

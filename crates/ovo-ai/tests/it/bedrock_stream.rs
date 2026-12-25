@@ -12,7 +12,9 @@ use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::AssistantMessageEvent;
 use ovo_ai::transcript::normalize_context;
+use ovo_ai::types::content::StopReason;
 use ovo_ai::types::context::Context;
+use ovo_ai::types::message::AssistantMessage;
 use ovo_ai::types::message::Message;
 use ovo_ai::types::model::{Model, ThinkingLevel};
 use ovo_testkit::support::{js_value_eq, vector};
@@ -60,6 +62,18 @@ async fn serve_case(case: &Value) -> ServedCase {
                 .unwrap_or_else(|error| panic!("vector chunk base64: {error}"))
         })
         .collect::<Vec<_>>();
+    let content_type = case["contentType"].as_str().map_or_else(
+        || {
+            if status == 200 {
+                "application/vnd.amazon.eventstream".to_owned()
+            } else {
+                "application/json".to_owned()
+            }
+        },
+        str::to_owned,
+    );
+    let location = case["location"].as_str().map(str::to_owned);
+    let hold_after_write = case["holdAfterWrite"].as_bool() == Some(true);
     tokio::spawn(async move {
         let Ok((mut socket, _)) = listener.accept().await else {
             return;
@@ -108,13 +122,12 @@ async fn serve_case(case: &Value) -> ServedCase {
             received.extend_from_slice(&buffer[..read]);
         };
         *lock(&task_captured) = Some(request);
-        let content_type = if status == 200 {
-            "application/vnd.amazon.eventstream"
-        } else {
-            "application/json"
-        };
+        let content_type = content_type.as_str();
+        let location_header = location
+            .as_deref()
+            .map_or_else(String::new, |target| format!("location: {target}\r\n"));
         let head = format!(
-            "HTTP/1.1 {status} Status\r\ncontent-type: {content_type}\r\nx-amzn-requestid: rid-{name}\r\ntransfer-encoding: chunked\r\nconnection: close\r\n\r\n"
+            "HTTP/1.1 {status} Status\r\ncontent-type: {content_type}\r\nx-amzn-requestid: rid-{name}\r\n{location_header}transfer-encoding: chunked\r\nconnection: close\r\n\r\n"
         );
         if socket.write_all(head.as_bytes()).await.is_err() {
             return;
@@ -127,6 +140,11 @@ async fn serve_case(case: &Value) -> ServedCase {
             {
                 return;
             }
+        }
+        if hold_after_write {
+            let mut ignored = [0_u8; 256];
+            while matches!(socket.read(&mut ignored).await, Ok(read) if read > 0) {}
+            return;
         }
         socket.write_all(b"0\r\n\r\n").await.ok();
     });
@@ -164,10 +182,7 @@ fn base_options(case: &Value) -> StreamOptions {
     options
 }
 
-fn recorded(
-    event: &AssistantMessageEvent,
-    partial: &ovo_ai::types::message::AssistantMessage,
-) -> Value {
+fn recorded(event: &AssistantMessageEvent, partial: &AssistantMessage) -> Value {
     let value: Value = ovo_ai::json::to_string(event)
         .and_then(|text| ovo_ai::json::from_str(&text))
         .unwrap_or_else(|error| panic!("event: {error}"));
@@ -208,7 +223,7 @@ fn engine_error_case(name: &str) -> bool {
     )
 }
 
-fn message_value(message: ovo_ai::types::message::AssistantMessage) -> Value {
+fn message_value(message: AssistantMessage) -> Value {
     let message = Message::Assistant(Box::new(message));
     let mut value: Value = ovo_ai::json::to_string(&message)
         .and_then(|text| ovo_ai::json::from_str(&text))
@@ -282,7 +297,23 @@ async fn run_case(vectors: &Value, case: &Value) {
     let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(MapEnv::default());
     let api = BedrockConverseStreamApi::new(http, env);
     let provider_events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let responses = Arc::new(Mutex::new(Vec::<Value>::new()));
     let mut options = base_options(case);
+    {
+        let captured = Arc::clone(&responses);
+        options.on_response = Some(Arc::new(move |metadata, _model| {
+            let captured = Arc::clone(&captured);
+            let status = metadata.status;
+            let request_id = metadata
+                .headers
+                .get("x-amzn-requestid")
+                .cloned()
+                .unwrap_or(Value::Null);
+            Box::pin(async move {
+                lock(&captured).push(json!([status, request_id]));
+            })
+        }));
+    }
     {
         let captured = Arc::clone(&provider_events);
         options.on_provider_stream_event = Some(Arc::new(move |data, _model| {
@@ -331,6 +362,13 @@ async fn run_case(vectors: &Value, case: &Value) {
         Value::Array(events),
         case["events"]
     );
+    let responses = lock(&responses).clone();
+    assert!(
+        js_value_eq(&Value::Array(responses.clone()), &case["responses"]),
+        "{name}: responses\n got: {}\nwant: {}",
+        Value::Array(responses),
+        case["responses"]
+    );
     let provider_events = lock(&provider_events).clone();
     assert!(
         js_value_eq(
@@ -347,6 +385,100 @@ async fn run_case(vectors: &Value, case: &Value) {
     );
     let captured = lock(&served.captured).clone();
     compare_requests(case, captured);
+}
+
+fn vector_case<'a>(vectors: &'a Value, name: &str) -> &'a Value {
+    vectors["cases"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .find(|case| case["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("missing vector case {name}"))
+}
+
+fn test_model(vectors: &Value, uri: String) -> Model {
+    let mut model: Model = serde_json::from_value(vectors["model"].clone())
+        .unwrap_or_else(|error| panic!("model: {error}"));
+    model.base_url = uri;
+    model
+}
+
+fn test_transcript(vectors: &Value) -> ovo_ai::transcript::TranscriptContext {
+    let context: Context = serde_json::from_value(vectors["context"].clone())
+        .unwrap_or_else(|error| panic!("context: {error}"));
+    normalize_context(&context)
+}
+
+fn map_env(pairs: &[(&str, &str)]) -> MapEnv {
+    MapEnv::new(
+        pairs
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    )
+}
+
+fn test_api(ambient: MapEnv) -> BedrockConverseStreamApi {
+    let http = Arc::new(HttpClient::new(HttpClientConfig::default()));
+    let env: Arc<dyn ovo_ai::auth::env::Env> = Arc::new(ambient);
+    BedrockConverseStreamApi::new(http, env)
+}
+
+async fn run_transport(
+    vectors: &Value,
+    case: &Value,
+    options: StreamOptions,
+    bearer: Option<&str>,
+    ambient: MapEnv,
+) -> (AssistantMessage, Option<CapturedRequest>) {
+    let served = serve_case(case).await;
+    let model = test_model(vectors, served.uri);
+    let api = test_api(ambient);
+    let mut bedrock = BedrockOptions::default();
+    bedrock.base = options;
+    bedrock.bearer_token = bearer.map(|token| secrecy::SecretString::from(token.to_owned()));
+    let mut stream = api.stream_with(&model, test_transcript(vectors), bedrock);
+    while stream.next().await.is_some() {}
+    let message = stream.result().await;
+    let captured = lock(&served.captured).clone();
+    (message, captured)
+}
+
+fn transport_options(api_key: Option<&str>, scoped_token: Option<&str>) -> StreamOptions {
+    let mut options = StreamOptions::default();
+    options.api_key = api_key.map(|key| secrecy::SecretString::from(key.to_owned()));
+    let mut env = JsonMap::new();
+    env.insert("AWS_BEDROCK_FORCE_HTTP1".into(), Value::from("1"));
+    if let Some(token) = scoped_token {
+        env.insert("AWS_BEARER_TOKEN_BEDROCK".into(), Value::from(token));
+    }
+    options.env = Some(env);
+    options
+}
+
+async fn authorization_capture(
+    vectors: &Value,
+    explicit: Option<&str>,
+    api_key: Option<&str>,
+    scoped: Option<&str>,
+    ambient: MapEnv,
+) -> Option<CapturedRequest> {
+    let simple = vector_case(vectors, "simple");
+    let options = transport_options(api_key, scoped);
+    let (message, captured) = run_transport(vectors, simple, options, explicit, ambient).await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Stop,
+        "transport vector must complete"
+    );
+    captured
+}
+
+fn bytes_case(name: &str, bytes: &[u8], status: u64) -> Value {
+    json!({
+        "name": name,
+        "status": status,
+        "chunks": [base64::engine::general_purpose::STANDARD.encode(bytes)],
+    })
 }
 
 /// parity: AI-API-BEDROCK
@@ -375,4 +507,282 @@ async fn bedrock_invalid_frames_fail_closed() {
             .unwrap_or_else(|| panic!("missing {name}"));
         run_case(&vectors, case).await;
     }
+}
+
+#[tokio::test]
+async fn bedrock_bearer_resolution_order_and_missing_token() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    {
+        let ambient = map_env(&[("AWS_BEARER_TOKEN_BEDROCK", "ambient-token")]);
+        let captured = authorization_capture(
+            &vectors,
+            Some("explicit-token"),
+            Some("api-key-token"),
+            Some("scoped-token"),
+            ambient,
+        )
+        .await
+        .unwrap_or_else(|| panic!("missing explicit-token request"));
+        assert!(
+            captured.headers.get("authorization") == Some(&"Bearer explicit-token".to_owned()),
+            "explicit bearer must win"
+        );
+    }
+
+    {
+        let ambient = map_env(&[("AWS_BEARER_TOKEN_BEDROCK", "ambient-token")]);
+        let captured = authorization_capture(
+            &vectors,
+            None,
+            Some("api-key-token"),
+            Some("scoped-token"),
+            ambient,
+        )
+        .await
+        .unwrap_or_else(|| panic!("missing api-key request"));
+        assert!(
+            captured.headers.get("authorization") == Some(&"Bearer api-key-token".to_owned()),
+            "resolved API key must beat the environment"
+        );
+    }
+
+    {
+        let ambient = map_env(&[("AWS_BEARER_TOKEN_BEDROCK", "ambient-token")]);
+        let captured = authorization_capture(&vectors, None, None, Some("scoped-token"), ambient)
+            .await
+            .unwrap_or_else(|| panic!("missing scoped-token request"));
+        assert!(
+            captured.headers.get("authorization") == Some(&"Bearer scoped-token".to_owned()),
+            "scoped AWS bearer must beat the ambient value"
+        );
+    }
+
+    {
+        let ambient = map_env(&[("AWS_BEARER_TOKEN_BEDROCK", "ambient-token")]);
+        let captured = authorization_capture(&vectors, None, None, None, ambient)
+            .await
+            .unwrap_or_else(|| panic!("missing ambient-token request"));
+        assert!(
+            captured.headers.get("authorization") == Some(&"Bearer ambient-token".to_owned()),
+            "ambient AWS bearer must be the fallback"
+        );
+    }
+
+    let simple = vector_case(&vectors, "simple");
+    let options = transport_options(None, None);
+    let (message, missing_capture) =
+        run_transport(&vectors, simple, options, None, MapEnv::default()).await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "missing bearer must be a terminal error"
+    );
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("No Bedrock bearer token for provider: amazon-bedrock"),
+        "missing bearer error"
+    );
+    assert!(
+        missing_capture.is_none(),
+        "missing bearer must not dispatch"
+    );
+}
+
+#[tokio::test]
+async fn bedrock_redirect_response_is_not_followed_with_credentials() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let simple = vector_case(&vectors, "simple");
+    let target = serve_case(simple).await;
+    let redirect_case = json!({
+        "name": "redirect",
+        "status": 307,
+        "chunks": [],
+        "location": target.uri,
+    });
+    let options = transport_options(None, None);
+    let (message, redirect_captured) = run_transport(
+        &vectors,
+        &redirect_case,
+        options,
+        Some("redirect-secret"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "a redirect response is an HTTP error in this transport"
+    );
+    assert!(
+        redirect_captured.is_some_and(|request| request.headers.contains_key("authorization")),
+        "the original request carries the bearer"
+    );
+    assert!(
+        lock(&target.captured).is_none(),
+        "the redirect target must not receive the bearer"
+    );
+}
+
+#[tokio::test]
+async fn bedrock_oversized_advertised_frame_fails_before_buffering() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let limit_plus_one = 16_u32 * 1024 * 1024 + 128 * 1024 + 16 + 1;
+    let case = bytes_case("oversized", &limit_plus_one.to_be_bytes(), 200);
+    let options = transport_options(None, None);
+    let (message, _) = run_transport(
+        &vectors,
+        &case,
+        options,
+        Some("frame-token"),
+        MapEnv::default(),
+    )
+    .await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "oversized frame must fail the stream"
+    );
+    assert!(
+        message
+            .error_message
+            .as_deref()
+            .is_some_and(|error| error.contains("exceeds")),
+        "oversized frame error must name the limit: {:?}",
+        message.error_message
+    );
+}
+
+#[tokio::test]
+async fn bedrock_error_text_never_contains_the_bearer() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let secret = "synthetic-bearer-secret";
+    let body = format!(
+        "{{\"__type\":\"com.amazonaws.bedrockruntime#ValidationException\",\"message\":\"token {secret} leaked\"}}"
+    );
+    let case = bytes_case("secret-error", body.as_bytes(), 400);
+    let options = transport_options(None, None);
+    let (message, _) =
+        run_transport(&vectors, &case, options, Some(secret), MapEnv::default()).await;
+    let error = message
+        .error_message
+        .as_deref()
+        .unwrap_or_else(|| panic!("missing provider error"));
+    assert!(
+        error.starts_with("Validation error: "),
+        "modeled HTTP error keeps its prefix: {error:?}"
+    );
+    assert!(
+        !error.contains(secret),
+        "provider error must not contain the bearer"
+    );
+    let diagnostic_text = message
+        .diagnostics
+        .as_ref()
+        .map(|diagnostics| format!("{diagnostics:?}"));
+    assert!(
+        diagnostic_text
+            .as_deref()
+            .is_none_or(|text| !text.contains(secret)),
+        "diagnostics must not contain the bearer"
+    );
+}
+
+#[tokio::test]
+async fn bedrock_cancel_midstream_ends_owned_response() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let simple = vector_case(&vectors, "simple");
+    let body = simple["chunks"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .map(|chunk| {
+            base64::engine::general_purpose::STANDARD
+                .decode(chunk.as_str().unwrap_or_default())
+                .unwrap_or_else(|error| panic!("vector chunk base64: {error}"))
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    let Some(prefix) = body.get(..4) else {
+        panic!("simple vector is empty")
+    };
+    let Ok(prefix) = <&[u8; 4]>::try_from(prefix) else {
+        panic!("simple vector prefix is short")
+    };
+    let first_frame_len = u32::from_be_bytes(*prefix) as usize;
+    let Some(first_frame) = body.get(..first_frame_len) else {
+        panic!("simple vector first frame is incomplete")
+    };
+    let case = json!({
+        "name": "cancel-midstream",
+        "status": 200,
+        "chunks": [base64::engine::general_purpose::STANDARD.encode(first_frame)],
+        "holdAfterWrite": true,
+    });
+    let served = serve_case(&case).await;
+    let model = test_model(&vectors, served.uri);
+    let signal = tokio_util::sync::CancellationToken::new();
+    let mut options = transport_options(None, None);
+    options.signal = Some(signal.clone());
+    let mut bedrock = BedrockOptions::default();
+    bedrock.base = options;
+    bedrock.bearer_token = Some(secrecy::SecretString::from("cancel-token".to_owned()));
+    let api = test_api(MapEnv::default());
+    let mut stream = api.stream_with(&model, test_transcript(&vectors), bedrock);
+    let mut saw_start = false;
+    while let Some(event) = stream.next().await {
+        if matches!(event, AssistantMessageEvent::Start) {
+            saw_start = true;
+            signal.cancel();
+        }
+    }
+    let message = stream.result().await;
+    assert!(saw_start, "the held response must emit its first frame");
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Aborted,
+        "mid-stream cancellation must terminate as aborted"
+    );
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Request aborted"),
+        "abort error"
+    );
+}
+
+#[tokio::test]
+async fn bedrock_offline_failure_is_terminal_and_redacted() {
+    let vectors = vector("vectors/ai/bedrock-stream.json");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("bind offline probe: {error}"));
+    let port = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("offline probe addr: {error}"))
+        .port();
+    drop(listener);
+    let model = test_model(&vectors, format!("http://127.0.0.1:{port}"));
+    let secret = "offline-bearer-secret";
+    let mut options = transport_options(None, None);
+    options.signal = None;
+    let mut bedrock = BedrockOptions::default();
+    bedrock.base = options;
+    bedrock.bearer_token = Some(secrecy::SecretString::from(secret.to_owned()));
+    let api = test_api(MapEnv::default());
+    let mut stream = api.stream_with(&model, test_transcript(&vectors), bedrock);
+    while stream.next().await.is_some() {}
+    let message = stream.result().await;
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Error,
+        "connection failure must be terminal"
+    );
+    let error = message
+        .error_message
+        .as_deref()
+        .unwrap_or_else(|| panic!("missing offline error"));
+    assert!(!error.is_empty(), "offline error text is present");
+    assert!(
+        !error.contains(secret),
+        "offline error must not contain the bearer"
+    );
 }
