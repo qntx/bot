@@ -111,7 +111,7 @@ async fn run(
         &Value::Object(request.params.clone()),
         &request.body,
         model,
-        crate::api::stream_support::PayloadMerge::Replace,
+        crate::api::stream_support::PayloadMerge::ReplaceReadingStream,
         None,
     )
     .await?;
