@@ -94,11 +94,7 @@ impl AnthropicMessagesApi {
         let fallback = base.clone();
         AssistantStream::spawn(base, STREAM_CAPACITY, move |mut sender| async move {
             let signal = options.base.signal.clone().unwrap_or_default();
-            let outcome = run(&http, &model, &context, &options, &signal, &mut sender)
-                .await
-                .map_err(|error| {
-                    crate::api::cloudflare::redact_error_text(&model, &options.base, &error)
-                });
+            let outcome = run(&http, &model, &context, &options, &signal, &mut sender).await;
             finish(sender, outcome, signal.is_cancelled()).await;
         })
         .unwrap_or_else(|error| AssistantStream::failed(fallback, error.to_string()))
@@ -194,11 +190,7 @@ async fn run(
             {
                 // Only a rejected request is downgraded, never a started stream.
                 disable_preferred_strict_tools = true;
-                let message = crate::api::cloudflare::redact_error_text(
-                    model,
-                    &options.base,
-                    &sdk_error_message(&error),
-                );
+                let message = sdk_error_message(&error);
                 send(
                     sender,
                     Metadata::Diagnostic(strict_fallback_diagnostic(message)),

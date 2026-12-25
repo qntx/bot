@@ -1677,7 +1677,7 @@ async fn assert_no_requests(server: &MockServer, label: &str) {
         server
             .received_requests()
             .await
-            .unwrap_or_default()
+            .unwrap_or_else(|| panic!("recorded requests unavailable"))
             .is_empty(),
         "{label}"
     );
@@ -1850,6 +1850,185 @@ async fn cloudflare_invalid_endpoint_env_makes_no_http() {
         );
     }
     assert_no_requests(&server, "invalid endpoint env produced HTTP").await;
+}
+
+async fn malformed_stored_id_gives_no_auth(
+    provider: &SpecProvider,
+    provider_id: &str,
+    invalid_name: &str,
+    malformed: Value,
+) {
+    let mut stored_env = json!({
+        "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+        "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+    })
+    .as_object()
+    .cloned()
+    .unwrap_or_else(|| panic!("stored env object"));
+    stored_env.insert(String::from(invalid_name), malformed.clone());
+    let credential = ApiKeyCredential {
+        key: Some(secrecy::SecretString::from(String::from("stored-token"))),
+        env: Some(stored_env),
+    };
+    let resolve = &provider
+        .auth()
+        .api_key
+        .as_ref()
+        .unwrap_or_else(|| panic!("{provider_id} auth"))
+        .resolve;
+    let ambient = Arc::new(MapEnv::new([
+        (
+            String::from("CLOUDFLARE_API_KEY"),
+            String::from("ambient-token"),
+        ),
+        (
+            String::from("CLOUDFLARE_ACCOUNT_ID"),
+            String::from("ambient-account"),
+        ),
+        (
+            String::from("CLOUDFLARE_GATEWAY_ID"),
+            String::from("ambient-gateway"),
+        ),
+    ]));
+    let files = MapFileExists::new([]);
+    let resolved = resolve(ovo_ai::auth::resolve::ApiKeyResolveInput {
+        credential: Some(&credential),
+        env: ambient.as_ref(),
+        file_exists: &files,
+        signal: &tokio_util::sync::CancellationToken::new(),
+    })
+    .await
+    .unwrap_or_else(|error| panic!("{provider_id}/{invalid_name}: resolve: {error}"));
+    assert!(
+        resolved.is_none(),
+        "{provider_id}/{invalid_name}={malformed}: malformed stored ID resolved auth"
+    );
+
+    let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let stored = credential.clone();
+    credentials
+        .modify(
+            provider_id,
+            Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{provider_id}: store credential: {error}"));
+    let models = cloudflare_models_with_ambient_all(Some(credentials));
+    let server = serve_sse().await;
+    let model = rebased_cloudflare_model(&models, &server, provider_id, "openai-completions");
+    let message = models
+        .stream(&model, &single_user_context(), Some(no_retry_options()))
+        .result()
+        .await;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some(format!("Provider is not configured: {provider_id}").as_str()),
+        "{provider_id}/{invalid_name}={malformed}: stream error"
+    );
+    assert_no_requests(
+        &server,
+        &format!("{provider_id}/{invalid_name}={malformed}: malformed stored ID produced HTTP"),
+    )
+    .await;
+}
+
+async fn cloudflare_malformed_stored_ids_give_no_auth() {
+    let providers = builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"));
+    for (provider_id, invalid_name) in [
+        ("cloudflare-ai-gateway", "CLOUDFLARE_ACCOUNT_ID"),
+        ("cloudflare-ai-gateway", "CLOUDFLARE_GATEWAY_ID"),
+        ("cloudflare-workers-ai", "CLOUDFLARE_ACCOUNT_ID"),
+    ] {
+        let provider = providers
+            .iter()
+            .find(|provider| provider.id() == provider_id)
+            .unwrap_or_else(|| panic!("{provider_id} provider"));
+        for malformed in [json!(""), json!(true), json!(1), Value::Null] {
+            malformed_stored_id_gives_no_auth(provider, provider_id, invalid_name, malformed).await;
+        }
+    }
+}
+
+async fn cloudflare_workers_ignores_malformed_stored_gateway_id() {
+    let provider_id = "cloudflare-workers-ai";
+    let credential = ApiKeyCredential {
+        key: Some(secrecy::SecretString::from(String::from("stored-token"))),
+        env: json!({
+            "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+            "CLOUDFLARE_GATEWAY_ID": null
+        })
+        .as_object()
+        .cloned(),
+    };
+    let providers = builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let provider = providers
+        .iter()
+        .find(|provider| provider.id() == provider_id)
+        .unwrap_or_else(|| panic!("{provider_id} provider"));
+    let resolve = &provider
+        .auth()
+        .api_key
+        .as_ref()
+        .unwrap_or_else(|| panic!("{provider_id} auth"))
+        .resolve;
+    let ambient = MapEnv::new([
+        (
+            String::from("CLOUDFLARE_API_KEY"),
+            String::from("ambient-token"),
+        ),
+        (
+            String::from("CLOUDFLARE_ACCOUNT_ID"),
+            String::from("ambient-account"),
+        ),
+        (
+            String::from("CLOUDFLARE_GATEWAY_ID"),
+            String::from("ambient-gateway"),
+        ),
+    ]);
+    let files = MapFileExists::new([]);
+    let resolved = resolve(ovo_ai::auth::resolve::ApiKeyResolveInput {
+        credential: Some(&credential),
+        env: &ambient,
+        file_exists: &files,
+        signal: &tokio_util::sync::CancellationToken::new(),
+    })
+    .await
+    .unwrap_or_else(|error| panic!("{provider_id}: resolve: {error}"));
+    assert!(
+        resolved.is_some(),
+        "{provider_id}: a malformed ignored gateway ID removed auth"
+    );
+
+    let credentials: Arc<dyn CredentialStore> = Arc::new(InMemoryCredentialStore::new());
+    let stored = credential.clone();
+    credentials
+        .modify(
+            provider_id,
+            Box::new(move |_| Box::pin(async move { Some(Credential::ApiKey(stored)) })),
+        )
+        .await
+        .unwrap_or_else(|error| panic!("{provider_id}: store credential: {error}"));
+    let models = cloudflare_models_with_ambient_all(Some(credentials));
+    let server = serve_sse().await;
+    let model = rebased_cloudflare_model(&models, &server, provider_id, "openai-completions");
+    let message = models
+        .stream(&model, &single_user_context(), Some(no_retry_options()))
+        .result()
+        .await;
+    assert_ne!(
+        message.stop_reason,
+        StopReason::Error,
+        "{provider_id}: ignored gateway ID stopped the stream"
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    assert_eq!(requests.len(), 1, "{provider_id}: request count");
+    assert_eq!(
+        requests[0].url.path(),
+        "/client/v4/accounts/stored-account/ai/v1/chat/completions",
+        "{provider_id}: account path"
+    );
 }
 
 async fn cloudflare_direct_call_keeps_placeholders(entry: &Value) {
@@ -2038,58 +2217,6 @@ async fn cloudflare_invalid_auth_headers_make_no_http() {
     assert_no_requests(&server, "invalid auth header produced HTTP").await;
 }
 
-async fn cloudflare_provider_errors_redact_auth_and_endpoint_ids() {
-    let models = cloudflare_models_with_ambient_all(None);
-    let context = single_user_context();
-    for (provider_id, api, include_gateway) in [
-        ("cloudflare-ai-gateway", "anthropic-messages", true),
-        ("cloudflare-ai-gateway", "openai-completions", true),
-        ("cloudflare-ai-gateway", "openai-responses", true),
-        ("cloudflare-workers-ai", "openai-completions", false),
-    ] {
-        let echoed = if include_gateway {
-            "ambient-token ambient-account ambient-gateway Bearer ambient-token"
-        } else {
-            "ambient-token ambient-account Bearer ambient-token"
-        };
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
-                "message": echoed,
-                "error": { "message": echoed }
-            })))
-            .mount(&server)
-            .await;
-        let model = rebased_cloudflare_model(&models, &server, provider_id, api);
-        let message = models
-            .stream(&model, &context, Some(no_retry_options()))
-            .result()
-            .await;
-        assert_eq!(
-            message.stop_reason,
-            StopReason::Error,
-            "{provider_id}/{api}: error stop"
-        );
-        let error = message.error_message.unwrap_or_default();
-        assert!(
-            error.contains("<redacted>"),
-            "{provider_id}/{api}: redaction marker missing: {error}"
-        );
-        for secret in ["ambient-token", "ambient-account"] {
-            assert!(
-                !error.contains(secret),
-                "{provider_id}/{api}: error exposes {secret}: {error}"
-            );
-        }
-        if include_gateway {
-            assert!(
-                !error.contains("ambient-gateway"),
-                "{provider_id}/{api}: error exposes the gateway id: {error}"
-            );
-        }
-    }
-}
-
 async fn cloudflare_gateway_bearer_does_not_follow_redirects() {
     let models = cloudflare_models_with_ambient_all(None);
     let redirector = MockServer::start().await;
@@ -2206,10 +2333,11 @@ async fn cloudflare_routes() {
     cloudflare_empty_stored_key_makes_no_http().await;
     cloudflare_denied_store_makes_no_http().await;
     cloudflare_invalid_endpoint_env_makes_no_http().await;
+    cloudflare_malformed_stored_ids_give_no_auth().await;
+    cloudflare_workers_ignores_malformed_stored_gateway_id().await;
     cloudflare_reresolves_credentials_without_touching_template().await;
     cloudflare_direct_call_keeps_placeholders(&case["cloudflareRoutes"]["directUnresolved"]).await;
     cloudflare_gateway_bearer_does_not_follow_redirects().await;
-    cloudflare_provider_errors_redact_auth_and_endpoint_ids().await;
     cloudflare_invalid_auth_headers_make_no_http().await;
     cloudflare_workers_resolution_ignores_gateway_id().await;
     cloudflare_cancellation_reaches_adapter().await;

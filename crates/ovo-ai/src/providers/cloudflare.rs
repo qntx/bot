@@ -99,22 +99,20 @@ fn cloudflare_value(
     credential: Option<&ApiKeyCredential>,
     env: &dyn Env,
 ) -> Option<String> {
-    let stored = credential.and_then(|credential| {
+    if let Some(credential) = credential {
         if name == CLOUDFLARE_API_KEY {
-            credential
-                .key
-                .as_ref()
-                .map(|key| key.expose_secret().to_owned())
-        } else {
-            credential
-                .env
-                .as_ref()
-                .and_then(|values| values.get(name))
-                .and_then(Value::as_str)
-                .map(str::to_owned)
+            if let Some(key) = credential.key.as_ref() {
+                let value = key.expose_secret().to_owned();
+                return (!value.is_empty()).then_some(value);
+            }
+        } else if let Some(value) = credential.env.as_ref().and_then(|values| values.get(name)) {
+            return value
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
         }
-    });
-    stored.or_else(|| env_get(env, name))
+    }
+    env_get(env, name)
 }
 
 struct ResolvedCloudflare {
@@ -133,15 +131,10 @@ fn resolve_cloudflare_env(
     let account_id = cloudflare_value(CLOUDFLARE_ACCOUNT_ID, credential, env)?;
     let gateway_id = match kind {
         CloudflareKind::WorkersAi => None,
-        CloudflareKind::AiGateway => cloudflare_value(CLOUDFLARE_GATEWAY_ID, credential, env),
+        CloudflareKind::AiGateway => {
+            Some(cloudflare_value(CLOUDFLARE_GATEWAY_ID, credential, env)?)
+        }
     };
-    if api_key.is_empty()
-        || account_id.is_empty()
-        || matches!(kind, CloudflareKind::AiGateway)
-            && gateway_id.as_deref().is_none_or(str::is_empty)
-    {
-        return None;
-    }
     Some(ResolvedCloudflare {
         api_key,
         account_id,

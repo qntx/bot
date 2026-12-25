@@ -257,10 +257,10 @@ async function captureWireRequest(
       server.close((error) => (error === undefined ? resolve() : reject(error)));
     });
   }
-  if (recorded.length !== times || recorded[0] === undefined) {
+  const [request, ...repeated] = recorded;
+  if (request === undefined || repeated.length !== times - 1) {
     throw new Error(`${label}: ${recorded.length} loopback requests, expected ${times}`);
   }
-  const [request, ...repeated] = recorded;
   for (const entry of repeated) {
     if (JSON.stringify(entry) !== JSON.stringify(request)) {
       throw new Error(`${label}: repeated request differs`);
