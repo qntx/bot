@@ -540,8 +540,9 @@ async fn exchange_token(
         )
         .await
         .map_err(|error| exchange_send_error(error, &assertion))?;
+    let status = response.status().as_u16();
     let bytes = read_bounded_body(response, signal).await?;
-    parse_token_response(&bytes, &assertion, (clock)())
+    parse_token_response(&bytes, &assertion, (clock)(), status)
 }
 
 /// `requireSecureTokenEndpoint`: HTTPS everywhere except loopback HTTP.
@@ -600,8 +601,7 @@ async fn read_bounded_body(
 /// `parseTokenResponse` plus the federation `expires_in` validation. Service
 /// objects in error messages keep only the RFC 6749 error keys; the exact
 /// assertion is additionally removed in raw, form and JSON encodings.
-fn parse_token_response(bytes: &[u8], assertion: &str, now: f64) -> ExchangeResult {
-    let status = 200;
+fn parse_token_response(bytes: &[u8], assertion: &str, now: f64, status: u16) -> ExchangeResult {
     let text = String::from_utf8_lossy(bytes);
     let data: Value = crate::json::from_str(&text)
         .map_err(|_error| FederationError::TokenResponseJson { status })?;

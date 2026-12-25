@@ -250,14 +250,16 @@ async fn run(
             {
                 // Only a rejected request is downgraded, never a started stream.
                 disable_preferred_strict_tools = true;
-                let message = sdk_error_message(&error);
+                let message = request_error_message(&error, &request.headers, federated);
                 send(
                     sender,
                     Metadata::Diagnostic(strict_fallback_diagnostic(message)),
                 )
                 .await?;
             }
-            Err(SendError::Provider(error)) => return Err(sdk_error_message(&error)),
+            Err(SendError::Provider(error)) => {
+                return Err(request_error_message(&error, &request.headers, federated));
+            }
             Err(SendError::Aborted) => return Err(String::from("Request aborted")),
             Err(error) => return Err(crate::http::error_body::with_cause_detail(&error)),
         }
@@ -317,6 +319,25 @@ fn sdk_error_message(error: &HttpError) -> String {
         (Some(status), true) => format!("{status} status code (no body)"),
         (None, _) => message,
     }
+}
+
+/// The SDK error text with federated bearer material removed when the
+/// request was token-authenticated. Service-controlled error bodies can echo
+/// request headers verbatim or in their transport encodings.
+fn request_error_message(
+    error: &HttpError,
+    headers: &Map<String, Value>,
+    federated: bool,
+) -> String {
+    let message = sdk_error_message(error);
+    if !federated {
+        return message;
+    }
+    crate::auth::redact::redact_key_and_bearer_header_values(
+        &message,
+        headers,
+        &["x-api-key", "cf-aig-authorization"],
+    )
 }
 
 /// Put the federated bearer through the existing header-owned bearer path.

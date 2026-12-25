@@ -26,7 +26,7 @@ use ovo_ai::types::context::Context;
 use ovo_ai::types::model::Model;
 use ovo_testkit::support::{js_value_eq, vector_cases};
 use serde_json::{Map, Value, json};
-use wiremock::matchers::{method, path};
+use wiremock::matchers::{body_string_contains, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 const ADC_VECTOR_HOME: &str = "/home/vertex-adc";
@@ -301,20 +301,19 @@ fn anthropic_federation_options(assertion: &str) -> CreateModelsOptions {
     create
 }
 
-/// Serve the federation token exchange and one successful Anthropic stream.
-async fn serve_anthropic_federation(token_delay: std::time::Duration) -> MockServer {
-    let server = MockServer::start().await;
-    Mock::given(method("POST"))
-        .and(path("/v1/oauth/token"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "application/json")
-                .set_body_string(r#"{"access_token":"federated-token","expires_in":3600}"#)
-                .set_delay(token_delay),
-        )
-        .mount(&server)
-        .await;
-    let sse = concat!(
+fn anthropic_workspace_override(workspace: &str) -> StreamOptions {
+    let mut env = Map::new();
+    env.insert(
+        String::from("ANTHROPIC_WORKSPACE_ID"),
+        Value::from(workspace),
+    );
+    let mut options = StreamOptions::default();
+    options.env = Some(env);
+    options
+}
+
+fn anthropic_sse() -> &'static str {
+    concat!(
         "event: message_start\n",
         "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"stop_reason\":null,\"stop_sequence\":null,\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n",
         "\n",
@@ -324,17 +323,86 @@ async fn serve_anthropic_federation(token_delay: std::time::Duration) -> MockSer
         "event: message_stop\n",
         "data: {\"type\":\"message_stop\"}\n",
         "\n"
-    );
+    )
+}
+
+fn token_series(
+    tokens: Vec<(&str, f64)>,
+) -> impl Fn(&wiremock::Request) -> ResponseTemplate + Send + Sync + 'static {
+    let tokens: Vec<(String, f64)> = tokens
+        .into_iter()
+        .map(|(token, expires_in)| (String::from(token), expires_in))
+        .collect();
+    let next = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    move |_request| {
+        let index = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let Some((token, expires_in)) = tokens.get(index) else {
+            return ResponseTemplate::new(500).set_body_string("unexpected token exchange");
+        };
+        ResponseTemplate::new(200)
+            .insert_header("content-type", "application/json")
+            .set_body_string(format!(
+                "{{\"access_token\":\"{token}\",\"expires_in\":{expires_in}}}"
+            ))
+    }
+}
+
+async fn mount_anthropic_messages(server: &MockServer, delay: std::time::Duration) {
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
         .respond_with(
             ResponseTemplate::new(200)
                 .insert_header("content-type", "text/event-stream")
-                .set_body_string(sse),
+                .set_body_string(anthropic_sse())
+                .set_delay(delay),
         )
+        .mount(server)
+        .await;
+}
+
+/// Serve the federation token exchange and one successful Anthropic stream.
+async fn serve_anthropic_federation(token_delay: std::time::Duration) -> MockServer {
+    serve_anthropic_federation_series(
+        vec![("federated-token", 3600.0)],
+        token_delay,
+        std::time::Duration::ZERO,
+    )
+    .await
+}
+
+async fn serve_anthropic_federation_series(
+    tokens: Vec<(&str, f64)>,
+    token_delay: std::time::Duration,
+    message_delay: std::time::Duration,
+) -> MockServer {
+    let server = MockServer::start().await;
+    let respond = token_series(tokens);
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(move |request: &wiremock::Request| respond(request).set_delay(token_delay))
         .mount(&server)
         .await;
+    mount_anthropic_messages(&server, message_delay).await;
     server
+}
+
+/// Wait until the server has received `count` requests; completion of the
+/// condition is what synchronizes the concurrent exchange scenarios.
+async fn wait_for_recorded_requests(server: &MockServer, count: usize) {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            let received = server
+                .received_requests()
+                .await
+                .map_or(0, |requests| requests.len());
+            if received >= count {
+                return;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("server received fewer than {count} requests"));
 }
 
 fn request_header(request: &wiremock::Request, name: &str) -> Option<String> {
@@ -571,6 +639,284 @@ async fn anthropic_federation() {
             request_header(message_requests[0], "x-api-key").as_deref(),
             Some("stored-key"),
             "stored key authenticates inference"
+        );
+    }
+
+    {
+        let server = serve_anthropic_federation_series(
+            vec![("reuse-token", 130.0)],
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let models = builtin_models(anthropic_federation_options(&exact_assertion), &http())
+            .unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server);
+        for _ in 0..2 {
+            let message = models
+                .stream(&model, &anthropic_federation_context(), None)
+                .result()
+                .await;
+            assert!(
+                message.error_message.is_none(),
+                "cache reuse stream: {}",
+                message.error_message.unwrap_or_default()
+            );
+        }
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.url.path() == "/v1/oauth/token")
+                .count(),
+            1,
+            "a token outside the advisory window is reused"
+        );
+        let authorizations: Vec<Option<String>> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/messages")
+            .map(|request| request_header(request, "authorization"))
+            .collect();
+        assert_eq!(
+            authorizations,
+            vec![
+                Some(String::from("Bearer reuse-token")),
+                Some(String::from("Bearer reuse-token"))
+            ]
+        );
+    }
+
+    {
+        let server = serve_anthropic_federation_series(
+            vec![("advisory-token-1", 119.9), ("advisory-token-2", 130.0)],
+            std::time::Duration::ZERO,
+            std::time::Duration::from_millis(100),
+        )
+        .await;
+        let models = builtin_models(anthropic_federation_options(&exact_assertion), &http())
+            .unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server);
+        for _ in 0..3 {
+            let message = models
+                .stream(&model, &anthropic_federation_context(), None)
+                .result()
+                .await;
+            assert!(
+                message.error_message.is_none(),
+                "advisory renewal stream: {}",
+                message.error_message.unwrap_or_default()
+            );
+        }
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.url.path() == "/v1/oauth/token")
+                .count(),
+            2,
+            "the advisory window starts one background renewal"
+        );
+        let authorizations: Vec<Option<String>> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/messages")
+            .map(|request| request_header(request, "authorization"))
+            .collect();
+        assert_eq!(
+            authorizations,
+            vec![
+                Some(String::from("Bearer advisory-token-1")),
+                Some(String::from("Bearer advisory-token-1")),
+                Some(String::from("Bearer advisory-token-2"))
+            ],
+            "the stale token serves the advisory request and the renewed token follows"
+        );
+    }
+
+    {
+        let server = serve_anthropic_federation_series(
+            vec![("mandatory-token-1", 29.9), ("mandatory-token-2", 130.0)],
+            std::time::Duration::from_millis(100),
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let models = builtin_models(anthropic_federation_options(&exact_assertion), &http())
+            .unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server);
+        let first = models
+            .stream(&model, &anthropic_federation_context(), None)
+            .result()
+            .await;
+        assert!(
+            first.error_message.is_none(),
+            "first mandatory stream: {}",
+            first.error_message.unwrap_or_default()
+        );
+        let second = models.stream(&model, &anthropic_federation_context(), None);
+        let third = models.stream(&model, &anthropic_federation_context(), None);
+        let (second, third) = futures::future::join(second.result(), third.result()).await;
+        for message in [second, third] {
+            assert!(
+                message.error_message.is_none(),
+                "simultaneous expiry stream: {}",
+                message.error_message.unwrap_or_default()
+            );
+        }
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.url.path() == "/v1/oauth/token")
+                .count(),
+            2,
+            "simultaneous mandatory waiters share one renewal"
+        );
+        let authorizations: Vec<Option<String>> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/messages")
+            .map(|request| request_header(request, "authorization"))
+            .collect();
+        assert_eq!(
+            authorizations,
+            vec![
+                Some(String::from("Bearer mandatory-token-1")),
+                Some(String::from("Bearer mandatory-token-2")),
+                Some(String::from("Bearer mandatory-token-2"))
+            ]
+        );
+    }
+
+    {
+        let server = serve_anthropic_federation_series(
+            vec![
+                ("config-token-a", 3600.0),
+                ("config-token-b", 3600.0),
+                ("config-token-a2", 3600.0),
+            ],
+            std::time::Duration::ZERO,
+            std::time::Duration::ZERO,
+        )
+        .await;
+        let models = builtin_models(anthropic_federation_options(&exact_assertion), &http())
+            .unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server);
+        let changed = anthropic_workspace_override("wrkspc_changed");
+        for options in [None, Some(&changed), None] {
+            let message = models
+                .stream(&model, &anthropic_federation_context(), options.cloned())
+                .result()
+                .await;
+            assert!(
+                message.error_message.is_none(),
+                "configuration-change stream: {}",
+                message.error_message.unwrap_or_default()
+            );
+        }
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.url.path() == "/v1/oauth/token")
+                .count(),
+            3,
+            "each current configuration replaces the previous cache entry"
+        );
+        let authorizations: Vec<Option<String>> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/messages")
+            .map(|request| request_header(request, "authorization"))
+            .collect();
+        assert_eq!(
+            authorizations,
+            vec![
+                Some(String::from("Bearer config-token-a")),
+                Some(String::from("Bearer config-token-b")),
+                Some(String::from("Bearer config-token-a2"))
+            ]
+        );
+    }
+
+    {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .and(path("/v1/oauth/token"))
+            .and(body_string_contains(r#""workspace_id":"wrkspc_test""#))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/json")
+                    .set_body_string(r#"{"access_token":"late-token-a","expires_in":3600}"#)
+                    .set_delay(std::time::Duration::from_millis(500)),
+            )
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1/oauth/token"))
+            .and(body_string_contains(r#""workspace_id":"wrkspc_changed""#))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/json")
+                    .set_body_string(r#"{"access_token":"current-token-b","expires_in":3600}"#),
+            )
+            .mount(&server)
+            .await;
+        mount_anthropic_messages(&server, std::time::Duration::ZERO).await;
+        let models = builtin_models(anthropic_federation_options(&exact_assertion), &http())
+            .unwrap_or_else(|e| panic!("models: {e}"));
+        let model = anthropic_federation_model(&server);
+        let old = models.stream(&model, &anthropic_federation_context(), None);
+        wait_for_recorded_requests(&server, 1).await;
+        let changed = anthropic_workspace_override("wrkspc_changed");
+        let current = models.stream(
+            &model,
+            &anthropic_federation_context(),
+            Some(changed.clone()),
+        );
+        let current_message = current.result().await;
+        assert!(
+            current_message.error_message.is_none(),
+            "current configuration stream: {}",
+            current_message.error_message.unwrap_or_default()
+        );
+        let old_message = old.result().await;
+        assert!(
+            old_message.error_message.is_none(),
+            "late old-configuration stream: {}",
+            old_message.error_message.unwrap_or_default()
+        );
+        let third = models
+            .stream(
+                &model,
+                &anthropic_federation_context(),
+                Some(changed.clone()),
+            )
+            .result()
+            .await;
+        assert!(
+            third.error_message.is_none(),
+            "post-late configuration stream: {}",
+            third.error_message.unwrap_or_default()
+        );
+        let requests = server.received_requests().await.unwrap_or_default();
+        assert_eq!(
+            requests
+                .iter()
+                .filter(|request| request.url.path() == "/v1/oauth/token")
+                .count(),
+            2,
+            "the late old completion does not start or replace a third exchange"
+        );
+        let authorizations: Vec<Option<String>> = requests
+            .iter()
+            .filter(|request| request.url.path() == "/v1/messages")
+            .map(|request| request_header(request, "authorization"))
+            .collect();
+        assert_eq!(
+            authorizations,
+            vec![
+                Some(String::from("Bearer current-token-b")),
+                Some(String::from("Bearer late-token-a")),
+                Some(String::from("Bearer current-token-b"))
+            ],
+            "the late completion serves only its original caller"
         );
     }
 }
