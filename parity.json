@@ -943,14 +943,17 @@
     },
     {
       "id": "SESSION-EXPORT",
-      "upstream": ["packages/coding-agent/src/core/session-export.ts"],
+      "upstream": [
+        "packages/coding-agent/src/core/session-export.ts",
+        "packages/coding-agent/src/core/export-html/index.ts"
+      ],
       "vectors": ["vectors/session/export.json"],
       "rust": ["crates/ovo-session/tests/it/export.rs"],
       "classes": [],
       "audit": {
         "round": 1,
-        "status": "proven",
-        "issues": []
+        "status": "partial",
+        "issues": [229]
       }
     },
     {
