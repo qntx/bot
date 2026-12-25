@@ -388,6 +388,15 @@ const largeSseFirstQuotaDetailWinsBody = `event: error\ndata: {"error":${largePa
 const largeUnicodeWhitespaceQuotaBody = `\uFEFF\u2000{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"9"}]}]}}`;
 const longAllowanceMessage = `${"x".repeat(9000)} reached your monthly Google AI Ultra allowance in third-party apps.`;
 const largeLongMessageAllowanceBody = `{"error":${largePadding}{"message":${JSON.stringify(longAllowanceMessage)}}}`;
+const quotaFailureDetails = `"details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"9"}]}]`;
+const largeJsonTrailingWhitespaceQuotaBody = `{"error":${largePadding}{"message":"Too many requests.",${quotaFailureDetails}}}\uFEFF\u2028`;
+const largeSseTrailingWhitespaceQuotaBody = `event: error\ndata: {"error":${largePadding}{"message":"Too many requests.",${quotaFailureDetails}}}\u2028\n\n`;
+const largeJsonTrailingGarbageQuotaBody = `{"error":${largePadding}{"message":"Too many requests.",${quotaFailureDetails}}} trailing garbage`;
+const unicodeWhitespaceModelMessage =
+  "rate limit exceeded for model gemini-\u2028 (usage per month)";
+const unicodeNonspaceModelMessage = "rate limit exceeded for model gemini-π (usage per month)";
+const largeJsonUnicodeWhitespaceModelBody = `{"error":${largePadding}{"message":${JSON.stringify(unicodeWhitespaceModelMessage)}}}`;
+const largeJsonUnicodeNonspaceModelBody = `{"error":${largePadding}{"message":${JSON.stringify(unicodeNonspaceModelMessage)}}}`;
 
 const chunksEvery = (text: string, size: number): string[] => {
   const bytes = Buffer.from(text, "utf8");
@@ -763,6 +772,46 @@ const CASES: Case[] = [
     ],
     maxRetries: 1,
     displayCapText: longAllowanceMessage,
+  },
+  {
+    name: "http-429-large-json-trailing-whitespace-quota",
+    responses: [
+      failure(429, largeJsonTrailingWhitespaceQuotaBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-sse-trailing-whitespace-quota",
+    responses: [
+      failure(429, largeSseTrailingWhitespaceQuotaBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-trailing-garbage-retries",
+    responses: [
+      failure(429, largeJsonTrailingGarbageQuotaBody),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-model-unicode-whitespace-retries",
+    responses: [
+      failure(429, largeJsonUnicodeWhitespaceModelBody),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-model-unicode-nonspace-is-final",
+    responses: [
+      failure(429, largeJsonUnicodeNonspaceModelBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
   },
   { name: "http-500-plain", responses: [failure(500, "Internal error")] },
   {

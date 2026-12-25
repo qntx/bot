@@ -24,6 +24,102 @@ const fn is_json_whitespace(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
+/// UTF-8 forms of the non-ASCII ECMAScript whitespace characters. JSON
+/// itself allows only four ASCII whitespace bytes, but upstream trims these
+/// characters away at the edges before JSON.parse.
+const JS_UNICODE_WHITESPACES: [&[u8]; 19] = [
+    &[0xC2, 0xA0],
+    &[0xE1, 0x9A, 0x80],
+    &[0xE2, 0x80, 0x80],
+    &[0xE2, 0x80, 0x81],
+    &[0xE2, 0x80, 0x82],
+    &[0xE2, 0x80, 0x83],
+    &[0xE2, 0x80, 0x84],
+    &[0xE2, 0x80, 0x85],
+    &[0xE2, 0x80, 0x86],
+    &[0xE2, 0x80, 0x87],
+    &[0xE2, 0x80, 0x88],
+    &[0xE2, 0x80, 0x89],
+    &[0xE2, 0x80, 0x8A],
+    &[0xE2, 0x80, 0xA8],
+    &[0xE2, 0x80, 0xA9],
+    &[0xE2, 0x80, 0xAF],
+    &[0xE2, 0x81, 0x9F],
+    &[0xE3, 0x80, 0x80],
+    &[0xEF, 0xBB, 0xBF],
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnicodeWhitespaceStatus {
+    Invalid,
+    Pending,
+    Complete,
+}
+
+fn unicode_whitespace_status(bytes: &[u8]) -> UnicodeWhitespaceStatus {
+    if JS_UNICODE_WHITESPACES.contains(&bytes) {
+        return UnicodeWhitespaceStatus::Complete;
+    }
+    if JS_UNICODE_WHITESPACES
+        .iter()
+        .any(|whitespace| whitespace.len() > bytes.len() && whitespace.starts_with(bytes))
+    {
+        return UnicodeWhitespaceStatus::Pending;
+    }
+    UnicodeWhitespaceStatus::Invalid
+}
+
+/// Recognizes complete non-ASCII ECMAScript whitespace characters in an
+/// otherwise byte-oriented stream. The matcher reports only the final byte
+/// of a complete sequence; malformed input is simply non-whitespace here.
+#[derive(Default)]
+struct UnicodeWhitespaceScan {
+    pending: [u8; 3],
+    len: u8,
+}
+
+impl UnicodeWhitespaceScan {
+    fn feed(&mut self, byte: u8) -> bool {
+        if self.len == 0 {
+            if unicode_whitespace_status(&[byte]) == UnicodeWhitespaceStatus::Pending {
+                self.pending[0] = byte;
+                self.len = 1;
+            }
+            return false;
+        }
+        let len = usize::from(self.len);
+        if len >= self.pending.len() {
+            self.len = 0;
+            return false;
+        }
+        let Some(slot) = self.pending.get_mut(len) else {
+            self.len = 0;
+            return false;
+        };
+        *slot = byte;
+        let len = len + 1;
+        let bytes = self.pending.get(..len).unwrap_or(&[]);
+        match unicode_whitespace_status(bytes) {
+            UnicodeWhitespaceStatus::Complete => {
+                self.len = 0;
+                true
+            }
+            UnicodeWhitespaceStatus::Pending => {
+                self.len = u8::try_from(len).unwrap_or(0);
+                false
+            }
+            UnicodeWhitespaceStatus::Invalid => {
+                self.len = 0;
+                if unicode_whitespace_status(&[byte]) == UnicodeWhitespaceStatus::Pending {
+                    self.pending[0] = byte;
+                    self.len = 1;
+                }
+                false
+            }
+        }
+    }
+}
+
 /// The bounded result of reading an error response body.
 pub(crate) struct ErrorBodyScan {
     /// Lossy-decoded prefix of the wire body, capped by the caller.
@@ -399,6 +495,7 @@ struct MessageScan {
     not_supported_for_quota: bool,
     insufficient_authentication_scopes: bool,
     oauth_client_not_authorized: bool,
+    unicode_whitespace: UnicodeWhitespaceScan,
     sanitized: SanitizedRateLimitScan,
 }
 
@@ -414,6 +511,7 @@ impl MessageScan {
             not_supported_for_quota: false,
             insufficient_authentication_scopes: false,
             oauth_client_not_authorized: false,
+            unicode_whitespace: UnicodeWhitespaceScan::default(),
             sanitized: SanitizedRateLimitScan::new(),
         }
     }
@@ -446,7 +544,9 @@ impl MessageScan {
                 && (self.tail.ends_with(b"allowance", true) || self.tail.ends_with(b"limit", true));
         }
 
-        self.sanitized.feed_byte(byte, self.position);
+        let unicode_whitespace_end = self.unicode_whitespace.feed(byte);
+        self.sanitized
+            .feed_byte(byte, self.position, unicode_whitespace_end);
         self.position = self.position.saturating_add(1);
     }
 
@@ -614,11 +714,11 @@ impl SanitizedRateLimitScan {
         }
     }
 
-    fn feed_byte(&mut self, byte: u8, position: u64) {
+    fn feed_byte(&mut self, byte: u8, position: u64, unicode_whitespace_end: bool) {
         let lower = byte.to_ascii_lowercase();
         let states = std::mem::take(&mut self.states);
         for state in states {
-            self.advance(state, lower, byte);
+            self.advance(state, lower, byte, unicode_whitespace_end);
         }
         if lower == b'r' {
             Self::push_state(
@@ -702,7 +802,13 @@ impl SanitizedRateLimitScan {
         }
     }
 
-    fn advance(&mut self, state: SanitizedState, lower: u8, byte: u8) {
+    fn advance(
+        &mut self,
+        state: SanitizedState,
+        lower: u8,
+        byte: u8,
+        unicode_whitespace_end: bool,
+    ) {
         match state {
             SanitizedState::Prefix { .. }
             | SanitizedState::AfterPrefix { .. }
@@ -710,7 +816,7 @@ impl SanitizedRateLimitScan {
             | SanitizedState::ModelStart { .. }
             | SanitizedState::ModelToken { .. }
             | SanitizedState::EndedSpace { .. } => {
-                self.advance_prefix(state, lower, byte);
+                self.advance_prefix(state, lower, byte, unicode_whitespace_end);
             }
             SanitizedState::AfterOpen { .. }
             | SanitizedState::LimitIntro { .. }
@@ -729,7 +835,13 @@ impl SanitizedRateLimitScan {
         }
     }
 
-    fn advance_prefix(&mut self, state: SanitizedState, lower: u8, byte: u8) {
+    fn advance_prefix(
+        &mut self,
+        state: SanitizedState,
+        lower: u8,
+        byte: u8,
+        unicode_whitespace_end: bool,
+    ) {
         const PREFIX: &[u8] = b"rate limit exceeded";
         const MODEL_INTRO: &[u8] = b" for model ";
         let states = &mut self.scratch;
@@ -757,15 +869,15 @@ impl SanitizedRateLimitScan {
                 || SanitizedState::ModelStart { start },
             ),
             SanitizedState::ModelStart { start } => {
-                if !is_ascii_js_whitespace(byte) {
+                if !is_ascii_js_whitespace(byte) && !unicode_whitespace_end {
                     Self::push_state(states, SanitizedState::ModelToken { start });
                 }
             }
             SanitizedState::ModelToken { start } => {
-                if !is_ascii_js_whitespace(byte) {
-                    Self::push_state(states, SanitizedState::ModelToken { start });
-                } else if byte == b' ' {
+                if byte == b' ' {
                     Self::push_state(states, SanitizedState::EndedSpace { start });
+                } else if !is_ascii_js_whitespace(byte) && !unicode_whitespace_end {
+                    Self::push_state(states, SanitizedState::ModelToken { start });
                 }
             }
             SanitizedState::EndedSpace { start } if lower == b'(' => {
@@ -1093,6 +1205,8 @@ struct ErrorJsonScanner {
     facts: ErrorJsonFacts,
     error_info_detail_seen: bool,
     quota_detail_seen: bool,
+    edge_whitespace: [u8; 3],
+    edge_whitespace_len: u8,
 }
 
 impl ErrorJsonScanner {
@@ -1114,6 +1228,8 @@ impl ErrorJsonScanner {
             },
             error_info_detail_seen: false,
             quota_detail_seen: false,
+            edge_whitespace: [0; 3],
+            edge_whitespace_len: 0,
         }
     }
 
@@ -1122,7 +1238,7 @@ impl ErrorJsonScanner {
     /// cancellation semantics.
     fn feed(&mut self, bytes: &[u8]) {
         for &byte in bytes {
-            if self.invalid || self.state == State::End {
+            if self.invalid {
                 break;
             }
             while !self.step(byte) {}
@@ -1130,7 +1246,11 @@ impl ErrorJsonScanner {
     }
 
     fn finish(mut self) -> ErrorJsonFacts {
-        if self.string.is_some() || !self.stack.is_empty() || self.state == State::Start {
+        if self.string.is_some()
+            || !self.stack.is_empty()
+            || self.state == State::Start
+            || self.edge_whitespace_len != 0
+        {
             self.invalid = true;
         }
         if self.primitive.is_some() {
@@ -1143,6 +1263,10 @@ impl ErrorJsonScanner {
     /// Returns whether the byte was consumed; `false` requests one
     /// reprocessing step for a delimiter that closed a primitive.
     fn step(&mut self, byte: u8) -> bool {
+        if self.edge_whitespace_len != 0 {
+            self.step_edge_whitespace(byte);
+            return true;
+        }
         if self.string.is_some() {
             return self.step_string(byte);
         }
@@ -1150,6 +1274,13 @@ impl ErrorJsonScanner {
             return self.step_primitive(byte);
         }
         if is_json_whitespace(byte) {
+            return true;
+        }
+        if matches!(byte, 0x0B | 0x0C) && matches!(self.state, State::Start | State::End) {
+            return true;
+        }
+        if byte >= 0x80 {
+            self.start_edge_whitespace(byte);
             return true;
         }
         match self.state {
@@ -1204,6 +1335,44 @@ impl ErrorJsonScanner {
             State::End => {
                 self.invalid = true;
                 true
+            }
+        }
+    }
+
+    fn start_edge_whitespace(&mut self, byte: u8) {
+        if !matches!(self.state, State::Start | State::End)
+            || unicode_whitespace_status(&[byte]) != UnicodeWhitespaceStatus::Pending
+        {
+            self.invalid = true;
+            return;
+        }
+        self.edge_whitespace[0] = byte;
+        self.edge_whitespace_len = 1;
+    }
+
+    fn step_edge_whitespace(&mut self, byte: u8) {
+        let len = usize::from(self.edge_whitespace_len);
+        if len >= self.edge_whitespace.len() {
+            self.invalid = true;
+            self.edge_whitespace_len = 0;
+            return;
+        }
+        let Some(slot) = self.edge_whitespace.get_mut(len) else {
+            self.invalid = true;
+            self.edge_whitespace_len = 0;
+            return;
+        };
+        *slot = byte;
+        let len = len + 1;
+        let bytes = self.edge_whitespace.get(..len).unwrap_or(&[]);
+        match unicode_whitespace_status(bytes) {
+            UnicodeWhitespaceStatus::Complete => self.edge_whitespace_len = 0,
+            UnicodeWhitespaceStatus::Pending => {
+                self.edge_whitespace_len = u8::try_from(len).unwrap_or(0);
+            }
+            UnicodeWhitespaceStatus::Invalid => {
+                self.invalid = true;
+                self.edge_whitespace_len = 0;
             }
         }
     }
@@ -1661,6 +1830,17 @@ mod tests {
         );
         assert!(malformed_first.sanitized_rate_limit);
         assert!(malformed_first.sanitized_limit_zero);
+        let unicode_model =
+            MessageFacts::scan("rate limit exceeded for model gemini-π (usage per month)");
+        assert!(unicode_model.sanitized_rate_limit);
+
+        let line_separator_model =
+            MessageFacts::scan("rate limit exceeded for model gemini-\u{2028} (usage per month)");
+        assert!(!line_separator_model.sanitized_rate_limit);
+
+        let nbsp_model =
+            MessageFacts::scan("rate limit exceeded for model gemini-\u{a0} (usage per month)");
+        assert!(!nbsp_model.sanitized_rate_limit);
     }
 
     #[test]
@@ -1781,6 +1961,46 @@ mod tests {
         let facts = scan_chunks(body, 2);
         assert!(facts.valid);
         assert!(facts.reason.is_none());
+    }
+
+    #[test]
+    fn scanner_trims_unicode_whitespace_at_json_edges() {
+        let body = concat!(
+            "{\"error\":{\"message\":\"edge\"}}",
+            "\u{feff}\u{2028}\u{a0}\u{b}\u{c}"
+        );
+        let facts = scan_chunks(body, 1);
+        assert!(facts.valid);
+        assert_eq!(
+            facts.message.as_ref().map(|message| message.text.as_str()),
+            Some("edge")
+        );
+    }
+
+    #[test]
+    fn scanner_trims_unicode_whitespace_at_sse_payload_edges() {
+        let body = concat!(
+            "data: \u{2000}{\"error\":{\"message\":\"edge\"}}\u{2028}\n",
+            "data: {\"error\":{\"message\":\"ignored\"}}\n"
+        );
+        let facts = scan_chunks(body, 1);
+        assert!(facts.valid);
+        assert_eq!(
+            facts.message.as_ref().map(|message| message.text.as_str()),
+            Some("edge")
+        );
+    }
+
+    #[test]
+    fn scanner_rejects_unicode_whitespace_inside_json() {
+        let body = "{\"error\":\u{2028}{\"message\":\"edge\"}}";
+        assert!(!scan_chunks(body, 1).valid);
+    }
+
+    #[test]
+    fn scanner_rejects_trailing_garbage_after_json() {
+        let body = "{\"error\":{\"message\":\"edge\"}} garbage";
+        assert!(!scan_chunks(body, 1).valid);
     }
 
     #[test]
