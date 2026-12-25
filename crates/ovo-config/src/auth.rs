@@ -881,44 +881,18 @@ mod tests {
     }
 
     #[cfg(unix)]
-    struct PausedWrite {
-        gate: std::sync::Arc<std::sync::Barrier>,
-        thread: std::thread::JoinHandle<Result<Option<Credential>, AuthStoreError>>,
-    }
-
-    #[cfg(unix)]
-    impl PausedWrite {
-        fn start(path: &Path, second: Credential) -> Self {
-            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
-            let thread_gate = std::sync::Arc::clone(&gate);
-            let thread_path = path.to_path_buf();
-            let thread = std::thread::spawn(move || Self::run(&thread_path, second, &thread_gate));
-            Self { gate, thread }
-        }
-
-        fn run(
-            path: &Path,
-            second: Credential,
-            gate: &std::sync::Barrier,
-        ) -> Result<Option<Credential>, AuthStoreError> {
+    fn paused_b_write(
+        path: &Path,
+        second: Credential,
+        gate: &std::sync::Barrier,
+    ) -> Result<Option<Credential>, AuthStoreError> {
+        gate.wait();
+        let writer_b = AuthStore::new(path);
+        writer_b.modify("second", |_| {
             gate.wait();
-            let writer_b = AuthStore::new(path);
-            writer_b.modify("second", |_| {
-                gate.wait();
-                gate.wait();
-                Some(second)
-            })
-        }
-
-        fn begin_takeover(&self) {
-            self.gate.wait();
-            self.gate.wait();
-        }
-
-        fn finish(self) {
-            self.gate.wait();
-            self.thread.join().unwrap().unwrap();
-        }
+            gate.wait();
+            Some(second)
+        })
     }
 
     #[cfg(unix)]
@@ -950,14 +924,20 @@ mod tests {
                 Some(first)
             }),
             ResumeOrder::BeforeBRelease => {
-                let paused = PausedWrite::start(&path, second);
+                let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+                let thread_gate = std::sync::Arc::clone(&gate);
+                let thread_path = path.clone();
+                let b_write =
+                    std::thread::spawn(move || paused_b_write(&thread_path, second, &thread_gate));
                 let result = store_a.modify("first", |_| {
                     let real = std::fs::canonicalize(&path).unwrap();
                     crate::storage::set_epoch_time(&crate::storage::lock_path(&real)).unwrap();
-                    paused.begin_takeover();
+                    gate.wait();
+                    gate.wait();
                     Some(first)
                 });
-                paused.finish();
+                gate.wait();
+                b_write.join().unwrap().unwrap();
                 *b_bytes.borrow_mut() = std::fs::read(&path).unwrap();
                 result
             }
