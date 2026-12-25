@@ -1609,7 +1609,6 @@ mod tests {
         scanner.finish()
     }
 
-    #[expect(clippy::panic, reason = "test code asserts freely")]
     #[test]
     fn scanner_extracts_padded_quota_facts() {
         let body = format!(
@@ -1629,7 +1628,6 @@ mod tests {
         }
     }
 
-    #[expect(clippy::panic, reason = "test code asserts freely")]
     #[test]
     fn message_facts_match_sanitized_rate_limit_capture_semantics() {
         let zero = MessageFacts::scan("RATE LIMIT EXCEEDED (LIMIT: 0 requests per day)");
@@ -1665,29 +1663,26 @@ mod tests {
         assert!(malformed_first.sanitized_limit_zero);
     }
 
-    #[expect(clippy::panic, reason = "test code asserts freely")]
     #[test]
     fn message_facts_cross_the_display_cap() {
-        let text = format!(
+        let long_message = format!(
             "{} reached your monthly Google AI Ultra allowance in third-party apps.",
             "x".repeat(MESSAGE_CAP + 100)
         );
-        assert!(MessageFacts::scan(&text).allowance_message);
+        assert!(MessageFacts::scan(&long_message).allowance_message);
 
-        let body = format!(
-            "{{\"error\":{{\"message\":\"{}\"}}}}",
-            format!(
-                "{} reached your monthly Google AI Ultra allowance in third-party apps.",
-                "x".repeat(MESSAGE_CAP + 100)
-            )
-        );
+        let body = format!("{{\"error\":{{\"message\":\"{long_message}\"}}}}");
         let facts = scan_chunks(&body, 17);
         assert!(facts.valid);
-        assert!(facts.message.as_ref().is_some_and(|text| text.truncated));
+        assert!(
+            facts
+                .message
+                .as_ref()
+                .is_some_and(|message| message.truncated)
+        );
         assert!(facts.message_facts.allowance_message);
     }
 
-    #[expect(clippy::panic, reason = "test code asserts freely")]
     #[test]
     fn scanner_combines_escaped_surrogate_pairs() {
         let body = "{\"error\":{\"message\":\"\\ud83d\\ude00 ok\"}}";
@@ -1732,26 +1727,28 @@ mod tests {
             "event: error\n",
             "data: {\"error\":{\"message\":\"ignored\"}}\n\n"
         );
-        let facts = scan_chunks(body, 3);
-        assert!(facts.valid);
-        assert!(facts.message.is_none());
+        let non_error_facts = scan_chunks(body, 3);
+        assert!(non_error_facts.valid);
+        assert!(non_error_facts.message.is_none());
 
-        let body = concat!(
+        let error_body = concat!(
             "event: error\n",
             "data: {\"error\":{\"message\":\"Permission denied.\",\"details\":[{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"}]}}\n\n",
             "event: error\n",
             "data: {\"error\":{\"message\":\"ignored\"}}\n\n"
         );
-        let facts = scan_chunks(body, 2);
-        assert!(facts.valid);
+        let error_facts = scan_chunks(error_body, 2);
+        assert!(error_facts.valid);
         assert_eq!(
-            facts.message.as_ref().map(|message| message.text.as_str()),
+            error_facts
+                .message
+                .as_ref()
+                .map(|message| message.text.as_str()),
             Some("Permission denied.")
         );
-        assert_eq!(facts.reason.as_deref(), Some("SERVICE_DISABLED"));
+        assert_eq!(error_facts.reason.as_deref(), Some("SERVICE_DISABLED"));
     }
 
-    #[expect(clippy::panic, reason = "test code asserts freely")]
     #[test]
     fn scanner_quota_selection_scans_every_violation() {
         let mut violations = Vec::new();
@@ -1773,7 +1770,6 @@ mod tests {
         assert_eq!(facts.quota_limit, Some(7.0));
     }
 
-    #[expect(clippy::panic, reason = "test code asserts freely")]
     #[test]
     fn scanner_first_errorinfo_detail_wins_without_reason() {
         let body = concat!(
@@ -1787,7 +1783,6 @@ mod tests {
         assert!(facts.reason.is_none());
     }
 
-    #[expect(clippy::panic, reason = "test code asserts freely")]
     #[test]
     fn scanner_extracts_only_first_array_item() {
         let body = concat!(
@@ -1796,22 +1791,25 @@ mod tests {
             "{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"}",
             "]}}]"
         );
-        let facts = scan_chunks(body, 5);
-        assert!(facts.valid);
-        assert!(facts.message.is_none());
-        assert!(facts.reason.is_none());
+        let empty_facts = scan_chunks(body, 5);
+        assert!(empty_facts.valid);
+        assert!(empty_facts.message.is_none());
+        assert!(empty_facts.reason.is_none());
 
-        let body = concat!(
+        let error_body = concat!(
             "[{\"error\":{\"message\":\"first\",\"details\":[",
             "{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"}",
             "]}},{}]"
         );
-        let facts = scan_chunks(body, 5);
-        assert!(facts.valid);
+        let error_facts = scan_chunks(error_body, 5);
+        assert!(error_facts.valid);
         assert_eq!(
-            facts.message.as_ref().map(|message| message.text.as_str()),
+            error_facts
+                .message
+                .as_ref()
+                .map(|message| message.text.as_str()),
             Some("first")
         );
-        assert_eq!(facts.reason.as_deref(), Some("SERVICE_DISABLED"));
+        assert_eq!(error_facts.reason.as_deref(), Some("SERVICE_DISABLED"));
     }
 }

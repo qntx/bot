@@ -366,6 +366,53 @@ async fn serve_stream_case(case: &Value) -> (String, Arc<AtomicUsize>) {
     (format!("http://{address}"), calls)
 }
 
+type SharedStatusList = Arc<Mutex<Vec<u16>>>;
+type SharedValueList = Arc<Mutex<Vec<Value>>>;
+
+/// Install the vector replay observers. The response hook also reproduces
+/// cases whose upstream abort signal fires as soon as the first response is
+/// visible to user code.
+fn install_stream_observers(
+    options: &mut GoogleInteractionsOptions,
+    signal: &tokio_util::sync::CancellationToken,
+    abort_on_response: bool,
+) -> (SharedStatusList, SharedValueList) {
+    let response_statuses = Arc::new(Mutex::new(Vec::<u16>::new()));
+    {
+        let captured = Arc::clone(&response_statuses);
+        let signal = signal.clone();
+        options.base.on_response = Some(Arc::new(move |metadata, _model| {
+            let captured = Arc::clone(&captured);
+            let signal = signal.clone();
+            let status = metadata.status;
+            Box::pin(async move {
+                captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(status);
+                if abort_on_response {
+                    signal.cancel();
+                }
+            })
+        }));
+    }
+    let provider_events = Arc::new(Mutex::new(Vec::<Value>::new()));
+    {
+        let captured = Arc::clone(&provider_events);
+        options.base.on_provider_stream_event = Some(Arc::new(move |data, _model| {
+            let captured = Arc::clone(&captured);
+            let data = data.clone();
+            Box::pin(async move {
+                captured
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(data);
+            })
+        }));
+    }
+    (response_statuses, provider_events)
+}
+
 /// Replay one generated stream vector and compare events, raw provider
 /// events, response-hook statuses, call count and the final message.
 async fn check_stream_case(case: &Value) {
@@ -397,40 +444,11 @@ async fn check_stream_case(case: &Value) {
     if case["abort"].as_str() == Some("before") {
         signal.cancel();
     }
-    let response_statuses = Arc::new(Mutex::new(Vec::<u16>::new()));
-    {
-        let captured = Arc::clone(&response_statuses);
-        let signal = signal.clone();
-        let abort_on_response = case["abort"].as_str() == Some("on-first-response");
-        options.base.on_response = Some(Arc::new(move |metadata, _model| {
-            let captured = Arc::clone(&captured);
-            let signal = signal.clone();
-            let status = metadata.status;
-            Box::pin(async move {
-                captured
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(status);
-                if abort_on_response {
-                    signal.cancel();
-                }
-            })
-        }));
-    }
-    let provider_events = Arc::new(Mutex::new(Vec::<Value>::new()));
-    {
-        let captured = Arc::clone(&provider_events);
-        options.base.on_provider_stream_event = Some(Arc::new(move |data, _model| {
-            let captured = Arc::clone(&captured);
-            let data = data.clone();
-            Box::pin(async move {
-                captured
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .push(data);
-            })
-        }));
-    }
+    let (response_statuses, provider_events) = install_stream_observers(
+        &mut options,
+        &signal,
+        case["abort"].as_str() == Some("on-first-response"),
+    );
     let mut stream = api.stream_with(&model, normalize_context(&context), options);
     let mut events = Vec::new();
     while let Some(event) = stream.next().await {
@@ -1232,8 +1250,7 @@ async fn google_interactions_duplicate_retry_after_uses_fetch_get_value() {
     );
 }
 
-#[tokio::test]
-async fn google_interactions_cancellation_interrupts_pending_hooks() {
+async fn assert_payload_hook_cancellation() {
     // Payload hook: cancellation must win before the first dispatch.
     let server = MockServer::start().await;
     let (model, context) = fixture(server.uri());
@@ -1244,9 +1261,9 @@ async fn google_interactions_cancellation_interrupts_pending_hooks() {
     let mut options = token_options("pending-payload-hook-marker");
     options.base.signal = Some(signal.clone());
     options.base.on_payload = Some(Arc::new(move |_, _| {
-        let entered = Arc::clone(&hook_entered);
+        let hook_notify = Arc::clone(&hook_entered);
         Box::pin(async move {
-            entered.notify_one();
+            hook_notify.notify_one();
             std::future::pending::<Option<Value>>().await
         })
     }));
@@ -1258,8 +1275,16 @@ async fn google_interactions_cancellation_interrupts_pending_hooks() {
     let message = tokio::time::timeout(Duration::from_secs(1), stream.result())
         .await
         .unwrap_or_else(|_| panic!("pending payload hook outlived cancellation"));
-    assert_eq!(message.stop_reason, StopReason::Aborted);
-    assert_eq!(message.error_message.as_deref(), Some("Request aborted"));
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Aborted,
+        "payload cancellation stop reason"
+    );
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Request aborted"),
+        "payload cancellation error"
+    );
     assert!(
         server
             .received_requests()
@@ -1268,7 +1293,9 @@ async fn google_interactions_cancellation_interrupts_pending_hooks() {
             .is_empty(),
         "payload hook cancellation dispatched a request"
     );
+}
 
+async fn assert_response_hook_cancellation() {
     // Response hook: the one arrived response must not become a retry.
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -1277,6 +1304,7 @@ async fn google_interactions_cancellation_interrupts_pending_hooks() {
         .mount(&server)
         .await;
     let (model, context) = fixture(server.uri());
+    let api = new_api();
     let signal = tokio_util::sync::CancellationToken::new();
     let entered = Arc::new(Notify::new());
     let hook_entered = Arc::clone(&entered);
@@ -1284,10 +1312,10 @@ async fn google_interactions_cancellation_interrupts_pending_hooks() {
     options.base.signal = Some(signal.clone());
     options.base.max_retries = Some(1);
     options.base.on_response = Some(Arc::new(move |_, _| {
-        let entered = Arc::clone(&hook_entered);
+        let hook_notify = Arc::clone(&hook_entered);
         Box::pin(async move {
-            entered.notify_one();
-            std::future::pending::<()>().await
+            hook_notify.notify_one();
+            std::future::pending::<()>().await;
         })
     }));
     let stream = api.stream_with(&model, normalize_context(&context), options);
@@ -1298,14 +1326,24 @@ async fn google_interactions_cancellation_interrupts_pending_hooks() {
     let message = tokio::time::timeout(Duration::from_secs(1), stream.result())
         .await
         .unwrap_or_else(|_| panic!("pending response hook outlived cancellation"));
-    assert_eq!(message.stop_reason, StopReason::Aborted);
-    assert_eq!(message.error_message.as_deref(), Some("Request aborted"));
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Aborted,
+        "response cancellation stop reason"
+    );
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Request aborted"),
+        "response cancellation error"
+    );
     assert_eq!(
         server.received_requests().await.unwrap_or_default().len(),
         1,
         "cancelled response hook must not retry"
     );
+}
 
+async fn assert_provider_hook_cancellation() {
     // Provider-event hook: cancellation wins while the first raw event is
     // still blocked before conversion.
     let server = MockServer::start().await;
@@ -1315,16 +1353,17 @@ async fn google_interactions_cancellation_interrupts_pending_hooks() {
         .mount(&server)
         .await;
     let (model, context) = fixture(server.uri());
+    let api = new_api();
     let signal = tokio_util::sync::CancellationToken::new();
     let entered = Arc::new(Notify::new());
     let hook_entered = Arc::clone(&entered);
     let mut options = token_options("pending-provider-hook-marker");
     options.base.signal = Some(signal.clone());
     options.base.on_provider_stream_event = Some(Arc::new(move |_, _| {
-        let entered = Arc::clone(&hook_entered);
+        let hook_notify = Arc::clone(&hook_entered);
         Box::pin(async move {
-            entered.notify_one();
-            std::future::pending::<()>().await
+            hook_notify.notify_one();
+            std::future::pending::<()>().await;
         })
     }));
     let stream = api.stream_with(&model, normalize_context(&context), options);
@@ -1335,16 +1374,28 @@ async fn google_interactions_cancellation_interrupts_pending_hooks() {
     let message = tokio::time::timeout(Duration::from_secs(1), stream.result())
         .await
         .unwrap_or_else(|_| panic!("pending provider-event hook outlived cancellation"));
-    assert_eq!(message.stop_reason, StopReason::Aborted);
+    assert_eq!(
+        message.stop_reason,
+        StopReason::Aborted,
+        "provider-event cancellation stop reason"
+    );
     assert_eq!(
         message.error_message.as_deref(),
-        Some("This operation was aborted")
+        Some("This operation was aborted"),
+        "provider-event cancellation error"
     );
     assert_eq!(
         server.received_requests().await.unwrap_or_default().len(),
         1,
         "cancelled provider-event hook must not dispatch again"
     );
+}
+
+#[tokio::test]
+async fn google_interactions_cancellation_interrupts_pending_hooks() {
+    assert_payload_hook_cancellation().await;
+    assert_response_hook_cancellation().await;
+    assert_provider_hook_cancellation().await;
 }
 
 #[tokio::test]
