@@ -736,6 +736,7 @@ async fn anthropic_federation() {
     federated_inference_error_redacts_bearer().await;
     federation_cache_vectors_match_sdk().await;
     late_old_federation_completion_does_not_replace_current().await;
+    late_returned_configuration_cannot_replace_current().await;
     over_limit_assertion_sends_zero_requests().await;
     federation_input_validation_stops_before_http().await;
     malformed_federation_exchanges_stop_before_inference().await;
@@ -1069,6 +1070,99 @@ async fn late_old_federation_completion_does_not_replace_current() {
     );
     let requests = server.received_requests().await.unwrap_or_default();
     assert_anthropic_federation_vector(case, &requests);
+}
+
+async fn late_returned_configuration_cannot_replace_current() {
+    let server = MockServer::start().await;
+    let ws_exchanges = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let respond_ws_exchanges = Arc::clone(&ws_exchanges);
+    Mock::given(method("POST"))
+        .and(path("/v1/oauth/token"))
+        .respond_with(move |request: &wiremock::Request| {
+            let body = String::from_utf8_lossy(&request.body);
+            if body.contains(r#""workspace_id":"changed""#) {
+                return ResponseTemplate::new(200)
+                    .insert_header("content-type", "application/json")
+                    .set_body_string(r#"{"access_token":"changed-token","expires_in":3600}"#);
+            }
+            let index = respond_ws_exchanges.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let token = if index == 0 {
+                "old-ws-token"
+            } else {
+                "current-ws-token"
+            };
+            let response = ResponseTemplate::new(200)
+                .insert_header("content-type", "application/json")
+                .set_body_string(format!(
+                    "{{\"access_token\":\"{token}\",\"expires_in\":3600}}"
+                ));
+            if index == 0 {
+                response.set_delay(std::time::Duration::from_millis(500))
+            } else {
+                response
+            }
+        })
+        .mount(&server)
+        .await;
+    mount_anthropic_messages(&server, std::time::Duration::ZERO).await;
+    let models = builtin_models(anthropic_federation_options("assertion"), &http())
+        .unwrap_or_else(|e| panic!("models: {e}"));
+    let model = anthropic_federation_model(&server);
+    let old = models.stream(&model, &anthropic_federation_context(), None);
+    wait_for_recorded_requests(&server, 1).await;
+    let changed = models
+        .stream(
+            &model,
+            &anthropic_federation_context(),
+            Some(anthropic_workspace_override("changed")),
+        )
+        .result()
+        .await;
+    assert!(
+        changed.error_message.is_none(),
+        "intermediate configuration stream: {}",
+        changed.error_message.unwrap_or_default()
+    );
+    let returned = models
+        .stream(&model, &anthropic_federation_context(), None)
+        .result()
+        .await;
+    assert!(
+        returned.error_message.is_none(),
+        "returned configuration stream: {}",
+        returned.error_message.unwrap_or_default()
+    );
+    let old = old.result().await;
+    assert!(
+        old.error_message.is_none(),
+        "late original stream: {}",
+        old.error_message.unwrap_or_default()
+    );
+    let final_message = models
+        .stream(&model, &anthropic_federation_context(), None)
+        .result()
+        .await;
+    assert!(
+        final_message.error_message.is_none(),
+        "final returned-configuration stream: {}",
+        final_message.error_message.unwrap_or_default()
+    );
+    let requests = server.received_requests().await.unwrap_or_default();
+    let bearers: Vec<Option<String>> = requests
+        .iter()
+        .filter(|request| request.url.path() == "/v1/messages")
+        .map(|request| request_header(request, "authorization"))
+        .collect();
+    assert_eq!(
+        bearers,
+        vec![
+            Some(String::from("Bearer changed-token")),
+            Some(String::from("Bearer current-ws-token")),
+            Some(String::from("Bearer old-ws-token")),
+            Some(String::from("Bearer current-ws-token")),
+        ],
+        "the late original exchange cannot replace the new returned configuration"
+    );
 }
 
 async fn over_limit_assertion_sends_zero_requests() {
