@@ -712,7 +712,7 @@ mod tests {
     async fn backoff_uses_node_timer_minimum() {
         for delay in [0.0, 0.5, -1.0, f64::NAN, f64::INFINITY, 1e30] {
             let token = CancellationToken::new();
-            let mut sleep = Box::pin(backoff(delay, &token));
+            let mut sleep = std::pin::pin!(backoff(delay, &token));
             assert!(
                 matches!(futures::poll!(sleep.as_mut()), Poll::Pending),
                 "delay {delay} must wait for Node's one-millisecond minimum"
