@@ -4,61 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::{ProviderHeaders, trim_http_whitespace};
-
-fn byte_string_error(value: &str) -> Option<String> {
-    for (index, unit) in value.encode_utf16().enumerate() {
-        if unit > 0xff {
-            return Some(format!(
-                "Cannot convert argument to a ByteString because the character at index {index} has a value of {unit} which is greater than 255."
-            ));
-        }
-    }
-    None
-}
-
-const fn is_token_byte(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric()
-        || matches!(
-            byte,
-            b'!' | b'#'
-                | b'$'
-                | b'%'
-                | b'&'
-                | b'\''
-                | b'*'
-                | b'+'
-                | b'-'
-                | b'.'
-                | b'^'
-                | b'_'
-                | b'`'
-                | b'|'
-                | b'~'
-        )
-}
-
-fn validate_header_name(operation: &str, name: &str) -> Result<(), String> {
-    if name.is_empty() || !name.bytes().all(is_token_byte) {
-        return Err(format!(
-            "Headers.{operation}: \"{name}\" is an invalid header name."
-        ));
-    }
-    Ok(())
-}
-
-fn normalized_header_value(operation: &str, value: &str) -> Result<String, String> {
-    let normalized = trim_http_whitespace(value);
-    if normalized
-        .chars()
-        .any(|character| matches!(character, '\0' | '\r' | '\n'))
-    {
-        // Node's TypeError quotes the value. Do not copy that shape here:
-        // authorization and custom headers can carry credentials.
-        return Err(format!("Headers.{operation}: invalid header value."));
-    }
-    Ok(normalized.to_owned())
-}
+use super::{ProviderHeaders, byte_string_error, normalized_header_value, validate_header_name};
 
 /// Fetch validates every write, even if a later operation removes that name.
 #[derive(Default)]
