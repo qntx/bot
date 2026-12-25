@@ -4,14 +4,14 @@ use std::io::Write;
 use std::sync::Arc;
 
 use futures::{Stream, StreamExt as _};
-use ovo_harness::{AgentSession, AgentSessionRuntime};
+use ovo_harness::AgentSessionRuntime;
 use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::task::JoinSet;
 
 use crate::jsonl::JsonlLines;
 use crate::output::{StdoutWriteError, StdoutWriter};
-use crate::protocol::RpcResponse;
+use crate::protocol::dispatch;
 
 /// Signals that initiate RPC shutdown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -64,16 +64,7 @@ struct Dispatcher {
     runtime: AgentSessionRuntime,
     writer: StdoutWriter,
     handle: tokio::runtime::Handle,
-    pending: JoinSet<Result<Option<String>, RpcError>>,
-}
-
-async fn dispatch(session: &AgentSession, line: &str) -> Result<Option<String>, RpcError> {
-    let value = ovo_ai::json::from_str(line);
-    let response = match &value {
-        Ok(value) => RpcResponse::dispatch(session, value).await,
-        Err(error) => Some(RpcResponse::parse_error(error)),
-    };
-    Ok(response.map(RpcResponse::encode).transpose()?)
+    pending: JoinSet<Result<Option<String>, ovo_ai::json::JsonError>>,
 }
 
 impl Dispatcher {

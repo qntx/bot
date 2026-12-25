@@ -1,5 +1,6 @@
 //! The pi RPC query and response shapes.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use ovo_agent::{AgentMessage, QueueMode};
@@ -7,8 +8,25 @@ use ovo_ai::json;
 use ovo_ai::types::model::{Model, ModelThinkingLevel};
 use ovo_harness::resources::slash::{SlashCommandInfo, assemble_rpc_commands};
 use ovo_harness::{AgentSession, ForkMessage, SessionStats, WriteError};
-use serde::Serialize;
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+// Deserialize the command as a map so extra keys stay opaque even when
+// another workspace crate enables serde_json's raw_value feature.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RpcEnvelope {
+    Object(HashMap<String, Field>),
+    Invalid(IgnoredAny),
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Field {
+    Text(String),
+    Other(IgnoredAny),
+}
 
 #[non_exhaustive]
 enum RpcCommand<'a> {
@@ -39,7 +57,7 @@ enum QueryError {
 }
 
 impl<'a> RpcCommand<'a> {
-    fn parse(name: &str, value: &'a Value) -> Result<Self, QueryError> {
+    fn parse(name: &str, since: Option<&'a Field>) -> Result<Self, QueryError> {
         Ok(match name {
             "get_state" => Self::State,
             "get_messages" => Self::Messages,
@@ -48,13 +66,11 @@ impl<'a> RpcCommand<'a> {
             "get_commands" => Self::Commands,
             "get_last_assistant_text" => Self::LastAssistantText,
             "get_entries" => Self::Entries {
-                since: value
-                    .get("since")
-                    .map(|v| {
-                        v.as_str()
-                            .ok_or_else(|| QueryError::Invalid(name.to_owned()))
-                    })
-                    .transpose()?,
+                since: match since {
+                    Some(Field::Text(id)) => Some(id),
+                    Some(Field::Other(_)) => return Err(QueryError::Invalid(name.to_owned())),
+                    None => None,
+                },
             },
             "get_tree" => Self::Tree,
             _ => return Err(QueryError::Unknown(name.to_owned())),
@@ -245,18 +261,28 @@ enum RpcData {
     },
 }
 
-// Only the typed payload serializer and iterative tree encoder construct this.
-// serde_json's raw_value feature would reinterpret reserved keys in incoming data.
 struct EncodedData(String);
 
-pub(crate) struct RpcResponse<'a> {
+struct RpcResponse<'a> {
     id: Option<&'a str>,
     command: &'a str,
     result: Result<EncodedData, String>,
 }
 
+pub(crate) async fn dispatch(
+    session: &AgentSession,
+    line: &str,
+) -> Result<Option<String>, json::JsonError> {
+    let envelope = json::from_str(line);
+    let response = match &envelope {
+        Ok(value) => RpcResponse::query(session, value).await,
+        Err(error) => Some(RpcResponse::parse_error(error)),
+    };
+    response.map(RpcResponse::encode).transpose()
+}
+
 impl<'a> RpcResponse<'a> {
-    pub(crate) fn parse_error(detail: impl std::fmt::Display) -> Self {
+    fn parse_error(detail: impl std::fmt::Display) -> Self {
         Self {
             id: None,
             command: "parse",
@@ -264,20 +290,23 @@ impl<'a> RpcResponse<'a> {
         }
     }
 
-    pub(crate) async fn dispatch(session: &AgentSession, value: &'a Value) -> Option<Self> {
+    async fn query(session: &AgentSession, envelope: &'a RpcEnvelope) -> Option<Self> {
         let invalid = || Some(Self::parse_error("Invalid command envelope"));
-        let Some(command) = value.get("type").and_then(Value::as_str) else {
+        let RpcEnvelope::Object(fields) = envelope else {
             return invalid();
         };
-        let id = match value.get("id") {
-            Some(Value::String(id)) => Some(id.as_str()),
-            Some(_) => return invalid(),
+        let Some(Field::Text(command)) = fields.get("type") else {
+            return invalid();
+        };
+        let id = match fields.get("id") {
+            Some(Field::Text(id)) => Some(id.as_str()),
+            Some(Field::Other(_)) => return invalid(),
             None => None,
         };
         if command == "extension_ui_response" {
             return None;
         }
-        let result = match RpcCommand::parse(command, value) {
+        let result = match RpcCommand::parse(command, fields.get("since")) {
             Ok(query) => query.read(session).await,
             Err(error) => Err(error),
         };
@@ -288,7 +317,7 @@ impl<'a> RpcResponse<'a> {
         })
     }
 
-    pub(crate) fn encode(self) -> Result<String, json::JsonError> {
+    fn encode(self) -> Result<String, json::JsonError> {
         let mut line = String::from(r#"{"type":"response","command":"#);
         line.push_str(&json::to_string(self.command)?);
         if let Some(id) = self.id {
