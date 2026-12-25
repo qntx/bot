@@ -338,11 +338,12 @@ impl HttpClient {
         rand: &(dyn Fn() -> f64 + Send + Sync),
         error_observer: Option<&ErrorResponseObserver>,
     ) -> Result<reqwest::Response, SendError> {
-        // The Azure OpenAI SDK switches credentialed api-key requests to
-        // `redirect: manual`: a redirect must never forward the key.
-        let disable_redirects = headers
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case("api-key"));
+        // Credentialed key requests use `redirect: manual`: a redirect must
+        // never forward the key. Cloudflare AI Gateway's bearer is such a key.
+        let disable_redirects = headers.iter().any(|(name, _)| {
+            name.eq_ignore_ascii_case("api-key")
+                || name.eq_ignore_ascii_case("cf-aig-authorization")
+        });
         let client = self.client_for(url, disable_redirects)?;
         let mut retries_remaining = policy.max_retries;
         let mut attempt = 0u32;

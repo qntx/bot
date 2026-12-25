@@ -627,6 +627,782 @@
       }
     },
     {
+      "id": "cloudflare-ai-gateway",
+      "name": "Cloudflare AI Gateway",
+      "baseUrl": null,
+      "headers": null,
+      "apiKeyAuth": "Cloudflare API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "CLOUDFLARE_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "ambient-all",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "headers": {
+                "cf-aig-authorization": "Bearer ambient-key",
+                "Authorization": null,
+                "x-api-key": null
+              }
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+              "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+            },
+            "source": "CLOUDFLARE_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key-ambient-ids",
+          "env": {
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "headers": {
+                "cf-aig-authorization": "Bearer stored-key",
+                "Authorization": null,
+                "x-api-key": null
+              }
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+              "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "ambient-key-stored-ids",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key"
+          },
+          "credential": {
+            "type": "api_key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "headers": {
+                "cf-aig-authorization": "Bearer ambient-key",
+                "Authorization": null,
+                "x-api-key": null
+              }
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "empty-stored-key-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-stored-account-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-stored-gateway-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": ""
+            }
+          },
+          "files": [],
+          "result": null
+        }
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "baseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+            "method": "POST",
+            "path": "/v1/%7BCLOUDFLARE_ACCOUNT_ID%7D/%7BCLOUDFLARE_GATEWAY_ID%7D/anthropic/v1/messages?beta=true"
+          },
+          {
+            "api": "openai-completions",
+            "modelId": "workers-ai/@cf/daily-co/phonellm-mini-alpha-2",
+            "baseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat",
+            "method": "POST",
+            "path": "/v1/%7BCLOUDFLARE_ACCOUNT_ID%7D/%7BCLOUDFLARE_GATEWAY_ID%7D/compat/chat/completions"
+          },
+          {
+            "api": "openai-responses",
+            "modelId": "gpt-4.1",
+            "baseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/openai",
+            "method": "POST",
+            "path": "/v1/%7BCLOUDFLARE_ACCOUNT_ID%7D/%7BCLOUDFLARE_GATEWAY_ID%7D/openai/responses"
+          }
+        ]
+      },
+      "cloudflareRoutes": {
+        "cases": [
+          {
+            "name": "gateway-anthropic-stored",
+            "provider": "cloudflare-ai-gateway",
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {},
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {},
+            "repeat": 2,
+            "streamMethod": "stream",
+            "method": "POST",
+            "path": "/v1/stored-account/stored-gateway/anthropic/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "cf-aig-authorization": "Bearer stored-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-anthropic-stored-simple",
+            "provider": "cloudflare-ai-gateway",
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {},
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {},
+            "repeat": 1,
+            "streamMethod": "streamSimple",
+            "method": "POST",
+            "path": "/v1/stored-account/stored-gateway/anthropic/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "cf-aig-authorization": "Bearer stored-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-completions-stored-key-ambient-ids",
+            "provider": "cloudflare-ai-gateway",
+            "api": "openai-completions",
+            "modelId": "workers-ai/@cf/daily-co/phonellm-mini-alpha-2",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+              "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+            },
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token"
+            },
+            "options": {},
+            "repeat": 1,
+            "streamMethod": "stream",
+            "method": "POST",
+            "path": "/v1/ambient-account/ambient-gateway/compat/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "cf-aig-authorization": "Bearer stored-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-responses-ambient-key-stored-ids",
+            "provider": "cloudflare-ai-gateway",
+            "api": "openai-responses",
+            "modelId": "gpt-4.1",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/openai",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {
+              "CLOUDFLARE_API_KEY": "ambient-token"
+            },
+            "credential": {
+              "type": "api_key",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {},
+            "repeat": 1,
+            "streamMethod": "stream",
+            "method": "POST",
+            "path": "/v1/stored-account/stored-gateway/openai/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "cf-aig-authorization": "Bearer ambient-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-anthropic-caller-headers",
+            "provider": "cloudflare-ai-gateway",
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {},
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {
+              "headers": {
+                "cf-aig-authorization": "Bearer caller-token",
+                "Authorization": "Bearer caller-authorization",
+                "x-api-key": "caller-key"
+              }
+            },
+            "repeat": 1,
+            "streamMethod": "stream",
+            "method": "POST",
+            "path": "/v1/stored-account/stored-gateway/anthropic/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "cf-aig-authorization": "Bearer caller-token",
+              "authorization": "Bearer caller-authorization",
+              "x-api-key": "caller-key",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-anthropic-request-key-suppressed",
+            "provider": "cloudflare-ai-gateway",
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {},
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {
+              "apiKey": "request-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "request-account",
+                "CLOUDFLARE_GATEWAY_ID": "request-gateway"
+              }
+            },
+            "repeat": 1,
+            "streamMethod": "stream",
+            "method": "POST",
+            "path": "/v1/request-account/request-gateway/anthropic/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "cf-aig-authorization": "Bearer request-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "gateway-completions-request-env-wins",
+            "provider": "cloudflare-ai-gateway",
+            "api": "openai-completions",
+            "modelId": "workers-ai/@cf/daily-co/phonellm-mini-alpha-2",
+            "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/compat",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {},
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token",
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+                "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+              }
+            },
+            "options": {
+              "env": {
+                "CLOUDFLARE_ACCOUNT_ID": "request-account",
+                "CLOUDFLARE_GATEWAY_ID": "request-gateway"
+              }
+            },
+            "repeat": 1,
+            "streamMethod": "stream",
+            "method": "POST",
+            "path": "/v1/request-account/request-gateway/compat/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "cf-aig-authorization": "Bearer stored-token",
+              "content-type": "application/json"
+            }
+          },
+          {
+            "name": "workers-completions-stored-key-ambient-account",
+            "provider": "cloudflare-workers-ai",
+            "api": "openai-completions",
+            "modelId": "@cf/daily-co/phonellm-mini-alpha-2",
+            "modelBaseUrl": "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+              "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+            },
+            "credential": {
+              "type": "api_key",
+              "key": "stored-token"
+            },
+            "options": {},
+            "repeat": 1,
+            "streamMethod": "stream",
+            "method": "POST",
+            "path": "/client/v4/accounts/ambient-account/ai/v1/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer stored-token",
+              "content-type": "application/json"
+            }
+          }
+        ],
+        "directUnresolved": {
+          "provider": "cloudflare-ai-gateway",
+          "api": "anthropic-messages",
+          "modelId": "claude-fable-5",
+          "modelBaseUrl": "https://gateway.ai.cloudflare.com/v1/{CLOUDFLARE_ACCOUNT_ID}/{CLOUDFLARE_GATEWAY_ID}/anthropic",
+          "context": {
+            "messages": [
+              {
+                "role": "user",
+                "content": "hi",
+                "timestamp": 0
+              }
+            ]
+          },
+          "apiKey": "sk-test",
+          "method": "POST",
+          "path": "/v1/%7BCLOUDFLARE_ACCOUNT_ID%7D/%7BCLOUDFLARE_GATEWAY_ID%7D/anthropic/v1/messages?beta=true",
+          "requestHeaders": {
+            "anthropic-version": "2023-06-01",
+            "x-api-key": "sk-test",
+            "accept": "application/json",
+            "anthropic-dangerous-direct-browser-access": "true",
+            "content-type": "application/json"
+          }
+        }
+      }
+    },
+    {
+      "id": "cloudflare-workers-ai",
+      "name": "Cloudflare Workers AI",
+      "baseUrl": null,
+      "headers": null,
+      "apiKeyAuth": "Cloudflare API key",
+      "oauth": null,
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "CLOUDFLARE_API_KEY": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "CLOUDFLARE_API_KEY": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "ambient-all",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "ambient-key"
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account"
+            },
+            "source": "CLOUDFLARE_API_KEY"
+          }
+        },
+        {
+          "name": "stored-key-ambient-ids",
+          "env": {
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored-key"
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "ambient-account"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "ambient-key-stored-ids",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key"
+          },
+          "credential": {
+            "type": "api_key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "ambient-key"
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "empty-stored-key-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-stored-account-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "",
+              "CLOUDFLARE_GATEWAY_ID": "stored-gateway"
+            }
+          },
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-stored-gateway-no-fallback",
+          "env": {
+            "CLOUDFLARE_API_KEY": "ambient-key",
+            "CLOUDFLARE_ACCOUNT_ID": "ambient-account",
+            "CLOUDFLARE_GATEWAY_ID": "ambient-gateway"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored-key",
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account",
+              "CLOUDFLARE_GATEWAY_ID": ""
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored-key"
+            },
+            "env": {
+              "CLOUDFLARE_ACCOUNT_ID": "stored-account"
+            },
+            "source": "stored credential"
+          }
+        }
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "openai-completions",
+            "modelId": "@cf/daily-co/phonellm-mini-alpha-2",
+            "baseUrl": "https://api.cloudflare.com/client/v4/accounts/{CLOUDFLARE_ACCOUNT_ID}/ai/v1",
+            "method": "POST",
+            "path": "/client/v4/accounts/%7BCLOUDFLARE_ACCOUNT_ID%7D/ai/v1/chat/completions"
+          }
+        ]
+      }
+    },
+    {
       "id": "deepseek",
       "name": "DeepSeek",
       "baseUrl": "https://api.deepseek.com",
@@ -835,6 +1611,920 @@
             "baseUrl": "https://api.fireworks.ai/inference/v1",
             "method": "POST",
             "path": "/inference/v1/chat/completions"
+          }
+        ]
+      }
+    },
+    {
+      "id": "github-copilot",
+      "name": "GitHub Copilot",
+      "baseUrl": "https://api.individual.githubcopilot.com",
+      "headers": null,
+      "apiKeyAuth": "GitHub Copilot token",
+      "oauth": "GitHub Copilot",
+      "resolutions": [
+        {
+          "name": "none",
+          "env": {},
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "empty-value",
+          "env": {
+            "COPILOT_GITHUB_TOKEN": ""
+          },
+          "credential": null,
+          "files": [],
+          "result": null
+        },
+        {
+          "name": "env-key",
+          "env": {
+            "COPILOT_GITHUB_TOKEN": "from-env"
+          },
+          "credential": null,
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "COPILOT_GITHUB_TOKEN"
+          }
+        },
+        {
+          "name": "stored-key",
+          "env": {
+            "COPILOT_GITHUB_TOKEN": "from-env"
+          },
+          "credential": {
+            "type": "api_key",
+            "key": "stored",
+            "env": {
+              "REGION": "eu"
+            }
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "stored"
+            },
+            "env": {
+              "REGION": "eu"
+            },
+            "source": "stored credential"
+          }
+        },
+        {
+          "name": "stored-without-key",
+          "env": {
+            "COPILOT_GITHUB_TOKEN": "from-env"
+          },
+          "credential": {
+            "type": "api_key"
+          },
+          "files": [],
+          "result": {
+            "auth": {
+              "apiKey": "from-env"
+            },
+            "source": "COPILOT_GITHUB_TOKEN"
+          }
+        }
+      ],
+      "apiRequests": {
+        "context": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "hi",
+              "timestamp": 0
+            }
+          ]
+        },
+        "options": {
+          "apiKey": "sk-test",
+          "maxRetries": 0
+        },
+        "cases": [
+          {
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5.1",
+            "baseUrl": "https://api.individual.githubcopilot.com",
+            "method": "POST",
+            "path": "/v1/messages?beta=true"
+          },
+          {
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "baseUrl": "https://api.individual.githubcopilot.com",
+            "method": "POST",
+            "path": "/chat/completions"
+          },
+          {
+            "api": "openai-responses",
+            "modelId": "gpt-5.3-codex",
+            "baseUrl": "https://api.individual.githubcopilot.com",
+            "method": "POST",
+            "path": "/responses"
+          }
+        ]
+      },
+      "copilotHeaders": {
+        "cases": [
+          {
+            "name": "anthropic-messages-empty",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"claude-haiku-4.5\",\"messages\":[],\"max_tokens\":64000,\"stream\":true}"
+          },
+          {
+            "name": "anthropic-messages-oauth-shaped-token",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-ant-oat-test",
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer sk-ant-oat-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"claude-haiku-4.5\",\"messages\":[],\"max_tokens\":64000,\"stream\":true}"
+          },
+          {
+            "name": "anthropic-messages-user-last",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"claude-haiku-4.5\",\"messages\":[{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"hi\",\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+          },
+          {
+            "name": "anthropic-messages-after-tool",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ok"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"claude-haiku-4.5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"read\",\"input\":{\"path\":\"a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":\"ok\",\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+          },
+          {
+            "name": "anthropic-messages-tool-image",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "image",
+                      "data": "aGk=",
+                      "mimeType": "image/png"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "copilot-vision-request": "true",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"claude-haiku-4.5\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":[{\"type\":\"tool_use\",\"id\":\"c1\",\"name\":\"read\",\"input\":{\"path\":\"a\"}}]},{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"c1\",\"content\":[{\"type\":\"text\",\"text\":\"(see attached image)\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"aGk=\"}}],\"is_error\":false,\"cache_control\":{\"type\":\"ephemeral\"}}]}],\"max_tokens\":64000,\"stream\":true}"
+          },
+          {
+            "name": "anthropic-messages-control",
+            "control": true,
+            "provider": "anthropic",
+            "api": "anthropic-messages",
+            "modelId": "claude-fable-5",
+            "modelBaseUrl": "https://api.anthropic.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "x-api-key": "sk-test",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "content-type": "application/json",
+              "anthropic-beta": "server-side-fallback-2026-07-01"
+            },
+            "requestBody": "{\"model\":\"claude-fable-5\",\"messages\":[],\"max_tokens\":128000,\"stream\":true,\"fallbacks\":[{\"model\":\"claude-opus-4-8\"},{\"model\":\"claude-opus-5\"}]}"
+          },
+          {
+            "name": "openai-completions-empty",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"gemini-4-carbon\",\"messages\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+          },
+          {
+            "name": "openai-completions-oauth-shaped-token",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-ant-oat-test",
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-ant-oat-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"gemini-4-carbon\",\"messages\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+          },
+          {
+            "name": "openai-completions-user-last",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"gemini-4-carbon\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+          },
+          {
+            "name": "openai-completions-after-tool",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ok"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"gemini-4-carbon\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"ok\",\"tool_call_id\":\"c1\"}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+          },
+          {
+            "name": "openai-completions-tool-image",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "image",
+                      "data": "aGk=",
+                      "mimeType": "image/png"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "copilot-vision-request": "true",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"gemini-4-carbon\",\"messages\":[{\"role\":\"user\",\"content\":\"hi\"},{\"role\":\"assistant\",\"content\":null,\"tool_calls\":[{\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}}]},{\"role\":\"tool\",\"content\":\"(see attached image)\",\"tool_call_id\":\"c1\"},{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Attached image(s) from tool result:\"},{\"type\":\"image_url\",\"image_url\":{\"url\":\"data:image/png;base64,aGk=\"}}]}],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+          },
+          {
+            "name": "openai-completions-control",
+            "control": true,
+            "provider": "deepseek",
+            "api": "openai-completions",
+            "modelId": "deepseek-flash",
+            "modelBaseUrl": "https://api.deepseek.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"deepseek-flash\",\"messages\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true},\"thinking\":{\"type\":\"disabled\"}}"
+          },
+          {
+            "name": "openai-responses-empty",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-responses",
+            "modelId": "grok-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"grok-4.5\",\"input\":[],\"stream\":true,\"store\":false}"
+          },
+          {
+            "name": "openai-responses-oauth-shaped-token",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-responses",
+            "modelId": "grok-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-ant-oat-test",
+            "method": "POST",
+            "path": "/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-ant-oat-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"grok-4.5\",\"input\":[],\"stream\":true,\"store\":false}"
+          },
+          {
+            "name": "openai-responses-user-last",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-responses",
+            "modelId": "grok-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                }
+              ]
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"grok-4.5\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]}],\"stream\":true,\"store\":false}"
+          },
+          {
+            "name": "openai-responses-after-tool",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-responses",
+            "modelId": "grok-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "ok"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"grok-4.5\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]},{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":\"ok\"}],\"stream\":true,\"store\":false}"
+          },
+          {
+            "name": "openai-responses-tool-image",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-responses",
+            "modelId": "grok-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "hi",
+                  "timestamp": 0
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "toolCall",
+                      "id": "c1",
+                      "name": "read",
+                      "arguments": {
+                        "path": "a"
+                      }
+                    }
+                  ],
+                  "api": "openai-completions",
+                  "provider": "github-copilot",
+                  "model": "m",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "toolUse",
+                  "timestamp": 0
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "c1",
+                  "toolName": "read",
+                  "content": [
+                    {
+                      "type": "image",
+                      "data": "aGk=",
+                      "mimeType": "image/png"
+                    }
+                  ],
+                  "isError": false,
+                  "timestamp": 0
+                }
+              ]
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "agent",
+              "openai-intent": "conversation-edits",
+              "copilot-vision-request": "true",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"grok-4.5\",\"input\":[{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"hi\"}]},{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read\",\"status\":\"completed\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"},{\"type\":\"function_call_output\",\"call_id\":\"c1\",\"output\":[{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:image/png;base64,aGk=\"}]}],\"stream\":true,\"store\":false}"
+          },
+          {
+            "name": "openai-responses-control",
+            "control": true,
+            "provider": "openai",
+            "api": "openai-responses",
+            "modelId": "chat-latest",
+            "modelBaseUrl": "https://api.openai.com/v1",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-test",
+            "method": "POST",
+            "path": "/v1/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-test",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"chat-latest\",\"input\":[],\"stream\":true,\"store\":false,\"reasoning\":{\"effort\":\"none\"}}"
           }
         ]
       }
