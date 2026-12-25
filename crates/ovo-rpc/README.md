@@ -7,10 +7,12 @@ prompt ordering, text output, process signals, session disposal and — in JSON
 mode — the typed session-event records.
 
 `rpc::run_rpc_mode` takes ownership of a started runtime and handles
-`get_state` requests over injected byte streams. `jsonl::JsonlLines` retains
+concurrent read-only queries over injected byte streams. Requests can read
+session state, messages, usage, commands and branch history. Match replies by
+the optional string `id` because they can finish out of order. `jsonl::JsonlLines` retains
 partial records until LF or EOF. `jsonl::JsonlEncoder` writes a single LF
 after each JSON value. The caller supplies signals, diagnostics and a Tokio
-handle and owns process exit. EOF drains the final response. TERM skips the
+handle and owns process exit. EOF drains all accepted queries. TERM skips the
 final flush and HUP waits for it. A second signal forces immediate return.
 
 JSON mode writes the session header before subscribing, forwards subscribed

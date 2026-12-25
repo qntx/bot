@@ -170,24 +170,6 @@ mod tests {
         (child, group)
     }
 
-    async fn block_writer(
-        reader: Arc<ovo_harness::AgentSession>,
-    ) -> (std::sync::mpsc::Sender<()>, tokio::task::JoinHandle<()>) {
-        let (entered, blocked) = oneshot::channel();
-        let (release, wait) = std::sync::mpsc::channel();
-        let read = tokio::spawn(async move {
-            reader
-                .read_session(move |_| {
-                    entered.send(()).expect("ready");
-                    wait.recv_timeout(TIMEOUT).expect("release");
-                })
-                .await
-                .expect("read");
-        });
-        blocked.await.expect("blocked");
-        (release, read)
-    }
-
     async fn check_child(mut child: ovo_tools::ExecRun, group: i64) {
         assert!(
             matches!(child.next().await, Some(ExecEvent::Exit(Ok(exit))) if exit.code == Some(137))
@@ -221,7 +203,7 @@ mod tests {
 
         // Hold a real writer read across disposal, so that every trigger is ordered.
         let session = Arc::clone(runtime.session());
-        let (release, read) = block_writer(Arc::clone(&session)).await;
+        let (release, read) = common::block_writer(Arc::clone(&session)).await;
         let (mut send, signals) = futures::channel::mpsc::channel(2);
         let (done, output) = oneshot::channel();
         let (client, input) = tokio::io::duplex(32);

@@ -1,5 +1,9 @@
+#![expect(
+    clippy::indexing_slicing,
+    reason = "the frozen RPC cases require these JSON fields"
+)]
+
 use std::io;
-use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -41,39 +45,41 @@ impl Wait {
     }
 }
 
-async fn exchange(child: &mut Child, steps: Vec<Step>) -> io::Result<Value> {
+async fn dialogue(child: &mut Child, steps: Vec<Step>) -> io::Result<Vec<Value>> {
     let mut input = child.stdin.take().expect("stdin");
     let mut output = BufReader::new(child.stdout.take().expect("stdout")).lines();
-    let mut errors = child.stderr.take().expect("stderr");
-    let mut stderr = String::new();
     let mut stdout = Vec::new();
-    let dialogue = async {
-        for step in steps {
-            for line in step.send {
-                input.write_all(format!("{line}\n").as_bytes()).await?;
+    for step in steps {
+        for line in step.send {
+            input.write_all(format!("{line}\n").as_bytes()).await?;
+        }
+        if matches!(step.wait_for, Wait::Quiet) {
+            drop(input);
+            while let Some(line) = output.next_line().await? {
+                stdout.push(serde_json::from_str(&line)?);
             }
-            if matches!(step.wait_for, Wait::Quiet) {
-                drop(input);
-                while let Some(line) = output.next_line().await? {
-                    stdout.push(serde_json::from_str(&line)?);
-                }
+            break;
+        }
+        loop {
+            let Some(line) = output.next_line().await? else {
+                return Err(io::Error::other(format!("premature EOF: {stdout:?}")));
+            };
+            let record: Value = serde_json::from_str(&line)?;
+            let reached = step.wait_for.reached(&record, stdout.len() + 1);
+            stdout.push(record);
+            if reached {
                 break;
             }
-            loop {
-                let Some(line) = output.next_line().await? else {
-                    return Err(io::Error::other(format!("premature EOF: {stdout:?}")));
-                };
-                let record: Value = serde_json::from_str(&line)?;
-                let reached = step.wait_for.reached(&record, stdout.len() + 1);
-                stdout.push(record);
-                if reached {
-                    break;
-                }
-            }
         }
-        child.wait().await
-    };
-    let (status, _) = tokio::try_join!(dialogue, errors.read_to_string(&mut stderr))?;
+    }
+    Ok(stdout)
+}
+
+async fn exchange(child: &mut Child, steps: Vec<Step>) -> io::Result<Value> {
+    let mut errors = child.stderr.take().expect("stderr");
+    let mut stderr = String::new();
+    let (stdout, _) = tokio::try_join!(dialogue(child, steps), errors.read_to_string(&mut stderr))?;
+    let status = child.wait().await?;
     Ok(json!({"stdout":stdout,"stderr":stderr,"exitCode":status.code()}))
 }
 
@@ -97,7 +103,23 @@ async fn run(mut command: Command, steps: Vec<Step>) -> Value {
     result.expect("RPC timeout").expect("RPC exchange")
 }
 
-fn execute(root: &Path, input: &Value) -> Value {
+pub(super) fn run_case(input: &Value) -> Value {
+    let temp = tempfile::tempdir().expect("temp");
+    let root = super::common::padded_root(&temp.path().canonicalize().expect("path"));
+    for dir in ["work", "home", "tmp", "agent"] {
+        std::fs::create_dir(root.join(dir)).expect("dir");
+    }
+    for (path, text) in input["files"].as_object().expect("files") {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().expect("parent")).expect("directory");
+        std::fs::write(
+            file,
+            text.as_str()
+                .expect("content")
+                .replace("$ROOT", &root.to_string_lossy()),
+        )
+        .expect("fixture");
+    }
     let script = root.join("script.json");
     std::fs::write(&script, input["script"].to_string()).expect("script");
     let mut command = Command::new(env!("CARGO_BIN_EXE_ovo"));
@@ -127,20 +149,15 @@ fn execute(root: &Path, input: &Value) -> Value {
         .expect("runtime")
         .block_on(run(command, steps));
     let mut files = serde_json::Map::new();
-    super::common::collect_jsonl(root, root, &mut files);
+    super::common::collect_jsonl(&root, &root, &mut files);
     result["files"] = files.into();
-    super::common::normalize_root(&mut result, root, &super::common::encoded_cwd(root));
+    super::common::normalize_root(&mut result, &root, &super::common::encoded_cwd(&root));
     result
 }
 
 pub(super) fn replay(case: &Value) {
     let name = &case["name"];
-    let temp = tempfile::tempdir().expect("temp");
-    let root = super::common::padded_root(&temp.path().canonicalize().expect("path"));
-    for dir in ["work", "home", "tmp", "agent"] {
-        std::fs::create_dir(root.join(dir)).expect("dir");
-    }
-    let mut actual = execute(&root, &case["input"]);
+    let mut actual = run_case(&case["input"]);
     let mut expected = case["expected"].clone();
     for result in [&mut actual, &mut expected] {
         for record in result["stdout"].as_array_mut().expect("records") {
@@ -150,7 +167,7 @@ pub(super) fn replay(case: &Value) {
                     .expect("error")
                     .strip_prefix("Failed to parse command: ")
                     .expect("parse template");
-                assert!(!detail.is_empty());
+                assert_ne!(detail, "", "missing engine detail");
                 record["error"] = Value::from("Failed to parse command: <engine>");
             }
         }

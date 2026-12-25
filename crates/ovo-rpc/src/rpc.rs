@@ -9,9 +9,9 @@ use ovo_tools::LocalExecutor;
 use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::task::JoinSet;
 
-use crate::jsonl::{JsonlEncoder, JsonlLines};
+use crate::jsonl::JsonlLines;
 use crate::output::{StdoutWriteError, StdoutWriter};
-use crate::protocol::{RpcCommand, RpcResponse, RpcSessionState};
+use crate::protocol::RpcResponse;
 
 /// Signals that initiate RPC shutdown.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -69,36 +69,25 @@ struct Dispatcher {
 
 async fn dispatch(session: &AgentSession, line: &str) -> Result<Option<String>, RpcError> {
     let value = ovo_ai::json::from_str(line);
-    let command = value
-        .as_ref()
-        .map_err(ToString::to_string)
-        .and_then(|value| RpcCommand::parse(value).map_err(String::from));
-    let state;
-    let response = match command {
-        Ok(RpcCommand::ExtensionUiResponse) => return Ok(None),
-        Ok(RpcCommand::GetState(id)) => {
-            state = RpcSessionState::read(session).await;
-            RpcResponse::State { id, data: &state }
-        }
-        Ok(RpcCommand::Unknown { id, name }) => RpcResponse::Failure {
-            id,
-            command: name,
-            error: format!("Unknown command: {name}"),
-        },
-        Err(detail) => RpcResponse::Failure {
-            id: None,
-            command: "parse",
-            error: format!("Failed to parse command: {detail}"),
-        },
+    let response = match &value {
+        Ok(value) => RpcResponse::dispatch(session, value).await,
+        Err(error) => Some(RpcResponse::parse_error(error)),
     };
-    Ok(Some(JsonlEncoder::encode(&response)?))
+    Ok(response.map(RpcResponse::encode).transpose()?)
 }
 
 impl Dispatcher {
-    fn start(&mut self, line: String) {
+    async fn start(&mut self, line: String) -> Result<(), RpcError> {
+        const MAX_IN_FLIGHT: usize = 256;
+        if self.pending.len() == MAX_IN_FLIGHT
+            && let Some(result) = self.pending.join_next().await
+        {
+            self.emit(result??).await?;
+        }
         let session = Arc::clone(self.runtime.session());
         self.pending
             .spawn_on(async move { dispatch(&session, &line).await }, &self.handle);
+        Ok(())
     }
 
     async fn emit(&mut self, record: Option<String>) -> Result<(), RpcError> {
@@ -111,7 +100,7 @@ impl Dispatcher {
 
     async fn finish(&mut self, tail: Option<String>) -> Result<(), RpcError> {
         if let Some(line) = tail {
-            self.start(line);
+            self.start(line).await?;
         }
         while let Some(result) = self.pending.join_next().await {
             self.emit(result??).await?;
@@ -134,12 +123,7 @@ impl Dispatcher {
                 return Ok(lines.finish());
             }
             for line in lines.push(bytes.split_at(count).0) {
-                self.start(line);
-                if self.pending.len() == 256
-                    && let Some(result) = self.pending.join_next().await
-                {
-                    self.emit(result??).await?;
-                }
+                self.start(line).await?;
             }
         }
     }

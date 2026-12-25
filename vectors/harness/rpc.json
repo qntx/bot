@@ -24,6 +24,7 @@
           "responses": []
         },
         "t0": 1767323045678,
+        "files": {},
         "steps": [
           {
             "send": [
@@ -76,6 +77,16 @@
             "waitFor": {
               "kind": "responseSuccess",
               "id": "after"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"unknown\",\"id\":\"repeat\"}",
+              "{\"type\":\"unknown\",\"id\":\"repeat\"}"
+            ],
+            "waitFor": {
+              "kind": "lines",
+              "count": 8
             }
           },
           {
@@ -216,6 +227,20 @@
               "messageCount": 0,
               "pendingMessageCount": 0
             }
+          },
+          {
+            "id": "repeat",
+            "type": "response",
+            "command": "unknown",
+            "success": false,
+            "error": "Unknown command: unknown"
+          },
+          {
+            "id": "repeat",
+            "type": "response",
+            "command": "unknown",
+            "success": false,
+            "error": "Unknown command: unknown"
           }
         ],
         "stderr": "",
@@ -225,6 +250,1183 @@
       "classes": [
         "engine-error-text"
       ]
+    },
+    {
+      "name": "memory",
+      "input": {
+        "argv": [
+          "--mode",
+          "rpc",
+          "--model",
+          "faux/faux-1",
+          "--no-session"
+        ],
+        "script": {
+          "models": [
+            {
+              "id": "faux-1"
+            }
+          ],
+          "responses": []
+        },
+        "t0": 1767323045678,
+        "files": {},
+        "steps": [
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"get_state\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_state"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_messages\",\"id\":\"get_messages\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_messages"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_session_stats\",\"id\":\"get_session_stats\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_session_stats"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_fork_messages\",\"id\":\"get_fork_messages\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_fork_messages"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_commands\",\"id\":\"get_commands\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_commands"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_entries\",\"id\":\"get_entries\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_entries"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_tree\",\"id\":\"get_tree\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_tree"
+            }
+          },
+          {
+            "send": [],
+            "waitFor": {
+              "kind": "quiet"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "stdout": [
+          {
+            "id": "get_state",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "one-at-a-time",
+              "followUpMode": "one-at-a-time",
+              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "autoCompactionEnabled": true,
+              "messageCount": 0,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "get_messages",
+            "type": "response",
+            "command": "get_messages",
+            "success": true,
+            "data": {
+              "messages": []
+            }
+          },
+          {
+            "id": "get_session_stats",
+            "type": "response",
+            "command": "get_session_stats",
+            "success": true,
+            "data": {
+              "sessionId": "019b7ca9-8f2e-7000-8000-000000000000",
+              "userMessages": 0,
+              "assistantMessages": 0,
+              "toolCalls": 0,
+              "toolResults": 0,
+              "totalMessages": 0,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              },
+              "cost": 0,
+              "contextUsage": {
+                "tokens": 0,
+                "contextWindow": 128000,
+                "percent": 0
+              }
+            }
+          },
+          {
+            "id": "get_fork_messages",
+            "type": "response",
+            "command": "get_fork_messages",
+            "success": true,
+            "data": {
+              "messages": []
+            }
+          },
+          {
+            "id": "get_commands",
+            "type": "response",
+            "command": "get_commands",
+            "success": true,
+            "data": {
+              "commands": []
+            }
+          },
+          {
+            "id": "get_entries",
+            "type": "response",
+            "command": "get_entries",
+            "success": true,
+            "data": {
+              "entries": [
+                {
+                  "type": "model_change",
+                  "id": "00000001",
+                  "parentId": null,
+                  "timestamp": "2026-01-02T03:04:05.678Z",
+                  "provider": "faux",
+                  "modelId": "faux-1"
+                },
+                {
+                  "type": "thinking_level_change",
+                  "id": "00000002",
+                  "parentId": "00000001",
+                  "timestamp": "2026-01-02T03:04:05.678Z",
+                  "thinkingLevel": "off"
+                }
+              ],
+              "leafId": "00000002"
+            }
+          },
+          {
+            "id": "get_tree",
+            "type": "response",
+            "command": "get_tree",
+            "success": true,
+            "data": {
+              "tree": [
+                {
+                  "entry": {
+                    "type": "model_change",
+                    "id": "00000001",
+                    "parentId": null,
+                    "timestamp": "2026-01-02T03:04:05.678Z",
+                    "provider": "faux",
+                    "modelId": "faux-1"
+                  },
+                  "children": [
+                    {
+                      "entry": {
+                        "type": "thinking_level_change",
+                        "id": "00000002",
+                        "parentId": "00000001",
+                        "timestamp": "2026-01-02T03:04:05.678Z",
+                        "thinkingLevel": "off"
+                      },
+                      "children": []
+                    }
+                  ]
+                }
+              ],
+              "leafId": "00000002"
+            }
+          }
+        ],
+        "stderr": "",
+        "exitCode": 0,
+        "files": {}
+      },
+      "classes": []
+    },
+    {
+      "name": "persistent",
+      "input": {
+        "argv": [
+          "--mode",
+          "rpc",
+          "--model",
+          "faux/faux-1",
+          "--session",
+          "./history.jsonl"
+        ],
+        "script": {
+          "models": [
+            {
+              "id": "faux-1"
+            }
+          ],
+          "responses": []
+        },
+        "t0": 1767323045678,
+        "files": {
+          "work/history.jsonl": "{\"type\":\"session\",\"version\":3,\"id\":\"reopened\",\"cwd\":\"$ROOT/work\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"model_change\",\"id\":\"model\",\"parentId\":null,\"provider\":\"faux\",\"modelId\":\"faux-1\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"thinking_level_change\",\"id\":\"level\",\"parentId\":\"model\",\"thinkingLevel\":\"off\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"message\",\"id\":\"root\",\"parentId\":\"level\",\"message\":{\"role\":\"user\",\"content\":\"Start\",\"timestamp\":1767323045678},\"future\":{\"keep\":true},\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"message\",\"id\":\"sibling\",\"parentId\":\"root\",\"message\":{\"role\":\"user\",\"content\":\"Other branch\",\"timestamp\":1767323045678},\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"message\",\"id\":\"answer\",\"parentId\":\"root\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"  hel\"},{\"type\":\"thinking\",\"thinking\":\"private\"},{\"type\":\"text\",\"text\":\"lo \"}],\"api\":\"faux-cli\",\"provider\":\"faux\",\"model\":\"faux-1\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"stop\",\"timestamp\":1767323045678},\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"message\",\"id\":\"aborted\",\"parentId\":\"answer\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"  \"}],\"api\":\"faux-cli\",\"provider\":\"faux\",\"model\":\"faux-1\",\"usage\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"totalTokens\":0,\"cost\":{\"input\":0,\"output\":0,\"cacheRead\":0,\"cacheWrite\":0,\"total\":0}},\"stopReason\":\"aborted\",\"timestamp\":1767323045678},\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"label\",\"id\":\"mark\",\"parentId\":\"aborted\",\"targetId\":\"answer\",\"label\":\"Selected\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n{\"type\":\"session_info\",\"id\":\"name\",\"parentId\":\"mark\",\"name\":\"Live queries\",\"timestamp\":\"2026-01-02T03:04:05.678Z\"}\n",
+          "agent/prompts/query.md": "---\ndescription: Query template\n---\nTemplate.",
+          "agent/skills/sample/SKILL.md": "---\nname: sample\ndescription: Sample skill\n---\nSample.",
+          "agent/settings.json": "{\"steeringMode\":\"all\",\"followUpMode\":\"all\",\"compaction\":{\"enabled\":false}}"
+        },
+        "steps": [
+          {
+            "send": [
+              "{\"type\":\"get_state\",\"id\":\"get_state\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_state"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_messages\",\"id\":\"get_messages\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_messages"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_session_stats\",\"id\":\"get_session_stats\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_session_stats"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_fork_messages\",\"id\":\"get_fork_messages\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_fork_messages"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_commands\",\"id\":\"get_commands\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_commands"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_entries\",\"id\":\"get_entries\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_entries"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_tree\",\"id\":\"get_tree\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_tree"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_last_assistant_text\",\"id\":\"get_last_assistant_text\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "get_last_assistant_text"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_entries\",\"id\":\"sibling\",\"since\":\"sibling\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "sibling"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_entries\",\"id\":\"name\",\"since\":\"name\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "name"
+            }
+          },
+          {
+            "send": [
+              "{\"type\":\"get_entries\",\"id\":\"missing\",\"since\":\"missing\"}"
+            ],
+            "waitFor": {
+              "kind": "response",
+              "id": "missing"
+            }
+          },
+          {
+            "send": [],
+            "waitFor": {
+              "kind": "quiet"
+            }
+          }
+        ]
+      },
+      "expected": {
+        "stdout": [
+          {
+            "id": "get_state",
+            "type": "response",
+            "command": "get_state",
+            "success": true,
+            "data": {
+              "model": {
+                "id": "faux-1",
+                "name": "faux-1",
+                "reasoning": false,
+                "input": [
+                  "text",
+                  "image"
+                ],
+                "cost": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0
+                },
+                "contextWindow": 128000,
+                "maxTokens": 16384,
+                "api": "faux-cli",
+                "provider": "faux",
+                "baseUrl": "http://localhost:0"
+              },
+              "thinkingLevel": "off",
+              "isStreaming": false,
+              "isCompacting": false,
+              "steeringMode": "all",
+              "followUpMode": "all",
+              "sessionFile": "$ROOT/work/history.jsonl",
+              "sessionId": "reopened",
+              "sessionName": "Live queries",
+              "autoCompactionEnabled": false,
+              "messageCount": 3,
+              "pendingMessageCount": 0
+            }
+          },
+          {
+            "id": "get_messages",
+            "type": "response",
+            "command": "get_messages",
+            "success": true,
+            "data": {
+              "messages": [
+                {
+                  "role": "user",
+                  "content": "Start",
+                  "timestamp": 1767323045678
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "  hel"
+                    },
+                    {
+                      "type": "thinking",
+                      "thinking": "private"
+                    },
+                    {
+                      "type": "text",
+                      "text": "lo "
+                    }
+                  ],
+                  "api": "faux-cli",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "stop",
+                  "timestamp": 1767323045678
+                },
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "  "
+                    }
+                  ],
+                  "api": "faux-cli",
+                  "provider": "faux",
+                  "model": "faux-1",
+                  "usage": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "totalTokens": 0,
+                    "cost": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "total": 0
+                    }
+                  },
+                  "stopReason": "aborted",
+                  "timestamp": 1767323045678
+                }
+              ]
+            }
+          },
+          {
+            "id": "get_session_stats",
+            "type": "response",
+            "command": "get_session_stats",
+            "success": true,
+            "data": {
+              "sessionFile": "$ROOT/work/history.jsonl",
+              "sessionId": "reopened",
+              "userMessages": 2,
+              "assistantMessages": 2,
+              "toolCalls": 0,
+              "toolResults": 0,
+              "totalMessages": 4,
+              "tokens": {
+                "input": 0,
+                "output": 0,
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "total": 0
+              },
+              "cost": 0,
+              "contextUsage": {
+                "tokens": 7,
+                "contextWindow": 128000,
+                "percent": 0.0054687500000000005
+              }
+            }
+          },
+          {
+            "id": "get_fork_messages",
+            "type": "response",
+            "command": "get_fork_messages",
+            "success": true,
+            "data": {
+              "messages": [
+                {
+                  "entryId": "root",
+                  "text": "Start"
+                },
+                {
+                  "entryId": "sibling",
+                  "text": "Other branch"
+                }
+              ]
+            }
+          },
+          {
+            "id": "get_commands",
+            "type": "response",
+            "command": "get_commands",
+            "success": true,
+            "data": {
+              "commands": [
+                {
+                  "name": "query",
+                  "description": "Query template",
+                  "source": "prompt",
+                  "sourceInfo": {
+                    "path": "$ROOT/agent/prompts/query.md",
+                    "source": "auto",
+                    "scope": "user",
+                    "origin": "top-level",
+                    "baseDir": "$ROOT/agent"
+                  }
+                },
+                {
+                  "name": "skill:sample",
+                  "description": "Sample skill",
+                  "source": "skill",
+                  "sourceInfo": {
+                    "path": "$ROOT/agent/skills/sample/SKILL.md",
+                    "source": "auto",
+                    "scope": "user",
+                    "origin": "top-level",
+                    "baseDir": "$ROOT/agent"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "get_entries",
+            "type": "response",
+            "command": "get_entries",
+            "success": true,
+            "data": {
+              "entries": [
+                {
+                  "type": "model_change",
+                  "id": "model",
+                  "parentId": null,
+                  "provider": "faux",
+                  "modelId": "faux-1",
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "thinking_level_change",
+                  "id": "level",
+                  "parentId": "model",
+                  "thinkingLevel": "off",
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "message",
+                  "id": "root",
+                  "parentId": "level",
+                  "message": {
+                    "role": "user",
+                    "content": "Start",
+                    "timestamp": 1767323045678
+                  },
+                  "future": {
+                    "keep": true
+                  },
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "message",
+                  "id": "sibling",
+                  "parentId": "root",
+                  "message": {
+                    "role": "user",
+                    "content": "Other branch",
+                    "timestamp": 1767323045678
+                  },
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "message",
+                  "id": "answer",
+                  "parentId": "root",
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "  hel"
+                      },
+                      {
+                        "type": "thinking",
+                        "thinking": "private"
+                      },
+                      {
+                        "type": "text",
+                        "text": "lo "
+                      }
+                    ],
+                    "api": "faux-cli",
+                    "provider": "faux",
+                    "model": "faux-1",
+                    "usage": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 0,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "stop",
+                    "timestamp": 1767323045678
+                  },
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "message",
+                  "id": "aborted",
+                  "parentId": "answer",
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "  "
+                      }
+                    ],
+                    "api": "faux-cli",
+                    "provider": "faux",
+                    "model": "faux-1",
+                    "usage": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 0,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "aborted",
+                    "timestamp": 1767323045678
+                  },
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "label",
+                  "id": "mark",
+                  "parentId": "aborted",
+                  "targetId": "answer",
+                  "label": "Selected",
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "session_info",
+                  "id": "name",
+                  "parentId": "mark",
+                  "name": "Live queries",
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                }
+              ],
+              "leafId": "name"
+            }
+          },
+          {
+            "id": "get_tree",
+            "type": "response",
+            "command": "get_tree",
+            "success": true,
+            "data": {
+              "tree": [
+                {
+                  "entry": {
+                    "type": "model_change",
+                    "id": "model",
+                    "parentId": null,
+                    "provider": "faux",
+                    "modelId": "faux-1",
+                    "timestamp": "2026-01-02T03:04:05.678Z"
+                  },
+                  "children": [
+                    {
+                      "entry": {
+                        "type": "thinking_level_change",
+                        "id": "level",
+                        "parentId": "model",
+                        "thinkingLevel": "off",
+                        "timestamp": "2026-01-02T03:04:05.678Z"
+                      },
+                      "children": [
+                        {
+                          "entry": {
+                            "type": "message",
+                            "id": "root",
+                            "parentId": "level",
+                            "message": {
+                              "role": "user",
+                              "content": "Start",
+                              "timestamp": 1767323045678
+                            },
+                            "future": {
+                              "keep": true
+                            },
+                            "timestamp": "2026-01-02T03:04:05.678Z"
+                          },
+                          "children": [
+                            {
+                              "entry": {
+                                "type": "message",
+                                "id": "sibling",
+                                "parentId": "root",
+                                "message": {
+                                  "role": "user",
+                                  "content": "Other branch",
+                                  "timestamp": 1767323045678
+                                },
+                                "timestamp": "2026-01-02T03:04:05.678Z"
+                              },
+                              "children": []
+                            },
+                            {
+                              "entry": {
+                                "type": "message",
+                                "id": "answer",
+                                "parentId": "root",
+                                "message": {
+                                  "role": "assistant",
+                                  "content": [
+                                    {
+                                      "type": "text",
+                                      "text": "  hel"
+                                    },
+                                    {
+                                      "type": "thinking",
+                                      "thinking": "private"
+                                    },
+                                    {
+                                      "type": "text",
+                                      "text": "lo "
+                                    }
+                                  ],
+                                  "api": "faux-cli",
+                                  "provider": "faux",
+                                  "model": "faux-1",
+                                  "usage": {
+                                    "input": 0,
+                                    "output": 0,
+                                    "cacheRead": 0,
+                                    "cacheWrite": 0,
+                                    "totalTokens": 0,
+                                    "cost": {
+                                      "input": 0,
+                                      "output": 0,
+                                      "cacheRead": 0,
+                                      "cacheWrite": 0,
+                                      "total": 0
+                                    }
+                                  },
+                                  "stopReason": "stop",
+                                  "timestamp": 1767323045678
+                                },
+                                "timestamp": "2026-01-02T03:04:05.678Z"
+                              },
+                              "children": [
+                                {
+                                  "entry": {
+                                    "type": "message",
+                                    "id": "aborted",
+                                    "parentId": "answer",
+                                    "message": {
+                                      "role": "assistant",
+                                      "content": [
+                                        {
+                                          "type": "text",
+                                          "text": "  "
+                                        }
+                                      ],
+                                      "api": "faux-cli",
+                                      "provider": "faux",
+                                      "model": "faux-1",
+                                      "usage": {
+                                        "input": 0,
+                                        "output": 0,
+                                        "cacheRead": 0,
+                                        "cacheWrite": 0,
+                                        "totalTokens": 0,
+                                        "cost": {
+                                          "input": 0,
+                                          "output": 0,
+                                          "cacheRead": 0,
+                                          "cacheWrite": 0,
+                                          "total": 0
+                                        }
+                                      },
+                                      "stopReason": "aborted",
+                                      "timestamp": 1767323045678
+                                    },
+                                    "timestamp": "2026-01-02T03:04:05.678Z"
+                                  },
+                                  "children": [
+                                    {
+                                      "entry": {
+                                        "type": "label",
+                                        "id": "mark",
+                                        "parentId": "aborted",
+                                        "targetId": "answer",
+                                        "label": "Selected",
+                                        "timestamp": "2026-01-02T03:04:05.678Z"
+                                      },
+                                      "children": [
+                                        {
+                                          "entry": {
+                                            "type": "session_info",
+                                            "id": "name",
+                                            "parentId": "mark",
+                                            "name": "Live queries",
+                                            "timestamp": "2026-01-02T03:04:05.678Z"
+                                          },
+                                          "children": []
+                                        }
+                                      ]
+                                    }
+                                  ]
+                                }
+                              ],
+                              "label": "Selected",
+                              "labelTimestamp": "2026-01-02T03:04:05.678Z"
+                            }
+                          ]
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "leafId": "name"
+            }
+          },
+          {
+            "id": "get_last_assistant_text",
+            "type": "response",
+            "command": "get_last_assistant_text",
+            "success": true,
+            "data": {
+              "text": "hello"
+            }
+          },
+          {
+            "id": "sibling",
+            "type": "response",
+            "command": "get_entries",
+            "success": true,
+            "data": {
+              "entries": [
+                {
+                  "type": "message",
+                  "id": "answer",
+                  "parentId": "root",
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "  hel"
+                      },
+                      {
+                        "type": "thinking",
+                        "thinking": "private"
+                      },
+                      {
+                        "type": "text",
+                        "text": "lo "
+                      }
+                    ],
+                    "api": "faux-cli",
+                    "provider": "faux",
+                    "model": "faux-1",
+                    "usage": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 0,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "stop",
+                    "timestamp": 1767323045678
+                  },
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "message",
+                  "id": "aborted",
+                  "parentId": "answer",
+                  "message": {
+                    "role": "assistant",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "  "
+                      }
+                    ],
+                    "api": "faux-cli",
+                    "provider": "faux",
+                    "model": "faux-1",
+                    "usage": {
+                      "input": 0,
+                      "output": 0,
+                      "cacheRead": 0,
+                      "cacheWrite": 0,
+                      "totalTokens": 0,
+                      "cost": {
+                        "input": 0,
+                        "output": 0,
+                        "cacheRead": 0,
+                        "cacheWrite": 0,
+                        "total": 0
+                      }
+                    },
+                    "stopReason": "aborted",
+                    "timestamp": 1767323045678
+                  },
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "label",
+                  "id": "mark",
+                  "parentId": "aborted",
+                  "targetId": "answer",
+                  "label": "Selected",
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                },
+                {
+                  "type": "session_info",
+                  "id": "name",
+                  "parentId": "mark",
+                  "name": "Live queries",
+                  "timestamp": "2026-01-02T03:04:05.678Z"
+                }
+              ],
+              "leafId": "name"
+            }
+          },
+          {
+            "id": "name",
+            "type": "response",
+            "command": "get_entries",
+            "success": true,
+            "data": {
+              "entries": [],
+              "leafId": "name"
+            }
+          },
+          {
+            "id": "missing",
+            "type": "response",
+            "command": "get_entries",
+            "success": false,
+            "error": "Entry not found: missing"
+          }
+        ],
+        "stderr": "",
+        "exitCode": 0,
+        "files": {
+          "work/history.jsonl": [
+            {
+              "type": "session",
+              "version": 3,
+              "id": "reopened",
+              "cwd": "$ROOT/work",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "model_change",
+              "id": "model",
+              "parentId": null,
+              "provider": "faux",
+              "modelId": "faux-1",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "thinking_level_change",
+              "id": "level",
+              "parentId": "model",
+              "thinkingLevel": "off",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "root",
+              "parentId": "level",
+              "message": {
+                "role": "user",
+                "content": "Start",
+                "timestamp": 1767323045678
+              },
+              "future": {
+                "keep": true
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "sibling",
+              "parentId": "root",
+              "message": {
+                "role": "user",
+                "content": "Other branch",
+                "timestamp": 1767323045678
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "answer",
+              "parentId": "root",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "  hel"
+                  },
+                  {
+                    "type": "thinking",
+                    "thinking": "private"
+                  },
+                  {
+                    "type": "text",
+                    "text": "lo "
+                  }
+                ],
+                "api": "faux-cli",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 0,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "stop",
+                "timestamp": 1767323045678
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "message",
+              "id": "aborted",
+              "parentId": "answer",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "  "
+                  }
+                ],
+                "api": "faux-cli",
+                "provider": "faux",
+                "model": "faux-1",
+                "usage": {
+                  "input": 0,
+                  "output": 0,
+                  "cacheRead": 0,
+                  "cacheWrite": 0,
+                  "totalTokens": 0,
+                  "cost": {
+                    "input": 0,
+                    "output": 0,
+                    "cacheRead": 0,
+                    "cacheWrite": 0,
+                    "total": 0
+                  }
+                },
+                "stopReason": "aborted",
+                "timestamp": 1767323045678
+              },
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "label",
+              "id": "mark",
+              "parentId": "aborted",
+              "targetId": "answer",
+              "label": "Selected",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            },
+            {
+              "type": "session_info",
+              "id": "name",
+              "parentId": "mark",
+              "name": "Live queries",
+              "timestamp": "2026-01-02T03:04:05.678Z"
+            }
+          ]
+        }
+      },
+      "classes": []
     }
   ]
 }

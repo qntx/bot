@@ -659,36 +659,34 @@ impl AgentSession {
                 name: name.to_owned(),
             })
             .await?;
-        let session_name = self.session_name().await;
+        let session_name = self.session_name().await?;
         self.shared
             .emit(&SessionEvent::SessionInfoChanged { name: session_name });
         Ok(())
     }
 
     /// Current sanitized session name.
-    #[must_use]
-    pub async fn session_name(&self) -> Option<String> {
-        self.shared
-            .writer
-            .read(|session| session.session().session_name())
+    ///
+    /// # Errors
+    /// Returns [`WriteError::Closed`] if the session writer has stopped.
+    pub async fn session_name(&self) -> Result<Option<String>, WriteError> {
+        self.read_session(|manager| manager.session().session_name())
             .await
-            .flatten()
     }
 
     /// Every user message in file order whose text is non-empty.
-    #[must_use]
-    pub async fn user_messages_for_forking(&self) -> Vec<ForkMessage> {
-        self.shared
-            .writer
-            .read(|session| {
-                session
-                    .session()
-                    .entries()
-                    .filter_map(fork_message)
-                    .collect::<Vec<_>>()
-            })
-            .await
-            .unwrap_or_default()
+    ///
+    /// # Errors
+    /// Returns [`WriteError::Closed`] if the session writer has stopped.
+    pub async fn user_messages_for_forking(&self) -> Result<Vec<ForkMessage>, WriteError> {
+        self.read_session(|manager| {
+            manager
+                .session()
+                .entries()
+                .filter_map(fork_message)
+                .collect()
+        })
+        .await
     }
 
     /// Cancel only the retry backoff sleep.
