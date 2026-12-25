@@ -232,15 +232,6 @@ async fn static_chat_credentials() {
                 signal: &tokio_util::sync::CancellationToken::new(),
             })
             .await;
-            if matches!(name, "federation" | "federation-with-optional-ids") {
-                // The workload-identity token exchange is M5 — only
-                // federation variables resolve to no auth.
-                assert!(
-                    matches!(result, Ok(None)),
-                    "{id}/{name}: federation resolves None (M5)"
-                );
-                continue;
-            }
             let got = match result {
                 Ok(resolved) => recorded(resolved.as_ref()),
                 Err(error) => panic!("{id}/{name}: resolve: {error}"),
@@ -254,6 +245,88 @@ async fn static_chat_credentials() {
     }
     unconfigured_and_denied_store_error_through_models(&providers).await;
     request_key_beats_stored_through_models().await;
+}
+
+/// parity: AI-AUTH-APIKEY
+/// Anthropic workload identity federation: environment resolution is last,
+/// carries no request auth itself, and incomplete configuration is absent.
+#[tokio::test]
+async fn anthropic_federation() {
+    let providers = builtin_providers(&http(), &empty_env(), &no_files())
+        .unwrap_or_else(|e| panic!("providers: {e}"));
+    let provider = providers
+        .iter()
+        .find(|provider| provider.id() == "anthropic")
+        .unwrap_or_else(|| panic!("anthropic provider"));
+    let resolve = &provider
+        .auth()
+        .api_key
+        .as_ref()
+        .unwrap_or_else(|| panic!("anthropic auth"))
+        .resolve;
+    let resolve_with = |pairs: Vec<(&str, &str)>| {
+        let env = MapEnv::new(
+            pairs
+                .into_iter()
+                .map(|(key, value)| (String::from(key), String::from(value))),
+        );
+        let files = MapFileExists::new([]);
+        let resolve = resolve.clone();
+        async move {
+            (resolve)(ovo_ai::auth::resolve::ApiKeyResolveInput {
+                credential: None,
+                env: &env,
+                file_exists: &files,
+                signal: &tokio_util::sync::CancellationToken::new(),
+            })
+            .await
+        }
+    };
+
+    let federation = resolve_with(vec![
+        ("ANTHROPIC_FEDERATION_RULE_ID", "fdrl_test"),
+        ("ANTHROPIC_ORGANIZATION_ID", "org-test"),
+        ("ANTHROPIC_IDENTITY_TOKEN_FILE", "/identity.jwt"),
+        ("ANTHROPIC_SERVICE_ACCOUNT_ID", "svac_test"),
+        ("ANTHROPIC_WORKSPACE_ID", "wrkspc_test"),
+    ])
+    .await
+    .unwrap_or_else(|error| panic!("federation resolve: {error}"))
+    .unwrap_or_else(|| panic!("federation configuration resolves"));
+    assert!(federation.auth.api_key.is_none(), "federation has no key");
+    assert!(
+        federation.auth.headers.is_none(),
+        "federation has no request auth headers"
+    );
+    let env = federation
+        .env
+        .as_ref()
+        .unwrap_or_else(|| panic!("federation env"));
+    for (key, value) in [
+        ("ANTHROPIC_FEDERATION_RULE_ID", "fdrl_test"),
+        ("ANTHROPIC_ORGANIZATION_ID", "org-test"),
+        ("ANTHROPIC_IDENTITY_TOKEN_FILE", "/identity.jwt"),
+        ("ANTHROPIC_SERVICE_ACCOUNT_ID", "svac_test"),
+        ("ANTHROPIC_WORKSPACE_ID", "wrkspc_test"),
+    ] {
+        assert_eq!(
+            env.get(key).and_then(Value::as_str),
+            Some(value),
+            "federation env {key}"
+        );
+    }
+    assert_eq!(
+        federation.source.as_deref(),
+        Some("workload identity federation")
+    );
+
+    let incomplete = resolve_with(vec![
+        ("ANTHROPIC_FEDERATION_RULE_ID", "fdrl_test"),
+        ("ANTHROPIC_IDENTITY_TOKEN_FILE", "/identity.jwt"),
+    ])
+    .await
+    .unwrap_or_else(|error| panic!("incomplete resolve: {error}"));
+    assert!(incomplete.is_none(), "incomplete federation is absent");
 }
 
 /// A `CredentialStore` whose reads and writes fail, as a store the
