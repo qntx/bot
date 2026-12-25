@@ -60,8 +60,9 @@ The shared idle timeout and cancellation signal also cover the response body.
 Custom providers can select `api::pi_messages::PiMessagesApi` through
 `ApiDispatch::Single` for gateways such as Radius. The adapter sends one POST
 with Fetch ByteString headers, the model ID, normalized transcript and
-forwarded options. It validates content indexes in the bounded SSE stream
-and uses the final tool call in place of streamed argument fragments.
+forwarded options. It validates content indexes and uses the final tool call
+in place of streamed argument fragments. The first terminal record must fit
+within 16 MiB of response body bytes, including SSE framing and heartbeats.
 
 For HTTP errors, the adapter selects the original `error.message` and
 `error.code` before redacting credentials in diagnostic keys and text.

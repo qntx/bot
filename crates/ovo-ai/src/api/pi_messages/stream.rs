@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use futures::StreamExt;
+use futures::{Stream, StreamExt, TryStreamExt};
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Map, Number, Value};
 use tokio_util::sync::CancellationToken;
@@ -16,7 +16,7 @@ use crate::auth::redact::{
     canonical_secret_values, key_and_bearer_header_secrets, redact_with_canonical_secrets,
 };
 use crate::http::client::{MAX_ERROR_BODY_BYTES, SendError};
-use crate::http::sse::{EndOfStream, SseEventStream};
+use crate::http::sse::{EndOfStream, SseEvent, SseEventStream, SseStreamError};
 use crate::http::url::redact_url_for_diagnostics;
 use crate::options::{SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -29,10 +29,45 @@ use crate::types::diagnostic::{AssistantMessageDiagnostic, DiagnosticCode, Diagn
 use crate::types::model::Model;
 use crate::types::usage::Usage;
 
-/// Total bytes of SSE record lines accepted from one pi-messages response.
-/// Per-line and per-record caps leave multi-record growth unbounded; this
-/// aggregate budget keeps converter state, partials and queued events bounded.
+/// Count the entire response body, including heartbeats discarded by the decoder.
 const MAX_PI_MESSAGES_STREAM_BYTES: usize = 16 * 1024 * 1024;
+
+#[derive(Debug)]
+enum BodyError {
+    Read(reqwest::Error),
+    TooLarge,
+}
+
+fn response_events(
+    response: reqwest::Response,
+) -> impl Stream<Item = Result<SseEvent, RawFailure>> {
+    let mut remaining = MAX_PI_MESSAGES_STREAM_BYTES;
+    let chunks = response.bytes_stream().flat_map(move |chunk| {
+        // A terminal in the allowed prefix wins. Queue overflow after it
+        // as an error, because EOF would flush a truncated record.
+        let mut overflow = None;
+        let accepted = chunk.map_err(BodyError::Read).map(|mut bytes| {
+            if bytes.len() > remaining {
+                bytes.truncate(remaining);
+                overflow = Some(Err(BodyError::TooLarge));
+            }
+            remaining -= bytes.len();
+            bytes
+        });
+        futures::stream::iter(std::iter::once(accepted).chain(overflow))
+    });
+    SseEventStream::new(chunks, EndOfStream::Flush).map_err(|error| {
+        RawFailure::Local(match error {
+            SseStreamError::Source(BodyError::TooLarge) => format!(
+                "pi-messages response exceeded the {MAX_PI_MESSAGES_STREAM_BYTES} byte limit"
+            ),
+            SseStreamError::Source(BodyError::Read(error)) => {
+                SseStreamError::Source(error).to_string()
+            }
+            SseStreamError::Limit(error) => error.to_string(),
+        })
+    })
+}
 
 impl ChatApi for PiMessagesApi {
     fn stream(
@@ -167,23 +202,9 @@ impl PiMessagesApi {
             )));
         }
 
-        let mut events = SseEventStream::new(response.bytes_stream(), EndOfStream::Flush);
+        let mut events = response_events(response);
         let mut converter = EventConverter::default();
-        let mut stream_bytes = 0usize;
-        while let Some(sse_event) = events.next().await {
-            let sse_event = sse_event.map_err(|error| RawFailure::Local(error.to_string()))?;
-            stream_bytes = stream_bytes.saturating_add(
-                sse_event
-                    .raw
-                    .iter()
-                    .map(String::len)
-                    .fold(0usize, usize::saturating_add),
-            );
-            if stream_bytes > MAX_PI_MESSAGES_STREAM_BYTES {
-                return Err(RawFailure::Local(format!(
-                    "pi-messages response exceeded the {MAX_PI_MESSAGES_STREAM_BYTES} byte limit"
-                )));
-            }
+        while let Some(sse_event) = events.try_next().await? {
             let data = match js_trim(&sse_event.data) {
                 "" | "[DONE]" => continue,
                 data => data,

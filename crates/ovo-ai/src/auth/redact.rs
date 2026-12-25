@@ -50,24 +50,30 @@ where
     redact_with_canonical_secrets(text, &secrets)
 }
 
-/// Sort, deduplicate and order secret values longest-first for overlap-safe
-/// replacement.
+/// A server can echo a trimmed credential. Keep both forms longest-first
+/// so a shorter match cannot leave part of the original behind.
 #[cfg(feature = "http")]
 pub(crate) fn canonical_secret_values<I, S>(secrets: I) -> Vec<String>
 where
     I: IntoIterator<Item = S>,
     S: AsRef<str>,
 {
-    let mut secrets: Vec<String> = secrets
-        .into_iter()
-        .map(|secret| secret.as_ref().to_owned())
-        .filter(|secret| !secret.is_empty())
-        .collect();
-    secrets.sort();
-    secrets.dedup();
-    secrets.sort_by_key(String::len);
-    secrets.reverse();
-    secrets
+    let mut values = Vec::new();
+    for secret in secrets {
+        let original = secret.as_ref();
+        if !original.is_empty() {
+            values.push(original.to_owned());
+        }
+        let trimmed = crate::text::js_trim(original);
+        if !trimmed.is_empty() && trimmed != original {
+            values.push(trimmed.to_owned());
+        }
+    }
+    values.sort();
+    values.dedup();
+    values.sort_by_key(String::len);
+    values.reverse();
+    values
 }
 
 /// Replace exact, form-encoded and JSON-string-encoded occurrences of an
@@ -276,14 +282,21 @@ mod tests {
     #[test]
     fn redacts_raw_form_and_json_renderings() {
         let secret = "line one\nline%two";
-        let json = crate::json::to_string(&Value::String(secret.to_owned()))
-            .unwrap_or_else(|_| String::new());
-        let json_encoded = &json[1..json.len() - 1];
-        let text = format!("{secret}|{}|{json_encoded}", form_encode(secret));
-        assert_eq!(
-            redact_secret_values(text, [secret]),
-            "<redacted>|<redacted>|<redacted>"
+        let text = format!(
+            "{secret}|{}|{}",
+            form_encode(secret),
+            json_string_wrap(secret)
         );
+        assert_eq!(
+            redact_secret_values("unchanged".to_owned(), [" \t\n"]),
+            "unchanged"
+        );
+        for credential in [secret.to_owned(), format!(" \t{secret}\r\n")] {
+            assert_eq!(
+                redact_secret_values(text.clone(), [credential]),
+                "<redacted>|<redacted>|<redacted>"
+            );
+        }
     }
 
     #[cfg(feature = "http")]
@@ -382,7 +395,8 @@ mod tests {
 
     #[cfg(feature = "http")]
     fn json_string_wrap(text: &str) -> String {
-        text.replace('\\', "\\\\").replace('"', "\\\"")
+        let json = Value::String(text.to_owned()).to_string();
+        json[1..json.len() - 1].to_owned()
     }
 
     #[cfg(feature = "http")]
@@ -456,6 +470,23 @@ mod tests {
                     })
             ) {
                 run_escape_property(&secret, &escapes, wraps, &padding);
+            }
+
+            #[test]
+            fn trimmed_echoes_are_redacted(
+                prefix in "[ \t\r\n]{0,4}", suffix in "[ \t\r\n]{0,4}",
+                (secret, escapes) in ("[a-z0-9]{2,8}", prop::collection::vec(any::<bool>(), 16))
+            ) {
+                let token = format!("{secret}\"\\é");
+                let credential = format!("{prefix}{token}{suffix}\n");
+                for value in [&credential, &token] {
+                    for echo in [value.clone(), form_encode(value), json_string_wrap(value)] {
+                        prop_assert_eq!(redact_secret_values(echo, [&credential]), "<redacted>");
+                    }
+                    let output = redact_secret_values(escape_spelling(value, &escapes), [&credential]);
+                    prop_assert!(output.contains("<redacted>"));
+                    assert_secret_absent_deep(&output, &token);
+                }
             }
 
             #[test]

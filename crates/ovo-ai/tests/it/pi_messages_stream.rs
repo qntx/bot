@@ -594,7 +594,12 @@ async fn pi_messages_json_error_body_with_escaped_secret_is_withheld() {
     assert!(!serialized.contains("synth"), "{serialized}");
 }
 
-async fn raw_response_message(response: &[u8]) -> AssistantMessage {
+enum SocketEnd {
+    Close,
+    KeepOpen,
+}
+
+async fn raw_response_message(response: &[u8], end: SocketEnd) -> AssistantMessage {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -618,7 +623,9 @@ async fn raw_response_message(response: &[u8]) -> AssistantMessage {
             .write_all(response)
             .await
             .unwrap_or_else(|error| panic!("write local response: {error}"));
-        drop(socket);
+        if matches!(end, SocketEnd::Close) {
+            drop(socket);
+        }
         stream.result().await
     })
     .await
@@ -658,7 +665,7 @@ fn assert_transport_failure_without_body(message: &AssistantMessage, name: &str)
 #[tokio::test]
 async fn pi_messages_raw_socket_body_boundaries() {
     let exact = raw_fixed_length_response(65_536, 65_536);
-    let exact_message = raw_response_message(&exact).await;
+    let exact_message = raw_response_message(&exact, SocketEnd::Close).await;
     assert!(
         exact_message
             .error_message
@@ -669,7 +676,7 @@ async fn pi_messages_raw_socket_body_boundaries() {
     );
 
     let over = raw_fixed_length_response(65_537, 65_537);
-    let over_message = raw_response_message(&over).await;
+    let over_message = raw_response_message(&over, SocketEnd::Close).await;
     assert_eq!(
         over_message.error_message.as_deref(),
         Some("401 Unauthorized: response body exceeded 65536 bytes"),
@@ -677,7 +684,7 @@ async fn pi_messages_raw_socket_body_boundaries() {
     );
 
     let closed = raw_fixed_length_response(65_536, 65_537);
-    let closed_message = raw_response_message(&closed).await;
+    let closed_message = raw_response_message(&closed, SocketEnd::Close).await;
     assert_transport_failure_without_body(&closed_message, "content-length closed early");
 
     let mut chunked =
@@ -686,7 +693,7 @@ async fn pi_messages_raw_socket_body_boundaries() {
     chunked.extend(format!("{:x}\r\n", 65_536).into_bytes());
     chunked.extend(vec![b'a'; 65_536]);
     chunked.extend(b"\r\n");
-    let chunked_message = raw_response_message(&chunked).await;
+    let chunked_message = raw_response_message(&chunked, SocketEnd::Close).await;
     assert_transport_failure_without_body(&chunked_message, "chunked closed without terminator");
 }
 
@@ -696,7 +703,7 @@ async fn pi_messages_secret_crossing_cap_is_never_partial() {
         b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 65537\r\nConnection: close\r\n\r\n".to_vec();
     response.extend(vec![b' '; 65_528]);
     response.extend(b"synthetic");
-    let message = raw_response_message(&response).await;
+    let message = raw_response_message(&response, SocketEnd::Close).await;
     assert_eq!(
         message.error_message.as_deref(),
         Some("401 Unauthorized: response body exceeded 65536 bytes")
@@ -1389,8 +1396,40 @@ async fn pi_messages_redacts_invalid_index_echoes() {
     assert!(serialized.contains("<redacted>"), "{serialized}");
 }
 
+fn assert_stream_limit(message: &AssistantMessage) {
+    assert_eq!(message.stop_reason, StopReason::Error, "aggregate limit");
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("pi-messages response exceeded the 16777216 byte limit"),
+        "aggregate limit before EOF"
+    );
+    assert!(
+        message.content.is_empty(),
+        "partial content must be discarded"
+    );
+    assert_eq!(
+        message.usage,
+        ovo_ai::types::usage::Usage::default(),
+        "zero usage"
+    );
+}
+
+async fn open_sse(body: &[u8], split: usize) -> AssistantMessage {
+    let mut response =
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n"
+            .to_vec();
+    let chunks: [&[u8]; 2] = body.split_at(split).into();
+    for chunk in chunks {
+        response.extend(format!("{:x}\r\n", chunk.len()).as_bytes());
+        response.extend_from_slice(chunk);
+        response.extend_from_slice(b"\r\n");
+    }
+    raw_response_message(&response, SocketEnd::KeepOpen).await
+}
+
 #[tokio::test]
 async fn pi_messages_enforces_aggregate_stream_budget() {
+    const LIMIT: usize = 16 * 1024 * 1024;
     let delta = "a".repeat(4096);
     let mut body = String::from(
         "data: {\"type\":\"start\"}\r\n\r\ndata: {\"type\":\"text_start\",\"contentIndex\":0}\r\n\r\n",
@@ -1406,12 +1445,31 @@ async fn pi_messages_enforces_aggregate_stream_budget() {
         .stream(&model, normalize_context(&context), options)
         .result()
         .await;
-    assert_eq!(message.stop_reason, StopReason::Error);
-    assert_eq!(
-        message.error_message.as_deref(),
-        Some("pi-messages response exceeded the 16777216 byte limit")
-    );
-    assert_eq!(message.content, Vec::new());
+    assert_stream_limit(&message);
+
+    for (kind, reason) in [("done", "stop"), ("error", "error")] {
+        let event = json!({
+            "type": kind, "reason": reason, "responseId": "accepted",
+            "usage": ovo_ai::types::usage::Usage::default()
+        });
+        let records = format!("data: {{\"type\":\"start\"}}\n\ndata: {event}\n\n");
+        let padding = LIMIT - records.len();
+        let at_limit = format!(":{}\n{records}\n", "x".repeat(padding - 2));
+        let late = format!("\n{at_limit}");
+        for split in [padding, LIMIT] {
+            let accepted = open_sse(at_limit.as_bytes(), split).await;
+            assert_eq!(
+                accepted.response_id.as_deref(),
+                Some("accepted"),
+                "{kind} at cap, split {split}"
+            );
+            assert_stream_limit(&open_sse(late.as_bytes(), split).await);
+        }
+    }
+
+    assert_stream_limit(&open_sse(&vec![b'\n'; LIMIT + 1], LIMIT).await);
+    let comments = format!(":{}\r\n\r\n", "x".repeat(1019)).repeat(LIMIT / 1024 + 1);
+    assert_stream_limit(&open_sse(comments.as_bytes(), LIMIT).await);
 }
 
 // A truncated error body is a transport failure, not a pi-messages HTTP
