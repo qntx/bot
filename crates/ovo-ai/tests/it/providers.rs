@@ -1796,7 +1796,8 @@ async fn copilot_headers() {
         let context: Context = serde_json::from_value(entry["context"].clone())
             .unwrap_or_else(|e| panic!("{name}: context: {e}"));
         let mut options = StreamOptions::default();
-        options.api_key = Some(secrecy::SecretString::from(String::from("sk-test")));
+        let api_key = entry["apiKey"].as_str().unwrap_or("sk-test");
+        options.api_key = Some(secrecy::SecretString::from(String::from(api_key)));
         options.max_retries = Some(0);
         let _ = provider
             .stream(&model, normalize_context(&context), options)

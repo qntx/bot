@@ -361,6 +361,11 @@ async function captureCopilotHeaders(
   };
   const scenarios = [
     { name: "empty", context: { messages: [] } },
+    {
+      name: "oauth-shaped-token",
+      context: { messages: [] },
+      apiKey: "sk-ant-oat-test",
+    },
     { name: "user-last", context: { messages: [user] } },
     {
       name: "after-tool",
@@ -393,9 +398,8 @@ async function captureCopilotHeaders(
           ...model,
           baseUrl: loopbackBaseUrl(model.baseUrl, origin),
         };
-        await copilot
-          .stream(target, scenario.context, { apiKey: "sk-test", maxRetries: 0 })
-          .result();
+        const apiKey = typeof scenario.apiKey === "string" ? scenario.apiKey : "sk-test";
+        await copilot.stream(target, scenario.context, { apiKey, maxRetries: 0 }).result();
       }, `github-copilot/${api}/${scenario.name}`);
       cases.push({
         name: `${api}-${scenario.name}`,
@@ -405,6 +409,7 @@ async function captureCopilotHeaders(
         modelId: model.id,
         modelBaseUrl: model.baseUrl ?? null,
         context: scenario.context,
+        apiKey: typeof scenario.apiKey === "string" ? scenario.apiKey : "sk-test",
         method: request.method,
         path: request.path,
         requestHeaders: request.headers,
@@ -435,6 +440,7 @@ async function captureCopilotHeaders(
       modelId: controlModel.id,
       modelBaseUrl: controlModel.baseUrl ?? null,
       context: controlContext,
+      apiKey: "sk-test",
       method: request.method,
       path: request.path,
       requestHeaders: request.headers,

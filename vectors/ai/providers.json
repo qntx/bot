@@ -1718,11 +1718,40 @@
             "context": {
               "messages": []
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/v1/messages?beta=true",
             "requestHeaders": {
               "anthropic-version": "2023-06-01",
               "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "accept": "application/json",
+              "anthropic-dangerous-direct-browser-access": "true",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"claude-haiku-4.5\",\"messages\":[],\"max_tokens\":64000,\"stream\":true}"
+          },
+          {
+            "name": "anthropic-messages-oauth-shaped-token",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "anthropic-messages",
+            "modelId": "claude-haiku-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-ant-oat-test",
+            "method": "POST",
+            "path": "/v1/messages?beta=true",
+            "requestHeaders": {
+              "anthropic-version": "2023-06-01",
+              "authorization": "Bearer sk-ant-oat-test",
               "user-agent": "GitHubCopilotChat/0.35.0",
               "accept": "application/json",
               "anthropic-dangerous-direct-browser-access": "true",
@@ -1751,6 +1780,7 @@
                 }
               ]
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/v1/messages?beta=true",
             "requestHeaders": {
@@ -1829,6 +1859,7 @@
                 }
               ]
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/v1/messages?beta=true",
             "requestHeaders": {
@@ -1908,6 +1939,7 @@
                 }
               ]
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/v1/messages?beta=true",
             "requestHeaders": {
@@ -1936,6 +1968,7 @@
             "context": {
               "messages": []
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/v1/messages?beta=true",
             "requestHeaders": {
@@ -1958,11 +1991,38 @@
             "context": {
               "messages": []
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/chat/completions",
             "requestHeaders": {
               "accept": "application/json",
               "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"gemini-4-carbon\",\"messages\":[],\"stream\":true,\"stream_options\":{\"include_usage\":true}}"
+          },
+          {
+            "name": "openai-completions-oauth-shaped-token",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-completions",
+            "modelId": "gemini-4-carbon",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-ant-oat-test",
+            "method": "POST",
+            "path": "/chat/completions",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-ant-oat-test",
               "user-agent": "GitHubCopilotChat/0.35.0",
               "editor-version": "vscode/1.107.0",
               "editor-plugin-version": "copilot-chat/0.35.0",
@@ -1989,6 +2049,7 @@
                 }
               ]
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/chat/completions",
             "requestHeaders": {
@@ -2065,6 +2126,7 @@
                 }
               ]
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/chat/completions",
             "requestHeaders": {
@@ -2142,6 +2204,7 @@
                 }
               ]
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/chat/completions",
             "requestHeaders": {
@@ -2168,6 +2231,7 @@
             "context": {
               "messages": []
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/chat/completions",
             "requestHeaders": {
@@ -2187,11 +2251,38 @@
             "context": {
               "messages": []
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/responses",
             "requestHeaders": {
               "accept": "application/json",
               "authorization": "Bearer sk-test",
+              "user-agent": "GitHubCopilotChat/0.35.0",
+              "editor-version": "vscode/1.107.0",
+              "editor-plugin-version": "copilot-chat/0.35.0",
+              "copilot-integration-id": "vscode-chat",
+              "x-initiator": "user",
+              "openai-intent": "conversation-edits",
+              "content-type": "application/json"
+            },
+            "requestBody": "{\"model\":\"grok-4.5\",\"input\":[],\"stream\":true,\"store\":false}"
+          },
+          {
+            "name": "openai-responses-oauth-shaped-token",
+            "control": false,
+            "provider": "github-copilot",
+            "api": "openai-responses",
+            "modelId": "grok-4.5",
+            "modelBaseUrl": "https://api.individual.githubcopilot.com",
+            "context": {
+              "messages": []
+            },
+            "apiKey": "sk-ant-oat-test",
+            "method": "POST",
+            "path": "/responses",
+            "requestHeaders": {
+              "accept": "application/json",
+              "authorization": "Bearer sk-ant-oat-test",
               "user-agent": "GitHubCopilotChat/0.35.0",
               "editor-version": "vscode/1.107.0",
               "editor-plugin-version": "copilot-chat/0.35.0",
@@ -2218,6 +2309,7 @@
                 }
               ]
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/responses",
             "requestHeaders": {
@@ -2294,6 +2386,7 @@
                 }
               ]
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/responses",
             "requestHeaders": {
@@ -2371,6 +2464,7 @@
                 }
               ]
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/responses",
             "requestHeaders": {
@@ -2397,6 +2491,7 @@
             "context": {
               "messages": []
             },
+            "apiKey": "sk-test",
             "method": "POST",
             "path": "/v1/responses",
             "requestHeaders": {
