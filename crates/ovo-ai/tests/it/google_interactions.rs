@@ -1491,11 +1491,17 @@ async fn google_interactions_terminal_metadata_redacts_credentials() {
         let (model, context) = fixture(server.uri());
         let api = new_api();
         let mut options = GoogleInteractionsOptions::default();
-        options.base.headers = serde_json::from_value(serde_json::json!({
-            "Authorization": "Bearer terminal-metadata-marker",
-            header_name: secret,
-        }))
-        .ok();
+        let mut headers = serde_json::Map::new();
+        headers.insert(
+            String::from("Authorization"),
+            Value::from("Bearer terminal-metadata-marker"),
+        );
+        headers.insert(
+            header_name.to_owned(),
+            Value::from(format!("overridden-{secret}")),
+        );
+        headers.insert(header_name.to_uppercase(), Value::from(secret.clone()));
+        options.base.headers = Some(headers);
         let mut stream = api.stream_with(&model, normalize_context(&context), options);
         let mut surfaces = Vec::new();
         while let Some(event) = stream.next().await {
@@ -1525,6 +1531,42 @@ async fn google_interactions_terminal_metadata_redacts_credentials() {
             );
         }
     }
+
+    // Clean control: ordinary terminal metadata is neither redacted nor
+    // mistaken for a credential merely because redaction is active.
+    let sse = r#"event: interaction.completed
+data: {"event_type":"interaction.completed","interaction":{"id":"interaction-clean","status":"backend-failure"}}
+
+"#;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse, "text/event-stream"))
+        .mount(&server)
+        .await;
+    let (model, context) = fixture(server.uri());
+    let api = new_api();
+    let message = api
+        .stream_with(
+            &model,
+            normalize_context(&context),
+            token_options("clean-control-marker"),
+        )
+        .result()
+        .await;
+    assert_eq!(message.response_id.as_deref(), Some("interaction-clean"));
+    assert_eq!(message.raw_stop_reason.as_deref(), Some("backend-failure"));
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("Interaction ended with status backend-failure")
+    );
+    assert!(
+        !message
+            .error_message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("<redacted>"),
+        "clean terminal metadata was over-redacted"
+    );
 }
 
 #[tokio::test]

@@ -847,7 +847,7 @@ impl ErrorJsonScanner {
     }
 }
 
-fn quota_id_is_allowance(quota_id: &str) -> bool {
+pub(crate) fn quota_id_is_allowance(quota_id: &str) -> bool {
     static QUOTA_ID_ALLOWANCE: LazyLock<Option<Regex>> =
         LazyLock::new(|| Regex::new(r"Month|Per30Days|Week|PerDay").ok());
     QUOTA_ID_ALLOWANCE

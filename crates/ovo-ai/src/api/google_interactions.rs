@@ -18,7 +18,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::google_interactions_error_scan::read_error_body_scan;
+use super::google_interactions_error_scan::{quota_id_is_allowance, read_error_body_scan};
 use super::stream_support::{
     STREAM_CAPACITY, byte_string_headers, finish, initial_message, on_provider_stream_event,
     validate_fetch_headers,
@@ -1557,7 +1557,7 @@ fn is_allowance_violation(violation: &Value) -> bool {
     violation
         .get("quotaId")
         .and_then(Value::as_str)
-        .is_some_and(|quota_id| regex_is_match(&QUOTA_ID_ALLOWANCE, quota_id))
+        .is_some_and(quota_id_is_allowance)
 }
 
 fn sanitized_rate_limit(text: &str) -> Option<regex::Captures<'_>> {
@@ -1595,8 +1595,6 @@ static SANITIZED_RATE_LIMIT: std::sync::LazyLock<Option<Regex>> = std::sync::Laz
         r"rate limit exceeded(?: for model \S+)? \((?:limit: (\d+) )?(?:tokens|requests|usage|allowance) per (?:month|day)\)",
     ])
 });
-static QUOTA_ID_ALLOWANCE: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| Regex::new(r"Month|Per30Days|Week|PerDay").ok());
 static NOT_SUPPORTED_FOR_QUOTA: std::sync::LazyLock<Option<Regex>> =
     std::sync::LazyLock::new(|| {
         compile_i_patterns(&[
