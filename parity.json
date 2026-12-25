@@ -947,8 +947,8 @@
         "packages/coding-agent/src/core/session-export.ts",
         "packages/coding-agent/src/core/export-html/index.ts"
       ],
-      "vectors": ["vectors/session/export.json"],
-      "rust": ["crates/ovo-session/tests/it/export.rs"],
+      "vectors": ["vectors/session/export.json", "vectors/session/interop.json"],
+      "rust": ["crates/ovo-session/tests/it/export.rs", "crates/ovo-session/tests/it/interop.rs"],
       "classes": [],
       "audit": {
         "round": 1,

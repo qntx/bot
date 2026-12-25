@@ -4,6 +4,7 @@
 
 #![cfg(unix)]
 // parity: SESSION-INTEROP
+// parity: SESSION-EXPORT
 
 use std::collections::HashMap;
 use std::fs;
@@ -12,7 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 
 use ovo_agent::AgentMessage;
-use ovo_session::{NewEntry, NewSessionOptions, Session, SessionStore, Sources};
+use ovo_session::{
+    Entry, NewEntry, NewSessionOptions, Session, SessionManager, SessionStore, Sources,
+};
 use serde_json::{Map, Value, json};
 
 use crate::manager_vectors::{Ctx, ReplaySources, decode, path_string, run_step, snapshot};
@@ -251,6 +254,26 @@ fn build_every_type(session: &mut Session, sources: &FixtureSources) -> String {
     u1
 }
 
+fn export_tail(parent: Option<&str>, timestamp: &str) -> Entry {
+    let mut map = Map::new();
+    map.insert("type".to_owned(), Value::String("custom".to_owned()));
+    map.insert(
+        "customType".to_owned(),
+        Value::String("export.share".to_owned()),
+    );
+    map.insert("id".to_owned(), Value::String("tail0001".to_owned()));
+    map.insert(
+        "parentId".to_owned(),
+        parent.map_or(Value::Null, |parent| Value::String(parent.to_owned())),
+    );
+    map.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
+    map.insert(
+        "data".to_owned(),
+        json!({ "viewer": "export", "shared": true }),
+    );
+    Entry::from_map(map)
+}
+
 fn scrub(text: &str, root: &str, encoded: &str) -> String {
     text.replace(root, "$ROOT")
         .replace(encoded, "$ENCODED_ROOT")
@@ -335,6 +358,49 @@ fn rust_written_fixtures_are_current() {
     let jsonl = session.to_jsonl().expect("jsonl");
     write_or_compare(
         &fixture_path("rust-written", "preserved"),
+        &scrub(&jsonl, &root_text, &encoded),
+    );
+
+    // `exported-fork`: the bytes published by export_jsonl for a two-entry fork,
+    // including one valid export-only tail.
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = temp.path().canonicalize().expect("canonicalize");
+    let root_text = path_string(&root);
+    let encoded = encoded_root(&root_text);
+    let sources = FixtureSources::new();
+    let cwd = format!("{root_text}/project");
+    let mut session = Session::new(
+        &cwd,
+        NewSessionOptions::default().with_id("ovo-exported-fork"),
+        sources.clone(),
+    )
+    .expect("export session");
+    let root_id = op(
+        &mut session,
+        &sources,
+        NewEntry::Message(user("export root", 20)),
+    );
+    op(
+        &mut session,
+        &sources,
+        NewEntry::Message(user("export sibling", 21)),
+    );
+    session.branch(&root_id).expect("branch export root");
+    op(
+        &mut session,
+        &sources,
+        NewEntry::Message(user("export fork", 22)),
+    );
+    let manager = SessionManager::in_memory(session);
+    let output = root.join("published-export.jsonl");
+    manager
+        .export_jsonl(&root, &root, Some(&output), |parent, timestamp| {
+            vec![export_tail(parent, timestamp)]
+        })
+        .expect("publish export fixture");
+    let jsonl = fs::read_to_string(&output).expect("read published export");
+    write_or_compare(
+        &fixture_path("rust-written", "exported-fork"),
         &scrub(&jsonl, &root_text, &encoded),
     );
 }
