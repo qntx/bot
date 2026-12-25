@@ -14,6 +14,7 @@ use ovo_ai::api::google_interactions::{
     GoogleInteractionsApi, GoogleInteractionsOptions, InteractionsToolChoice,
 };
 use ovo_ai::http::client::{HttpClient, HttpClientConfig};
+use ovo_ai::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, truncate_error_text};
 use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::ChatApi;
 use ovo_ai::stream::AssistantMessageEvent;
@@ -482,11 +483,31 @@ async fn check_stream_case(case: &Value) {
         case["providerEvents"]
     );
     let message = mask_invalid_raw_stop_reason(&mask_engine_errors(&message));
-    let expected_message = mask_invalid_raw_stop_reason(&mask_engine_errors(&case["message"]));
+    let expected_message = mask_bounded_provider_display(
+        &mask_invalid_raw_stop_reason(&mask_engine_errors(&case["message"])),
+        case,
+    );
     assert!(
         js_value_eq(&message, &expected_message),
         "{name}: message\n  got:  {message}\n  want: {expected_message}"
     );
+}
+
+/// The upstream oracle keeps a long provider error string whole. The port
+/// intentionally publishes only the shared bounded rendering while still
+/// classifying the complete scanned text; vectors carrying `displayCapText`
+/// identify the exact upstream substring subject to that display bound.
+fn mask_bounded_provider_display(value: &Value, case: &Value) -> Value {
+    let Some(cap_text) = case["displayCapText"].as_str() else {
+        return value.clone();
+    };
+    let mut masked = value.clone();
+    let Some(error) = masked["errorMessage"].as_str() else {
+        return masked;
+    };
+    let bounded = truncate_error_text(cap_text, MAX_PROVIDER_ERROR_BODY_CHARS);
+    masked["errorMessage"] = Value::String(error.replacen(cap_text, &bounded, 1));
+    masked
 }
 
 /// A malformed non-string terminal status is outside the canonical
@@ -658,6 +679,21 @@ async fn google_interactions_wire() {
     assert_eq!(
         header_timeout_message.error_message.as_deref(),
         Some("Google response headers timed out after 20ms")
+    );
+
+    // Node clamps a timeout above the signed 32-bit timer range to 1 ms,
+    // while the abort error still carries the caller's original timeout.
+    let (overflow_timeout_message, _) = run_wiremock_once(
+        200,
+        COMPLETED_SSE,
+        Some(3_000_000_000),
+        Some(Duration::from_millis(250)),
+    )
+    .await;
+    assert_eq!(overflow_timeout_message.stop_reason, StopReason::Error);
+    assert_eq!(
+        overflow_timeout_message.error_message.as_deref(),
+        Some("Google response headers timed out after 3000000000ms")
     );
 }
 

@@ -204,6 +204,24 @@ const malformedMissingDelta = [
   frame({ event_type: "step.delta", index: 0 }),
   frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
 ].join("");
+const malformedNullEvent = [
+  "data: null\n\n",
+  frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
+].join("");
+const missingStatusFirstResponseId = [
+  frame({ event_type: "interaction.completed", interaction: { id: "first" } }),
+  frame({
+    event_type: "interaction.completed",
+    interaction: { id: "second", status: "completed" },
+  }),
+].join("");
+const missingStatusEmptyResponseId = [
+  frame({ event_type: "interaction.completed", interaction: { id: "" } }),
+  frame({
+    event_type: "interaction.completed",
+    interaction: { id: "second", status: "completed" },
+  }),
+].join("");
 
 const initialSignature = [
   frame({ event_type: "step.start", index: 0, step: { type: "thought", signature: "ab" } }),
@@ -343,6 +361,33 @@ const largeSseErrorInfoBody = `event: error\ndata: {"error":${largePadding}{"mes
   errorInfoDetail,
 )}]}}\n\n`;
 const largeSseQuotaBody = `event: error\ndata: {"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"5"}]}]}}\n\n`;
+const serviceDisabledErrorInfoDetail = { ...errorInfoDetail, reason: "SERVICE_DISABLED" };
+const largeSseMixedErrorInfoBody = `event: error\ndata: {"error":${largePadding}{"message":"Permission denied.","details":[${JSON.stringify(
+  { "@type": "type.googleapis.com/google.rpc.RetryInfo" },
+)},${JSON.stringify(serviceDisabledErrorInfoDetail)}]}}\n\n`;
+const largeSseMissingReasonErrorInfoBody = `event: error\ndata: {"error":${largePadding}{"message":"Permission denied.","details":[${JSON.stringify(
+  { "@type": "type.googleapis.com/google.rpc.ErrorInfo" },
+)},${JSON.stringify(serviceDisabledErrorInfoDetail)}]}}\n\n`;
+const minuteViolation = (value: string): Record<string, string> => ({
+  quotaId: "GenerateRequestsPerMinutePerUser",
+  quotaValue: value,
+});
+const dailyViolation = {
+  quotaId: "GenerateRequestsPerDayPerUserPerProject",
+  quotaValue: "7",
+};
+const largeSseLateAllowanceViolationBody = `event: error\ndata: {"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[${[
+  ...Array.from({ length: 17 }, (_, index) => minuteViolation(String(index))),
+  dailyViolation,
+]
+  .map((violation) => JSON.stringify(violation))
+  .join(",")}]}]}}\n\n`;
+const largeSseFirstQuotaDetailWinsBody = `event: error\ndata: {"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[]},{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[${JSON.stringify(
+  dailyViolation,
+)}]}]}}\n\n`;
+const largeUnicodeWhitespaceQuotaBody = `\uFEFF\u2000{"error":${largePadding}{"message":"Too many requests.","details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"9"}]}]}}`;
+const longAllowanceMessage = `${"x".repeat(9000)} reached your monthly Google AI Ultra allowance in third-party apps.`;
+const largeLongMessageAllowanceBody = `{"error":${largePadding}{"message":${JSON.stringify(longAllowanceMessage)}}}`;
 
 const chunksEvery = (text: string, size: number): string[] => {
   const bytes = Buffer.from(text, "utf8");
@@ -367,6 +412,8 @@ type Case = {
   maxRetries?: number;
   maxRetryDelayMs?: number;
   abort?: "before" | "on-first-response";
+  /** Provider classification text the Rust port intentionally bounds in display output. */
+  displayCapText?: string;
 };
 const success = (text: string, split = 0): ResponseScript => ({
   status: 200,
@@ -676,6 +723,47 @@ const CASES: Case[] = [
     responses: [failure(429, largeSseQuotaBody), success(textFrames("unreachable", "completed"))],
     maxRetries: 1,
   },
+  {
+    name: "http-403-large-sse-errorinfo-after-other-detail",
+    responses: [failure(403, largeSseMixedErrorInfoBody)],
+  },
+  {
+    name: "http-403-large-sse-first-errorinfo-detail-wins",
+    responses: [failure(403, largeSseMissingReasonErrorInfoBody)],
+  },
+  {
+    name: "http-429-large-sse-late-allowance-violation",
+    responses: [
+      failure(429, largeSseLateAllowanceViolationBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-sse-first-quota-detail-wins",
+    responses: [
+      failure(429, largeSseFirstQuotaDetailWinsBody, { "retry-after": "0" }),
+      success(textFrames("retried", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-unicode-whitespace-quota",
+    responses: [
+      failure(429, largeUnicodeWhitespaceQuotaBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+  },
+  {
+    name: "http-429-large-json-long-message-allowance",
+    responses: [
+      failure(429, largeLongMessageAllowanceBody),
+      success(textFrames("unreachable", "completed")),
+    ],
+    maxRetries: 1,
+    displayCapText: longAllowanceMessage,
+  },
   { name: "http-500-plain", responses: [failure(500, "Internal error")] },
   {
     name: "numeric-spellings-index-and-usage",
@@ -700,6 +788,18 @@ const CASES: Case[] = [
   {
     name: "malformed-missing-delta-errors",
     responses: [success(malformedMissingDelta)],
+  },
+  {
+    name: "malformed-null-event-errors",
+    responses: [success(malformedNullEvent)],
+  },
+  {
+    name: "missing-status-first-response-id-wins",
+    responses: [success(missingStatusFirstResponseId)],
+  },
+  {
+    name: "missing-status-empty-response-id-is-replaced",
+    responses: [success(missingStatusEmptyResponseId)],
   },
   {
     name: "http-429-large-quota-body-still-classifies",
@@ -859,6 +959,7 @@ for (const testCase of CASES) {
       ? {}
       : { maxRetryDelayMs: testCase.maxRetryDelayMs }),
     ...(testCase.abort === undefined ? {} : { abort: testCase.abort }),
+    ...(testCase.displayCapText === undefined ? {} : { displayCapText: testCase.displayCapText }),
     calls,
     responseStatuses,
     events,

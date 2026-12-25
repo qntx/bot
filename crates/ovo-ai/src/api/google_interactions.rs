@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use futures::StreamExt;
-use regex::Regex;
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -31,14 +30,13 @@ use crate::auth::redact::{
 };
 use crate::cost::{calculate_cost, clamp_thinking_level};
 use crate::http::client::{HttpClient, MAX_ERROR_BODY_BYTES, RedirectMode, SendError, backoff};
-use crate::http::error_body::{MAX_PROVIDER_ERROR_BODY_CHARS, truncate_error_text};
+use crate::http::error_body::MAX_PROVIDER_ERROR_BODY_CHARS;
 use crate::http::headers::{
     HeaderRecord, fetch_header_record, fetch_headers_to_record, provider_headers_to_record,
 };
 use crate::http::retry::{RetryDecision, now_ms, provider_retry_decision};
 use crate::http::sse::{EndOfStream, SseEventStream};
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
-use crate::js_regex::compile_i_patterns;
 use crate::json::is_truthy;
 use crate::options::{ResponseMetadata, SimpleStreamOptions, StreamOptions};
 use crate::provider::ChatApi;
@@ -584,7 +582,11 @@ async fn send_interactions(
     let timeout = base
         .timeout_ms
         .filter(|timeout| *timeout > 0)
-        .map(Duration::from_millis);
+        .map(|timeout| {
+            // Node's timer overflow path uses a 1 ms timeout; the error
+            // text below still carries the caller's original duration.
+            Duration::from_millis(if timeout > 2_147_483_647 { 1 } else { timeout })
+        });
     let mut retries_remaining = base.max_retries.unwrap_or(0);
     let mut retry_index = 0u32;
     let body = bytes::Bytes::copy_from_slice(body);
@@ -792,6 +794,7 @@ async fn fold_response(
 struct StepConverter {
     blocks: HashMap<StepKey, OpenBlock>,
     next_object_key: u64,
+    response_id_truthy: bool,
     status: Option<TerminalStatus>,
 }
 
@@ -945,6 +948,11 @@ impl StepConverter {
         sender: &mut AssistantStreamSender,
         redactor: &CredentialRedactor,
     ) -> Result<(), String> {
+        if event.is_null() {
+            return Err(String::from(
+                "Cannot read properties of null (reading 'event_type')",
+            ));
+        }
         match event.get("event_type").and_then(Value::as_str) {
             Some("step.start") => {
                 let key = self.step_key(event.get("index"));
@@ -1211,14 +1219,30 @@ impl StepConverter {
             }
             _ => {}
         }
-        if let Some(id) = interaction
-            .and_then(|interaction| interaction.get("id"))
-            .and_then(Value::as_str)
+        if !self.response_id_truthy
+            && let Some(id_value) = interaction.and_then(|interaction| interaction.get("id"))
         {
-            sender
-                .metadata(Metadata::ResponseId(redactor.redact_text(id)))
-                .await
-                .map_err(|_| super::stream_support::closed())?;
+            // `output.responseId ||= id`: once a truthy value is present,
+            // later completed frames cannot replace it. Only string values
+            // are representable in the typed metadata channel, but every
+            // wire type still participates in JavaScript truthiness.
+            match id_value {
+                Value::String(id) => {
+                    sender
+                        .metadata(Metadata::ResponseId(redactor.redact_text(id)))
+                        .await
+                        .map_err(|_| super::stream_support::closed())?;
+                    self.response_id_truthy = !id.is_empty();
+                }
+                Value::Bool(value) => self.response_id_truthy = *value,
+                Value::Number(value) => {
+                    self.response_id_truthy = value
+                        .as_f64()
+                        .is_some_and(|value| value != 0.0 && !value.is_nan());
+                }
+                Value::Array(_) | Value::Object(_) => self.response_id_truthy = true,
+                Value::Null => {}
+            }
         }
         if let Some(usage) = interaction
             .and_then(|interaction| interaction.get("usage"))
@@ -1257,9 +1281,12 @@ struct ClassifiedError {
 }
 
 struct ParsedProviderError {
-    /// The classification text: exact for a capped body, the bounded scan
-    /// prefix of `error.message` for an over-cap body.
+    /// The display text before redaction: exact for a capped body, the
+    /// bounded scan prefix of `error.message` for an over-cap body.
     message: String,
+    /// Upstream regex/substring facts collected over the complete
+    /// classification text even when display text is bounded.
+    facts: super::google_interactions_error_scan::MessageFacts,
     /// The display-safe rendering, bounded like other provider errors.
     display_message: String,
     reason: Option<String>,
@@ -1268,6 +1295,19 @@ struct ParsedProviderError {
     /// Whether `message` is the prefix of a longer wire string rather than
     /// the complete provider text.
     message_incomplete: bool,
+    /// Complete decoded message length in UTF-16 units.
+    message_utf16_len: usize,
+}
+
+fn truncate_error_text_with_len(text: &str, utf16_len: usize, max_chars: usize) -> String {
+    if utf16_len <= max_chars {
+        return text.to_owned();
+    }
+    format!(
+        "{}... [truncated {} chars]",
+        crate::text::owned_slice(text, 0, max_chars),
+        utf16_len - max_chars
+    )
 }
 
 impl ParsedProviderError {
@@ -1277,15 +1317,23 @@ impl ParsedProviderError {
         quota_limit: Option<f64>,
         quota_allowance: bool,
         message_incomplete: bool,
+        message_utf16_len: usize,
     ) -> Self {
-        let display_message = truncate_error_text(&message, MAX_PROVIDER_ERROR_BODY_CHARS);
+        let display_message = truncate_error_text_with_len(
+            &message,
+            message_utf16_len,
+            MAX_PROVIDER_ERROR_BODY_CHARS,
+        );
+        let facts = super::google_interactions_error_scan::MessageFacts::scan(&message);
         Self {
             message,
+            facts,
             display_message,
             reason,
             quota_limit,
             quota_allowance,
             message_incomplete,
+            message_utf16_len,
         }
     }
 
@@ -1296,7 +1344,11 @@ impl ParsedProviderError {
         } else {
             redactor.redact_text(&self.message)
         };
-        self.display_message = truncate_error_text(&self.message, MAX_PROVIDER_ERROR_BODY_CHARS);
+        self.display_message = truncate_error_text_with_len(
+            &self.message,
+            self.message_utf16_len,
+            MAX_PROVIDER_ERROR_BODY_CHARS,
+        );
         self.reason = self
             .reason
             .as_deref()
@@ -1392,17 +1444,12 @@ fn classify_rate_limit(error: &ParsedProviderError, headers: &HeaderRecord) -> R
         .get("retry-after")
         .map_or(f64::NAN, crate::text::js_number_from_str);
     let wait = (retry_after.is_finite() && retry_after >= 0.0).then_some(retry_after);
-    let allowance_message = regex_is_match(&ALLOWANCE_MESSAGE, &error.message);
-    let sanitized_match = sanitized_rate_limit(&error.message);
-    let sanitized = sanitized_match.is_some();
-    let sanitized_limit = sanitized_match
-        .and_then(|captures| captures.get(1).map(|capture| capture.as_str().to_owned()));
+    let allowance_message = error.facts.allowance_message;
+    let sanitized = error.facts.sanitized_rate_limit;
     // A tier-upgrade text with no retry time is Google's zero-limit answer
     // for a model or feature outside the plan.
-    let upgrade_only = error.message.contains("Please upgrade your tier")
-        && !error.message.contains("Please retry in")
-        && wait.is_none();
-    if sanitized_limit.as_deref() == Some("0")
+    let upgrade_only = error.facts.upgrade_tier && !error.facts.retry_in && wait.is_none();
+    if error.facts.sanitized_limit_zero
         || (!allowance_message && (error.quota_limit == Some(0.0) || upgrade_only))
     {
         return RateLimit::NotOnPlan;
@@ -1421,7 +1468,7 @@ fn classify_rate_limit(error: &ParsedProviderError, headers: &HeaderRecord) -> R
 }
 
 fn hint_for(status: u16, error: &ParsedProviderError, model_id: &str) -> Option<String> {
-    if status == 400 && regex_is_match(&NOT_SUPPORTED_FOR_QUOTA, &error.message) {
+    if status == 400 && error.facts.not_supported_for_quota {
         return Some(not_on_plan(model_id));
     }
     if status == 401 {
@@ -1429,13 +1476,13 @@ fn hint_for(status: u16, error: &ParsedProviderError, model_id: &str) -> Option<
     }
     if status == 403
         && (error.reason.as_deref() == Some("ACCESS_TOKEN_SCOPE_INSUFFICIENT")
-            || regex_is_match(&INSUFFICIENT_AUTHENTICATION_SCOPES, &error.message))
+            || error.facts.insufficient_authentication_scopes)
     {
         return Some(SIGN_IN_AGAIN.to_owned());
     }
     if status == 403
         && (error.reason.as_deref() == Some("SERVICE_DISABLED")
-            || regex_is_match(&OAUTH_CLIENT_NOT_AUTHORIZED, &error.message))
+            || error.facts.oauth_client_not_authorized)
     {
         return Some(String::from(
             "The Google AI Ultra plan is currently unavailable in Pi.",
@@ -1466,15 +1513,23 @@ fn parse_error_body_scan(
     if scan.facts.valid
         && let Some(message) = &scan.facts.message
     {
-        return ParsedProviderError::new(
+        let mut parsed = ParsedProviderError::new(
             message.text.clone(),
             scan.facts.reason.clone(),
             scan.facts.quota_limit,
             scan.facts.quota_allowance,
             message.truncated,
+            message.utf16_len,
         );
+        parsed.facts = scan.facts.message_facts;
+        return parsed;
     }
-    ParsedProviderError::new(js_trim(&scan.prefix).to_owned(), None, None, false, true)
+    let fallback_text = js_trim(&scan.prefix).to_owned();
+    let fallback_len = crate::text::js_len(&fallback_text);
+    let mut fallback =
+        ParsedProviderError::new(fallback_text, None, None, false, true, fallback_len);
+    fallback.facts = scan.facts.body_facts;
+    fallback
 }
 
 fn parse_error_body(body: &str) -> ParsedProviderError {
@@ -1487,7 +1542,11 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
             .find_map(|line| line.strip_prefix("data:").map(js_trim))
             .map(str::to_owned)
     };
-    let fallback = || ParsedProviderError::new(trimmed.to_owned(), None, None, false, false);
+    let fallback = || {
+        let message = trimmed.to_owned();
+        let len = crate::text::js_len(&message);
+        ParsedProviderError::new(message, None, None, false, false, len)
+    };
     let Ok(parsed) = crate::json::from_str::<Value>(&json_text.unwrap_or_default()) else {
         return fallback();
     };
@@ -1544,12 +1603,15 @@ fn parse_error_body(body: &str) -> ParsedProviderError {
             _ => None,
         })
         .filter(|value| value.is_finite());
+    let message = message.to_owned();
+    let message_len = crate::text::js_len(&message);
     ParsedProviderError::new(
-        message.to_owned(),
+        message,
         reason,
         limit,
         violation.is_some_and(is_allowance_violation),
         false,
+        message_len,
     )
 }
 
@@ -1558,12 +1620,6 @@ fn is_allowance_violation(violation: &Value) -> bool {
         .get("quotaId")
         .and_then(Value::as_str)
         .is_some_and(quota_id_is_allowance)
-}
-
-fn sanitized_rate_limit(text: &str) -> Option<regex::Captures<'_>> {
-    SANITIZED_RATE_LIMIT
-        .as_ref()
-        .and_then(|regex| regex.captures(text))
 }
 
 fn format_quota_duration(seconds: f64) -> String {
@@ -1582,26 +1638,3 @@ fn format_quota_duration(seconds: f64) -> String {
     }
     format!("{minutes_text}m")
 }
-
-fn regex_is_match(regex: &std::sync::LazyLock<Option<Regex>>, text: &str) -> bool {
-    regex.as_ref().is_some_and(|regex| regex.is_match(text))
-}
-
-static ALLOWANCE_MESSAGE: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
-    compile_i_patterns(&[r"reached (?:your monthly|today's) .*?(?:allowance|limit)"])
-});
-static SANITIZED_RATE_LIMIT: std::sync::LazyLock<Option<Regex>> = std::sync::LazyLock::new(|| {
-    compile_i_patterns(&[
-        r"rate limit exceeded(?: for model \S+)? \((?:limit: (\d+) )?(?:tokens|requests|usage|allowance) per (?:month|day)\)",
-    ])
-});
-static NOT_SUPPORTED_FOR_QUOTA: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| {
-        compile_i_patterns(&[
-            r"not supported for per-user quota|(?:isn't|aren't) supported for this request",
-        ])
-    });
-static INSUFFICIENT_AUTHENTICATION_SCOPES: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| compile_i_patterns(&[r"insufficient authentication scopes"]));
-static OAUTH_CLIENT_NOT_AUTHORIZED: std::sync::LazyLock<Option<Regex>> =
-    std::sync::LazyLock::new(|| compile_i_patterns(&[r"oauth client is not authorized"]));

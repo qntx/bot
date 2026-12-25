@@ -1,6 +1,7 @@
 //! Bounded streaming extraction of the Google RPC error fields used by
 //! the Interactions error classifier.
 
+use std::collections::VecDeque;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -9,14 +10,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::http::client::SendError;
 use crate::http::error_body::MAX_PROVIDER_ERROR_BODY_CHARS;
-use crate::text::{js_number_from_str, js_trim};
+use crate::text::{is_js_whitespace, js_number_from_str, js_trim};
 
 const MAX_DEPTH: usize = 64;
 const KEY_CAP: usize = 256;
 const FACT_CAP: usize = 1024;
-const MESSAGE_CAP: usize = MAX_PROVIDER_ERROR_BODY_CHARS * 2;
+const MESSAGE_CAP: usize = MAX_PROVIDER_ERROR_BODY_CHARS * 3 + 3;
 const PRIMITIVE_CAP: usize = 128;
-const MAX_STORED_VIOLATIONS: usize = 16;
+
+/// JSON's four structural whitespace bytes — unlike ECMAScript trim
+/// whitespace, form feed and vertical tab are invalid here.
+const fn is_json_whitespace(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
+}
 
 /// The bounded result of reading an error response body.
 pub(crate) struct ErrorBodyScan {
@@ -41,14 +47,20 @@ pub(crate) struct ErrorJsonFacts {
     pub(crate) quota_allowance: bool,
     /// The selected quota value as a finite JavaScript number.
     pub(crate) quota_limit: Option<f64>,
-    /// Whether a quota violation was present.
-    pub(crate) quota_present: bool,
+    /// Classification facts for the decoded `error.message`, scanned over
+    /// its complete contents even when only a prefix is retained.
+    pub(crate) message_facts: MessageFacts,
+    /// Classification facts for the complete decoded body. Upstream falls
+    /// back to the whole trimmed body whenever no `error.message` parses.
+    pub(crate) body_facts: MessageFacts,
 }
 
 /// A bounded string and whether its end was outside the retained prefix.
 pub(crate) struct ScannedText {
     pub(crate) text: String,
     pub(crate) truncated: bool,
+    /// Complete decoded length in JavaScript UTF-16 units.
+    pub(crate) utf16_len: usize,
 }
 
 /// Read the complete error body with constant memory, retaining only the
@@ -137,8 +149,10 @@ struct Container {
 struct DetailScan {
     detail_type: Option<String>,
     reason: Option<String>,
-    violations: Vec<ViolationScan>,
-    violations_truncated: bool,
+    /// Upstream's selected violation: the first allowance violation when
+    /// one occurs anywhere in the list, otherwise the first violation.
+    selected_violation: Option<ViolationScan>,
+    selected_is_allowance: bool,
 }
 
 #[derive(Default)]
@@ -187,6 +201,12 @@ struct OpenString {
     cap: usize,
     truncated: bool,
     escape: Escape,
+    /// A high surrogate from `\uD800`–`\uDBFF`, waiting for the next
+    /// decoded unit. Rust strings cannot hold a lone half; a pair combines
+    /// into its scalar and any other continuation emits U+FFFD.
+    pending_high_surrogate: Option<u32>,
+    message_scan: Option<MessageScan>,
+    utf16_len: usize,
 }
 
 impl OpenString {
@@ -207,10 +227,21 @@ impl OpenString {
             cap,
             truncated: false,
             escape: Escape::None,
+            pending_high_surrogate: None,
+            message_scan: matches!(capture, Capture::ErrorMessage).then(MessageScan::new),
+            utf16_len: 0,
         }
     }
 
     fn push_byte(&mut self, byte: u8) {
+        if byte & 0xC0 != 0x80 {
+            self.utf16_len = self
+                .utf16_len
+                .saturating_add(if byte >= 0xF0 { 2 } else { 1 });
+        }
+        if let Some(scan) = &mut self.message_scan {
+            scan.feed_byte(byte);
+        }
         if self.bytes.len() < self.cap {
             self.bytes.push(byte);
         } else {
@@ -218,18 +249,63 @@ impl OpenString {
         }
     }
 
-    fn push_char(&mut self, character: char) {
+    fn push_raw_char(&mut self, character: char) {
         let mut encoded = [0; 4];
         for byte in character.encode_utf8(&mut encoded).as_bytes() {
             self.push_byte(*byte);
         }
     }
 
-    fn finish(self) -> ScannedText {
-        ScannedText {
-            text: String::from_utf8_lossy(&self.bytes).into_owned(),
-            truncated: self.truncated,
+    fn flush_pending_surrogate(&mut self) {
+        if self.pending_high_surrogate.take().is_some() {
+            self.push_raw_char('\u{FFFD}');
         }
+    }
+
+    /// Push one non-surrogate decoded character, first completing any
+    /// pending high surrogate as a lone half.
+    fn push_decoded_char(&mut self, character: char) {
+        self.flush_pending_surrogate();
+        self.push_raw_char(character);
+    }
+
+    /// Push one decoded UTF-16 unit from a `\uXXXX` escape. Adjacent
+    /// high/low halves combine exactly as JSON.parse's UTF-16 string does.
+    fn push_unicode_unit(&mut self, value: u32) {
+        if (0xD800..0xDC00).contains(&value) {
+            if self.pending_high_surrogate.replace(value).is_some() {
+                self.push_raw_char('\u{FFFD}');
+            }
+            return;
+        }
+        if (0xDC00..0xE000).contains(&value) {
+            if let Some(high) = self.pending_high_surrogate.take() {
+                let combined = 0x1_0000 + ((high - 0xD800) << 10) + (value - 0xDC00);
+                if let Some(character) = char::from_u32(combined) {
+                    self.push_raw_char(character);
+                }
+            } else {
+                self.push_raw_char('\u{FFFD}');
+            }
+            return;
+        }
+        self.flush_pending_surrogate();
+        if let Some(character) = char::from_u32(value) {
+            self.push_raw_char(character);
+        }
+    }
+
+    fn finish(mut self) -> (ScannedText, Option<MessageFacts>) {
+        self.flush_pending_surrogate();
+        let facts = self.message_scan.as_mut().map(MessageScan::finish);
+        (
+            ScannedText {
+                text: String::from_utf8_lossy(&self.bytes).into_owned(),
+                truncated: self.truncated,
+                utf16_len: self.utf16_len,
+            },
+            facts,
+        )
     }
 }
 
@@ -237,6 +313,565 @@ struct OpenPrimitive {
     text: String,
     capture: Capture,
     truncated: bool,
+}
+
+/// Boolean facts of the classification text upstream tests with regular
+/// expressions and exact substring searches.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct MessageFacts {
+    pub(crate) allowance_message: bool,
+    pub(crate) sanitized_rate_limit: bool,
+    pub(crate) sanitized_limit_zero: bool,
+    pub(crate) upgrade_tier: bool,
+    pub(crate) retry_in: bool,
+    pub(crate) not_supported_for_quota: bool,
+    pub(crate) insufficient_authentication_scopes: bool,
+    pub(crate) oauth_client_not_authorized: bool,
+}
+
+const TEXT_TAIL_CAP: usize = 64;
+
+struct ByteTail {
+    bytes: VecDeque<u8>,
+}
+
+impl ByteTail {
+    fn new() -> Self {
+        Self {
+            bytes: VecDeque::with_capacity(TEXT_TAIL_CAP),
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        if self.bytes.len() == TEXT_TAIL_CAP {
+            self.bytes.pop_front();
+        }
+        self.bytes.push_back(byte);
+    }
+
+    fn ends_with(&self, pattern: &[u8], insensitive: bool) -> bool {
+        if self.bytes.len() < pattern.len() {
+            return false;
+        }
+        let start = self.bytes.len() - pattern.len();
+        pattern.iter().enumerate().all(|(offset, &expected)| {
+            let actual = self.bytes.get(start + offset).copied().unwrap_or(0);
+            if insensitive {
+                actual.to_ascii_lowercase() == expected
+            } else {
+                actual == expected
+            }
+        })
+    }
+}
+
+impl MessageFacts {
+    /// Scan a complete in-memory classification text through the same
+    /// streaming matcher used for over-cap bodies.
+    pub(crate) fn scan(text: &str) -> Self {
+        let mut scan = MessageScan::new();
+        for &byte in text.as_bytes() {
+            scan.feed_byte(byte);
+        }
+        scan.finish()
+    }
+}
+
+/// Constant-memory matcher for the fixed upstream message patterns. It is
+/// intentionally specialized: a general streaming capture-regex engine would
+/// be much larger, while the only capture used upstream is whether the first
+/// sanitized rate-limit match has exactly `limit: 0`.
+struct MessageScan {
+    tail: ByteTail,
+    position: u64,
+    allowance_prefix_seen: bool,
+    allowance_message: bool,
+    upgrade_tier: bool,
+    retry_in: bool,
+    not_supported_for_quota: bool,
+    insufficient_authentication_scopes: bool,
+    oauth_client_not_authorized: bool,
+    sanitized: SanitizedRateLimitScan,
+}
+
+impl MessageScan {
+    fn new() -> Self {
+        Self {
+            tail: ByteTail::new(),
+            position: 0,
+            allowance_prefix_seen: false,
+            allowance_message: false,
+            upgrade_tier: false,
+            retry_in: false,
+            not_supported_for_quota: false,
+            insufficient_authentication_scopes: false,
+            oauth_client_not_authorized: false,
+            sanitized: SanitizedRateLimitScan::new(),
+        }
+    }
+
+    fn feed_byte(&mut self, byte: u8) {
+        self.tail.push(byte);
+        self.upgrade_tier |= self.tail.ends_with(b"Please upgrade your tier", false);
+        self.retry_in |= self.tail.ends_with(b"Please retry in", false);
+        self.insufficient_authentication_scopes |= self
+            .tail
+            .ends_with(b"insufficient authentication scopes", true);
+        self.oauth_client_not_authorized |=
+            self.tail.ends_with(b"oauth client is not authorized", true);
+        self.not_supported_for_quota |= self
+            .tail
+            .ends_with(b"not supported for per-user quota", true)
+            || self
+                .tail
+                .ends_with(b"isn't supported for this request", true)
+            || self
+                .tail
+                .ends_with(b"aren't supported for this request", true);
+
+        if self.line_terminator_at_tail() {
+            self.allowance_prefix_seen = false;
+        } else {
+            self.allowance_prefix_seen |= self.tail.ends_with(b"reached your monthly ", true)
+                || self.tail.ends_with(b"reached today's ", true);
+            self.allowance_message |= self.allowance_prefix_seen
+                && (self.tail.ends_with(b"allowance", true) || self.tail.ends_with(b"limit", true));
+        }
+
+        self.sanitized.feed_byte(byte, self.position);
+        self.position = self.position.saturating_add(1);
+    }
+
+    fn line_terminator_at_tail(&self) -> bool {
+        self.tail.ends_with(b"\n", false)
+            || self.tail.ends_with(b"\r", false)
+            || self.tail.ends_with(&[0xE2, 0x80, 0xA8], false)
+            || self.tail.ends_with(&[0xE2, 0x80, 0xA9], false)
+    }
+
+    fn finish(&mut self) -> MessageFacts {
+        let (sanitized_rate_limit, sanitized_limit_zero) = self.sanitized.finish();
+        MessageFacts {
+            allowance_message: self.allowance_message,
+            sanitized_rate_limit,
+            sanitized_limit_zero,
+            upgrade_tier: self.upgrade_tier,
+            retry_in: self.retry_in,
+            not_supported_for_quota: self.not_supported_for_quota,
+            insufficient_authentication_scopes: self.insufficient_authentication_scopes,
+            oauth_client_not_authorized: self.oauth_client_not_authorized,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SanitizedState {
+    Prefix {
+        index: usize,
+        start: u64,
+    },
+    AfterPrefix {
+        start: u64,
+    },
+    ModelIntro {
+        index: usize,
+        start: u64,
+    },
+    ModelStart {
+        start: u64,
+    },
+    ModelToken {
+        start: u64,
+    },
+    EndedSpace {
+        start: u64,
+    },
+    AfterOpen {
+        start: u64,
+    },
+    LimitIntro {
+        index: usize,
+        start: u64,
+    },
+    DigitsStart {
+        start: u64,
+    },
+    Digits {
+        start: u64,
+        exact_zero: bool,
+    },
+    AfterDigits {
+        start: u64,
+        exact_zero: bool,
+    },
+    Unit {
+        unit: usize,
+        index: usize,
+        start: u64,
+        exact_zero: bool,
+    },
+    Per {
+        index: usize,
+        start: u64,
+        exact_zero: bool,
+    },
+    PeriodStart {
+        start: u64,
+        exact_zero: bool,
+    },
+    Period {
+        period: usize,
+        index: usize,
+        start: u64,
+        exact_zero: bool,
+    },
+    Close {
+        start: u64,
+        exact_zero: bool,
+    },
+}
+
+impl SanitizedState {
+    fn key(self) -> (u8, usize, usize, bool) {
+        match self {
+            Self::Prefix { index, .. } => (0, index, 0, false),
+            Self::AfterPrefix { .. } => (1, 0, 0, false),
+            Self::ModelIntro { index, .. } => (2, index, 0, false),
+            Self::ModelStart { .. } => (3, 0, 0, false),
+            Self::ModelToken { .. } => (4, 0, 0, false),
+            Self::EndedSpace { .. } => (5, 0, 0, false),
+            Self::AfterOpen { .. } => (6, 0, 0, false),
+            Self::LimitIntro { index, .. } => (7, index, 0, false),
+            Self::DigitsStart { .. } => (8, 0, 0, false),
+            Self::Digits { exact_zero, .. } => (9, 0, 0, exact_zero),
+            Self::AfterDigits { exact_zero, .. } => (10, 0, 0, exact_zero),
+            Self::Unit {
+                unit,
+                index,
+                exact_zero,
+                ..
+            } => (11, unit, index, exact_zero),
+            Self::Per {
+                index, exact_zero, ..
+            } => (12, index, 0, exact_zero),
+            Self::PeriodStart { exact_zero, .. } => (13, 0, 0, exact_zero),
+            Self::Period {
+                period,
+                index,
+                exact_zero,
+                ..
+            } => (14, period, index, exact_zero),
+            Self::Close { exact_zero, .. } => (15, 0, 0, exact_zero),
+        }
+    }
+
+    fn start(self) -> u64 {
+        match self {
+            Self::Prefix { start, .. }
+            | Self::AfterPrefix { start }
+            | Self::ModelIntro { start, .. }
+            | Self::ModelStart { start }
+            | Self::ModelToken { start }
+            | Self::EndedSpace { start }
+            | Self::AfterOpen { start }
+            | Self::LimitIntro { start, .. }
+            | Self::DigitsStart { start }
+            | Self::Digits { start, .. }
+            | Self::AfterDigits { start, .. }
+            | Self::Unit { start, .. }
+            | Self::Per { start, .. }
+            | Self::PeriodStart { start, .. }
+            | Self::Period { start, .. }
+            | Self::Close { start, .. } => start,
+        }
+    }
+}
+
+/// Streaming NFA for upstream's one capture-bearing message regex:
+/// `rate limit exceeded(?: for model \S+)? \((?:limit: (\d+) )?(?:tokens|requests|usage|allowance) per (?:month|day)\)`.
+/// Candidates with identical NFA states collapse to their earliest start,
+/// preserving leftmost-match semantics without retaining the text.
+struct SanitizedRateLimitScan {
+    states: Vec<SanitizedState>,
+    scratch: Vec<SanitizedState>,
+    best: Option<(u64, bool)>,
+}
+
+impl SanitizedRateLimitScan {
+    fn new() -> Self {
+        Self {
+            states: Vec::new(),
+            scratch: Vec::new(),
+            best: None,
+        }
+    }
+
+    fn feed_byte(&mut self, byte: u8, position: u64) {
+        let lower = byte.to_ascii_lowercase();
+        let states = std::mem::take(&mut self.states);
+        for state in states {
+            self.advance(state, lower, byte);
+        }
+        if lower == b'r' {
+            Self::push_state(
+                &mut self.scratch,
+                SanitizedState::Prefix {
+                    index: 1,
+                    start: position,
+                },
+            );
+        }
+        self.states = std::mem::take(&mut self.scratch);
+    }
+
+    fn push_state(states: &mut Vec<SanitizedState>, state: SanitizedState) {
+        if let Some(existing) = states
+            .iter_mut()
+            .find(|existing| existing.key() == state.key())
+        {
+            if state.start() < existing.start() {
+                *existing = state;
+            }
+        } else {
+            states.push(state);
+        }
+    }
+
+    fn push_unit_start(states: &mut Vec<SanitizedState>, lower: u8, start: u64, exact_zero: bool) {
+        const UNITS: [&[u8]; 4] = [b"tokens", b"requests", b"usage", b"allowance"];
+        for (unit, text) in UNITS.iter().enumerate() {
+            if lower == text[0] {
+                Self::push_state(
+                    states,
+                    SanitizedState::Unit {
+                        unit,
+                        index: 1,
+                        start,
+                        exact_zero,
+                    },
+                );
+            }
+        }
+    }
+
+    fn advance(&mut self, state: SanitizedState, lower: u8, byte: u8) {
+        const PREFIX: &[u8] = b"rate limit exceeded";
+        const MODEL_INTRO: &[u8] = b" for model ";
+        const LIMIT_INTRO: &[u8] = b"limit: ";
+        const PER: &[u8] = b" per ";
+        const PERIODS: [&[u8]; 2] = [b"month", b"day"];
+        const UNITS: [&[u8]; 4] = [b"tokens", b"requests", b"usage", b"allowance"];
+        let states = &mut self.scratch;
+        match state {
+            SanitizedState::Prefix { index, start } => {
+                if lower == PREFIX[index] {
+                    if index + 1 == PREFIX.len() {
+                        Self::push_state(states, SanitizedState::AfterPrefix { start });
+                    } else {
+                        Self::push_state(
+                            states,
+                            SanitizedState::Prefix {
+                                index: index + 1,
+                                start,
+                            },
+                        );
+                    }
+                }
+            }
+            SanitizedState::AfterPrefix { start } => {
+                if lower == b' ' {
+                    Self::push_state(states, SanitizedState::EndedSpace { start });
+                    Self::push_state(states, SanitizedState::ModelIntro { index: 1, start });
+                }
+            }
+            SanitizedState::ModelIntro { index, start } => {
+                if lower == MODEL_INTRO[index] {
+                    if index + 1 == MODEL_INTRO.len() {
+                        Self::push_state(states, SanitizedState::ModelStart { start });
+                    } else {
+                        Self::push_state(
+                            states,
+                            SanitizedState::ModelIntro {
+                                index: index + 1,
+                                start,
+                            },
+                        );
+                    }
+                }
+            }
+            SanitizedState::ModelStart { start } => {
+                if !is_ascii_js_whitespace(byte) {
+                    Self::push_state(states, SanitizedState::ModelToken { start });
+                }
+            }
+            SanitizedState::ModelToken { start } => {
+                if !is_ascii_js_whitespace(byte) {
+                    Self::push_state(states, SanitizedState::ModelToken { start });
+                } else if byte == b' ' {
+                    Self::push_state(states, SanitizedState::EndedSpace { start });
+                }
+            }
+            SanitizedState::EndedSpace { start } => {
+                if lower == b'(' {
+                    Self::push_state(states, SanitizedState::AfterOpen { start });
+                }
+            }
+            SanitizedState::AfterOpen { start } => {
+                if lower == b'l' {
+                    Self::push_state(states, SanitizedState::LimitIntro { index: 1, start });
+                }
+                Self::push_unit_start(states, lower, start, false);
+            }
+            SanitizedState::LimitIntro { index, start } => {
+                if lower == LIMIT_INTRO[index] {
+                    if index + 1 == LIMIT_INTRO.len() {
+                        Self::push_state(states, SanitizedState::DigitsStart { start });
+                    } else {
+                        Self::push_state(
+                            states,
+                            SanitizedState::LimitIntro {
+                                index: index + 1,
+                                start,
+                            },
+                        );
+                    }
+                }
+            }
+            SanitizedState::DigitsStart { start } => {
+                if byte.is_ascii_digit() {
+                    Self::push_state(
+                        states,
+                        SanitizedState::Digits {
+                            start,
+                            exact_zero: byte == b'0',
+                        },
+                    );
+                }
+            }
+            SanitizedState::Digits { start, exact_zero } => {
+                if byte.is_ascii_digit() {
+                    Self::push_state(
+                        states,
+                        SanitizedState::Digits {
+                            start,
+                            exact_zero: false,
+                        },
+                    );
+                } else if byte == b' ' {
+                    Self::push_state(states, SanitizedState::AfterDigits { start, exact_zero });
+                }
+            }
+            SanitizedState::AfterDigits { start, exact_zero } => {
+                Self::push_unit_start(states, lower, start, exact_zero)
+            }
+            SanitizedState::Unit {
+                unit,
+                index,
+                start,
+                exact_zero,
+            } => {
+                let literal = UNITS[unit];
+                if lower == literal[index] {
+                    if index + 1 == literal.len() {
+                        Self::push_state(
+                            states,
+                            SanitizedState::Per {
+                                index: 0,
+                                start,
+                                exact_zero,
+                            },
+                        );
+                    } else {
+                        Self::push_state(
+                            states,
+                            SanitizedState::Unit {
+                                unit,
+                                index: index + 1,
+                                start,
+                                exact_zero,
+                            },
+                        );
+                    }
+                }
+            }
+            SanitizedState::Per {
+                index,
+                start,
+                exact_zero,
+            } => {
+                if lower == PER[index] {
+                    if index + 1 == PER.len() {
+                        Self::push_state(states, SanitizedState::PeriodStart { start, exact_zero });
+                    } else {
+                        Self::push_state(
+                            states,
+                            SanitizedState::Per {
+                                index: index + 1,
+                                start,
+                                exact_zero,
+                            },
+                        );
+                    }
+                }
+            }
+            SanitizedState::PeriodStart { start, exact_zero } => {
+                for (period, text) in PERIODS.iter().enumerate() {
+                    if lower == text[0] {
+                        Self::push_state(
+                            states,
+                            SanitizedState::Period {
+                                period,
+                                index: 1,
+                                start,
+                                exact_zero,
+                            },
+                        );
+                    }
+                }
+            }
+            SanitizedState::Period {
+                period,
+                index,
+                start,
+                exact_zero,
+            } => {
+                let literal = PERIODS[period];
+                if lower == literal[index] {
+                    if index + 1 == literal.len() {
+                        Self::push_state(states, SanitizedState::Close { start, exact_zero });
+                    } else {
+                        Self::push_state(
+                            states,
+                            SanitizedState::Period {
+                                period,
+                                index: index + 1,
+                                start,
+                                exact_zero,
+                            },
+                        );
+                    }
+                }
+            }
+            SanitizedState::Close { start, exact_zero } => {
+                if lower == b')' {
+                    let replace = self.best.is_none_or(|(best_start, best_zero)| {
+                        start < best_start || (start == best_start && exact_zero && !best_zero)
+                    });
+                    if replace {
+                        self.best = Some((start, exact_zero));
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(&self) -> (bool, bool) {
+        self.best.map_or((false, false), |(_, zero)| (true, zero))
+    }
+}
+
+fn is_ascii_js_whitespace(byte: u8) -> bool {
+    matches!(byte, b'\t' | b'\n' | 0x0B | 0x0C | b'\r' | b' ')
 }
 
 /// Whether the wire body itself is JSON or an SSE-like text body whose
@@ -254,6 +889,11 @@ enum InputMode {
 struct ErrorInputScanner {
     mode: InputMode,
     json: ErrorJsonScanner,
+    body_scan: MessageScan,
+    /// Bytes of one possibly multi-byte UTF-8 character at the start of
+    /// the body. Upstream decodes the body before `trim()`, so a split
+    /// Unicode whitespace character must not decide the input mode early.
+    prefix_pending: Vec<u8>,
     at_line_start: bool,
     data_prefix: usize,
     in_data: bool,
@@ -261,10 +901,12 @@ struct ErrorInputScanner {
 }
 
 impl ErrorInputScanner {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             mode: InputMode::Undecided,
             json: ErrorJsonScanner::new(),
+            body_scan: MessageScan::new(),
+            prefix_pending: Vec::new(),
             at_line_start: true,
             data_prefix: 0,
             in_data: false,
@@ -273,6 +915,9 @@ impl ErrorInputScanner {
     }
 
     fn feed(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.body_scan.feed_byte(byte);
+        }
         if self.mode == InputMode::Json {
             self.json.feed(bytes);
             return;
@@ -284,20 +929,58 @@ impl ErrorInputScanner {
 
     fn feed_byte(&mut self, byte: u8) {
         if self.mode == InputMode::Undecided {
-            if byte.is_ascii_whitespace() {
+            self.prefix_pending.push(byte);
+            if self.prefix_character_incomplete() {
                 return;
             }
-            if byte == b'{' || byte == b'[' {
-                self.mode = InputMode::Json;
-                self.json.feed(&[byte]);
-                return;
-            }
-            self.mode = InputMode::Sse;
+            self.resolve_prefix_character();
+            return;
         }
         if self.mode == InputMode::Json {
             self.json.feed(&[byte]);
         } else {
             self.feed_sse_byte(byte);
+        }
+    }
+
+    /// Whether the pending leading bytes cannot yet decide whether they
+    /// form one whitespace character. Valid UTF-8 sequences are at most
+    /// four bytes; invalid input is a non-whitespace replacement character
+    /// upstream and becomes decidable once its sequence length is known.
+    fn prefix_character_incomplete(&self) -> bool {
+        let Some(&first) = self.prefix_pending.first() else {
+            return false;
+        };
+        let expected = match first {
+            0x00..=0x7f => 1,
+            0xc2..=0xdf => 2,
+            0xe0..=0xef => 3,
+            0xf0..=0xf4 => 4,
+            _ => 1,
+        };
+        self.prefix_pending.len() < expected
+    }
+
+    /// Consume one complete leading character. ECMAScript whitespace is
+    /// trim input and never reaches the JSON/SSE extractor; the first
+    /// other character selects upstream's JSON versus SSE-line path.
+    fn resolve_prefix_character(&mut self) {
+        let pending = std::mem::take(&mut self.prefix_pending);
+        if std::str::from_utf8(&pending)
+            .ok()
+            .and_then(|text| text.chars().next())
+            .is_some_and(is_js_whitespace)
+        {
+            return;
+        }
+        if pending.first() == Some(&b'{') || pending.first() == Some(&b'[') {
+            self.mode = InputMode::Json;
+            self.json.feed(&pending);
+        } else {
+            self.mode = InputMode::Sse;
+            for byte in pending {
+                self.feed_sse_byte(byte);
+            }
         }
     }
 
@@ -332,8 +1015,19 @@ impl ErrorInputScanner {
         }
     }
 
-    fn finish(self) -> ErrorJsonFacts {
-        self.json.finish()
+    fn finish(mut self) -> ErrorJsonFacts {
+        if self.mode == InputMode::Undecided && !self.prefix_pending.is_empty() {
+            // An incomplete trailing sequence decodes as U+FFFD upstream:
+            // non-whitespace input that cannot be JSON.
+            self.mode = InputMode::Sse;
+            let pending = std::mem::take(&mut self.prefix_pending);
+            for byte in pending {
+                self.feed_sse_byte(byte);
+            }
+        }
+        let mut facts = self.json.finish();
+        facts.body_facts = self.body_scan.finish();
+        facts
     }
 }
 
@@ -344,11 +1038,12 @@ struct ErrorJsonScanner {
     primitive: Option<OpenPrimitive>,
     invalid: bool,
     facts: ErrorJsonFacts,
+    error_info_detail_seen: bool,
     quota_detail_seen: bool,
 }
 
 impl ErrorJsonScanner {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             state: State::Start,
             stack: Vec::new(),
@@ -361,8 +1056,10 @@ impl ErrorJsonScanner {
                 reason: None,
                 quota_allowance: false,
                 quota_limit: None,
-                quota_present: false,
+                message_facts: MessageFacts::default(),
+                body_facts: MessageFacts::default(),
             },
+            error_info_detail_seen: false,
             quota_detail_seen: false,
         }
     }
@@ -399,7 +1096,7 @@ impl ErrorJsonScanner {
         if self.primitive.is_some() {
             return self.step_primitive(byte);
         }
-        if byte.is_ascii_whitespace() {
+        if is_json_whitespace(byte) {
             return true;
         }
         match self.state {
@@ -616,18 +1313,21 @@ impl ErrorJsonScanner {
                 b'"' => closed = true,
                 b'\\' => open.escape = Escape::Start,
                 0..=0x1F => self.invalid = true,
-                _ => open.push_byte(byte),
+                _ => {
+                    open.flush_pending_surrogate();
+                    open.push_byte(byte);
+                }
             },
             Escape::Start => {
                 match byte {
-                    b'"' => open.push_char('"'),
-                    b'\\' => open.push_char('\\'),
-                    b'/' => open.push_char('/'),
-                    b'b' => open.push_char('\u{0008}'),
-                    b'f' => open.push_char('\u{000C}'),
-                    b'n' => open.push_char('\n'),
-                    b'r' => open.push_char('\r'),
-                    b't' => open.push_char('\t'),
+                    b'"' => open.push_decoded_char('"'),
+                    b'\\' => open.push_decoded_char('\\'),
+                    b'/' => open.push_decoded_char('/'),
+                    b'b' => open.push_decoded_char('\u{0008}'),
+                    b'f' => open.push_decoded_char('\u{000C}'),
+                    b'n' => open.push_decoded_char('\n'),
+                    b'r' => open.push_decoded_char('\r'),
+                    b't' => open.push_decoded_char('\t'),
                     b'u' => {
                         open.escape = Escape::Unicode {
                             value: 0,
@@ -648,8 +1348,7 @@ impl ErrorJsonScanner {
                 };
                 value = (value << 4) | digit;
                 if digits + 1 == 4 {
-                    let character = char::from_u32(value).unwrap_or('\u{FFFD}');
-                    open.push_char(character);
+                    open.push_unicode_unit(value);
                     open.escape = Escape::None;
                 } else {
                     open.escape = Escape::Unicode {
@@ -670,7 +1369,7 @@ impl ErrorJsonScanner {
     fn finish_string(&mut self, open: OpenString) {
         let key = open.key;
         let capture = open.capture;
-        let text = open.finish();
+        let (text, message_facts) = open.finish();
         if key {
             let parsed = if text.truncated {
                 Key::Other
@@ -685,12 +1384,12 @@ impl ErrorJsonScanner {
             }
             return;
         }
-        self.record_text(capture, text);
+        self.record_text(capture, text, message_facts);
         self.after_value();
     }
 
     fn step_primitive(&mut self, byte: u8) -> bool {
-        if matches!(byte, b',' | b'}' | b']') || byte.is_ascii_whitespace() {
+        if matches!(byte, b',' | b'}' | b']') || is_json_whitespace(byte) {
             self.finish_primitive();
             return false;
         }
@@ -735,9 +1434,17 @@ impl ErrorJsonScanner {
         self.after_value();
     }
 
-    fn record_text(&mut self, capture: Capture, text: ScannedText) {
+    fn record_text(
+        &mut self,
+        capture: Capture,
+        text: ScannedText,
+        message_facts: Option<MessageFacts>,
+    ) {
         match capture {
-            Capture::ErrorMessage => self.facts.message = Some(text),
+            Capture::ErrorMessage => {
+                self.facts.message_facts = message_facts.unwrap_or_default();
+                self.facts.message = Some(text);
+            }
             Capture::DetailType => {
                 if !text.truncated
                     && let Some(detail) = self.nearest_detail()
@@ -791,11 +1498,16 @@ impl ErrorJsonScanner {
     }
 
     fn complete_violation(&mut self, violation: ViolationScan) {
+        let allowance = violation
+            .quota_id
+            .as_deref()
+            .is_some_and(quota_id_is_allowance);
         if let Some(detail) = self.nearest_detail() {
-            if detail.violations.len() < MAX_STORED_VIOLATIONS {
-                detail.violations.push(violation);
-            } else {
-                detail.violations_truncated = true;
+            let replace =
+                detail.selected_violation.is_none() || (!detail.selected_is_allowance && allowance);
+            if replace {
+                detail.selected_violation = Some(violation);
+                detail.selected_is_allowance = allowance;
             }
         }
     }
@@ -804,30 +1516,19 @@ impl ErrorJsonScanner {
         let Some(detail_type) = detail.detail_type else {
             return;
         };
-        if detail_type.ends_with("google.rpc.ErrorInfo")
-            && self.facts.reason.is_none()
-            && detail.reason.is_some()
-        {
-            self.facts.reason = detail.reason;
+        if detail_type.ends_with("google.rpc.ErrorInfo") && !self.error_info_detail_seen {
+            self.error_info_detail_seen = true;
+            if let Some(reason) = detail.reason {
+                self.facts.reason = Some(reason);
+            }
         }
         if !detail_type.ends_with("google.rpc.QuotaFailure") || self.quota_detail_seen {
             return;
         }
         self.quota_detail_seen = true;
-        let violation = detail
-            .violations
-            .iter()
-            .find(|violation| {
-                violation
-                    .quota_id
-                    .as_deref()
-                    .is_some_and(quota_id_is_allowance)
-            })
-            .or_else(|| detail.violations.first());
-        let Some(violation) = violation else {
+        let Some(violation) = detail.selected_violation else {
             return;
         };
-        self.facts.quota_present = true;
         self.facts.quota_allowance = violation
             .quota_id
             .as_deref()
@@ -889,6 +1590,100 @@ mod tests {
 
     #[expect(clippy::panic, reason = "test code asserts freely")]
     #[test]
+    fn message_facts_match_sanitized_rate_limit_capture_semantics() {
+        let zero = MessageFacts::scan("RATE LIMIT EXCEEDED (LIMIT: 0 requests per day)");
+        assert!(zero.sanitized_rate_limit);
+        assert!(zero.sanitized_limit_zero);
+
+        let nonzero = MessageFacts::scan("rate limit exceeded (limit: 5 requests per day)");
+        assert!(nonzero.sanitized_rate_limit);
+        assert!(!nonzero.sanitized_limit_zero);
+
+        let multiple_zeroes =
+            MessageFacts::scan("rate limit exceeded (limit: 00 requests per day)");
+        assert!(multiple_zeroes.sanitized_rate_limit);
+        assert!(!multiple_zeroes.sanitized_limit_zero);
+
+        let model =
+            MessageFacts::scan("rate limit exceeded for model gemini-4-hydrogen (usage per month)");
+        assert!(model.sanitized_rate_limit);
+        assert!(!model.sanitized_limit_zero);
+
+        // `exec` reports the capture of the leftmost overall match. A later
+        // zero-limit match must not reinterpret an earlier nonzero match.
+        let leftmost_nonzero = MessageFacts::scan(
+            "rate limit exceeded (limit: 5 requests per day) rate limit exceeded (limit: 0 requests per day)",
+        );
+        assert!(leftmost_nonzero.sanitized_rate_limit);
+        assert!(!leftmost_nonzero.sanitized_limit_zero);
+
+        let malformed_first = MessageFacts::scan(
+            "rate limit exceeded badly rate limit exceeded (limit: 0 requests per day)",
+        );
+        assert!(malformed_first.sanitized_rate_limit);
+        assert!(malformed_first.sanitized_limit_zero);
+    }
+
+    #[expect(clippy::panic, reason = "test code asserts freely")]
+    #[test]
+    fn message_facts_cross_the_display_cap() {
+        let text = format!(
+            "{} reached your monthly Google AI Ultra allowance in third-party apps.",
+            "x".repeat(MESSAGE_CAP + 100)
+        );
+        assert!(MessageFacts::scan(&text).allowance_message);
+
+        let body = format!(
+            "{{\"error\":{{\"message\":\"{}\"}}}}",
+            format!(
+                "{} reached your monthly Google AI Ultra allowance in third-party apps.",
+                "x".repeat(MESSAGE_CAP + 100)
+            )
+        );
+        let facts = scan_chunks(&body, 17);
+        assert!(facts.valid);
+        assert!(facts.message.as_ref().is_some_and(|text| text.truncated));
+        assert!(facts.message_facts.allowance_message);
+    }
+
+    #[expect(clippy::panic, reason = "test code asserts freely")]
+    #[test]
+    fn scanner_combines_escaped_surrogate_pairs() {
+        let body = "{\"error\":{\"message\":\"\\ud83d\\ude00 ok\"}}";
+        let mut scanner = ErrorInputScanner::new();
+        scanner.feed(body.as_bytes());
+        let facts = scanner.finish();
+        assert!(facts.valid);
+        assert_eq!(
+            facts.message.as_ref().map(|message| message.text.as_str()),
+            Some("😀 ok")
+        );
+    }
+
+    #[test]
+    fn scanner_rejects_form_feed_inside_json() {
+        let body = "{\"error\":\u{c}{\"message\":\"bad\"}}";
+        let mut scanner = ErrorInputScanner::new();
+        scanner.feed(body.as_bytes());
+        assert!(!scanner.finish().valid);
+    }
+
+    #[test]
+    fn scanner_treats_split_unicode_whitespace_as_json_prefix() {
+        let body = "\u{feff}\u{2000}{\"error\":{\"message\":\"unicode\"}}";
+        let mut scanner = ErrorInputScanner::new();
+        for byte in body.as_bytes() {
+            scanner.feed(&[*byte]);
+        }
+        let facts = scanner.finish();
+        assert!(facts.valid);
+        assert_eq!(
+            facts.message.as_ref().map(|message| message.text.as_str()),
+            Some("unicode")
+        );
+    }
+
+    #[test]
     fn scanner_extracts_only_first_sse_data_payload() {
         let body = concat!(
             "event: step.start\n",
@@ -913,6 +1708,42 @@ mod tests {
             Some("Permission denied.")
         );
         assert_eq!(facts.reason.as_deref(), Some("SERVICE_DISABLED"));
+    }
+
+    #[expect(clippy::panic, reason = "test code asserts freely")]
+    #[test]
+    fn scanner_quota_selection_scans_every_violation() {
+        let mut violations = Vec::new();
+        for index in 0..17 {
+            violations.push(format!(
+                "{{\"quotaId\":\"GenerateRequestsPerMinutePerUser\",\"quotaValue\":\"{index}\"}}"
+            ));
+        }
+        violations.push(String::from(
+            "{\"quotaId\":\"GenerateRequestsPerDayPerUserPerProject\",\"quotaValue\":\"7\"}",
+        ));
+        let body = format!(
+            "{{\"error\":{{\"message\":\"quota\",\"details\":[{{\"@type\":\"type.googleapis.com/google.rpc.QuotaFailure\",\"violations\":[{}]}}]}}}}",
+            violations.join(",")
+        );
+        let facts = scan_chunks(&body, 3);
+        assert!(facts.valid);
+        assert!(facts.quota_allowance);
+        assert_eq!(facts.quota_limit, Some(7.0));
+    }
+
+    #[expect(clippy::panic, reason = "test code asserts freely")]
+    #[test]
+    fn scanner_first_errorinfo_detail_wins_without_reason() {
+        let body = concat!(
+            "{\"error\":{\"message\":\"denied\",\"details\":[",
+            "{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\"},",
+            "{\"@type\":\"type.googleapis.com/google.rpc.ErrorInfo\",\"reason\":\"SERVICE_DISABLED\"}",
+            "]}}"
+        );
+        let facts = scan_chunks(body, 2);
+        assert!(facts.valid);
+        assert!(facts.reason.is_none());
     }
 
     #[expect(clippy::panic, reason = "test code asserts freely")]
