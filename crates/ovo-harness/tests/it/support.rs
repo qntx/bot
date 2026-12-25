@@ -112,6 +112,11 @@ impl Workers {
         release
     }
 
+    pub(super) async fn join_driver(&self) {
+        let driver = self.tasks.lock().expect("tasks").remove(0);
+        driver.await.expect("agent driver");
+    }
+
     pub(super) async fn join(&self) {
         let handles = std::mem::take(&mut *self.tasks.lock().expect("tasks"));
         for task in handles {

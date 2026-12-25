@@ -1,19 +1,21 @@
 //! Public session traces under event backpressure.
 
 use std::fmt::Write;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use futures::{FutureExt, Stream, StreamExt};
 use ovo_harness::{AgentSession, NavigateTreeOptions, SessionEvent};
+use ovo_session::{Sources, SystemSources};
 use ovo_testkit::faux::{
     FauxMessageOptions, FauxOptions, FauxResponseStep, FauxTokenSize, faux_assistant_message_with,
     faux_provider, faux_text, faux_tool_call,
 };
 use ovo_tools::{ExecEvent, ExecExit, ExecRequest, ExecRun, Executor};
 use proptest::prelude::*;
-use tokio::sync::Notify;
+use serde_json::Value;
+use tokio::sync::{Notify, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::support::{Workers, bounded, step};
@@ -144,7 +146,14 @@ async fn summary_pressure(navigate: bool) {
         entered.clone(),
     )]);
     let workers = Arc::new(Workers::default());
-    let session = scripted(temp.path(), &faux, Arc::new(Shell), workers.clone()).await;
+    let session = scripted(
+        temp.path(),
+        &faux,
+        Arc::new(Shell),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
     let mut run: Events = if navigate {
         let target = target(&session).await;
         let mut options = NavigateTreeOptions::default();
@@ -276,8 +285,8 @@ async fn scripted(
     faux: &ovo_testkit::faux::FauxProvider,
     executor: Arc<dyn Executor>,
     workers: Arc<Workers>,
+    sources: Arc<dyn Sources>,
 ) -> AgentSession {
-    let sources = super::sources();
     let store = ovo_session::SessionStore::new(cwd.join("agent"), sources.clone());
     let mut manager = store
         .create(
@@ -343,6 +352,7 @@ async fn shell_output_waits_until_cancelled() {
             &provider(),
             Arc::new(Shell),
             Arc::new(Workers::default()),
+            super::sources(),
         )
         .await;
         let mut unread = session.subscribe();
@@ -382,8 +392,16 @@ async fn compaction_end_is_last_during_shell_output() {
                 entered.clone(),
             )]);
             let workers = Arc::new(Workers::default());
-            let session =
-                Arc::new(scripted(temp.path(), &faux, Arc::new(Shell), workers.clone()).await);
+            let session = Arc::new(
+                scripted(
+                    temp.path(),
+                    &faux,
+                    Arc::new(Shell),
+                    workers.clone(),
+                    super::sources(),
+                )
+                .await,
+            );
             let mut run = session.compact(None).await;
             entered.notified().await;
             let writer = session.clone();
@@ -431,7 +449,14 @@ async fn full_commands(close: bool) {
     let temp = tempfile::tempdir().expect("tempdir");
     let faux = deltas();
     let workers = Arc::new(Workers::default());
-    let session = scripted(temp.path(), &faux, Arc::new(Shell), workers.clone()).await;
+    let session = scripted(
+        temp.path(),
+        &faux,
+        Arc::new(Shell),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
     let mut unread = session.subscribe();
     let mut run = support::prompt_run(&session, "full".to_owned(), Vec::new()).await;
     let fast: &mut (dyn Stream<Item = SessionEvent> + Send + Unpin) =
@@ -591,8 +616,16 @@ async fn abort_releases_tool_start_without_execution() {
             let gate = Arc::new(Gate::default());
             gate.release.cancel();
             let workers = Arc::new(Workers::default());
-            let session =
-                Arc::new(scripted(temp.path(), &faux, gate.clone(), workers.clone()).await);
+            let session = Arc::new(
+                scripted(
+                    temp.path(),
+                    &faux,
+                    gate.clone(),
+                    workers.clone(),
+                    super::sources(),
+                )
+                .await,
+            );
             let mut stopped = session.subscribe();
             let mut run = support::prompt_run(&session, "x".repeat(1024 * 1024), vec![]).await;
             // Keep the subscriber exactly full through the assistant's last event.
@@ -778,7 +811,14 @@ async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> u
     faux.append_responses((0..16).map(|_| text_message("done")).collect());
     let gate = Arc::new(Gate::default());
     let workers = Arc::new(Workers::default());
-    let session = scripted(temp.path(), &faux, gate.clone(), workers.clone()).await;
+    let session = scripted(
+        temp.path(),
+        &faux,
+        gate.clone(),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
     let mut model = Model {
         session: &session,
         gate: &gate,
@@ -874,7 +914,14 @@ async fn overlap(hold_reply: bool) {
     let faux = provider();
     let gate = Arc::new(Gate::default());
     let workers = Arc::new(Workers::default());
-    let session = scripted(temp.path(), &faux, gate.clone(), workers.clone()).await;
+    let session = scripted(
+        temp.path(),
+        &faux,
+        gate.clone(),
+        workers.clone(),
+        super::sources(),
+    )
+    .await;
     let entered = Arc::new(Notify::new());
     let reply = CancellationToken::new();
     let ready = entered.clone();
@@ -928,4 +975,144 @@ async fn overlap(hold_reply: bool) {
         "worker still active"
     );
     session.close().await;
+}
+
+#[derive(Default)]
+struct Pause(Mutex<Option<(oneshot::Sender<()>, mpsc::Receiver<()>)>>);
+
+impl Pause {
+    fn arm(&self) -> (oneshot::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (release, resume) = mpsc::channel();
+        *self.0.lock().expect("pause") = Some((entered, resume));
+        (wait, release)
+    }
+
+    fn hit(&self) {
+        let pause = self.0.lock().expect("pause").take();
+        if let Some((entered, resume)) = pause {
+            entered.send(()).expect("announce pause");
+            resume
+                .recv_timeout(Duration::from_secs(5))
+                .expect("release pause");
+        }
+    }
+}
+
+#[derive(Default)]
+struct TestSources {
+    append: Pause,
+}
+
+impl Sources for TestSources {
+    fn now_ms(&self) -> i64 {
+        SystemSources.now_ms()
+    }
+
+    fn random_uuid(&self) -> String {
+        self.append.hit();
+        SystemSources.random_uuid()
+    }
+
+    fn uuid_v7(&self) -> String {
+        SystemSources.uuid_v7()
+    }
+}
+
+fn recorded_answers(faux: &ovo_testkit::faux::FauxProvider) -> Arc<Mutex<Vec<Value>>> {
+    let requests = Arc::default();
+    let answer = serde_json::json!(faux_assistant_message_with(
+        vec![faux_text("ok")],
+        &FauxMessageOptions::default()
+    ));
+    faux.set_responses(support::request_recorder(
+        &vec![answer; 5],
+        &requests,
+        false,
+    ));
+    requests
+}
+
+#[tokio::test]
+async fn enqueue_during_settlement_flush() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for command in [Command::Steer, Command::FollowUp] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let faux = provider();
+            let requests = recorded_answers(&faux);
+            let gate = Arc::new(Gate::default());
+            gate.release.cancel();
+            let sources = Arc::new(TestSources::default());
+            let workers = Arc::new(Workers::default());
+            let session =
+                scripted(temp.path(), &faux, gate, workers.clone(), sources.clone()).await;
+            let post_run = workers.hold_post_run();
+            let mut run = support::prompt_run(&session, "start".to_owned(), vec![]).await;
+            workers.join_driver().await;
+            session
+                .execute_bash(
+                    "shell".to_owned(),
+                    ovo_harness::BashExecutionOptions::default(),
+                )
+                .await
+                .expect("bash");
+            let (entered, release) = sources.append.arm();
+            post_run.send(()).expect("post-run");
+            entered.await.expect("bash append");
+            while !matches!(
+                run.next().await.expect("first end"),
+                SessionEvent::AgentEnd { .. }
+            ) {}
+            let input = "late".to_owned();
+            let error = if command == Command::Steer {
+                session.steer(input, vec![]).await
+            } else {
+                session.follow_up(input, vec![]).await
+            };
+            assert!(error.is_none());
+            release.send(()).expect("resume writer");
+            let events = super::collect(&mut run).await;
+            run.outcome().await.expect("outcome");
+            workers.join().await;
+            assert_eq!(
+                (
+                    requests.lock().expect("requests").len(),
+                    session.pending_message_count()
+                ),
+                (2, 0),
+                "{command:?}"
+            );
+            assert_eq!(
+                requests.lock().expect("requests")[1]["context"]["messages"]
+                    .as_array()
+                    .expect("messages")
+                    .iter()
+                    .filter(|m| m["content"][0]["text"] == "late")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                support::entries_from(&session, 0)
+                    .await
+                    .iter()
+                    .filter(|e| e["message"]["role"] == "bashExecution")
+                    .count(),
+                1
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|e| matches!(e, SessionEvent::AgentSettled { .. }))
+                    .count(),
+                1
+            );
+            assert!(matches!(
+                events.last(),
+                Some(SessionEvent::AgentSettled { aborted: false })
+            ));
+            session.close().await;
+        }
+    })
+    .await
+    .expect("settlement timed out");
 }

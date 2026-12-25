@@ -223,7 +223,7 @@ pub enum PromptError {
     /// A compaction setting is invalid at a compaction decision.
     #[error("{0}")]
     Settings(#[from] ovo_config::settings::SettingsValueError),
-    /// The agent rejected prompt startup.
+    /// The agent rejected prompt startup or continuation.
     #[error("agent prompt failed")]
     Agent,
     /// The auth probe itself failed — upstream surfaces the check error
@@ -756,7 +756,7 @@ impl PromptRun {
     /// not apply backpressure while waiting for settlement.
     ///
     /// # Errors
-    /// Returns a settings failure reached after the run. A failure message in
+    /// Returns a settings or continuation failure after the run. A failure message in
     /// the transcript is a settled run and therefore `Ok(())`, as upstream's
     /// `prompt` promise resolves there.
     pub async fn outcome(self) -> Result<(), PromptError> {
@@ -2275,7 +2275,7 @@ fn last_assistant(messages: &[AgentMessage]) -> Option<AssistantMessage> {
 
 /// Release the active-run state of a run that never started, as upstream's
 /// `_startRun` catch does: pending bash output flushes into the transcript and
-/// no `agent_settled` is emitted. The drain loop shares `finish_post_run`'s
+/// no `agent_settled` is emitted. The drain loop shares `post_run_loop`'s
 /// protocol: `active` clears only inside the guard that observes the pending
 /// list empty, so a bash result landing mid-flush either joins the next pass
 /// or takes the direct path in `record_bash_result`, never strands in between.
@@ -2291,33 +2291,6 @@ async fn release_unstarted_run(shared: &Arc<Shared>) {
         }
         drop(state);
     }
-}
-
-/// Emit `AgentSettled`, reset the active-run state, and resolve the
-/// `Settled` sender so every waiter (including `abort()`) wakes. Dropping
-/// the sender would also resolve the waiters, which is why `abort()`
-/// cannot hang if the loop task is dropped before reaching here.
-async fn finish_post_run(shared: &Arc<Shared>, settled: oneshot::Sender<()>) {
-    // Flush and detach under the same empty-list check as release_unstarted_run.
-    loop {
-        bash::flush_pending_bash_messages(shared).await;
-        let mut state = shared.lock();
-        if state.pending_bash_messages.is_empty() {
-            state.active = false;
-            let aborted = state.run_token.is_cancelled();
-            state.push(&SessionEvent::AgentSettled { aborted }, std::iter::empty());
-            state.active_sender = None;
-            break;
-        }
-        drop(state);
-    }
-    // Resolving the sender wakes every `Settled` waiter (and dropping it
-    // would too, which is why `abort()` cannot hang if this task is dropped).
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the receiver may already be gone on abort; resolving a settled sender is best-effort wakeup"
-    )]
-    let _ = settled.send(());
 }
 
 #[cfg(test)]
@@ -2411,7 +2384,7 @@ mod release_unstarted_run_tests {
     /// The drain loop of `release_unstarted_run` must keep flushing while a
     /// concurrent record lands during a flush pass: `active` clears only
     /// inside the guard that observes the pending list empty, so nothing
-    /// strands unpersisted (the `finish_post_run` protocol, review C6).
+    /// strands unpersisted (the `post_run_loop` protocol, review C6).
     #[tokio::test(flavor = "current_thread")]
     async fn drains_results_pushed_during_the_flush() {
         let (_temp, shared) = test_shared();
