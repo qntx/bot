@@ -12,9 +12,7 @@ use serde_json::{Map, Value};
 
 use crate::auth::env::{Env, env_value};
 use crate::http::client::HttpClient;
-use crate::http::headers::{
-    byte_string_error, normalized_header_value, provider_headers_to_record, validate_header_name,
-};
+use crate::http::headers::provider_headers_to_record;
 use crate::identity::{ClientIdentityTarget, OVO_PRODUCT, OVO_VERSION, get_identity_headers};
 use crate::options::{CacheRetention, SimpleStreamOptions, StreamOptions};
 use crate::transcript::TranscriptContext;
@@ -264,14 +262,10 @@ fn build_headers(
     let merged =
         provider_headers_to_record(&[Some(&identity), Some(&defaults), base.headers.as_ref()])
             .unwrap_or_default();
+    crate::api::stream_support::validate_fetch_headers(&merged)?;
     let mut normalized = Vec::with_capacity(merged.len());
     for (name, value) in crate::api::stream_support::header_pairs(&merged) {
-        if let Some(error) = byte_string_error(name).or_else(|| byte_string_error(value)) {
-            return Err(error);
-        }
-        validate_header_name("append", name)?;
-        let value = normalized_header_value("append", value)?;
-        normalized.push((name.to_ascii_lowercase(), value));
+        normalized.push((name.to_ascii_lowercase(), value.to_owned()));
     }
     if !normalized.iter().any(|(name, _)| name == "content-type") {
         // Fetch supplies this value for a string body when the merged
