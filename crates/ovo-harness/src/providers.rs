@@ -573,8 +573,9 @@ impl Provider for AuthComposedProvider {
         model: &ovo_ai::types::model::Model,
         handle: &ovo_ai::types::deferred::DeferredHandle,
         options: ovo_ai::options::DeferredFetchOptions,
+        timing: ovo_ai::stream::StreamTimingChain,
     ) -> Option<ovo_ai::stream::AssistantStream> {
-        self.base.fetch_deferred(model, handle, options)
+        self.base.fetch_deferred(model, handle, options, timing)
     }
 
     fn cancel_deferred(
@@ -800,8 +801,9 @@ impl Provider for ModelsConfigProvider {
         model: &ovo_ai::types::model::Model,
         handle: &ovo_ai::types::deferred::DeferredHandle,
         options: ovo_ai::options::DeferredFetchOptions,
+        timing: ovo_ai::stream::StreamTimingChain,
     ) -> Option<ovo_ai::stream::AssistantStream> {
-        self.base.fetch_deferred(model, handle, options)
+        self.base.fetch_deferred(model, handle, options, timing)
     }
 
     fn cancel_deferred(

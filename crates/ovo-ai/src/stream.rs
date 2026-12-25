@@ -12,6 +12,7 @@
 pub mod accumulator;
 pub mod event;
 pub mod sender;
+mod timing;
 
 use std::future::Future;
 use std::pin::Pin;
@@ -22,6 +23,7 @@ use accumulator::is_terminal;
 pub use event::{AssistantMessageEvent, DoneReason, ErrorReason};
 use sender::Item;
 pub use sender::{AssistantStreamSender, Metadata, StreamClosed};
+pub use timing::StreamTimingChain;
 use tokio::sync::mpsc;
 
 use crate::types::content::StopReason;

@@ -20,7 +20,9 @@
     reason = "integration test files are test modules"
 )]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use futures::StreamExt;
 use ovo_ai::auth::resolve::ApiKeyAuth;
@@ -39,9 +41,10 @@ use ovo_ai::types::deferred::DeferredHandle;
 use ovo_ai::types::message::{AssistantMessage, Message};
 use ovo_ai::types::model::Model;
 use ovo_testkit::faux::{
-    FauxDeferredOptions, FauxMessageOptions, FauxModelDefinition, FauxOptions, FauxProvider,
-    FauxResponseStep, FauxTokenSize, faux_assistant_message, faux_assistant_message_with,
-    faux_provider, faux_provider_with_auth, faux_text, faux_thinking, faux_tool_call,
+    FauxDeferredIdSource, FauxDeferredOptions, FauxMessageOptions, FauxModelDefinition,
+    FauxOptions, FauxProvider, FauxResponseStep, FauxTokenSize, faux_assistant_message,
+    faux_assistant_message_with, faux_provider, faux_provider_with_auth, faux_text, faux_thinking,
+    faux_tool_call,
 };
 use ovo_testkit::support::{js_value_eq, vector};
 use serde_json::{Map, Value, json};
@@ -674,7 +677,11 @@ impl DeferredVectorReplay {
 }
 
 fn vector_flag(operation: &Value, name: &str) -> bool {
-    operation.get(name).and_then(Value::as_bool) == Some(true)
+    match operation.get(name) {
+        Some(Value::Bool(enabled)) => *enabled,
+        Some(Value::Array(_)) => true,
+        _ => false,
+    }
 }
 
 fn aborted_signal(operation: &Value) -> Option<CancellationToken> {
@@ -1829,6 +1836,326 @@ async fn pending_stop_reason_ends_with_a_fresh_error_message() {
     assert!(message.content.is_empty(), "{message:?}");
     assert_eq!(message.usage, ovo_ai::types::usage::Usage::default());
     assert_eq!(message.response_id, None);
+}
+
+async fn submit_deferred(
+    models: &Arc<Models>,
+    model: &Model,
+    options: SimpleStreamOptions,
+) -> DeferredHandle {
+    let submitted = models
+        .stream_simple(model, &user_context("submit"), Some(options))
+        .result()
+        .await;
+    assert_eq!(submitted.stop_reason, StopReason::Deferred, "{submitted:?}");
+    submitted
+        .deferred
+        .clone()
+        .unwrap_or_else(|| panic!("submitted deferred handle: {submitted:?}"))
+}
+
+fn deferred_submission_options() -> SimpleStreamOptions {
+    let mut options = SimpleStreamOptions::default();
+    options.deferred = Some(DeferredRequest::Enabled(true));
+    options
+}
+
+async fn fetch_twice_with_step(
+    step: FauxResponseStep,
+    first_fetch_options: Option<DeferredFetchOptions>,
+) -> (AssistantMessage, AssistantMessage) {
+    let (models, faux) = seeded();
+    faux.set_responses(vec![step]);
+    let model = faux.get_model().clone();
+    let handle = submit_deferred(&models, &model, deferred_submission_options()).await;
+    let first = models
+        .fetch_deferred(&model, &handle, first_fetch_options)
+        .await;
+    tokio::time::sleep(Duration::from_millis(2)).await;
+    let second = models.fetch_deferred(&model, &handle, None).await;
+    (first, second)
+}
+
+fn timestamped_deferred_step(timestamp: Arc<Mutex<Option<i64>>>) -> FauxResponseStep {
+    FauxResponseStep::Factory(Box::new(move |_context, _options, _state, _model| {
+        let timestamp = Arc::clone(&timestamp);
+        Box::pin(async move {
+            let timestamp = timestamp
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(wall_ms);
+            let mut message = faux_assistant_message(vec![faux_text("timed")]);
+            message.timestamp = timestamp;
+            Ok(message)
+        })
+    }))
+}
+
+#[tokio::test]
+async fn deferred_terminal_duration_stays_absent_when_message_predates_setup() {
+    let timestamp = Arc::new(Mutex::new(Some(wall_ms() - 1_000)));
+    let (first, second) = fetch_twice_with_step(timestamped_deferred_step(timestamp), None).await;
+    assert_eq!(first.duration_ms, None, "{first:?}");
+    assert_eq!(second.duration_ms, None, "{second:?}");
+}
+
+#[tokio::test]
+async fn deferred_terminal_duration_is_cached_when_message_is_timestamped_during_setup() {
+    let timestamp = Arc::new(Mutex::new(None));
+    let transform_timestamp = Arc::clone(&timestamp);
+    let mut fetch_options = DeferredFetchOptions::default();
+    fetch_options.base.transform_headers = Some(Arc::new(move |headers| {
+        let transform_timestamp = Arc::clone(&transform_timestamp);
+        Box::pin(async move {
+            *transform_timestamp
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(wall_ms());
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            headers
+        })
+    }));
+    let (first, second) =
+        fetch_twice_with_step(timestamped_deferred_step(timestamp), Some(fetch_options)).await;
+    assert!(first.duration_ms.is_some(), "{first:?}");
+    assert_eq!(second.duration_ms, first.duration_ms, "{second:?}");
+}
+
+#[tokio::test]
+async fn deferred_terminal_duration_is_cached_when_message_is_timestamped_after_setup() {
+    let timestamp = Arc::new(Mutex::new(None));
+    let (first, second) = fetch_twice_with_step(timestamped_deferred_step(timestamp), None).await;
+    assert!(first.duration_ms.is_some(), "{first:?}");
+    assert_eq!(second.duration_ms, first.duration_ms, "{second:?}");
+}
+
+async fn models_eventually_dropped(weak: &std::sync::Weak<Models>) -> bool {
+    for _ in 0..50 {
+        if weak.upgrade().is_none() {
+            return true;
+        }
+        tokio::task::yield_now().await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn deferred_completion_does_not_retain_models_through_submission_hook() {
+    let (models, faux) = seeded();
+    faux.set_responses(vec![message_step(vec![faux_text("done")])]);
+    let weak = Arc::downgrade(&models);
+    let retained_models = Arc::clone(&models);
+    let mut submission = deferred_submission_options();
+    submission.base.on_response = Some(Arc::new(move |_metadata, _model| {
+        let retained = Arc::clone(&retained_models);
+        Box::pin(async move {
+            drop(retained);
+        })
+    }));
+    let model = faux.get_model().clone();
+    let handle = submit_deferred(&models, &model, submission).await;
+    let completed = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(completed.stop_reason, StopReason::Stop, "{completed:?}");
+    models
+        .cancel_deferred(&model, &handle, None)
+        .await
+        .unwrap_or_else(|error| panic!("cancel deferred: {error}"));
+    drop(models);
+    drop(faux);
+    assert!(
+        models_eventually_dropped(&weak).await,
+        "deferred submission options must not retain the Models registry"
+    );
+}
+
+#[test]
+fn interrupted_deferred_resolution_becomes_one_cached_error_terminal() {
+    let (models, faux) = seeded();
+    let executions = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let factory_executions = Arc::clone(&executions);
+    let factory_started = Arc::clone(&started);
+    let factory_release = Arc::clone(&release);
+    faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+        move |_context, _options, _state, _model| {
+            let execution_count = Arc::clone(&factory_executions);
+            let started_signal = Arc::clone(&factory_started);
+            let release_signal = Arc::clone(&factory_release);
+            Box::pin(async move {
+                execution_count.fetch_add(1, Ordering::SeqCst);
+                started_signal.notify_one();
+                release_signal.notified().await;
+                Ok(faux_assistant_message(vec![faux_text("released")]))
+            })
+        },
+    ))]);
+    let model = faux.get_model().clone();
+    let runtime1 = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("first runtime");
+    let handle = runtime1.block_on(async {
+        let handle = submit_deferred(&models, &model, deferred_submission_options()).await;
+        let stream = models.stream_deferred(&model, &handle, None);
+        let first_fetch = tokio::spawn(stream.result());
+        started.notified().await;
+        first_fetch.abort();
+        assert!(
+            first_fetch.await.is_err_and(|error| error.is_cancelled()),
+            "the first fetch is dropped before the runtime shuts down"
+        );
+        handle
+    });
+    runtime1.shutdown_timeout(Duration::from_millis(10));
+    release.notify_waiters();
+
+    let runtime2 = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("second runtime");
+    let first = runtime2.block_on(async {
+        tokio::time::timeout(
+            Duration::from_millis(200),
+            models.fetch_deferred(&model, &handle, None),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("interrupted resolution must not strand later fetches"))
+    });
+    assert_eq!(first.stop_reason, StopReason::Error, "{first:?}");
+    assert_eq!(
+        first.error_message.as_deref(),
+        Some("Faux deferred response resolution was interrupted")
+    );
+    let second = runtime2.block_on(models.fetch_deferred(&model, &handle, None));
+    assert_eq!(second, first, "the interrupted terminal is cached");
+    assert_eq!(
+        executions.load(Ordering::SeqCst),
+        1,
+        "interrupted initialization must not be replayed"
+    );
+}
+
+#[tokio::test]
+async fn panicking_deferred_factory_becomes_one_cached_error_terminal() {
+    let (models, faux) = seeded();
+    let executions = Arc::new(AtomicUsize::new(0));
+    let factory_executions = Arc::clone(&executions);
+    faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+        move |_context, _options, _state, _model| {
+            let execution_count = Arc::clone(&factory_executions);
+            Box::pin(async move {
+                execution_count.fetch_add(1, Ordering::SeqCst);
+                panic!("deferred factory failure");
+            })
+        },
+    ))]);
+    let model = faux.get_model().clone();
+    let handle = submit_deferred(&models, &model, deferred_submission_options()).await;
+    let first = tokio::time::timeout(
+        Duration::from_millis(200),
+        models.fetch_deferred(&model, &handle, None),
+    )
+    .await
+    .unwrap_or_else(|_| panic!("factory panic must not strand later fetches"));
+    assert_eq!(
+        first.error_message.as_deref(),
+        Some("Faux deferred response resolution was interrupted")
+    );
+    let second = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(second, first, "the panic terminal is cached");
+    assert_eq!(executions.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn outstanding_deferred_resolution_survives_provider_restart_without_replay() {
+    let (models, first_faux) = seeded();
+    let executions = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let factory_executions = Arc::clone(&executions);
+    let factory_started = Arc::clone(&started);
+    let factory_release = Arc::clone(&release);
+    first_faux.set_responses(vec![FauxResponseStep::Factory(Box::new(
+        move |_context, _options, _state, _model| {
+            let execution_count = Arc::clone(&factory_executions);
+            let started_signal = Arc::clone(&factory_started);
+            let release_signal = Arc::clone(&factory_release);
+            Box::pin(async move {
+                execution_count.fetch_add(1, Ordering::SeqCst);
+                started_signal.notify_one();
+                release_signal.notified().await;
+                Ok(faux_assistant_message(vec![faux_text(
+                    "original resolution",
+                )]))
+            })
+        },
+    ))]);
+    let model = first_faux.get_model().clone();
+    let handle = submit_deferred(&models, &model, deferred_submission_options()).await;
+    let fetch_models = Arc::clone(&models);
+    let fetch_model = model.clone();
+    let fetch_handle = handle.clone();
+    let pending_fetch = tokio::spawn(async move {
+        fetch_models
+            .fetch_deferred(&fetch_model, &fetch_handle, None)
+            .await
+    });
+    started.notified().await;
+
+    let replacement = faux_provider(FauxOptions::default()).unwrap_or_else(|e| panic!("{e}"));
+    models.set_provider(Arc::clone(&replacement.provider));
+    release.notify_one();
+    let completed = pending_fetch
+        .await
+        .unwrap_or_else(|error| panic!("first fetch join: {error}"));
+    assert_eq!(completed.stop_reason, StopReason::Stop, "{completed:?}");
+    assert_eq!(text_of(&completed), "original resolution");
+    let retry = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(
+        retry.error_message.as_deref(),
+        Some(format!("Unknown faux deferred response: {}", handle.id).as_str())
+    );
+    assert_eq!(executions.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        first_faux.state.lock().expect("state").deferred_fetch_count,
+        1
+    );
+    assert_eq!(
+        replacement
+            .state
+            .lock()
+            .expect("state")
+            .deferred_fetch_count,
+        1
+    );
+}
+
+#[tokio::test]
+async fn injected_deferred_ids_key_each_submission_to_its_own_step() {
+    let generated = Arc::new(AtomicUsize::new(0));
+    let source_generated = Arc::clone(&generated);
+    let deferred_id_source = FauxDeferredIdSource::new(move || {
+        let index = source_generated.fetch_add(1, Ordering::SeqCst) + 1;
+        format!("injected-deferred-{index}")
+    });
+    let (models, faux) = seeded_with(FauxOptions {
+        deferred_id_source: Some(deferred_id_source),
+        ..FauxOptions::default()
+    });
+    faux.set_responses(vec![
+        message_step(vec![faux_text("first response")]),
+        message_step(vec![faux_text("second response")]),
+    ]);
+    let model = faux.get_model().clone();
+    let first_handle = submit_deferred(&models, &model, deferred_submission_options()).await;
+    let second_handle = submit_deferred(&models, &model, deferred_submission_options()).await;
+    assert_eq!(first_handle.id, "injected-deferred-1");
+    assert_eq!(second_handle.id, "injected-deferred-2");
+    let first = models.fetch_deferred(&model, &first_handle, None).await;
+    let second = models.fetch_deferred(&model, &second_handle, None).await;
+    assert_eq!(text_of(&first), "first response");
+    assert_eq!(text_of(&second), "second response");
+    assert_eq!(generated.load(Ordering::SeqCst), 2);
 }
 
 // D8: get_model is infallible — the models vec is private and the first

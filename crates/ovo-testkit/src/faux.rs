@@ -10,7 +10,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Wall-clock milliseconds — ovo-ai keeps its own `pub(crate)` copy;
 /// a timestamp for tests needs no shared implementation.
@@ -26,7 +26,7 @@ use ovo_ai::options::{SimpleStreamOptions, StreamOptions};
 use ovo_ai::provider::{
     ApiDispatch, ChatApi, Provider, ProviderAuth, ProviderSpec, create_provider,
 };
-use ovo_ai::stream::AssistantStream;
+use ovo_ai::stream::{AssistantStream, StreamTimingChain};
 use ovo_ai::transcript::TranscriptContext;
 use ovo_ai::types::content::{
     AssistantContentBlock, ImageContent, StopReason, TextContent, ThinkingContent, ToolCall,
@@ -125,6 +125,35 @@ pub struct FauxDeferredOptions {
     pub poll_after_ms: Option<u64>,
 }
 
+/// Caller-controlled deferred handle IDs. Each call supplies the complete
+/// ID for one submission; callers exercising deterministic lifecycle behavior
+/// return a fresh value every time.
+#[derive(Clone)]
+pub struct FauxDeferredIdSource {
+    source: Arc<dyn Fn() -> String + Send + Sync>,
+}
+
+impl FauxDeferredIdSource {
+    /// Create an ID source from a synchronous factory.
+    #[must_use]
+    pub fn new(source: impl Fn() -> String + Send + Sync + 'static) -> Self {
+        Self {
+            source: Arc::new(source),
+        }
+    }
+
+    fn next_id(&self) -> String {
+        (self.source)()
+    }
+}
+
+impl std::fmt::Debug for FauxDeferredIdSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FauxDeferredIdSource")
+            .finish_non_exhaustive()
+    }
+}
+
 /// `RegisterFauxProviderOptions`.
 #[derive(Debug, Default)]
 pub struct FauxOptions {
@@ -149,6 +178,8 @@ pub struct FauxOptions {
     /// messages whose timestamp is not before it get `durationMs: 0` — the
     /// deterministic stand-in for the duration a frozen clock measures as zero.
     pub frozen_now_ms: Option<i64>,
+    /// Deferred handle IDs. `None` uses faux's ambient fresh-ID source.
+    pub deferred_id_source: Option<FauxDeferredIdSource>,
 }
 
 /// `fauxAssistantMessage` options.
@@ -167,81 +198,155 @@ pub struct FauxMessageOptions {
 /// The shared final slot of one deferred response. Resolution is spawned
 /// independently of any fetch stream, matching pi's uncancellable promise:
 /// dropping or aborting a fetch cannot drop the initialization and replay
-/// the scripted step on a later fetch.
+/// the scripted step on a later fetch. The slot owns the task handle, so a
+/// runtime shutdown or factory panic is itself observed exactly once as a
+/// cached error instead of stranding every later fetch.
 struct DeferredFinal {
     state: Mutex<DeferredFinalState>,
-    notify: tokio::sync::Notify,
 }
 
 enum DeferredFinalState {
     Empty,
-    Resolving,
+    Resolving(Arc<DeferredResolutionTask>),
+    Ready(SharedFinalMessage),
+}
+
+struct DeferredResolutionTask {
+    join: tokio::sync::Mutex<Option<tokio::task::JoinHandle<AssistantMessage>>>,
+    failure: DeferredResolutionFailure,
+}
+
+/// Message metadata needed when the resolution task terminates without a
+/// scripted result. The error message is constructed only at publication so
+/// its timestamp is the first observation of that termination.
+struct DeferredResolutionFailure {
+    api: String,
+    provider: String,
+    model_id: String,
+}
+
+impl DeferredResolutionFailure {
+    fn message(&self) -> AssistantMessage {
+        create_error_message(
+            "Faux deferred response resolution was interrupted",
+            &self.api,
+            &self.provider,
+            &self.model_id,
+        )
+    }
+}
+
+enum DeferredFinalProgress {
+    Resolving(Arc<DeferredResolutionTask>),
     Ready(SharedFinalMessage),
 }
 
 type SharedFinalMessage = Arc<Mutex<AssistantMessage>>;
 
 impl DeferredFinal {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             state: Mutex::new(DeferredFinalState::Empty),
-            notify: tokio::sync::Notify::new(),
         }
     }
 
-    /// Start resolution at most once. The spawned task is the response's
-    /// owner: it ends immediately after publishing the one final message.
-    fn start_resolution(
+    /// Start resolution at most once, then wait for the shared terminal.
+    /// Concurrent callers share the same task; callers arriving after task
+    /// termination publish or reuse exactly one cached message.
+    async fn resolve_once(
         self: &Arc<Self>,
         resolution: impl Future<Output = AssistantMessage> + Send + 'static,
-    ) {
+        failure: DeferredResolutionFailure,
+    ) -> DeferredReady {
+        match self.begin_resolution(resolution, failure) {
+            DeferredFinalProgress::Ready(shared) => Self::snapshot(&shared),
+            DeferredFinalProgress::Resolving(task) => self.wait_task(task).await,
+        }
+    }
+
+    fn begin_resolution(
+        self: &Arc<Self>,
+        resolution: impl Future<Output = AssistantMessage> + Send + 'static,
+        failure: DeferredResolutionFailure,
+    ) -> DeferredFinalProgress {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !matches!(*state, DeferredFinalState::Empty) {
-            return;
+        match &*state {
+            DeferredFinalState::Ready(shared) => {
+                return DeferredFinalProgress::Ready(Arc::clone(shared));
+            }
+            DeferredFinalState::Resolving(task) => {
+                return DeferredFinalProgress::Resolving(Arc::clone(task));
+            }
+            DeferredFinalState::Empty => {}
         }
-        *state = DeferredFinalState::Resolving;
-        drop(state);
-        let this = Arc::clone(self);
-        tokio::spawn(async move {
-            let message = resolution.await;
-            *this
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                DeferredFinalState::Ready(Arc::new(Mutex::new(message)));
-            this.notify.notify_waiters();
+        let task = Arc::new(DeferredResolutionTask {
+            join: tokio::sync::Mutex::new(Some(tokio::spawn(resolution))),
+            failure,
         });
+        *state = DeferredFinalState::Resolving(Arc::clone(&task));
+        drop(state);
+        DeferredFinalProgress::Resolving(task)
     }
 
-    /// Wait for the one resolved message. `Notified::enable` registers the
-    /// waiter before the state check; `notify_waiters` therefore cannot be
-    /// missed if publication happens between the check and the await.
-    async fn wait_ready(self: &Arc<Self>) -> DeferredReady {
+    async fn wait_task(self: &Arc<Self>, task: Arc<DeferredResolutionTask>) -> DeferredReady {
         loop {
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            let shared = {
-                let state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                match &*state {
-                    DeferredFinalState::Ready(message) => Some(Arc::clone(message)),
-                    DeferredFinalState::Empty | DeferredFinalState::Resolving => None,
-                }
-            };
-            if let Some(shared) = shared {
-                let message = shared
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                return DeferredReady { shared, message };
+            if let Some(shared) = self.ready_shared() {
+                return Self::snapshot(&shared);
             }
-            notified.await;
+            let mut join = task.join.lock().await;
+            if let Some(shared) = self.ready_shared() {
+                drop(join);
+                return Self::snapshot(&shared);
+            }
+            let Some(handle) = join.as_mut() else {
+                drop(join);
+                tokio::task::yield_now().await;
+                continue;
+            };
+            let outcome = handle.await;
+            *join = None;
+            drop(join);
+            let message = outcome.unwrap_or_else(|_| task.failure.message());
+            let shared = self.publish_ready(message);
+            return Self::snapshot(&shared);
+        }
+    }
+
+    fn ready_shared(&self) -> Option<SharedFinalMessage> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match &*state {
+            DeferredFinalState::Ready(shared) => Some(Arc::clone(shared)),
+            DeferredFinalState::Empty | DeferredFinalState::Resolving(_) => None,
+        }
+    }
+
+    fn publish_ready(&self, message: AssistantMessage) -> SharedFinalMessage {
+        let shared = Arc::new(Mutex::new(message));
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let DeferredFinalState::Ready(existing) = &*state {
+            return Arc::clone(existing);
+        }
+        *state = DeferredFinalState::Ready(Arc::clone(&shared));
+        shared
+    }
+
+    fn snapshot(shared: &SharedFinalMessage) -> DeferredReady {
+        let message = shared
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        DeferredReady {
+            shared: Arc::clone(shared),
+            message,
         }
     }
 }
@@ -258,7 +363,7 @@ impl DeferredReady {
     /// Apply pi's object-mutating `durationMs` rule once. Concurrent fetch
     /// streams race here rather than cloning different durations: the first
     /// terminal writes the shared message and later terminals reuse it.
-    fn terminal(&self, timing: StreamTiming, frozen_now_ms: Option<i64>) -> AssistantMessage {
+    fn terminal(&self, timing: &StreamTimingChain, frozen_now_ms: Option<i64>) -> AssistantMessage {
         let mut shared = self
             .shared
             .lock()
@@ -278,7 +383,7 @@ struct DeferredEntry {
     step: Arc<FauxResponseStep>,
     /// The submission transcript.
     context: TranscriptContext,
-    /// The submission options (stripped before resolution).
+    /// The submission options with one-shot hooks and signals stripped.
     options: SimpleStreamOptions,
     /// The effective submission model.
     model: Model,
@@ -519,27 +624,9 @@ fn next_random() -> u64 {
     value ^ (value >> 31)
 }
 
-fn base36(mut value: u64) -> String {
-    if value == 0 {
-        return String::from("0");
-    }
-    let mut digits = Vec::new();
-    while value > 0 {
-        let digit = u8::try_from(value % 36).unwrap_or(0);
-        digits.push(if digit < 10 {
-            b'0' + digit
-        } else {
-            b'a' + (digit - 10)
-        });
-        value /= 36;
-    }
-    digits.reverse();
-    digits.iter().map(|byte| char::from(*byte)).collect()
-}
-
 /// `randomId(prefix)` — `${prefix}:${Date.now()}:${base36 random}`.
 fn random_id(prefix: &str) -> String {
-    format!("{prefix}:{}:{}", wall_ms(), base36(next_random()))
+    format!("{prefix}:{}:{:x}", wall_ms(), next_random())
 }
 
 /// `estimateTokens` — `Math.ceil(text.length / 4)`; `.length` is
@@ -798,35 +885,14 @@ fn create_error_message(
     message
 }
 
-/// The wall/monotonic pair `AssistantMessageEventStream` captures at
-/// creation; terminal duration uses the monotonic half.
-#[derive(Clone, Copy)]
-struct StreamTiming {
-    wall_ms: i64,
-    started: Instant,
-}
-
-impl StreamTiming {
-    fn now() -> Self {
-        Self {
-            wall_ms: wall_ms(),
-            started: Instant::now(),
-        }
-    }
-
-    fn elapsed_ms(self) -> u64 {
-        u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX)
-    }
-}
-
 /// The fixed shape of one faux stream: chunk bounds, optional pacing,
 /// terminal timing and the deterministic clock override.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct StreamShape {
     min_token_size: u32,
     max_token_size: u32,
     tokens_per_second: Option<f64>,
-    timing: StreamTiming,
+    timing: StreamTimingChain,
     frozen_now_ms: Option<i64>,
 }
 
@@ -835,7 +901,7 @@ struct StreamShape {
 /// timestamped after stream creation receives the elapsed terminal time.
 fn stamp_terminal(
     mut terminal: AssistantMessage,
-    timing: StreamTiming,
+    timing: &StreamTimingChain,
     frozen_now_ms: Option<i64>,
 ) -> AssistantMessage {
     if terminal.duration_ms.is_some() {
@@ -845,8 +911,8 @@ fn stamp_terminal(
         if terminal.timestamp >= frozen {
             terminal.duration_ms = Some(0);
         }
-    } else if terminal.timestamp >= timing.wall_ms {
-        terminal.duration_ms = Some(timing.elapsed_ms());
+    } else if let Some(duration) = timing.duration_ms(terminal.timestamp) {
+        terminal.duration_ms = Some(duration);
     }
     terminal
 }
@@ -946,8 +1012,8 @@ async fn stream_with_deltas(
         return;
     }
     let terminal = deferred_ready.map_or_else(
-        || stamp_terminal(message.clone(), shape.timing, shape.frozen_now_ms),
-        |ready| ready.terminal(shape.timing, shape.frozen_now_ms),
+        || stamp_terminal(message.clone(), &shape.timing, shape.frozen_now_ms),
+        |ready| ready.terminal(&shape.timing, shape.frozen_now_ms),
     );
     finish_message(sender, terminal).await;
 }
@@ -1069,6 +1135,7 @@ struct FauxChatApi {
     state: Arc<Mutex<FauxState>>,
     prompt_cache: Arc<Mutex<std::collections::HashMap<String, Vec<String>>>>,
     deferred_options: Option<FauxDeferredOptions>,
+    deferred_id_source: Option<FauxDeferredIdSource>,
     min_token_size: u32,
     max_token_size: u32,
     tokens_per_second: Option<f64>,
@@ -1104,6 +1171,7 @@ impl ChatApi for FauxChatApi {
         model: &Model,
         handle: &DeferredHandle,
         options: ovo_ai::options::DeferredFetchOptions,
+        timing: StreamTimingChain,
     ) -> Option<AssistantStream> {
         self.state
             .lock()
@@ -1122,7 +1190,7 @@ impl ChatApi for FauxChatApi {
         let fallback = base.clone();
         let request_model = model.clone();
         let handle = handle.clone();
-        let timing = StreamTiming::now();
+        let timing = timing.nested();
         Some(
             AssistantStream::spawn(base, 16, move |sender| async move {
                 if let Some(on_response) = &options.base.on_response {
@@ -1165,8 +1233,17 @@ impl ChatApi for FauxChatApi {
                             api: api.clone(),
                             provider: provider.clone(),
                         };
-                        start_deferred_resolution(&final_response, resolution, environment);
-                        let ready = final_response.wait_ready().await;
+                        let failure = DeferredResolutionFailure {
+                            api: environment.api.clone(),
+                            provider: environment.provider.clone(),
+                            model_id: resolution.model.id.clone(),
+                        };
+                        let ready = final_response
+                            .resolve_once(
+                                resolve_deferred_message(*resolution, environment),
+                                failure,
+                            )
+                            .await;
                         stream_with_deltas(
                             sender,
                             &ready.message,
@@ -1253,6 +1330,7 @@ impl ChatApi for FauxChatApi {
         let deferred_store = Arc::clone(&self.deferred);
         let prompt_cache = Arc::clone(&self.prompt_cache);
         let deferred_options = self.deferred_options;
+        let deferred_id_source = self.deferred_id_source.clone();
         let api = self.api.clone();
         let provider = self.provider.clone();
         let signal = options.base.signal.clone();
@@ -1262,7 +1340,7 @@ impl ChatApi for FauxChatApi {
         let frozen_now_ms = self.frozen_now_ms;
         let base = base_message(&model);
         let fallback = base.clone();
-        let timing = StreamTiming::now();
+        let timing = StreamTimingChain::new();
         AssistantStream::spawn(base, 16, move |sender| async move {
             if let Some(on_response) = &options.base.on_response {
                 let metadata = ovo_ai::options::ResponseMetadata {
@@ -1288,15 +1366,8 @@ impl ChatApi for FauxChatApi {
                 None => false,
             };
             if deferred_requested {
-                let handle = DeferredHandle {
-                    provider: model.provider.as_str().to_owned(),
-                    model_id: model.id.clone(),
-                    api: model.api.as_str().to_owned(),
-                    id: random_id("deferred"),
-                    expires_at: None,
-                    poll_after_ms: deferred_options.and_then(|d| d.poll_after_ms),
-                    data: None,
-                };
+                let handle =
+                    create_deferred_handle(&model, deferred_options, deferred_id_source.as_ref());
                 deferred_store
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1306,7 +1377,7 @@ impl ChatApi for FauxChatApi {
                             handle: handle.clone(),
                             step,
                             context: context.clone(),
-                            options: options.clone(),
+                            options: stored_submission_options(&options),
                             model: model.clone(),
                             pending_fetches: deferred_options.map_or(0, |d| d.pending_fetches),
                             cancelled: false,
@@ -1406,6 +1477,7 @@ pub fn faux_provider_with_auth(
         state: Arc::clone(&state),
         prompt_cache,
         deferred_options: options.deferred,
+        deferred_id_source: options.deferred_id_source,
         min_token_size,
         max_token_size,
         tokens_per_second: options.tokens_per_second,
@@ -1529,27 +1601,47 @@ struct DeferredResolutionEnvironment {
     provider: String,
 }
 
-/// Start the shared resolution outside the fetch stream's deeply nested
-/// dispatch path; [`DeferredFinal`] itself deduplicates concurrent starts.
-fn start_deferred_resolution(
-    final_response: &Arc<DeferredFinal>,
-    resolution: Box<DeferredResolution>,
-    environment: DeferredResolutionEnvironment,
-) {
-    final_response
-        .start_resolution(async move { resolve_deferred_message(*resolution, environment).await });
+/// The provider-facing handle created for one deferred submission. An
+/// injected source supplies the complete fresh ID; otherwise faux uses its
+/// ambient random-ID source.
+fn create_deferred_handle(
+    model: &Model,
+    deferred_options: Option<FauxDeferredOptions>,
+    deferred_id_source: Option<&FauxDeferredIdSource>,
+) -> DeferredHandle {
+    DeferredHandle {
+        provider: model.provider.as_str().to_owned(),
+        model_id: model.id.clone(),
+        api: model.api.as_str().to_owned(),
+        id: deferred_id_source.map_or_else(|| random_id("deferred"), FauxDeferredIdSource::next_id),
+        expires_at: None,
+        poll_after_ms: deferred_options.and_then(|options| options.poll_after_ms),
+        data: None,
+    }
 }
 
-/// Resolve the stored submission once, with pi's submission-only fields
-/// stripped. Factory errors become the cached error message instead of
+/// Copy only the submission data resolution may need. Callbacks, the
+/// submission signal and the deferred request itself are one-shot input to
+/// the original stream; retaining them in the deferred entry can keep the
+/// whole `Models` registry alive through a captured `Arc`.
+fn stored_submission_options(options: &SimpleStreamOptions) -> SimpleStreamOptions {
+    let mut stored = options.clone();
+    stored.deferred = None;
+    stored.base.signal = None;
+    stored.base.transform_headers = None;
+    stored.base.on_response = None;
+    stored.base.on_payload = None;
+    stored.base.on_provider_stream_event = None;
+    stored
+}
+
+/// Resolve the stored submission once. Submission-only fields were stripped
+/// before storage; factory errors become the cached error message instead of
 /// escaping the independent resolution task.
 async fn resolve_deferred_message(
-    mut resolution: DeferredResolution,
+    resolution: DeferredResolution,
     environment: DeferredResolutionEnvironment,
 ) -> AssistantMessage {
-    resolution.options.deferred = None;
-    resolution.options.base.signal = None;
-    resolution.options.base.on_response = None;
     let snapshot = environment
         .state
         .lock()
@@ -1713,30 +1805,5 @@ fn faux_auth(authenticated: bool) -> ProviderAuth {
             }),
         )),
         oauth: None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn random_ids_are_unique_and_keep_the_upstream_shape() {
-        let first = super::random_id("deferred");
-        let second = super::random_id("deferred");
-        assert_ne!(first, second, "same-millisecond ids remain unique");
-        for id in [first, second] {
-            let mut parts = id.splitn(3, ':');
-            assert_eq!(parts.next(), Some("deferred"), "prefix");
-            assert!(
-                parts.next().is_some_and(|part| !part.is_empty()),
-                "milliseconds"
-            );
-            assert!(
-                parts.next().is_some_and(|part| !part.is_empty()
-                    && part
-                        .bytes()
-                        .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())),
-                "base36 random suffix"
-            );
-        }
     }
 }

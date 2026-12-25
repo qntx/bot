@@ -11,7 +11,7 @@ use crate::options::{
     SimpleStreamOptions, StreamOptions, build_base_options,
 };
 use crate::provider::Provider;
-use crate::stream::AssistantStream;
+use crate::stream::{AssistantStream, StreamTimingChain};
 use crate::transcript::normalize_context;
 use crate::types::classifier::{ClassifierContext, ClassifierResult};
 use crate::types::context::Context;
@@ -254,6 +254,7 @@ impl Models {
         let signal = options
             .as_ref()
             .and_then(|options| options.base.signal.clone());
+        let timing = StreamTimingChain::new();
         lazy_stream(
             &model,
             async move {
@@ -287,7 +288,7 @@ impl Models {
                 fetch_options.base.identity = parts.identity;
                 fetch_options.base.transform_headers = None;
                 provider
-                    .fetch_deferred(&applied, &handle, fetch_options)
+                    .fetch_deferred(&applied, &handle, fetch_options, timing)
                     .ok_or_else(|| {
                         ModelsError::new(
                             ModelsErrorCode::Provider,

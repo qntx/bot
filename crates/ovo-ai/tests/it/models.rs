@@ -2977,6 +2977,109 @@ async fn deferred_by_api_capability_detection_and_per_api_errors() {
     assert!(recorder.cancel_calls.lock().unwrap().is_empty());
 }
 
+fn recording_deferred_provider(
+    provider_id: &str,
+    model: &Model,
+    recorder: &Arc<RecordingDeferredApi>,
+) -> ovo_ai::provider::SpecProvider {
+    create_provider(ProviderSpec {
+        id: provider_id.to_owned(),
+        name: None,
+        base_url: None,
+        headers: None,
+        auth: ProviderAuth {
+            api_key: Some(env_key_auth(Some("ambient-key"))),
+            oauth: None,
+        },
+        models: vec![AnyModel::Chat(Box::new(model.clone()))],
+        api: Some(ApiDispatch::Single(recording_chat_api(recorder))),
+        images: std::collections::BTreeMap::new(),
+        classifiers: std::collections::BTreeMap::new(),
+        fetch_models: None,
+        filter_models: None,
+        filter_all_models: None,
+    })
+    .unwrap_or_else(|error| panic!("provider: {error}"))
+}
+
+/// Fetch and cancel capability detection are independent bits. One bit must
+/// not satisfy the other at either provider or API level.
+#[tokio::test]
+async fn deferred_fetch_and_cancel_capabilities_are_independent() {
+    for (provider_id, fetch_supported, cancel_supported) in
+        [("fetch-only", true, false), ("cancel-only", false, true)]
+    {
+        let models = models();
+        let recorder = Arc::new(RecordingDeferredApi::with_support(
+            fetch_supported,
+            cancel_supported,
+        ));
+        let model = test_model(provider_id, "model-a");
+        let provider = recording_deferred_provider(provider_id, &model, &recorder);
+        models.set_provider(Arc::new(provider));
+        let handle = DeferredHandle::new(provider_id, "model-a", "test-api", "response-1");
+
+        let fetched = models.fetch_deferred(&model, &handle, None).await;
+        if fetch_supported {
+            assert_eq!(fetched.stop_reason, StopReason::Stop, "{fetched:?}");
+        } else {
+            assert_eq!(fetched.stop_reason, StopReason::Error, "{fetched:?}");
+            assert_eq!(
+                fetched.error_message.as_deref(),
+                Some(
+                    format!("Provider {provider_id} does not support deferred responses").as_str()
+                )
+            );
+        }
+        let cancelled = models.cancel_deferred(&model, &handle, None).await;
+        if cancel_supported {
+            assert!(cancelled.is_ok(), "{cancelled:?}");
+        } else {
+            let error = cancelled.unwrap_err();
+            assert_eq!(error.code, ModelsErrorCode::Provider);
+            assert_eq!(
+                error.to_string(),
+                format!("Provider {provider_id} does not support deferred responses")
+            );
+        }
+        assert_eq!(
+            recorder.fetch_calls.lock().unwrap().len(),
+            usize::from(fetch_supported),
+            "{provider_id} fetch dispatch count"
+        );
+        assert_eq!(
+            recorder.cancel_calls.lock().unwrap().len(),
+            usize::from(cancel_supported),
+            "{provider_id} cancel dispatch count"
+        );
+    }
+}
+
+/// After auth succeeds, an offline adapter failure keeps ordinary deferred
+/// error shapes: in-band for fetch and typed for cancel.
+#[tokio::test]
+async fn deferred_offline_adapter_errors_use_ordinary_dispatch_paths() {
+    const PROVIDER: &str = "offline-deferred";
+    let models = models();
+    let recorder = Arc::new(RecordingDeferredApi::offline());
+    let model = test_model(PROVIDER, "model-a");
+    let provider = recording_deferred_provider(PROVIDER, &model, &recorder);
+    models.set_provider(Arc::new(provider));
+    let handle = DeferredHandle::new(PROVIDER, "model-a", "test-api", "response-1");
+
+    let fetched = models.fetch_deferred(&model, &handle, None).await;
+    assert_eq!(fetched.stop_reason, StopReason::Error, "{fetched:?}");
+    assert_eq!(fetched.error_message.as_deref(), Some("fetch failed"));
+    let cancelled = models
+        .cancel_deferred(&model, &handle, None)
+        .await
+        .unwrap_err();
+    assert_eq!(cancelled.code, ModelsErrorCode::Stream);
+    assert_eq!(cancelled.to_string(), "fetch failed");
+    assert_eq!(recorder.fetch_calls.lock().unwrap().len(), 1);
+    assert_eq!(recorder.cancel_calls.lock().unwrap().len(), 1);
+}
+
 /// `faux-provider`'s `onResponse` — the callback fires on stream.
 #[tokio::test]
 async fn stream_invokes_on_response() {
@@ -3591,15 +3694,28 @@ struct RecordingDeferredApi {
     cancel_calls: Arc<Mutex<Vec<(Model, RequestOptions)>>>,
     fetch_supported: bool,
     cancel_supported: bool,
+    offline: bool,
 }
 
 impl RecordingDeferredApi {
     fn new() -> Self {
+        Self::with_support(true, true)
+    }
+
+    fn with_support(fetch_supported: bool, cancel_supported: bool) -> Self {
         Self {
             fetch_calls: Arc::new(Mutex::new(Vec::new())),
             cancel_calls: Arc::new(Mutex::new(Vec::new())),
-            fetch_supported: true,
-            cancel_supported: true,
+            fetch_supported,
+            cancel_supported,
+            offline: false,
+        }
+    }
+
+    fn offline() -> Self {
+        Self {
+            offline: true,
+            ..Self::new()
         }
     }
 }
@@ -3639,17 +3755,29 @@ impl ChatApi for RecordingDeferredApi {
         model: &Model,
         _handle: &DeferredHandle,
         options: DeferredFetchOptions,
+        _timing: ovo_ai::stream::StreamTimingChain,
     ) -> Option<AssistantStream> {
         self.fetch_calls
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((model.clone(), options.clone()));
         let model = model.clone();
+        let offline = self.offline;
         Some(
             AssistantStream::spawn(
                 ovo_ai::types::message::AssistantMessage::empty(&model, 0),
                 8,
                 move |mut sender| async move {
+                    if offline {
+                        sender
+                            .error(
+                                ovo_ai::stream::ErrorReason::Error,
+                                String::from("fetch failed"),
+                            )
+                            .await
+                            .ok();
+                        return;
+                    }
                     if let Some(on_response) = &options.base.on_response {
                         on_response(
                             &ovo_ai::options::ResponseMetadata {
@@ -3679,7 +3807,11 @@ impl ChatApi for RecordingDeferredApi {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push((model.clone(), options.clone()));
         let model = model.clone();
+        let offline = self.offline;
         Some(Box::pin(async move {
+            if offline {
+                return Err(ModelsError::new(ModelsErrorCode::Stream, "fetch failed"));
+            }
             if let Some(on_response) = &options.on_response {
                 on_response(
                     &ovo_ai::options::ResponseMetadata {

@@ -20,7 +20,7 @@ use crate::options::{
     ClassifierOptions, DeferredCancelOptions, DeferredFetchOptions, ImagesOptions,
     SimpleStreamOptions, StreamOptions,
 };
-use crate::stream::AssistantStream;
+use crate::stream::{AssistantStream, StreamTimingChain};
 use crate::transcript::TranscriptContext;
 use crate::types::classifier::{ClassifierContext, ClassifierResult};
 use crate::types::deferred::DeferredHandle;
@@ -220,13 +220,17 @@ pub trait Provider: Send + Sync + 'static {
         false
     }
     /// `fetchDeferred` — `None` = not supported by this provider.
+    /// `timing` belongs to the caller-visible stream: forward it unchanged
+    /// when delegating, and add one `nested()` layer when this implementation
+    /// wraps the delegated stream in another lazy stream.
     fn fetch_deferred(
         &self,
         model: &Model,
         handle: &DeferredHandle,
         options: DeferredFetchOptions,
+        timing: StreamTimingChain,
     ) -> Option<AssistantStream> {
-        let _ = (model, handle, options);
+        let _ = (model, handle, options, timing);
         None
     }
     /// `cancelDeferred` — `None` = not supported by this provider.
@@ -395,8 +399,9 @@ impl Provider for OverlayProvider {
         model: &Model,
         handle: &DeferredHandle,
         options: DeferredFetchOptions,
+        timing: StreamTimingChain,
     ) -> Option<AssistantStream> {
-        self.base.fetch_deferred(model, handle, options)
+        self.base.fetch_deferred(model, handle, options, timing)
     }
 
     fn cancel_deferred(
@@ -454,14 +459,17 @@ pub trait ChatApi: Send + Sync + 'static {
     fn supports_cancel_deferred(&self) -> bool {
         false
     }
-    /// `fetchDeferred` — `None` = not supported.
+    /// `fetchDeferred` — `None` = not supported. Add one timing layer for
+    /// the stream this API creates so a shared cached terminal is timed at
+    /// the same layer as its first observable terminal.
     fn fetch_deferred(
         &self,
         model: &Model,
         handle: &DeferredHandle,
         options: DeferredFetchOptions,
+        timing: StreamTimingChain,
     ) -> Option<AssistantStream> {
-        let _ = (model, handle, options);
+        let _ = (model, handle, options, timing);
         None
     }
     /// `cancelDeferred` — `None` = not supported.
@@ -911,6 +919,7 @@ impl Provider for SpecProvider {
         model: &Model,
         handle: &DeferredHandle,
         options: DeferredFetchOptions,
+        timing: StreamTimingChain,
     ) -> Option<AssistantStream> {
         if !self.supports_fetch_deferred() {
             return None;
@@ -921,6 +930,7 @@ impl Provider for SpecProvider {
         let request_model = model.clone();
         let handle = handle.clone();
         let signal = options.base.signal.clone();
+        let timing = timing.nested();
         Some(crate::models::lazy_stream(
             model,
             async move {
@@ -930,7 +940,7 @@ impl Provider for SpecProvider {
                 if !api.supports_fetch_deferred() {
                     return Err(deferred_fetch_unsupported(&provider_id, &api_name));
                 }
-                api.fetch_deferred(&request_model, &handle, options)
+                api.fetch_deferred(&request_model, &handle, options, timing)
                     .ok_or_else(|| deferred_fetch_unsupported(&provider_id, &api_name))
             },
             signal,

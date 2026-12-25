@@ -94,11 +94,17 @@ network request or credential write.
 ## Deferred responses
 
 Providers can expose pi 1.10.0's deferred-response methods through optional
-`fetch_deferred` and `cancel_deferred` implementations. At this pin only the
-faux test provider implements them. A caller opts in to deferred submission
-with `SimpleStreamOptions::deferred`; `DeferredRequest` is either a boolean or
-an options object whose window is exactly `15m`, `1h` or `24h`. A deferred
-terminal carries a `DeferredHandle`.
+`fetch_deferred` and `cancel_deferred` implementations. Implementing a method
+alone is not enough: the corresponding `supports_fetch_deferred` or
+`supports_cancel_deferred` method also has to return true, because the default
+capability checks are false. `fetch_deferred` also receives a
+`stream::StreamTimingChain`: pure forwarders pass it through unchanged, while
+an implementation that creates the inner response stream adds one nested layer
+so a shared cached terminal keeps its first observable duration. At this pin
+only the faux test provider implements them. A caller opts in to deferred
+submission with `SimpleStreamOptions::deferred`; `DeferredRequest` is either
+a boolean or an options object whose window is exactly `15m`, `1h` or `24h`.
+A deferred terminal carries a `DeferredHandle`.
 
 `Models::stream_deferred` resumes a handle as an `AssistantStream`,
 `Models::fetch_deferred` awaits the same stream's terminal message, and
@@ -113,8 +119,10 @@ response callback.
 request options; the default, like explicit zero, performs one status check.
 There is no automatic polling. Faux keeps the completed scripted response in
 memory, so repeated fetches return the same terminal message until the faux
-provider instance is recreated or the process restarts; repeated cancellation is
-still recorded and invokes the response callback.
+provider instance is recreated or the process restarts, unless the handle is
+cancelled: cancellation of even a completed handle makes later fetches return
+the faux cancelled error. Repeated cancellation is still recorded and invokes
+the response callback.
 
 ## Quick start
 
