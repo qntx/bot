@@ -590,35 +590,16 @@ fn now_ms() -> f64 {
 /// keeps enough for the JSON error object to parse.
 pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
 
-/// Read at most `cap` bytes of the response body, lossy-decoded. The boolean
-/// reports whether bytes beyond the cap existed.
+/// Read at most `cap` bytes of the response body, lossy-decoded.
 pub(crate) async fn read_capped_body(
     response: &mut reqwest::Response,
     cap: usize,
     token: &CancellationToken,
-) -> Result<(String, bool), SendError> {
+) -> Result<String, SendError> {
     let mut out: Vec<u8> = Vec::new();
-    let mut truncated = false;
-    let content_length = response.content_length();
-    let cap_u64 = u64::try_from(cap).unwrap_or(u64::MAX);
     loop {
         if out.len() >= cap {
-            if let Some(length) = content_length {
-                truncated = length > cap_u64;
-                break;
-            }
-            let next = tokio::select! {
-                biased;
-                () = token.cancelled() => return Err(SendError::Aborted),
-                next = response.chunk() => next,
-            };
-            match next {
-                Ok(Some(_)) | Err(_) => {
-                    truncated = true;
-                    break;
-                }
-                Ok(None) => break,
-            }
+            break;
         }
         let next = tokio::select! {
             biased;
@@ -628,18 +609,12 @@ pub(crate) async fn read_capped_body(
         match next {
             Ok(Some(chunk)) => {
                 let remaining = cap - out.len();
-                if chunk.len() > remaining {
-                    truncated = true;
-                    out.extend(chunk.iter().copied().take(remaining));
-                    break;
-                }
-                out.extend(chunk.iter().copied());
+                out.extend(chunk.iter().copied().take(remaining));
             }
-            Ok(None) => break,
-            Err(source) => return Err(SendError::Request(source)),
+            Ok(None) | Err(_) => break,
         }
     }
-    Ok((String::from_utf8_lossy(&out).into_owned(), truncated))
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 /// The typed transport error for a response-less attempt, when one was
@@ -694,7 +669,7 @@ async fn finish_error(
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned);
-    let (body, _) = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
+    let body = read_capped_body(&mut response, MAX_ERROR_BODY_BYTES, token).await?;
     let fields = serde_json::json!({ "status": status, "body": body });
     let normalized = normalize_provider_error("", Some(&fields));
     Ok(HttpError {

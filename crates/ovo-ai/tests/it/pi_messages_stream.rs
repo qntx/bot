@@ -492,17 +492,128 @@ async fn pi_messages_error_body_redacts_before_diagnostic_utf16_cut() {
 }
 
 #[tokio::test]
-async fn pi_messages_json_error_body_fallback_uses_redacted_compact_json() {
+async fn pi_messages_json_error_body_with_escaped_secret_is_withheld() {
     let message = unauthorized_message(r#"{"error":"synth\u0065tic"}"#.to_owned()).await;
-    assert_eq!(response_body_detail(&message), r#"{"error":"<redacted>"}"#);
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("401 Unauthorized: <redacted>"),
+        "the structured error message is redacted, the body fallback withheld"
+    );
+    let serialized = json!(message).to_string();
+    assert!(!serialized.contains("synthetic"), "{serialized}");
+    assert!(!serialized.contains("synth"), "{serialized}");
+}
+
+async fn raw_response_message(response: &[u8]) -> AssistantMessage {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|error| panic!("bind local listener: {error}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|error| panic!("local listener address: {error}"));
+    let (api, model, context, options) = fixture(format!("http://{address}"));
+    let stream = api.stream(&model, normalize_context(&context), options);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (mut socket, _) = listener
+            .accept()
+            .await
+            .unwrap_or_else(|error| panic!("accept local connection: {error}"));
+        socket
+            .read_exact(&mut [0; 4])
+            .await
+            .unwrap_or_else(|error| panic!("read local request: {error}"));
+        socket
+            .write_all(response)
+            .await
+            .unwrap_or_else(|error| panic!("write local response: {error}"));
+        drop(socket);
+        stream.result().await
+    })
+    .await
+    .unwrap_or_else(|error| panic!("raw response exchange timed out: {error}"))
+}
+
+fn raw_fixed_length_response(body_len: usize, declared_len: usize) -> Vec<u8> {
+    let mut response = format!(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: {declared_len}\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes();
+    response.extend(vec![b'a'; body_len]);
+    response
+}
+
+fn assert_transport_failure_without_body(message: &AssistantMessage, name: &str) {
+    assert_eq!(message.stop_reason, StopReason::Error, "{name}");
+    let error = message.error_message.as_deref().unwrap_or_default();
     assert!(
-        message
+        !error.contains("response body exceeded 65536 bytes"),
+        "{name}: incomplete body must not be over-cap: {error}"
+    );
+    assert!(
+        !error.contains("401 Unauthorized"),
+        "{name}: no part of the body or status line: {error}"
+    );
+    assert!(
+        !error.contains("aaaa"),
+        "{name}: no part of the body: {error}"
+    );
+    assert!(
+        message.diagnostics.is_none(),
+        "{name}: transport failure carries no response diagnostic"
+    );
+}
+
+#[tokio::test]
+async fn pi_messages_raw_socket_body_boundaries() {
+    let exact = raw_fixed_length_response(65_536, 65_536);
+    let exact_message = raw_response_message(&exact).await;
+    assert!(
+        exact_message
             .error_message
             .as_deref()
-            .is_some_and(|error| error.ends_with(r#"{"error":"<redacted>"}"#)),
-        "{}",
-        message.error_message.as_deref().unwrap_or_default()
+            .is_some_and(|error| error.contains(&"a".repeat(100))),
+        "exactly 65536 bytes is a complete visible body: {:?}",
+        exact_message.error_message
     );
+
+    let over = raw_fixed_length_response(65_537, 65_537);
+    let over_message = raw_response_message(&over).await;
+    assert_eq!(
+        over_message.error_message.as_deref(),
+        Some("401 Unauthorized: response body exceeded 65536 bytes"),
+        "65537 bytes is over-cap"
+    );
+
+    let closed = raw_fixed_length_response(65_536, 65_537);
+    let closed_message = raw_response_message(&closed).await;
+    assert_transport_failure_without_body(&closed_message, "content-length closed early");
+
+    let mut chunked =
+        b"HTTP/1.1 401 Unauthorized\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+            .to_vec();
+    chunked.extend(format!("{:x}\r\n", 65_536).into_bytes());
+    chunked.extend(vec![b'a'; 65_536]);
+    chunked.extend(b"\r\n");
+    let chunked_message = raw_response_message(&chunked).await;
+    assert_transport_failure_without_body(&chunked_message, "chunked closed without terminator");
+}
+
+#[tokio::test]
+async fn pi_messages_secret_crossing_cap_is_never_partial() {
+    let mut response =
+        b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 65537\r\nConnection: close\r\n\r\n".to_vec();
+    response.extend(vec![b' '; 65_528]);
+    response.extend(b"synthetic");
+    let message = raw_response_message(&response).await;
+    assert_eq!(
+        message.error_message.as_deref(),
+        Some("401 Unauthorized: response body exceeded 65536 bytes")
+    );
+    let serialized = json!(message).to_string();
+    assert!(!serialized.contains("synthetic"), "{serialized}");
+    assert!(!serialized.contains("syntheti"), "{serialized}");
 }
 
 fn sse_records(records: &[&str]) -> String {
@@ -538,11 +649,91 @@ fn json_string_spelling(secret: &str, escapes: &[bool]) -> String {
     out
 }
 
+fn unescape_json_level(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while let Some(&current) = chars.get(index) {
+        if current != '\\' {
+            out.push(current);
+            index += 1;
+            continue;
+        }
+        if let Some((decoded, consumed)) = decode_json_escape(&chars, index) {
+            out.push(decoded);
+            index += consumed;
+            continue;
+        }
+        out.push('\\');
+        index += 1;
+    }
+    out
+}
+
+fn decode_json_escape(chars: &[char], start: usize) -> Option<(char, usize)> {
+    let simple = match chars.get(start + 1)? {
+        '"' => '"',
+        '\\' => '\\',
+        '/' => '/',
+        'b' => '\u{0008}',
+        'f' => '\u{000C}',
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'u' => return decode_unicode_escape(chars, start),
+        _ => return None,
+    };
+    Some((simple, 2))
+}
+
+fn decode_unicode_escape(chars: &[char], start: usize) -> Option<(char, usize)> {
+    let value = hex4(chars, start + 2)?;
+    if (0xDC00..0xE000).contains(&value) {
+        return Some(('\u{FFFD}', 6));
+    }
+    if !(0xD800..0xE000).contains(&value) {
+        return char::from_u32(value).map(|character| (character, 6));
+    }
+    low_surrogate_escape(chars, start).map_or(Some(('\u{FFFD}', 6)), |low| {
+        let combined = 0x1_0000 + ((value - 0xD800) << 10) + (low - 0xDC00);
+        char::from_u32(combined).map(|character| (character, 12))
+    })
+}
+
+fn low_surrogate_escape(chars: &[char], start: usize) -> Option<u32> {
+    if chars.get(start + 6) != Some(&'\\') || chars.get(start + 7) != Some(&'u') {
+        return None;
+    }
+    let low = hex4(chars, start + 8)?;
+    (0xDC00..0xE000).contains(&low).then_some(low)
+}
+
+fn hex4(chars: &[char], start: usize) -> Option<u32> {
+    let mut value = 0u32;
+    for offset in 0..4 {
+        let digit = chars.get(start + offset)?.to_digit(16)?;
+        value = (value << 4) | digit;
+    }
+    Some(value)
+}
+
 fn assert_secret_free_text(text: &str, secret: &str, path: &str, depth: usize) {
     assert!(
         !text.contains(secret),
         "{path}: credential is visible in {text}"
     );
+    let mut probe = text.to_owned();
+    for level in 1..=8 {
+        let unescaped = unescape_json_level(&probe);
+        if unescaped == probe {
+            break;
+        }
+        assert!(
+            !unescaped.contains(secret),
+            "{path}: credential is visible after {level} unescape levels in {text}"
+        );
+        probe = unescaped;
+    }
     if depth > 0
         && let Ok(decoded) = serde_json::from_str::<Value>(text)
     {
@@ -671,8 +862,19 @@ async fn run_secret_property(secret: &str, escapes: &[bool]) {
     let spelling = json_string_spelling(secret, escapes);
     let object_error =
         format!(r#"{{"error":{{"message":"{spelling}","code":"perm"}},"{spelling}":"top-level"}}"#);
-    let string_error = format!(r#"{{"error":"{spelling}"}}"#);
-    for body in [object_error, string_error] {
+    let string_error = format!(r#"{{"error":"{spelling}","{spelling}":"top-level"}}"#);
+    let refused_number = format!(r#"{{"error":"{spelling}","n":1e400}}"#);
+    let mut refused_nesting = String::new();
+    for _ in 0..130 {
+        refused_nesting.push('[');
+    }
+    refused_nesting.push('"');
+    refused_nesting.push_str(&spelling);
+    refused_nesting.push('"');
+    for _ in 0..130 {
+        refused_nesting.push(']');
+    }
+    for body in [object_error, string_error, refused_number, refused_nesting] {
         let message =
             message_with_secret_response(secret, ResponseTemplate::new(401).set_body_string(body))
                 .await;
@@ -751,19 +953,26 @@ async fn run_secret_property(secret: &str, escapes: &[bool]) {
         assert_message_secret_free(&message, secret);
     }
 
-    let mut response = b"HTTP/1.1 401 ".to_vec();
-    response.extend(latin1_bytes(secret));
-    response.extend(b"\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied");
-    let message = message_with_secret_raw_response(secret, &response).await;
-    assert!(
-        message
-            .error_message
-            .as_deref()
-            .is_some_and(|error| error.starts_with("401 ") && error.ends_with("denied")),
-        "{}",
-        message.error_message.as_deref().unwrap_or_default()
-    );
-    assert_message_secret_free(&message, secret);
+    for phrase in [latin1_bytes(secret), {
+        let mut json_phrase = b"\"".to_vec();
+        json_phrase.extend(latin1_bytes(&spelling));
+        json_phrase.push(b'"');
+        json_phrase
+    }] {
+        let mut response = b"HTTP/1.1 401 ".to_vec();
+        response.extend(&phrase);
+        response.extend(b"\r\nContent-Length: 6\r\nConnection: close\r\n\r\ndenied");
+        let message = message_with_secret_raw_response(secret, &response).await;
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|error| error.starts_with("401 ") && error.ends_with("denied")),
+            "{}",
+            message.error_message.as_deref().unwrap_or_default()
+        );
+        assert_message_secret_free(&message, secret);
+    }
 }
 
 fn secret_and_escapes() -> impl Strategy<Value = (String, Vec<bool>)> {

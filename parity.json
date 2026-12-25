@@ -719,7 +719,7 @@
         "error-stacks",
         "credential-redaction",
         "error-body-over-cap",
-        "error-body-compact-json"
+        "error-body-withheld"
       ],
       "audit": {
         "round": 1,
@@ -1625,7 +1625,7 @@
     "error-stacks": "JavaScript Error.stack strings embed engine and installation paths; frozen vectors omit them and ovo does not synthesize them.",
     "credential-redaction": "Provider-controlled error text and diagnostic data are redacted for echoed request credentials before storage or truncation; upstream reproduces the server's text unchanged.",
     "error-body-over-cap": "OVO-019: a pi-messages error body with bytes beyond the 65536-byte transport cap is never reproduced, even in part; the body text is the fixed string `response body exceeded 65536 bytes`.",
-    "error-body-compact-json": "OVO-019: when a pi-messages JSON error body contains a backslash, its fallback body text is the compact JSON serialization of the redacted decoded value rather than the original formatting.",
+    "error-body-withheld": "OVO-019: when undoing JSON escapes over server-controlled text reveals a request credential at any of up to eight levels, or the text still changes after the eighth, the whole string is withheld as `<redacted>` rather than partially edited; upstream reproduces the server's text unchanged.",
     "no-migrations": "Session files of version 1 or 2 (or without version) are rejected with an unsupported-version error; upstream migrates them in memory and rewrites the file. Likewise legacy oauth.json credentials are not migrated into auth.json; ovo only warns about the legacy layout.",
     "missing-cwd": "Opening a session without a usable cwd (header without a string cwd, empty or missing file) needs an explicit cwd; upstream falls back to process.cwd().",
     "js-date-legacy": "Date strings outside the ECMAScript date-time format that V8's legacy parser accepts (e.g. \"Jan 1 2025\", \"2025/01/01\") are NaN in ovo.",
