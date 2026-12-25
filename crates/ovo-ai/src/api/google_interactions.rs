@@ -624,6 +624,9 @@ async fn send_interactions(
             Err(SendError::InvalidProxy { .. } | SendError::ProxyResolution(_)) => {
                 return Err(String::from("Invalid proxy URL"));
             }
+            Err(SendError::ClientBuild(_)) => {
+                return Err(String::from("HTTP client configuration failed"));
+            }
             Err(error) => {
                 return Err(
                     redactor.redact_text(&crate::http::error_body::with_cause_detail(&error))

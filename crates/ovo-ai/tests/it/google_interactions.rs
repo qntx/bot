@@ -1115,6 +1115,88 @@ async fn google_interactions_cancellation_midstream() {
 }
 
 #[tokio::test]
+async fn google_interactions_duplicate_retry_after_uses_fetch_get_value() {
+    // Fetch `Headers.get` comma-joins duplicates. `"1, 300"` is NaN rather
+    // than a reset timestamp, so the plain 429 remains per-minute retryable;
+    // a last-wins bug would instead see the second 300 and stop.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .unwrap_or_else(|e| panic!("bind duplicate retry-after server: {e}"));
+    let address = listener
+        .local_addr()
+        .unwrap_or_else(|e| panic!("duplicate retry-after server address: {e}"));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&attempts);
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let attempt = counted.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(async move {
+                read_request(&mut socket).await;
+                if attempt == 0 {
+                    let body = r#"{"error":{"message":"Too many requests."}}"#;
+                    let response = format!(
+                        "HTTP/1.1 429 Too Many Requests\r\ncontent-type: application/json\r\nretry-after: 1\r\nretry-after: 300\r\ncontent-length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    socket
+                        .write_all(response.as_bytes())
+                        .await
+                        .unwrap_or_default();
+                } else {
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\n\r\n{}",
+                        COMPLETED_SSE.len(),
+                        COMPLETED_SSE
+                    );
+                    socket
+                        .write_all(response.as_bytes())
+                        .await
+                        .unwrap_or_default();
+                }
+            });
+        }
+    });
+    let (model, context) = fixture(format!("http://{address}"));
+    let api = new_api();
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let recording = Arc::clone(&observed);
+    let mut options = token_options("duplicate-retry-after-marker-token");
+    options.base.max_retries = Some(1);
+    options.base.on_response = Some(Arc::new(move |metadata, _model| {
+        let value = metadata
+            .headers
+            .get("retry-after")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        let recording = Arc::clone(&recording);
+        Box::pin(async move {
+            recording
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(value);
+        })
+    }));
+    let message = api
+        .stream_with(&model, normalize_context(&context), options)
+        .result()
+        .await;
+    server.abort();
+    assert_eq!(message.stop_reason, StopReason::Stop);
+    assert_eq!(attempts.load(Ordering::SeqCst), 2, "retry attempt count");
+    assert_eq!(
+        observed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_slice(),
+        [Some(String::from("1, 300")), None]
+    );
+}
+
+#[tokio::test]
 async fn google_interactions_cancellation_interrupts_pending_hooks() {
     // Payload hook: cancellation must win before the first dispatch.
     let server = MockServer::start().await;
