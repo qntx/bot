@@ -265,6 +265,16 @@ fn compare_requests(case: &Value, captured: Option<CapturedRequest>) {
                 expected["body"].as_str().unwrap_or_default(),
                 "request body"
             );
+            let expected_token = if case["simple"].as_bool() == Some(true) {
+                "synthetic-bedrock-key"
+            } else {
+                "synthetic-bedrock-token"
+            };
+            assert_eq!(
+                captured.headers.get("authorization"),
+                Some(&format!("Bearer {expected_token}")),
+                "caller authorization must not replace the resolved bearer"
+            );
             let mut selected = JsonMap::new();
             for name in ["authorization", "content-type", "x-custom", "x-amz-date"] {
                 if let Some(value) = captured.headers.get(name) {
