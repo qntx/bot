@@ -1697,22 +1697,12 @@ impl AgentSession {
         // read/parse failure keeps the original text and surfaces as an
         // expansion error the caller prints (print mode writes it like an
         // extension error).
-        let PromptOptions {
-            images,
-            streaming_behavior,
-        } = options;
         let (text, expansion_error) = self.expand_command_text(&text);
 
         {
             let mut state = self.shared.lock();
             if state.active {
-                return self.queue_prompt(
-                    &mut state,
-                    text,
-                    images,
-                    streaming_behavior,
-                    expansion_error,
-                );
+                return self.queue_prompt(&mut state, text, options, expansion_error);
             }
         }
 
@@ -1745,13 +1735,7 @@ impl AgentSession {
             let mut state = self.shared.lock();
             // The auth probe awaited, so another prompt may have started.
             if state.active {
-                return self.queue_prompt(
-                    &mut state,
-                    text,
-                    images,
-                    streaming_behavior,
-                    expansion_error,
-                );
+                return self.queue_prompt(&mut state, text, options, expansion_error);
             }
             state.active = true;
             state.run_token = CancellationToken::new();
@@ -1777,7 +1761,7 @@ impl AgentSession {
             starting.push(system);
         }
         let (images, hints) =
-            normalize_prompt_images(images, &model, self.shared.image_auto_resize());
+            normalize_prompt_images(options.images, &model, self.shared.image_auto_resize());
         let text = if hints.is_empty() {
             text
         } else {
@@ -1828,12 +1812,17 @@ impl AgentSession {
         &self,
         state: &mut MutableState,
         text: String,
-        images: Vec<ovo_ai::types::content::ImageContent>,
-        streaming_behavior: Option<StreamingBehavior>,
+        options: PromptOptions,
         expansion_error: Option<crate::resources::expand::ExpansionError>,
     ) -> Result<PromptOutcome, PromptError> {
-        let behavior = streaming_behavior.ok_or(PromptError::AlreadyRunning)?;
-        self.enqueue(state, behavior, self.queued_user_message(text, images));
+        let behavior = options
+            .streaming_behavior
+            .ok_or(PromptError::AlreadyRunning)?;
+        self.enqueue(
+            state,
+            behavior,
+            self.queued_user_message(text, options.images),
+        );
         Ok(PromptOutcome::Queued { expansion_error })
     }
 

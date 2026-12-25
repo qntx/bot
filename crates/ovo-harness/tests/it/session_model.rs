@@ -1127,6 +1127,14 @@ impl Scenario {
         release
     }
 
+    async fn finish(&self, mut run: PromptRun) -> Vec<SessionEvent> {
+        let events = super::collect(&mut run).await;
+        run.outcome().await.expect("outcome");
+        self.workers.join().await;
+        assert_settled(&events, false);
+        events
+    }
+
     fn inputs(&self) -> Vec<Value> {
         let requests = self.requests.lock().expect("requests");
         requests.last().expect("request")["context"]["messages"]
@@ -1154,9 +1162,14 @@ fn assert_settled(events: &[SessionEvent], aborted: bool) {
             .iter()
             .filter(|e| matches!(e, SessionEvent::AgentSettled { .. }))
             .count(),
-        1
+        1,
+        "settlement count"
     );
-    assert_eq!(events.last(), Some(&SessionEvent::AgentSettled { aborted }));
+    assert_eq!(
+        events.last(),
+        Some(&SessionEvent::AgentSettled { aborted }),
+        "settlement must end the stream"
+    );
 }
 
 fn queued_starts(events: &[SessionEvent]) -> Vec<Value> {
@@ -1191,9 +1204,12 @@ async fn enqueue_during_settlement_flush() {
             ) {}
             direct(session, command, "queued-late".to_owned(), vec![]).await;
             release.send(()).expect("resume writer");
-            let events = super::collect(&mut run).await;
-            run.outcome().await.expect("outcome");
-            scenario.workers.join().await;
+            let events = scenario.finish(run).await;
+            assert_eq!(
+                queued_starts(&events),
+                [text_blocks("queued-late")],
+                "late message start"
+            );
             assert_eq!(
                 (scenario.calls(), session.pending_message_count()),
                 (2, 0),
@@ -1208,7 +1224,6 @@ async fn enqueue_during_settlement_flush() {
                     .count(),
                 1
             );
-            assert_settled(&events, false);
             session.close().await;
         }
     })
@@ -1277,7 +1292,7 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
     let (mut run, post_run) = scenario.held().await;
     let mut events = vec![];
     let mut model = Model::new(session, &scenario.gate, &scenario.faux, Phase::Streaming);
-    let release: Box<dyn FnOnce()> = match cut {
+    let release: Box<dyn FnOnce() + Send> = match cut {
         Cut::BeforePostRun => Box::new(move || post_run.release()),
         Cut::Flush => {
             let writer = scenario.flush(post_run).await;
@@ -1308,12 +1323,15 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
         }
         if model.phase == Phase::Streaming && (index == 1 || order.len() == 1) {
             let input = model.remember(command, index);
-            assert!(matches!(
-                session.prompt(input, streaming(command)).await,
-                Ok(PromptOutcome::Queued {
-                    expansion_error: None
-                })
-            ));
+            assert!(
+                matches!(
+                    session.prompt(input, streaming(command)).await,
+                    Ok(PromptOutcome::Queued {
+                        expansion_error: None
+                    })
+                ),
+                "active prompt {command:?} at {cut:?}"
+            );
         } else {
             model.command(command, index).await;
         }
@@ -1322,11 +1340,19 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
             Some(SessionEvent::QueueUpdate {
                 steering: model.steering.clone(),
                 follow_up: model.follow_up.clone()
-            })
+            }),
+            "queue snapshot {order:?} at {cut:?}"
         );
-        assert!(subscription.next().now_or_never().is_none());
-        assert_eq!(session.pending_message_count(), index + 1);
-        assert_eq!(scenario.calls(), 1);
+        assert!(
+            subscription.next().now_or_never().is_none(),
+            "extra subscriber event"
+        );
+        assert_eq!(
+            session.pending_message_count(),
+            index + 1,
+            "pending at {cut:?}"
+        );
+        assert_eq!(scenario.calls(), 1, "unexpected dispatch at {cut:?}");
         if index == 0 && model.phase == Phase::Streaming {
             available += 1;
         }
@@ -1342,7 +1368,10 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
             }
         };
         tokio::pin!(stop);
-        assert!(stop.as_mut().now_or_never().is_none());
+        assert!(
+            stop.as_mut().now_or_never().is_none(),
+            "cancellation returned before release"
+        );
         release();
         stop.await;
         model.phase = if command == Command::Close {
@@ -1361,7 +1390,8 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
         assert!(
             !events
                 .iter()
-                .any(|e| matches!(e, SessionEvent::QueueUpdate { .. }))
+                .any(|e| matches!(e, SessionEvent::QueueUpdate { .. })),
+            "idle enqueue leaked to old stream"
         );
         if let Some(&command) = order.first() {
             let PromptOutcome::Started(mut next) = session
@@ -1388,11 +1418,19 @@ async fn queue_trace(cut: Cut, order: &[Command], gap: usize, cancel: Option<Com
                 .map(|text| text_blocks(text)),
         );
         calls += order.len();
-        assert_eq!(session.pending_message_count(), 0);
+        assert_eq!(session.pending_message_count(), 0, "undelivered at {cut:?}");
     }
     assert_eq!(scenario.calls(), calls, "{cut:?} {order:?} gap {gap}");
-    assert_eq!(scenario.inputs(), expected);
-    assert_eq!(queued_starts(&events), expected);
+    assert_eq!(
+        scenario.inputs(),
+        expected,
+        "provider inputs {cut:?} {order:?} gap {gap}"
+    );
+    assert_eq!(
+        queued_starts(&events),
+        expected,
+        "delivery {cut:?} {order:?} gap {gap}"
+    );
     if model.phase != Phase::Closed {
         session.close().await;
     }
@@ -1406,10 +1444,31 @@ fn image(data: &str) -> ImageContent {
     }
 }
 
+fn queued(command: Command, texts: &[&str]) -> ovo_harness::ClearedQueues {
+    let mut queues = ovo_harness::ClearedQueues::default();
+    let items = if command == Command::Steer {
+        &mut queues.steering
+    } else {
+        &mut queues.follow_up
+    };
+    items.extend(texts.iter().map(ToString::to_string));
+    queues
+}
+
+fn snapshot(queues: &ovo_harness::ClearedQueues) -> SessionEvent {
+    SessionEvent::QueueUpdate {
+        steering: queues.steering.clone(),
+        follow_up: queues.follow_up.clone(),
+    }
+}
+
+const OMITTED: &str =
+    "queued-image\n\n[Image omitted: could not be resized below the inline image size limit.]";
+
 async fn enqueue_and_clear(command: Command, clear_first: bool) {
     let scenario = Scenario::new().await;
     let session = &scenario.session;
-    let (mut run, post_run) = scenario.held().await;
+    let (run, post_run) = scenario.held().await;
     let mut sub = session.subscribe();
     let input = "queued-image";
     let (entered, release) = scenario.sources.enqueue.arm();
@@ -1420,7 +1479,7 @@ async fn enqueue_and_clear(command: Command, clear_first: bool) {
             command,
             input.to_owned(),
             vec![image("AQ==")],
-        ))
+        ));
     });
     entered.await.expect("enqueue");
     let first = if clear_first {
@@ -1434,47 +1493,39 @@ async fn enqueue_and_clear(command: Command, clear_first: bool) {
         Some(cleared) => cleared,
         None => session.clear_queue().await,
     };
-    let listed = if command == Command::Steer {
-        (vec![input], vec![])
-    } else {
-        (vec![], vec![input])
-    };
-    let empty = SessionEvent::QueueUpdate {
-        steering: vec![],
-        follow_up: vec![],
-    };
-    let full = SessionEvent::QueueUpdate {
-        steering: listed.0.iter().map(|s| s.to_string()).collect(),
-        follow_up: listed.1.iter().map(|s| s.to_string()).collect(),
-    };
+    let listed = queued(command, &[input]);
+    let empty = snapshot(&ovo_harness::ClearedQueues::default());
+    let full = snapshot(&listed);
     let updates = [
         sub.next().await.expect("first"),
         sub.next().await.expect("second"),
     ];
-    assert_eq!(session.pending_message_count(), usize::from(clear_first));
+    assert_eq!(
+        session.pending_message_count(),
+        usize::from(clear_first),
+        "pending after clear, clear_first={clear_first}"
+    );
     if clear_first {
-        assert_eq!(cleared, ovo_harness::ClearedQueues::default());
-        assert_eq!(updates, [empty, full]);
+        assert_eq!(
+            cleared,
+            ovo_harness::ClearedQueues::default(),
+            "clear before enqueue"
+        );
+        assert_eq!(updates, [empty, full], "clear before enqueue");
     } else {
-        assert_eq!(cleared.steering, listed.0);
-        assert_eq!(cleared.follow_up, listed.1);
-        assert_eq!(updates, [full, empty]);
+        assert_eq!(cleared, listed, "cleared after enqueue");
+        assert_eq!(updates, [full, empty], "clear after enqueue");
     }
     post_run.release();
-    let events = super::collect(&mut run).await;
-    run.outcome().await.expect("outcome");
-    scenario.workers.join().await;
+    let events = scenario.finish(run).await;
     let expected = if clear_first {
-        vec![text_blocks(
-            "queued-image\n\n[Image omitted: could not be resized below the inline image size limit.]",
-        )]
+        vec![text_blocks(OMITTED)]
     } else {
         vec![]
     };
-    assert_eq!(queued_starts(&events), expected);
-    assert_eq!(scenario.inputs(), expected);
-    assert_eq!(session.pending_message_count(), 0);
-    assert_settled(&events, false);
+    assert_eq!(queued_starts(&events), expected, "delivered after clear");
+    assert_eq!(scenario.inputs(), expected, "provider input after clear");
+    assert_eq!(session.pending_message_count(), 0, "pending after delivery");
     session.close().await;
 }
 
@@ -1494,7 +1545,7 @@ async fn clear_after_drain_before_message_start() {
 async fn clear_claimed(command: Command, mode: ovo_agent::QueueMode) {
     let scenario = Scenario::new().await;
     let session = &scenario.session;
-    let (mut run, post_run) = scenario.held().await;
+    let (run, post_run) = scenario.held().await;
     session.set_steering_mode(mode);
     session.set_follow_up_mode(mode);
     let duplicate = "queued-image";
@@ -1515,72 +1566,74 @@ async fn clear_claimed(command: Command, mode: ovo_agent::QueueMode) {
         1
     };
     let batch = [duplicate, duplicate, "queued-last"];
-    let mut pending = ovo_harness::ClearedQueues::default();
-    let mut removed = ovo_harness::ClearedQueues::default();
-    let (claimed, tail) = if command == Command::Steer {
-        (&mut pending.steering, &mut removed.steering)
-    } else {
-        (&mut pending.follow_up, &mut removed.follow_up)
-    };
-    claimed.extend(batch[..count].iter().map(|text| text.to_string()));
-    tail.extend(batch[count..].iter().map(|text| text.to_string()));
+    let pending = queued(command, &batch[..count]);
+    let mut removed = queued(command, &batch[count..]);
     removed.steering.push("queued-later".to_owned());
     removed.follow_up.push("queued-later".to_owned());
-    assert_eq!(session.clear_queue().await, removed);
     assert_eq!(
         session.clear_queue().await,
-        ovo_harness::ClearedQueues::default()
+        removed,
+        "clear returned claimed {command:?} {mode:?}"
     );
-    assert_eq!(session.steering_mode(), mode);
-    assert_eq!(session.follow_up_mode(), mode);
-    assert_eq!(session.steering_messages(), pending.steering);
-    assert_eq!(session.follow_up_messages(), pending.follow_up);
-    assert_eq!(session.pending_message_count(), count);
+    assert_eq!(
+        session.clear_queue().await,
+        ovo_harness::ClearedQueues::default(),
+        "second clear"
+    );
+    assert_eq!(session.steering_mode(), mode, "steering mode");
+    assert_eq!(session.follow_up_mode(), mode, "follow-up mode");
+    assert_eq!(
+        session.steering_messages(),
+        pending.steering,
+        "claimed steering"
+    );
+    assert_eq!(
+        session.follow_up_messages(),
+        pending.follow_up,
+        "claimed follow-up"
+    );
+    assert_eq!(session.pending_message_count(), count, "claimed count");
     for _ in 0..2 {
         assert_eq!(
             sub.next().await,
-            Some(SessionEvent::QueueUpdate {
-                steering: pending.steering.clone(),
-                follow_up: pending.follow_up.clone()
-            })
+            Some(snapshot(&pending)),
+            "snapshot at clear"
         );
     }
     driver.release();
-    let events = super::collect(&mut run).await;
-    run.outcome().await.expect("outcome");
-    scenario.workers.join().await;
-    let mut updates = vec![];
+    let events = scenario.finish(run).await;
+    let mut delivered = 0;
     while let Some(Some(event)) = sub.next().now_or_never() {
-        if matches!(event, SessionEvent::QueueUpdate { .. }) {
-            updates.push(event);
+        if let SessionEvent::QueueUpdate { .. } = event {
+            delivered += 1;
+            assert_eq!(
+                event,
+                snapshot(&queued(command, &batch[delivered..count])),
+                "snapshot on delivery"
+            );
         }
     }
-    assert_eq!(updates.len(), count);
-    for update in updates {
-        if command == Command::Steer {
-            pending.steering.remove(0);
-        } else {
-            pending.follow_up.remove(0);
-        }
-        assert_eq!(
-            update,
-            SessionEvent::QueueUpdate {
-                steering: pending.steering.clone(),
-                follow_up: pending.follow_up.clone()
-            }
-        );
-    }
+    assert_eq!(delivered, count, "updates for claimed batch");
     let expected = [
-        text_blocks(
-            "queued-image\n\n[Image omitted: could not be resized below the inline image size limit.]",
-        ),
+        text_blocks(OMITTED),
         serde_json::json!([{"type":"text","text":duplicate},{"type":"image","data":png,"mimeType":"image/png"}]),
         text_blocks("queued-last"),
     ];
-    assert_eq!(scenario.calls(), 2);
-    assert_eq!(queued_starts(&events), expected[..count]);
-    assert_eq!(scenario.inputs(), expected[..count]);
-    assert_eq!(session.pending_message_count(), 0);
-    assert_settled(&events, false);
+    assert_eq!(scenario.calls(), 2, "continuation count");
+    assert_eq!(
+        queued_starts(&events),
+        expected[..count],
+        "in-flight image normalization"
+    );
+    assert_eq!(
+        scenario.inputs(),
+        expected[..count],
+        "claimed provider inputs"
+    );
+    assert_eq!(
+        session.pending_message_count(),
+        0,
+        "pending after continuation"
+    );
     session.close().await;
 }

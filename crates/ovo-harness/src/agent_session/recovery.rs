@@ -295,6 +295,55 @@ enum PostRun {
     Stop,
 }
 
+enum BashProjection {
+    Unchanged,
+    NeedsRead,
+    Ready(Vec<AgentMessage>),
+}
+
+enum Next {
+    Run(ovo_agent::RunHandle),
+    Append(Vec<AgentMessage>),
+    Refresh,
+    Settled,
+}
+
+fn advance(
+    shared: &Shared,
+    agent: &Agent,
+    decision: &mut Result<PostRun, PromptError>,
+    projection: &mut BashProjection,
+) -> Next {
+    let mut state = shared.lock();
+    let aborted = state.run_token.is_cancelled();
+    let resume = match decision {
+        Ok(PostRun::Continue) => true,
+        Ok(PostRun::CheckQueues) => agent.has_queued_messages(),
+        Ok(PostRun::Stop) | Err(_) => false,
+    };
+    if resume && !aborted && state.persist_error.is_none() {
+        if let Ok(next) = agent.continue_run() {
+            if matches!(projection, BashProjection::Ready(_)) {
+                *projection = BashProjection::NeedsRead;
+            }
+            return Next::Run(next);
+        }
+        *decision = Err(PromptError::Agent);
+    }
+    if !state.pending_bash_messages.is_empty() {
+        return Next::Append(std::mem::take(&mut state.pending_bash_messages));
+    }
+    match projection {
+        BashProjection::NeedsRead => return Next::Refresh,
+        BashProjection::Ready(messages) => agent.replace_messages(std::mem::take(messages)),
+        BashProjection::Unchanged => {}
+    }
+    state.active = false;
+    state.push(&SessionEvent::AgentSettled { aborted }, std::iter::empty());
+    state.active_sender = None;
+    Next::Settled
+}
+
 pub(super) async fn post_run_loop(
     agent: Arc<Agent>,
     shared: Arc<Shared>,
@@ -303,61 +352,34 @@ pub(super) async fn post_run_loop(
     settled: oneshot::Sender<()>,
     outcome: oneshot::Sender<Result<(), PromptError>>,
 ) {
-    let mut result = Ok(());
-    let mut refresh = false;
-    'runs: loop {
-        let mut decision = match post_run_step(&agent, &shared, &mut handle, context_window).await {
-            Ok(decision) => decision,
-            Err(error) => {
-                result = Err(PromptError::Settings(error));
-                PostRun::Stop
-            }
-        };
-        let mut projection = None;
+    let mut projection = BashProjection::Unchanged;
+    let result = 'runs: loop {
+        let mut decision = post_run_step(&agent, &shared, &mut handle, context_window)
+            .await
+            .map_err(PromptError::Settings);
         loop {
-            let batch = {
-                let mut state = shared.lock();
-                let aborted = state.run_token.is_cancelled();
-                let resume = match decision {
-                    PostRun::Continue => true,
-                    PostRun::CheckQueues => agent.has_queued_messages(),
-                    PostRun::Stop => false,
-                };
-                if resume && !aborted && state.persist_error.is_none() {
-                    match agent.continue_run() {
-                        Ok(next) => {
-                            handle = next;
-                            refresh |= projection.is_some();
-                            continue 'runs;
-                        }
-                        Err(_) => {
-                            result = Err(PromptError::Agent);
-                            decision = PostRun::Stop;
-                        }
-                    }
+            match advance(&shared, &agent, &mut decision, &mut projection) {
+                Next::Run(next) => {
+                    handle = next;
+                    continue 'runs;
                 }
-                if state.pending_bash_messages.is_empty() && !refresh {
-                    if let Some(messages) = projection {
-                        agent.replace_messages(messages);
-                    }
-                    state.active = false;
-                    state.push(&SessionEvent::AgentSettled { aborted }, std::iter::empty());
-                    state.active_sender = None;
-                    break 'runs;
+                Next::Append(batch) => {
+                    bash::append_bash_messages(&shared, batch).await;
+                    projection = BashProjection::NeedsRead;
                 }
-                std::mem::take(&mut state.pending_bash_messages)
-            };
-            // A bash tail would make continue_run request a reply before
-            // polling follow-ups. Install the projection only at settlement.
-            if batch.is_empty() {
-                projection = shared.writer.projection_messages().await;
-                refresh = false;
-            } else {
-                bash::append_bash_messages(&shared, batch).await;
-                refresh = true;
+                Next::Refresh => {
+                    // A bash tail would make continue_run request a reply before
+                    // polling follow-ups. Recheck both queues before installation.
+                    projection = shared
+                        .writer
+                        .projection_messages()
+                        .await
+                        .map_or(BashProjection::Unchanged, BashProjection::Ready);
+                }
+                Next::Settled => break 'runs decision.map(|_| ()),
             }
         }
-    }
+    };
     #[expect(
         clippy::let_underscore_must_use,
         reason = "the last settlement waiter may have gone away"
