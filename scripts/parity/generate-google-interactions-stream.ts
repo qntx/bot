@@ -171,6 +171,40 @@ const emptyArguments = [
   frame({ event_type: "interaction.completed", interaction: { status: "requires_action" } }),
 ].join("");
 
+const numericSpellings = [
+  'event: step.start\ndata: {"event_type":"step.start","index":1,"step":{"type":"model_output"}}\n\n',
+  'event: step.delta\ndata: {"event_type":"step.delta","index":1.0,"delta":{"type":"text","text":"one"}}\n\n',
+  'event: step.stop\ndata: {"event_type":"step.stop","index":1.0}\n\n',
+  'event: interaction.completed\ndata: {"event_type":"interaction.completed","interaction":{"status":"completed","usage":{"total_input_tokens":1e2,"total_output_tokens":50.0,"total_tokens":150.0}}}\n\n',
+].join("");
+
+const missingIndex = [
+  frame({ event_type: "step.start", index: 0, step: { type: "model_output" } }),
+  frame({ event_type: "step.delta", delta: { type: "text", text: "not zero" } }),
+  frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
+].join("");
+
+const malformedNullTerminal = [
+  frame({ event_type: "interaction.completed", interaction: { status: null } }),
+  frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
+].join("");
+
+const malformedMissingInteraction = [
+  frame({ event_type: "interaction.completed" }),
+  frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
+].join("");
+
+const malformedMissingStep = [
+  frame({ event_type: "step.start", index: 0 }),
+  frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
+].join("");
+
+const malformedMissingDelta = [
+  frame({ event_type: "step.start", index: 0, step: { type: "model_output" } }),
+  frame({ event_type: "step.delta", index: 0 }),
+  frame({ event_type: "interaction.completed", interaction: { status: "completed" } }),
+].join("");
+
 const initialSignature = [
   frame({ event_type: "step.start", index: 0, step: { type: "thought", signature: "ab" } }),
   frame({
@@ -205,6 +239,8 @@ const quotaBody = (quotaId: string, quotaValue: string): string =>
       ],
     },
   });
+
+const paddedQuotaBody = `{"error":{"message":"daily quota",${" ".repeat(65_536)}"details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure","violations":[{"quotaId":"GenerateRequestsPerDayPerUserPerProject","quotaValue":"5"}]}]}}`;
 
 const errorInfo403 = (reason: string): string =>
   JSON.stringify([
@@ -566,6 +602,47 @@ const CASES: Case[] = [
     responses: [failure(400, multiFrameSseErrorBody)],
   },
   { name: "http-500-plain", responses: [failure(500, "Internal error")] },
+  {
+    name: "numeric-spellings-index-and-usage",
+    responses: [success(numericSpellings)],
+  },
+  {
+    name: "missing-index-does-not-alias-zero",
+    responses: [success(missingIndex)],
+  },
+  {
+    name: "malformed-null-terminal-status-errors",
+    responses: [success(malformedNullTerminal)],
+  },
+  {
+    name: "malformed-missing-interaction-errors",
+    responses: [success(malformedMissingInteraction)],
+  },
+  {
+    name: "malformed-missing-step-errors",
+    responses: [success(malformedMissingStep)],
+  },
+  {
+    name: "malformed-missing-delta-errors",
+    responses: [success(malformedMissingDelta)],
+  },
+  {
+    name: "http-429-large-quota-body-still-classifies",
+    responses: [failure(429, paddedQuotaBody), success(textFrames("unreachable", "completed"))],
+    maxRetries: 1,
+    maxRetryDelayMs: 0,
+  },
+  {
+    name: "retry-huge-delay-uses-node-timer-clamp",
+    responses: [
+      failure(500, JSON.stringify({ error: { message: "Internal error." } }), {
+        "retry-after-ms": "1e30",
+      }),
+      success(textFrames("recovered", "completed")),
+    ],
+    maxRetries: 1,
+    maxRetryDelayMs: 0,
+  },
   {
     name: "retry-delay-cap",
     responses: [
