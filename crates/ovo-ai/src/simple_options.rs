@@ -18,6 +18,10 @@ use crate::types::model::{Model, ModelThinkingLevel, ThinkingLevel};
 /// clamping `maxTokens` to the estimated context size.
 pub const CONTEXT_SAFETY_TOKENS: u64 = 4096;
 
+/// `MIN_OUTPUT_WITH_RATIO_MARGIN`: output room below which only the fixed
+/// margin is kept, matching upstream's nearly-full-window rule.
+pub const MIN_OUTPUT_WITH_RATIO_MARGIN: u64 = 32_768;
+
 /// `MIN_MAX_TOKENS`: the floor every clamped `maxTokens` keeps.
 pub const MIN_MAX_TOKENS: u64 = 1;
 
@@ -67,10 +71,20 @@ pub fn clamp_max_tokens_to_context(
         return max_tokens.max(MIN_MAX_TOKENS);
     }
     let used = estimate_context_tokens(context.messages()).tokens;
-    let available =
-        i128::from(model.context_window) - i128::from(used) - i128::from(CONTEXT_SAFETY_TOKENS);
+    // `Math.ceil(input * 0.15)`; integer ceiling division is exact for the
+    // u64 token counts this crate can represent.
+    let ratio_margin = (u128::from(used) * 15).div_ceil(100);
+    let margin =
+        i128::from(CONTEXT_SAFETY_TOKENS).max(i128::try_from(ratio_margin).unwrap_or(i128::MAX));
+    let context_window = i128::from(model.context_window);
+    let input = i128::from(used);
+    let mut room = context_window - input - margin;
+    if room < i128::from(MIN_OUTPUT_WITH_RATIO_MARGIN) {
+        room = i128::from(MIN_OUTPUT_WITH_RATIO_MARGIN)
+            .min(context_window - input - i128::from(CONTEXT_SAFETY_TOKENS));
+    }
     let floor = i128::from(MIN_MAX_TOKENS);
-    let clamped = available.max(floor).min(i128::from(u64::MAX));
+    let clamped = room.max(floor).min(i128::from(u64::MAX));
     max_tokens.min(u64::try_from(clamped).unwrap_or(MIN_MAX_TOKENS))
 }
 

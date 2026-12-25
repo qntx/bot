@@ -1,0 +1,975 @@
+//! Public session traces under event backpressure.
+
+use std::fmt::Write;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::{FutureExt, Stream, StreamExt};
+use ovo_harness::{AgentSession, NavigateTreeOptions, SessionEvent};
+use ovo_testkit::faux::{
+    FauxMessageOptions, FauxOptions, FauxResponseStep, FauxTokenSize, faux_assistant_message_with,
+    faux_provider, faux_text, faux_tool_call,
+};
+use ovo_tools::{ExecEvent, ExecExit, ExecRequest, ExecRun, Executor};
+use proptest::prelude::*;
+use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
+
+use super::{provider, runtime, support, text_message, waiting_step};
+
+async fn step(session: &AgentSession) {
+    assert!(
+        matches!(
+            session.read_session(|_| ()).await,
+            Ok(()) | Err(ovo_harness::WriteError::Closed)
+        ),
+        "writer fence failed"
+    );
+    tokio::time::advance(Duration::from_millis(1)).await;
+}
+
+async fn bounded<T>(session: &AgentSession, future: impl Future<Output = T>) -> T {
+    tokio::pin!(future);
+    for _ in 0..4096 {
+        if let Some(value) = future.as_mut().now_or_never() {
+            return value;
+        }
+        step(session).await;
+    }
+    panic!("exceeded 4096 steps");
+}
+
+type Events = Box<dyn Stream<Item = SessionEvent> + Send + Unpin>;
+
+fn single_tokens() -> ovo_testkit::faux::FauxProvider {
+    faux_provider(FauxOptions {
+        token_size: Some(FauxTokenSize {
+            min: Some(1),
+            max: Some(1),
+        }),
+        ..FauxOptions::default()
+    })
+    .expect("provider")
+}
+
+fn deltas() -> ovo_testkit::faux::FauxProvider {
+    let faux = single_tokens();
+    let mut text = String::new();
+    for index in 0..257 {
+        write!(text, "{index:04}").expect("delta");
+    }
+    faux.set_responses(vec![text_message(&text)]);
+    faux
+}
+
+async fn pressure(stop_prompt: bool, release_by_drop: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = deltas();
+    let session = runtime(temp.path(), &faux).await;
+    let subscription = session.subscribe();
+    let run = support::prompt_run(&session, "long".to_owned(), Vec::new()).await;
+    let (mut stopped, mut fast): (Events, Events) = if stop_prompt {
+        (Box::new(run), Box::new(subscription))
+    } else {
+        (Box::new(subscription), Box::new(run))
+    };
+    let mut seen = Vec::new();
+    for _ in 0..256 {
+        seen.push(bounded(&session, fast.next()).await.expect("event"));
+    }
+    for _ in 0..4 {
+        step(&session).await;
+        assert!(
+            fast.next().now_or_never().is_none(),
+            "event 257 leaked past unread reader"
+        );
+    }
+    let first = bounded(&session, stopped.next())
+        .await
+        .expect("release one");
+    seen.push(bounded(&session, fast.next()).await.expect("event 257"));
+    step(&session).await;
+    assert!(
+        fast.next().now_or_never().is_none(),
+        "one read permits just one event"
+    );
+    let mut slow = vec![first];
+    let mut reader = (!release_by_drop).then_some(stopped);
+    for tick in 0..4096 {
+        while let Some(Some(event)) = fast.next().now_or_never() {
+            seen.push(event);
+        }
+        if tick % 4 == 0
+            && let Some(stream) = &mut reader
+            && let Some(Some(event)) = stream.next().now_or_never()
+        {
+            slow.push(event);
+        }
+        if matches!(
+            seen.last(),
+            Some(SessionEvent::AgentSettled { aborted: false })
+        ) && (reader.is_none() || slow.len() == seen.len())
+        {
+            break;
+        }
+        step(&session).await;
+    }
+    assert!(
+        matches!(
+            seen.last(),
+            Some(SessionEvent::AgentSettled { aborted: false })
+        ),
+        "producer failed to settle"
+    );
+    let mut count = 0;
+    for event in &seen {
+        if let SessionEvent::MessageUpdate {
+            assistant_message_event: ovo_ai::stream::AssistantMessageEvent::TextDelta { delta, .. },
+            ..
+        } = event
+        {
+            assert_eq!(*delta, format!("{count:04}"), "delta order");
+            count += 1;
+        }
+    }
+    assert_eq!(count, 257, "each single-token delta delivered once");
+    if reader.is_some() {
+        assert_eq!(slow, seen, "both routes must agree");
+    }
+    session.close().await;
+}
+
+async fn target(session: &AgentSession) -> String {
+    session
+        .read_session(|manager| {
+            manager
+                .session()
+                .entries()
+                .next()
+                .expect("history")
+                .id()
+                .expect("id")
+                .to_owned()
+        })
+        .await
+        .expect("target")
+}
+
+async fn summary_pressure(navigate: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let entered = Arc::new(Notify::new());
+    faux.set_responses(vec![waiting_step(
+        faux_assistant_message_with(vec![faux_text("held")], &FauxMessageOptions::default()),
+        entered.clone(),
+    )]);
+    let workers = Arc::new(Workers::default());
+    let session = scripted(temp.path(), &faux, Arc::new(Shell), workers.clone()).await;
+    let mut run: Events = if navigate {
+        let target = target(&session).await;
+        let mut options = NavigateTreeOptions::default();
+        options.summarize = true;
+        Box::new(session.navigate_tree(&target, options).await)
+    } else {
+        Box::new(session.compact(None).await)
+    };
+    bounded(&session, entered.notified()).await;
+    let shell = fill_shell(&session).await;
+    for index in 0..257 {
+        assert!(
+            bounded(&session, session.steer(index.to_string(), Vec::new()))
+                .await
+                .is_none(),
+            "steer expansion failed"
+        );
+    }
+    bounded(&session, session.abort()).await;
+    let result = bounded(&session, shell)
+        .await
+        .expect("shell released by route retirement");
+    assert!(
+        !result.cancelled,
+        "summary cancellation must not abort shell"
+    );
+    let mut chunks = 0;
+    let mut expected = Vec::new();
+    while let Some(event) = bounded(&session, run.next()).await {
+        if let SessionEvent::BashExecutionUpdate { delta, .. } = &event {
+            assert_eq!(*delta, format!("{chunks}\n"), "shell order");
+            chunks += 1;
+        }
+        if let SessionEvent::QueueUpdate {
+            steering,
+            follow_up,
+        } = event
+        {
+            expected.push(expected.len().to_string());
+            assert_eq!(steering, expected, "steer updates must be FIFO");
+            assert_eq!(follow_up, Vec::<String>::new(), "unexpected follow-up");
+        }
+    }
+    assert_eq!(
+        chunks, 256,
+        "only the first 256 chunks preceded summary completion"
+    );
+    assert_eq!(expected.len(), 257, "missing queue update");
+    bounded(&session, workers.join()).await;
+    session.close().await;
+}
+
+#[test]
+fn session_orders() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .start_paused(true)
+        .build()
+        .expect("runtime");
+    let (gaps, long_gaps) = runtime.block_on(async {
+        overlap(false).await;
+        overlap(true).await;
+        full_commands(false).await;
+        full_commands(true).await;
+        pressure(false, false).await;
+        pressure(true, false).await;
+        pressure(false, true).await;
+        summary_pressure(false).await;
+        summary_pressure(true).await;
+        let gaps = trace(&[], 0, Reader::Fast, 1).await;
+        for command in COMMANDS {
+            for gap in 0..=gaps {
+                trace(&[command], gap, Reader::Fast, 1).await;
+            }
+            if command != Command::Close {
+                for second in COMMANDS {
+                    trace(&[command, second], 0, Reader::Stopped, 1).await;
+                }
+            }
+        }
+        for gap in [255, 256, 257] {
+            trace(&[Command::Abort], gap, Reader::Dropped, 257).await;
+        }
+        let long_gaps = trace(&[], 0, Reader::Dropped, 257).await;
+        (gaps, long_gaps)
+    });
+    let strategy = (
+        proptest::collection::vec(proptest::sample::select(COMMANDS.to_vec()), 3..=12),
+        prop_oneof![15 => (0..=gaps).prop_map(|gap| (gap,1)), 1 => (0..=long_gaps).prop_map(|gap| (gap,257))],
+        proptest::sample::select(vec![
+            Reader::Fast,
+            Reader::Slow,
+            Reader::Stopped,
+            Reader::Dropped,
+        ]),
+    );
+    let mut runner = proptest::test_runner::TestRunner::new(ProptestConfig {
+        cases: 64,
+        rng_seed: proptest::test_runner::RngSeed::Fixed(338),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    });
+    runner
+        .run(&strategy, |(order, (gap, batch), reader)| {
+            let reader = if batch == 257 {
+                Reader::Dropped
+            } else {
+                reader
+            };
+            runtime.block_on(trace(&order, gap, reader, batch));
+            Ok(())
+        })
+        .expect("command order and gap");
+}
+
+struct Shell;
+
+impl Executor for Shell {
+    fn exec(&self, request: ExecRequest) -> ExecRun {
+        futures::stream::iter(0..258)
+            .take_while(move |_| futures::future::ready(!request.signal.is_cancelled()))
+            .map(|index| ExecEvent::Output(format!("{index}\n").into()))
+            .boxed()
+    }
+}
+
+async fn scripted(
+    cwd: &std::path::Path,
+    faux: &ovo_testkit::faux::FauxProvider,
+    executor: Arc<dyn Executor>,
+    workers: Arc<Workers>,
+) -> AgentSession {
+    let sources = super::sources();
+    let store = ovo_session::SessionStore::new(cwd.join("agent"), sources.clone());
+    let mut manager = store
+        .create(
+            &cwd.to_string_lossy(),
+            ovo_session::CreateOptions::default(),
+        )
+        .expect("session");
+    super::seed_history(&mut manager);
+    let options = ovo_harness::AgentSessionOptions::new(
+        cwd.to_path_buf(),
+        super::models_with(faux),
+        ovo_config::SettingsManager::in_memory(
+            serde_json::json!({"compaction":{"keepRecentTokens":1}})
+                .as_object()
+                .expect("settings")
+                .clone(),
+        ),
+        executor,
+        workers,
+        sources,
+        cwd.to_path_buf(),
+    );
+    AgentSession::new(options, manager).await.expect("runtime")
+}
+
+async fn fill_shell(
+    session: &AgentSession,
+) -> futures::future::BoxFuture<'_, Result<ovo_tools::UserBashResult, ovo_tools::UserBashError>> {
+    let chunks = Arc::new(AtomicUsize::new(0));
+    let observed = chunks.clone();
+    let shell = session.execute_bash_with_callback(
+        "output".to_owned(),
+        ovo_harness::BashExecutionOptions::default(),
+        move |_| {
+            observed.fetch_add(1, Ordering::Relaxed);
+        },
+    );
+    let mut shell = Box::pin(shell);
+    for _ in 0..4096 {
+        assert!(
+            shell.as_mut().now_or_never().is_none(),
+            "shell passed the full reader"
+        );
+        if chunks.load(Ordering::Relaxed) >= 257 {
+            break;
+        }
+        step(session).await;
+    }
+    assert_eq!(
+        chunks.load(Ordering::Relaxed),
+        257,
+        "exactly one pending chunk"
+    );
+    shell
+}
+
+#[tokio::test(start_paused = true)]
+async fn shell_output_waits_until_cancelled() {
+    for close in [false, true] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let session = scripted(
+            temp.path(),
+            &provider(),
+            Arc::new(Shell),
+            Arc::new(Workers::default()),
+        )
+        .await;
+        let mut unread = session.subscribe();
+        let shell = fill_shell(&session).await;
+        if close {
+            bounded(&session, session.close()).await;
+        } else {
+            session.abort_bash();
+        }
+        let result = bounded(&session, shell).await.expect("shell result");
+        assert!(result.cancelled, "operation must observe cancellation");
+        assert!(!session.is_bash_running(), "shell still active");
+        for index in 0..257 {
+            assert!(
+                matches!(bounded(&session, unread.next()).await, Some(SessionEvent::BashExecutionUpdate {delta,..}) if delta == format!("{index}\n")),
+                "missing chunk {index}"
+            );
+        }
+        if !close {
+            session.close().await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn compaction_end_is_last_during_shell_output() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for offset in (1..=256).cycle().take(1024) {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let faux = provider();
+            let entered = Arc::new(Notify::new());
+            faux.set_responses(vec![waiting_step(
+                faux_assistant_message_with(
+                    vec![faux_text("held")],
+                    &FauxMessageOptions::default(),
+                ),
+                entered.clone(),
+            )]);
+            let workers = Arc::new(Workers::default());
+            let session =
+                Arc::new(scripted(temp.path(), &faux, Arc::new(Shell), workers.clone()).await);
+            let mut run = session.compact(None).await;
+            entered.notified().await;
+            let writer = session.clone();
+            let shell = tokio::spawn(async move {
+                writer
+                    .execute_bash(
+                        "output".to_owned(),
+                        ovo_harness::BashExecutionOptions::default(),
+                    )
+                    .await
+            });
+            assert!(matches!(
+                run.next().await,
+                Some(SessionEvent::CompactionStart { .. })
+            ));
+            for _ in 0..offset {
+                assert!(matches!(
+                    run.next().await,
+                    Some(SessionEvent::BashExecutionUpdate { .. })
+                ));
+            }
+            session.abort().await;
+            shell.await.expect("shell worker").expect("shell");
+            workers.join().await;
+            loop {
+                match run.next().await.expect("missing compaction_end") {
+                    SessionEvent::CompactionEnd { .. } => break,
+                    SessionEvent::BashExecutionUpdate { .. } => {}
+                    event => panic!("unexpected event {event:?}"),
+                }
+            }
+            assert_eq!(
+                run.next().await,
+                None,
+                "event after compaction_end at offset {offset}"
+            );
+            session.close().await;
+        }
+    })
+    .await
+    .expect("compaction retirement timed out");
+}
+
+#[derive(Default)]
+struct Workers(Mutex<Vec<tokio::task::JoinHandle<()>>>);
+
+impl ovo_agent::Spawn for Workers {
+    fn spawn(&self, task: futures::future::BoxFuture<'static, ()>) {
+        self.0.lock().expect("tasks").push(tokio::spawn(task));
+    }
+}
+
+impl Workers {
+    async fn join(&self) {
+        let handles = std::mem::take(&mut *self.0.lock().expect("tasks"));
+        for task in handles {
+            task.await.expect("worker");
+        }
+        assert_eq!(
+            self.0.lock().expect("tasks").len(),
+            0,
+            "outstanding workers"
+        );
+    }
+}
+
+async fn full_commands(close: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = deltas();
+    let workers = Arc::new(Workers::default());
+    let session = scripted(temp.path(), &faux, Arc::new(Shell), workers.clone()).await;
+    let mut unread = session.subscribe();
+    let mut run = support::prompt_run(&session, "full".to_owned(), Vec::new()).await;
+    let fast: &mut (dyn Stream<Item = SessionEvent> + Send + Unpin) =
+        if close { &mut unread } else { &mut run };
+    for _ in 0..256 {
+        bounded(&session, fast.next()).await.expect("fill reader");
+    }
+    for _ in 0..4 {
+        step(&session).await;
+    }
+    assert!(fast.next().now_or_never().is_none(), "expected full route");
+    assert!(
+        bounded(&session, session.steer("first".to_owned(), vec![]))
+            .await
+            .is_none(),
+        "steer"
+    );
+    assert!(
+        bounded(&session, session.follow_up("second".to_owned(), vec![]))
+            .await
+            .is_none(),
+        "follow up"
+    );
+    let cleared = bounded(&session, session.clear_queue()).await;
+    assert_eq!(cleared.steering, ["first"], "steer queue");
+    assert_eq!(cleared.follow_up, ["second"], "follow-up queue");
+    if close {
+        bounded(&session, session.close()).await;
+    } else {
+        bounded(&session, async {
+            tokio::join!(session.abort(), session.abort())
+        })
+        .await;
+    }
+    bounded(&session, run.outcome())
+        .await
+        .expect("aborted outcome");
+    bounded(&session, workers.join()).await;
+    let mut updates = 0;
+    loop {
+        match bounded(&session, unread.next())
+            .await
+            .expect("through settlement")
+        {
+            SessionEvent::QueueUpdate { .. } => updates += 1,
+            SessionEvent::AgentSettled { aborted } => {
+                assert!(aborted, "aborted settlement");
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(updates, 3, "queue updates on full route");
+    if !close {
+        session.close().await;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    Prompt,
+    Steer,
+    FollowUp,
+    Abort,
+    Close,
+    Compact,
+    Navigate,
+}
+
+const COMMANDS: [Command; 7] = [
+    Command::Prompt,
+    Command::Steer,
+    Command::FollowUp,
+    Command::Abort,
+    Command::Close,
+    Command::Compact,
+    Command::Navigate,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Streaming,
+    Compacting,
+    Navigating,
+    Cancelling,
+    Settled,
+    Closed,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Reader {
+    Fast,
+    Slow,
+    Stopped,
+    Dropped,
+}
+
+#[derive(Default)]
+struct Gate {
+    entered: Notify,
+    release: CancellationToken,
+    starts: AtomicUsize,
+    exits: Arc<AtomicUsize>,
+}
+
+impl Executor for Gate {
+    fn exec(&self, request: ExecRequest) -> ExecRun {
+        self.starts.fetch_add(1, Ordering::Relaxed);
+        self.entered.notify_one();
+        let release = self.release.clone();
+        let exits = self.exits.clone();
+        futures::stream::once(async move {
+            release.cancelled().await;
+            exits.fetch_add(1, Ordering::Relaxed);
+            ExecEvent::Exit(if request.signal.is_cancelled() {
+                Err(ovo_tools::ExecError::Aborted)
+            } else {
+                Ok(ExecExit::new(Some(0)))
+            })
+        })
+        .boxed()
+    }
+}
+
+fn tools(turn: usize, count: usize) -> ovo_ai::types::message::AssistantMessage {
+    let blocks = (0..count)
+        .map(|index| {
+            let mut args = serde_json::Map::new();
+            args.insert("command".to_owned(), serde_json::json!("echo"));
+            faux_tool_call("bash", args, Some(&format!("{turn}-{index}")))
+        })
+        .collect();
+    faux_assistant_message_with(
+        blocks,
+        &FauxMessageOptions {
+            stop_reason: Some(ovo_ai::types::content::StopReason::ToolUse),
+            ..FauxMessageOptions::default()
+        },
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn abort_releases_tool_start_without_execution() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        for offset in 0..16 {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let faux = single_tokens();
+            let mut reply = tools(1, 1);
+            reply
+                .content
+                .insert(0, faux_text(&"text".repeat(256 + offset)));
+            faux.set_responses(vec![
+                FauxResponseStep::Message(Box::new(reply)),
+                text_message("done"),
+            ]);
+            let gate = Arc::new(Gate::default());
+            gate.release.cancel();
+            let workers = Arc::new(Workers::default());
+            let session =
+                Arc::new(scripted(temp.path(), &faux, gate.clone(), workers.clone()).await);
+            let mut stopped = session.subscribe();
+            let mut run = support::prompt_run(&session, "x".repeat(1024 * 1024), vec![]).await;
+            // Keep the subscriber exactly full through the assistant's last event.
+            for _ in 0..256 {
+                run.next().await.expect("fill reader");
+            }
+            loop {
+                stopped.next().await.expect("release one");
+                if matches!(
+                    run.next().await.expect("reply"),
+                    SessionEvent::MessageEnd {
+                        message: ovo_agent::AgentMessage::Assistant(_)
+                    }
+                ) {
+                    break;
+                }
+            }
+            session.read_session(|_| ()).await.expect("writer fence");
+            // A concurrent transcript snapshot contends with abort for the agent lock.
+            let reader = session.clone();
+            let started = Arc::new(Notify::new());
+            let ready = started.clone();
+            let snapshot = tokio::spawn(async move {
+                ready.notify_one();
+                drop(reader.messages());
+            });
+            started.notified().await;
+            session.abort().await;
+            snapshot.await.expect("snapshot");
+            assert!(matches!(
+                run.next().await,
+                Some(SessionEvent::ToolExecutionStart { .. })
+            ));
+            run.outcome().await.expect("aborted outcome");
+            workers.join().await;
+            assert_eq!(
+                gate.starts.load(Ordering::Relaxed),
+                0,
+                "executor started at offset {offset}"
+            );
+            session.close().await;
+        }
+    })
+    .await
+    .expect("abort timed out");
+}
+
+struct Model<'a> {
+    session: &'a AgentSession,
+    gate: &'a Gate,
+    faux: &'a ovo_testkit::faux::FauxProvider,
+    phase: Phase,
+    steering: Vec<String>,
+    follow_up: Vec<String>,
+}
+
+impl Model<'_> {
+    async fn summary(&mut self, command: Command) {
+        let session = self.session;
+        if command == Command::Navigate
+            && matches!(
+                self.phase,
+                Phase::Streaming | Phase::Compacting | Phase::Navigating
+            )
+        {
+            let run = bounded(
+                session,
+                session.navigate_tree("", NavigateTreeOptions::default()),
+            )
+            .await;
+            let error = bounded(session, run.outcome())
+                .await
+                .expect_err("navigation must be rejected");
+            assert!(
+                matches!(
+                    (self.phase, error),
+                    (Phase::Streaming, ovo_harness::NavigateTreeError::Streaming)
+                        | (
+                            Phase::Compacting | Phase::Navigating,
+                            ovo_harness::NavigateTreeError::Busy
+                        )
+                ),
+                "wrong navigation rejection"
+            );
+            return;
+        }
+        let entered = Arc::new(Notify::new());
+        self.faux.set_responses(vec![waiting_step(
+            faux_assistant_message_with(vec![faux_text("summary")], &FauxMessageOptions::default()),
+            entered.clone(),
+        )]);
+        if command == Command::Compact {
+            self.gate.release.cancel();
+            drop(bounded(session, session.compact(None)).await);
+            self.phase = Phase::Compacting;
+        } else {
+            let target = target(session).await;
+            let mut options = NavigateTreeOptions::default();
+            options.summarize = true;
+            drop(bounded(session, session.navigate_tree(&target, options)).await);
+            self.phase = Phase::Navigating;
+        }
+        bounded(session, entered.notified()).await;
+    }
+
+    async fn command(&mut self, command: Command, index: usize) {
+        let session = self.session;
+        match command {
+            Command::Prompt => {
+                if matches!(self.phase, Phase::Idle | Phase::Settled) {
+                    self.faux
+                        .set_responses((0..16).map(|_| text_message("again")).collect());
+                }
+                let result = bounded(
+                    session,
+                    Box::pin(support::prompt_started(session, "again".to_owned(), vec![])),
+                )
+                .await;
+                match self.phase {
+                    Phase::Streaming => assert!(
+                        matches!(result, Err(ovo_harness::PromptError::AlreadyRunning)),
+                        "expected AlreadyRunning"
+                    ),
+                    Phase::Navigating | Phase::Compacting => assert!(
+                        matches!(result, Err(ovo_harness::PromptError::Compacting)),
+                        "expected Compacting"
+                    ),
+                    _ => {
+                        bounded(session, result.expect("prompt").outcome())
+                            .await
+                            .expect("prompt outcome");
+                        self.phase = Phase::Settled;
+                    }
+                }
+            }
+            Command::Steer | Command::FollowUp => {
+                let input = format!("queued-{index}");
+                let error = if command == Command::Steer {
+                    self.steering.push(input.clone());
+                    bounded(session, session.steer(input, vec![])).await
+                } else {
+                    self.follow_up.push(input.clone());
+                    bounded(session, session.follow_up(input, vec![])).await
+                };
+                assert!(error.is_none(), "queue expansion");
+            }
+            Command::Abort | Command::Close => {
+                let starts = self.gate.starts.load(Ordering::Relaxed);
+                self.phase = Phase::Cancelling;
+                self.gate.release.cancel();
+                if command == Command::Abort {
+                    bounded(session, session.abort()).await;
+                    self.phase = Phase::Settled;
+                } else {
+                    bounded(session, session.close()).await;
+                    self.phase = Phase::Closed;
+                }
+                assert_eq!(
+                    self.gate.starts.load(Ordering::Relaxed),
+                    starts,
+                    "late executor start after {command:?}"
+                );
+            }
+            Command::Compact | Command::Navigate => self.summary(command).await,
+        }
+    }
+}
+
+async fn trace(order: &[Command], gap: usize, reader: Reader, batch: usize) -> usize {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = faux_provider(FauxOptions {
+        token_size: Some(FauxTokenSize {
+            min: Some(128),
+            max: Some(128),
+        }),
+        ..FauxOptions::default()
+    })
+    .expect("provider");
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(tools(1, 1))),
+        FauxResponseStep::Message(Box::new(tools(2, batch))),
+    ]);
+    faux.append_responses((0..16).map(|_| text_message("done")).collect());
+    let gate = Arc::new(Gate::default());
+    let workers = Arc::new(Workers::default());
+    let session = scripted(temp.path(), &faux, gate.clone(), workers.clone()).await;
+    let mut model = Model {
+        session: &session,
+        gate: &gate,
+        faux: &faux,
+        phase: Phase::Idle,
+        steering: vec![],
+        follow_up: vec![],
+    };
+    let mut sub = Some(session.subscribe());
+    let mut run = support::prompt_run(&session, "start".to_owned(), vec![]).await;
+    bounded(&session, gate.entered.notified()).await;
+    model.phase = Phase::Streaming;
+    while let Some(Some(_)) = run.next().now_or_never() {}
+    if matches!(reader, Reader::Dropped) {
+        drop(sub.take());
+    }
+    if gap > 0 {
+        gate.release.cancel();
+    }
+    let mut observed = 0;
+    while observed < gap {
+        if bounded(&session, run.next()).await.is_none() {
+            break;
+        }
+        observed += 1;
+        if let Some(events) = &mut sub {
+            match reader {
+                Reader::Fast => while let Some(Some(_)) = events.next().now_or_never() {},
+                Reader::Slow => {
+                    for _ in 0..4 {
+                        step(&session).await;
+                    }
+                    bounded(&session, events.next()).await.expect("slow event");
+                }
+                Reader::Stopped | Reader::Dropped => {}
+            }
+        }
+    }
+    if !session.is_streaming() {
+        model.phase = Phase::Settled;
+    }
+    let check_fifo = model.phase == Phase::Streaming
+        && !order
+            .iter()
+            .any(|cmd| matches!(cmd, Command::Compact | Command::Abort | Command::Close));
+    for (index, &command) in order.iter().enumerate() {
+        model.command(command, index).await;
+        if model.phase == Phase::Closed {
+            break;
+        }
+    }
+    gate.release.cancel();
+    if matches!(model.phase, Phase::Navigating | Phase::Compacting) {
+        bounded(&session, session.abort()).await;
+    }
+    drop(sub);
+    let mut delivered = Vec::new();
+    while let Some(event) = bounded(&session, run.next()).await {
+        observed += 1;
+        if let SessionEvent::MessageStart {
+            message: ovo_agent::AgentMessage::User(user),
+        } = event
+        {
+            delivered.push(
+                serde_json::to_value(user).expect("user")["content"][0]["text"]
+                    .as_str()
+                    .expect("text")
+                    .to_owned(),
+            );
+        }
+    }
+    bounded(&session, run.outcome()).await.expect("outcome");
+    bounded(&session, workers.join()).await;
+    let starts = gate.starts.load(Ordering::Relaxed);
+    assert_eq!(
+        gate.exits.load(Ordering::Relaxed),
+        starts,
+        "worker leak {order:?} at gap {gap}"
+    );
+    if check_fifo {
+        model.steering.extend(model.follow_up);
+        assert_eq!(delivered, model.steering, "FIFO {order:?} at gap {gap}");
+        assert_eq!(starts, 1 + batch, "executor entries {order:?} at gap {gap}");
+    }
+    if model.phase != Phase::Closed {
+        bounded(&session, session.close()).await;
+    }
+    observed
+}
+
+async fn overlap(hold_reply: bool) {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let faux = provider();
+    let gate = Arc::new(Gate::default());
+    let workers = Arc::new(Workers::default());
+    let session = scripted(temp.path(), &faux, gate.clone(), workers.clone()).await;
+    let entered = Arc::new(Notify::new());
+    let reply = CancellationToken::new();
+    let ready = entered.clone();
+    let release = reply.clone();
+    faux.set_responses(vec![
+        FauxResponseStep::Message(Box::new(tools(1, 1))),
+        FauxResponseStep::Factory(Box::new(move |_, _, _, _| {
+            let release = release.clone();
+            let ready = ready.clone();
+            Box::pin(async move {
+                ready.notify_one();
+                release.cancelled().await;
+                Ok(tools(2, 1))
+            })
+        })),
+        text_message("done"),
+    ]);
+    let run = support::prompt_run(&session, "cancel".to_owned(), vec![]).await;
+    bounded(&session, gate.entered.notified()).await;
+    if hold_reply {
+        gate.release.cancel();
+        bounded(&session, entered.notified()).await;
+    }
+    let starts = gate.starts.load(Ordering::Relaxed);
+    let first = session.abort();
+    let second = session.abort();
+    tokio::pin!(first, second);
+    assert!(
+        first.as_mut().now_or_never().is_none(),
+        "first abort returned before cleanup"
+    );
+    assert!(
+        second.as_mut().now_or_never().is_none(),
+        "second abort returned before cleanup"
+    );
+    gate.release.cancel();
+    reply.cancel();
+    bounded(&session, async { tokio::join!(first, second) }).await;
+    bounded(&session, run.outcome())
+        .await
+        .expect("cancelled outcome");
+    bounded(&session, workers.join()).await;
+    assert_eq!(
+        gate.starts.load(Ordering::Relaxed),
+        starts,
+        "late executor start after [Abort, Abort], held reply = {hold_reply}"
+    );
+    assert_eq!(
+        gate.exits.load(Ordering::Relaxed),
+        starts,
+        "worker still active"
+    );
+    session.close().await;
+}
