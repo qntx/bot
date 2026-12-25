@@ -149,9 +149,9 @@ pub(crate) fn walk_indexed_path<'a>(
         }
         path.push((id, entry));
         current = match entry.parent_id() {
-            Some(parent) if !parent.is_empty() => {
-                index.get_key_value(parent).map(|(id, entry)| (*id, *entry))
-            }
+            Some(parent) if !parent.is_empty() => index
+                .get_key_value(parent)
+                .map(|(next_id, next_entry)| (*next_id, *next_entry)),
             _ => None,
         };
     }

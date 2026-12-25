@@ -1193,7 +1193,7 @@ impl SessionManager {
         };
         let parent = file.file.to_string_lossy().into_owned();
         self.session
-            .create_branched_session_with_parent(leaf_id, Some(parent))
+            .create_branched_session_with_parent(leaf_id, Some(&parent))
             .map_err(CreateBranchedSessionError::from)?;
         let timestamp = self.session.header().timestamp().unwrap_or_default();
         let session_dir = file.session_dir.clone();

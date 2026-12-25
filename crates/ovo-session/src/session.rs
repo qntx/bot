@@ -450,7 +450,7 @@ impl Session {
             cwd,
             sources,
         };
-        session.start_new_session(&options, options.parent_session.clone())?;
+        session.start_new_session(&options, options.parent_session.as_deref())?;
         Ok(session)
     }
 
@@ -511,7 +511,7 @@ impl Session {
             session.lines = objects.into_iter().map(Entry::from_map).collect();
         } else {
             session
-                .start_new_session(&options, options.parent_session.clone())
+                .start_new_session(&options, options.parent_session.as_deref())
                 .map_err(LoadError::from)?;
             session
                 .lines
@@ -524,7 +524,7 @@ impl Session {
     fn start_new_session(
         &mut self,
         options: &NewSessionOptions,
-        parent_session: Option<String>,
+        parent_session: Option<&str>,
     ) -> Result<(), NewSessionError> {
         if let Some(id) = &options.id {
             if !is_valid_session_id(id) {
@@ -534,7 +534,7 @@ impl Session {
         // The id is generated before the timestamp, as upstream.
         let id = options.id.clone().unwrap_or_else(|| self.sources.uuid_v7());
         let timestamp = js::to_iso_string(self.sources.now_ms());
-        let header = session_header(&id, &timestamp, &self.cwd, parent_session.as_deref());
+        let header = session_header(&id, &timestamp, &self.cwd, parent_session);
         self.header = SessionHeader::from_map_unchecked(header.clone());
         self.lines = vec![Entry::from_map(header)];
         self.last_info = None;
@@ -1145,7 +1145,7 @@ impl Session {
         reason = "the options are owned by the call per the public API"
     )]
     pub fn new_session(&mut self, options: NewSessionOptions) -> Result<(), NewSessionError> {
-        self.start_new_session(&options, options.parent_session.clone())
+        self.start_new_session(&options, options.parent_session.as_deref())
     }
 
     /// Replace this session with the root-to-leaf path of `leaf_id`
@@ -1164,7 +1164,7 @@ impl Session {
     pub(crate) fn create_branched_session_with_parent(
         &mut self,
         leaf_id: &str,
-        parent_session: Option<String>,
+        parent_session: Option<&str>,
     ) -> Result<(), BranchError> {
         let path = self.branch_path(Some(leaf_id));
         if path.is_empty() {
