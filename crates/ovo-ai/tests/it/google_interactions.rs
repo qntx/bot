@@ -25,6 +25,7 @@ use ovo_ai::types::model::Model;
 use ovo_testkit::support::{js_value_eq, vector, vector_cases};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
+use tokio::sync::Notify;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -1111,6 +1112,118 @@ async fn google_interactions_cancellation_midstream() {
     })
     .await
     .unwrap_or_else(|e| panic!("mid-stream cancellation timed out: {e}"));
+}
+
+#[tokio::test]
+async fn google_interactions_cancellation_interrupts_pending_hooks() {
+    // Payload hook: cancellation must win before the first dispatch.
+    let server = MockServer::start().await;
+    let (model, context) = fixture(server.uri());
+    let api = new_api();
+    let signal = tokio_util::sync::CancellationToken::new();
+    let entered = Arc::new(Notify::new());
+    let hook_entered = Arc::clone(&entered);
+    let mut options = token_options("pending-payload-hook-marker");
+    options.base.signal = Some(signal.clone());
+    options.base.on_payload = Some(Arc::new(move |_, _| {
+        let entered = Arc::clone(&hook_entered);
+        Box::pin(async move {
+            entered.notify_one();
+            std::future::pending::<Option<Value>>().await
+        })
+    }));
+    let stream = api.stream_with(&model, normalize_context(&context), options);
+    tokio::time::timeout(Duration::from_secs(1), entered.notified())
+        .await
+        .unwrap_or_else(|_| panic!("payload hook did not start"));
+    signal.cancel();
+    let message = tokio::time::timeout(Duration::from_secs(1), stream.result())
+        .await
+        .unwrap_or_else(|_| panic!("pending payload hook outlived cancellation"));
+    assert_eq!(message.stop_reason, StopReason::Aborted);
+    assert_eq!(message.error_message.as_deref(), Some("Request aborted"));
+    assert!(
+        server
+            .received_requests()
+            .await
+            .unwrap_or_default()
+            .is_empty(),
+        "payload hook cancellation dispatched a request"
+    );
+
+    // Response hook: the one arrived response must not become a retry.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(500).set_body_string("try again"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (model, context) = fixture(server.uri());
+    let signal = tokio_util::sync::CancellationToken::new();
+    let entered = Arc::new(Notify::new());
+    let hook_entered = Arc::clone(&entered);
+    let mut options = token_options("pending-response-hook-marker");
+    options.base.signal = Some(signal.clone());
+    options.base.max_retries = Some(1);
+    options.base.on_response = Some(Arc::new(move |_, _| {
+        let entered = Arc::clone(&hook_entered);
+        Box::pin(async move {
+            entered.notify_one();
+            std::future::pending::<()>().await
+        })
+    }));
+    let stream = api.stream_with(&model, normalize_context(&context), options);
+    tokio::time::timeout(Duration::from_secs(1), entered.notified())
+        .await
+        .unwrap_or_else(|_| panic!("response hook did not start"));
+    signal.cancel();
+    let message = tokio::time::timeout(Duration::from_secs(1), stream.result())
+        .await
+        .unwrap_or_else(|_| panic!("pending response hook outlived cancellation"));
+    assert_eq!(message.stop_reason, StopReason::Aborted);
+    assert_eq!(message.error_message.as_deref(), Some("Request aborted"));
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        1,
+        "cancelled response hook must not retry"
+    );
+
+    // Provider-event hook: cancellation wins while the first raw event is
+    // still blocked before conversion.
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(COMPLETED_SSE, "text/event-stream"))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let (model, context) = fixture(server.uri());
+    let signal = tokio_util::sync::CancellationToken::new();
+    let entered = Arc::new(Notify::new());
+    let hook_entered = Arc::clone(&entered);
+    let mut options = token_options("pending-provider-hook-marker");
+    options.base.signal = Some(signal.clone());
+    options.base.on_provider_stream_event = Some(Arc::new(move |_, _| {
+        let entered = Arc::clone(&hook_entered);
+        Box::pin(async move {
+            entered.notify_one();
+            std::future::pending::<()>().await
+        })
+    }));
+    let stream = api.stream_with(&model, normalize_context(&context), options);
+    tokio::time::timeout(Duration::from_secs(1), entered.notified())
+        .await
+        .unwrap_or_else(|_| panic!("provider-event hook did not start"));
+    signal.cancel();
+    let message = tokio::time::timeout(Duration::from_secs(1), stream.result())
+        .await
+        .unwrap_or_else(|_| panic!("pending provider-event hook outlived cancellation"));
+    assert_eq!(message.stop_reason, StopReason::Aborted);
+    assert_eq!(message.error_message.as_deref(), Some("Request aborted"));
+    assert_eq!(
+        server.received_requests().await.unwrap_or_default().len(),
+        1,
+        "cancelled provider-event hook must not dispatch again"
+    );
 }
 
 #[tokio::test]

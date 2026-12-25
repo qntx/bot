@@ -176,7 +176,19 @@ impl GoogleInteractionsApi {
             STREAM_CAPACITY,
             move |mut sender| async move {
                 let signal = options.base.signal.clone().unwrap_or_default();
-                let outcome = run(&http, &model, &context, &options, &mut sender).await;
+                // Cancellation races the entire provider operation rather
+                // than only socket waits. Dropping the future aborts transport
+                // and prevents a pending hook from reaching a later dispatch.
+                let outcome = {
+                    let mut work = Box::pin(run(&http, &model, &context, &options, &mut sender));
+                    let outcome = tokio::select! {
+                        biased;
+                        () = signal.cancelled() => Err(String::from("Request aborted")),
+                        outcome = &mut work => outcome,
+                    };
+                    drop(work);
+                    outcome
+                };
                 finish(sender, outcome, signal.is_cancelled()).await;
             },
         )
