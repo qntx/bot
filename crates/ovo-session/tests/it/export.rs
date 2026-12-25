@@ -1,0 +1,966 @@
+//! `SESSION-EXPORT`: active-branch JSONL export, trailing-entry validation,
+//! atomic publication and frozen upstream vectors.
+
+#![cfg(unix)]
+// parity: SESSION-EXPORT
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+
+use ovo_agent::AgentMessage;
+use ovo_ai::types::content::TextOrBlocksWithImages;
+use ovo_ai::types::message::UserMessage;
+use ovo_session::{
+    BranchExportError, CreateOptions, Entry, InvalidTrailingEntry, NewEntry, NewSessionOptions,
+    OpenOptions, Session, SessionManager, SessionStore, Sources,
+};
+use proptest::prelude::*;
+use serde_json::{Map, Value};
+
+use crate::support::vector_cases;
+
+const T0: i64 = 1_767_323_045_678;
+
+struct ExportSources {
+    now: AtomicI64,
+    counter: AtomicU64,
+}
+
+impl ExportSources {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            now: AtomicI64::new(T0),
+            counter: AtomicU64::new(0),
+        })
+    }
+}
+
+impl Sources for ExportSources {
+    fn now_ms(&self) -> i64 {
+        self.now.load(Ordering::SeqCst)
+    }
+
+    fn random_uuid(&self) -> String {
+        let n = self.counter.fetch_add(1, Ordering::SeqCst) + 1;
+        format!("{n:08x}-0000-4000-8000-{n:012x}")
+    }
+
+    fn uuid_v7(&self) -> String {
+        "019b7ca9-0000-7000-8000-000000000001".to_owned()
+    }
+}
+
+fn user(text: &str) -> AgentMessage {
+    AgentMessage::User(UserMessage {
+        content: TextOrBlocksWithImages::Text(text.to_owned()),
+        timestamp: 0,
+    })
+}
+
+fn append_user(session: &mut Session, text: &str) -> String {
+    session
+        .append(NewEntry::Message(user(text)))
+        .expect("append user")
+}
+
+fn records(jsonl: &str) -> Vec<Value> {
+    jsonl
+        .lines()
+        .map(|line| ovo_ai::json::from_str::<Value>(line).expect("valid record"))
+        .collect()
+}
+
+fn fill_export_tokens(value: &Value, parent: Option<&str>, timestamp: &str) -> Value {
+    match value {
+        Value::String(text) if text == "$parentId" => {
+            parent.map_or(Value::Null, |parent| Value::String(parent.to_owned()))
+        }
+        Value::String(text) if text == "$timestamp" => Value::String(timestamp.to_owned()),
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|item| fill_export_tokens(item, parent, timestamp))
+                .collect(),
+        ),
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .map(|(key, child)| (key.clone(), fill_export_tokens(child, parent, timestamp)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn assert_upstream_vector(case: &Value) {
+    let name = case["name"].as_str().expect("vector case name");
+    let input = case["input"].as_object().expect("vector input");
+    let records = input["records"].as_array().expect("vector records").clone();
+    let cwd = input["cwd"].as_str().expect("vector cwd");
+    let session = Session::from_records(
+        cwd,
+        NewSessionOptions::default(),
+        records,
+        ExportSources::new(),
+    )
+    .unwrap_or_else(|error| panic!("{name}: load records: {error}"));
+    let trailing = input["trailing"]
+        .as_array()
+        .expect("vector trailing")
+        .clone();
+    let actual = session
+        .serialize_branch(move |parent, timestamp| {
+            trailing
+                .iter()
+                .map(|entry| match fill_export_tokens(entry, parent, timestamp) {
+                    Value::Object(map) => Entry::from_map(map),
+                    _ => panic!("trailing entry is not an object"),
+                })
+                .collect()
+        })
+        .unwrap_or_else(|error| panic!("{name}: serialize: {error}"));
+    let expected = case["expected"]["jsonl"]
+        .as_str()
+        .expect("vector expected jsonl");
+    assert_eq!(actual, expected, "{name}");
+}
+
+fn trailing_entry(id: &str, parent: Option<&str>, timestamp: &str) -> Entry {
+    let mut map = Map::new();
+    map.insert("type".to_owned(), Value::String("custom".to_owned()));
+    map.insert(
+        "customType".to_owned(),
+        Value::String("export.test".to_owned()),
+    );
+    map.insert("id".to_owned(), Value::String(id.to_owned()));
+    map.insert(
+        "parentId".to_owned(),
+        parent.map_or(Value::Null, |parent| Value::String(parent.to_owned())),
+    );
+    map.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
+    Entry::from_map(map)
+}
+
+#[test]
+fn branch_export_round_trips() {
+    let sources = ExportSources::new();
+    let mut session = Session::new(
+        "/project",
+        NewSessionOptions::default().with_id("export-session"),
+        sources,
+    )
+    .expect("new session");
+    let root = append_user(&mut session, "root");
+    let sibling = append_user(&mut session, "mainline sibling");
+    session.branch(&root).expect("branch to root");
+    let fork = append_user(&mut session, "fork child");
+    let before = session.to_jsonl().expect("source jsonl");
+
+    let exported = session
+        .serialize_branch(|_parent, _timestamp| Vec::new())
+        .expect("serialize branch");
+
+    assert!(exported.ends_with('\n'));
+    assert!(!exported.ends_with("\n\n"));
+    let exported_records = records(&exported);
+    assert_eq!(exported_records.len(), 3);
+    assert_eq!(exported_records[0]["type"], "session");
+    assert_eq!(exported_records[0]["version"], 3);
+    assert_eq!(exported_records[0]["id"], "export-session");
+    assert_eq!(exported_records[0]["timestamp"], "2026-01-02T03:04:05.678Z");
+    assert_eq!(exported_records[0]["cwd"], "/project");
+    assert!(exported_records[0].get("parentSession").is_none());
+    assert_eq!(exported_records[1]["id"], root);
+    assert_eq!(exported_records[1]["parentId"], Value::Null);
+    assert_eq!(exported_records[2]["id"], fork);
+    assert_eq!(exported_records[2]["parentId"], root);
+    assert_ne!(exported_records[2]["id"], sibling);
+    assert_eq!(session.to_jsonl().expect("source jsonl after"), before);
+
+    let root_id = root.clone();
+    let with_tail = session
+        .serialize_branch(|parent, timestamp| {
+            assert_eq!(parent, Some(fork.as_str()));
+            vec![trailing_entry("tail-1", parent, timestamp)]
+        })
+        .expect("serialize with trailing entry");
+    let tailed_records = records(&with_tail);
+    assert_eq!(tailed_records.len(), 4);
+    assert_eq!(tailed_records[3]["id"], "tail-1");
+    assert_eq!(tailed_records[3]["parentId"], fork);
+    assert_eq!(session.to_jsonl().expect("source jsonl after tail"), before);
+
+    let invalid_parent = session
+        .serialize_branch(|_parent, timestamp| {
+            vec![trailing_entry("bad-parent", Some("missing"), timestamp)]
+        })
+        .expect_err("wrong trailing parent is rejected");
+    assert!(matches!(
+        invalid_parent,
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::WrongParent,
+            ..
+        }
+    ));
+    assert_eq!(
+        session
+            .to_jsonl()
+            .expect("source jsonl after invalid parent"),
+        before
+    );
+
+    let duplicate = session
+        .serialize_branch(move |parent, timestamp| {
+            vec![trailing_entry(&root_id, parent, timestamp)]
+        })
+        .expect_err("duplicate trailing id is rejected");
+    assert!(matches!(
+        duplicate,
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::DuplicateId(_),
+            ..
+        }
+    ));
+    assert_eq!(
+        session.to_jsonl().expect("source jsonl after duplicate"),
+        before
+    );
+
+    let invalid_shape = |mutate: fn(&mut Map<String, Value>)| {
+        session
+            .serialize_branch(|parent, timestamp| {
+                let mut map = trailing_entry("bad-shape", parent, timestamp).into_map();
+                mutate(&mut map);
+                vec![Entry::from_map(map)]
+            })
+            .expect_err("malformed trailing entry is rejected")
+    };
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.shift_remove("id");
+        }),
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::MissingId,
+            ..
+        }
+    ));
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.insert("id".to_owned(), Value::String(String::new()));
+        }),
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::MissingId,
+            ..
+        }
+    ));
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.insert("type".to_owned(), Value::String("session".to_owned()));
+        }),
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::SessionHeader,
+            ..
+        }
+    ));
+    assert!(matches!(
+        invalid_shape(|map| {
+            map.shift_remove("parentId");
+        }),
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::WrongParent,
+            ..
+        }
+    ));
+    assert_eq!(
+        session
+            .to_jsonl()
+            .expect("source jsonl after malformed tails"),
+        before
+    );
+
+    let empty = Session::new(
+        "/project",
+        NewSessionOptions::default().with_id("empty-export"),
+        ExportSources::new(),
+    )
+    .expect("empty session");
+    let empty_export = empty
+        .serialize_branch(|parent, timestamp| {
+            assert_eq!(parent, None);
+            vec![trailing_entry("empty-tail", parent, timestamp)]
+        })
+        .expect("empty branch exports header and trailing entries");
+    let empty_records = records(&empty_export);
+    assert_eq!(empty_records.len(), 2);
+    assert_eq!(empty_records[0]["id"], "empty-export");
+    assert_eq!(empty_records[1]["parentId"], Value::Null);
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let cwd = temp.path().join("cwd");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&cwd).expect("cwd");
+    fs::create_dir_all(&home).expect("home");
+    let session_dir = temp.path().join("sessions");
+    let store = SessionStore::new(temp.path().join("agent"), ExportSources::new());
+    let mut create = CreateOptions::default();
+    create.session_dir = Some(session_dir.clone());
+    create.id = Some("file-export".to_owned());
+    let mut persisted = store
+        .create("/project", create)
+        .expect("create persisted session");
+    let persisted_root = persisted
+        .append(NewEntry::Message(user("root")))
+        .expect("append persisted root");
+    let persisted_sibling = persisted
+        .append(NewEntry::Message(user("mainline sibling")))
+        .expect("append persisted sibling");
+    persisted
+        .branch(&persisted_root)
+        .expect("branch persisted root");
+    let persisted_fork = persisted
+        .append(NewEntry::Message(user("fork child")))
+        .expect("append persisted fork");
+    let source_file = persisted
+        .session_file()
+        .expect("persisted source file")
+        .to_path_buf();
+    let source_before = fs::read(&source_file).expect("source bytes");
+
+    let relative_output = Path::new("exports").join("branch.jsonl");
+    let exported_path = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&relative_output),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect("export persisted branch");
+    assert_eq!(exported_path, cwd.join("exports").join("branch.jsonl"));
+    assert!(exported_path.is_absolute());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&exported_path)
+                .expect("export metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    let reopened = store
+        .open(&exported_path, OpenOptions::default())
+        .expect("reopen persisted export");
+    let reopened_ids: Vec<String> = reopened
+        .session()
+        .branch_path(None)
+        .iter()
+        .filter_map(|entry| entry.id().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        reopened_ids,
+        vec![persisted_root.clone(), persisted_fork.clone()]
+    );
+    drop(reopened);
+    let restarted = store
+        .open(&exported_path, OpenOptions::default())
+        .expect("restart reopens complete export");
+    assert_eq!(restarted.session().session_id(), "file-export");
+
+    let first_export = fs::read(&exported_path).expect("first export bytes");
+    let repeated_path = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&relative_output),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect("repeat export");
+    assert_eq!(repeated_path, exported_path);
+    assert_eq!(
+        fs::read(&exported_path).expect("repeated export bytes"),
+        first_export
+    );
+    assert_eq!(
+        records(&String::from_utf8(first_export).expect("utf8")).len(),
+        3
+    );
+    assert_eq!(
+        fs::read(&source_file).expect("source after repeated export"),
+        source_before
+    );
+
+    let normalized_relative = Path::new("exports")
+        .join("nested")
+        .join("..")
+        .join("normalized.jsonl");
+    let normalized_path = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&normalized_relative),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect("export normalized relative path");
+    assert_eq!(
+        normalized_path,
+        cwd.join("exports").join("normalized.jsonl")
+    );
+
+    let memory_manager = SessionManager::in_memory(session);
+    let tilde_output = Path::new("~").join("exports").join("memory.jsonl");
+    let memory_path = memory_manager
+        .export_jsonl(&cwd, &home, Some(&tilde_output), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect("export memory branch");
+    assert_eq!(memory_path, home.join("exports").join("memory.jsonl"));
+    let reopened_memory = store
+        .open(&memory_path, OpenOptions::default())
+        .expect("reopen memory export");
+    let memory_ids: Vec<String> = reopened_memory
+        .session()
+        .branch_path(None)
+        .iter()
+        .filter_map(|entry| entry.id().map(str::to_owned))
+        .collect();
+    assert_eq!(memory_ids, vec![root.clone(), fork.clone()]);
+
+    let default_path = persisted
+        .export_jsonl(&cwd, &home, None, |_parent, _timestamp| Vec::new())
+        .expect("default export path");
+    assert_eq!(
+        default_path,
+        cwd.join("session-2026-01-02T03-04-05-678Z.jsonl")
+    );
+
+    persisted
+        .branch(&persisted_sibling)
+        .expect("switch to sibling");
+    let switched_relative = Path::new("exports").join("switched.jsonl");
+    let switched_path = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&switched_relative),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect("export switched branch");
+    let switched = store
+        .open(&switched_path, OpenOptions::default())
+        .expect("reopen switched export");
+    let switched_ids: Vec<String> = switched
+        .session()
+        .branch_path(None)
+        .iter()
+        .filter_map(|entry| entry.id().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        switched_ids,
+        vec![persisted_root.clone(), persisted_sibling.clone()]
+    );
+    persisted
+        .branch(&persisted_fork)
+        .expect("switch back to fork");
+
+    let invalid_output = temp.path().join("invalid-tail.jsonl");
+    fs::write(
+        &invalid_output,
+        b"previous
+",
+    )
+    .expect("previous invalid output");
+    let invalid_parent = persisted
+        .export_jsonl(&cwd, &home, Some(&invalid_output), |_parent, timestamp| {
+            vec![trailing_entry(
+                "bad-output-parent",
+                Some("missing"),
+                timestamp,
+            )]
+        })
+        .expect_err("invalid output trailing parent is rejected");
+    assert!(matches!(
+        invalid_parent,
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::WrongParent,
+            ..
+        }
+    ));
+    let duplicate_output_id = persisted_root.clone();
+    let duplicate_output = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&invalid_output),
+            move |parent, timestamp| vec![trailing_entry(&duplicate_output_id, parent, timestamp)],
+        )
+        .expect_err("duplicate output trailing id is rejected");
+    assert!(matches!(
+        duplicate_output,
+        BranchExportError::InvalidEntry {
+            reason: InvalidTrailingEntry::DuplicateId(_),
+            ..
+        }
+    ));
+    let malformed_output = persisted
+        .export_jsonl(&cwd, &home, Some(&invalid_output), |parent, timestamp| {
+            let mut map = trailing_entry("bad-output-shape", parent, timestamp).into_map();
+            map.insert("type".to_owned(), Value::String("message".to_owned()));
+            vec![Entry::from_map(map)]
+        })
+        .expect_err("malformed output trailing entry is rejected");
+    assert!(matches!(
+        malformed_output,
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::Malformed(_),
+        }
+    ));
+    let missing_timestamp_output = persisted
+        .export_jsonl(&cwd, &home, Some(&invalid_output), |parent, timestamp| {
+            let mut map = trailing_entry("bad-output-time", parent, timestamp).into_map();
+            map.shift_remove("timestamp");
+            vec![Entry::from_map(map)]
+        })
+        .expect_err("timestampless output trailing entry is rejected");
+    assert!(matches!(
+        missing_timestamp_output,
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::MissingTimestamp,
+        }
+    ));
+    assert_eq!(
+        fs::read(&invalid_output).expect("invalid output preserved"),
+        b"previous
+"
+    );
+
+    let direct_alias = persisted
+        .export_jsonl(&cwd, &home, Some(&source_file), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect_err("direct source alias is rejected");
+    assert!(matches!(
+        direct_alias,
+        BranchExportError::SourceConflict { .. }
+    ));
+    let symlink_alias = temp.path().join("source-alias.jsonl");
+    std::os::unix::fs::symlink(&source_file, &symlink_alias).expect("source symlink");
+    let symlink_conflict = persisted
+        .export_jsonl(&cwd, &home, Some(&symlink_alias), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect_err("symlink source alias is rejected");
+    assert!(matches!(
+        symlink_conflict,
+        BranchExportError::SourceConflict { .. }
+    ));
+    let hard_alias = temp.path().join("source-hard.jsonl");
+    fs::hard_link(&source_file, &hard_alias).expect("source hard link");
+    let hard_conflict = persisted
+        .export_jsonl(&cwd, &home, Some(&hard_alias), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect_err("hard-link source alias is rejected");
+    assert!(matches!(
+        hard_conflict,
+        BranchExportError::SourceConflict { .. }
+    ));
+    assert_eq!(
+        fs::read(&source_file).expect("source after aliases"),
+        source_before
+    );
+
+    let actual_dir = temp.path().join("actual");
+    let nested_dir = actual_dir.join("nested");
+    fs::create_dir_all(&nested_dir).expect("nested actual dir");
+    let parent_link = temp.path().join("parent-link");
+    std::os::unix::fs::symlink(&nested_dir, &parent_link).expect("parent symlink");
+    let mut linked_options = CreateOptions::default();
+    linked_options.session_dir = Some(parent_link.join(".."));
+    linked_options.id = Some("linked-source".to_owned());
+    let mut linked = store
+        .create("/project", linked_options)
+        .expect("create linked-dir session");
+    linked
+        .append(NewEntry::Message(user("linked root")))
+        .expect("append linked root");
+    let linked_source = linked
+        .session_file()
+        .expect("linked source file")
+        .to_path_buf();
+    let linked_before = fs::read(&linked_source).expect("linked source bytes");
+    let canonical_alias =
+        actual_dir.join(linked_source.file_name().expect("linked source file name"));
+    let lexical_alias = linked
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&canonical_alias),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect_err("lexically ambiguous source alias is rejected");
+    assert!(matches!(
+        lexical_alias,
+        BranchExportError::SourceConflict { .. }
+    ));
+    assert_eq!(
+        fs::read(&linked_source).expect("linked source after rejected export"),
+        linked_before
+    );
+    linked
+        .append(NewEntry::Message(user("after rejected alias")))
+        .expect("append still writes the linked source");
+
+    let unflushed_dir = temp.path().join("unflushed-real");
+    fs::create_dir_all(&unflushed_dir).expect("unflushed session dir");
+    let unflushed_link = temp.path().join("unflushed-link");
+    std::os::unix::fs::symlink(&unflushed_dir, &unflushed_link).expect("unflushed dir symlink");
+    let mut unflushed_options = CreateOptions::default();
+    unflushed_options.session_dir = Some(unflushed_dir.clone());
+    unflushed_options.id = Some("unflushed-source".to_owned());
+    let mut unflushed = store
+        .create("/project", unflushed_options)
+        .expect("create unflushed session");
+    let unflushed_source = unflushed
+        .session_file()
+        .expect("unflushed source path")
+        .to_path_buf();
+    assert!(!unflushed_source.exists());
+    let unflushed_output = unflushed_link.join(
+        unflushed_source
+            .file_name()
+            .expect("unflushed source file name"),
+    );
+    let unflushed_alias = unflushed
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&unflushed_output),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect_err("missing source alias through its directory is rejected");
+    assert!(matches!(
+        unflushed_alias,
+        BranchExportError::SourceConflict { .. }
+    ));
+    assert!(!unflushed_source.exists());
+    unflushed
+        .append(NewEntry::Message(user("first after rejected export")))
+        .expect("first append still writes the reserved source");
+    assert!(unflushed_source.is_file());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let unreadable_output = temp.path().join("unreadable.jsonl");
+        fs::write(
+            &unreadable_output,
+            b"previous
+",
+        )
+        .expect("unreadable output");
+        fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o000))
+            .expect("make output unreadable");
+        if fs::File::open(&unreadable_output).is_err() {
+            let failed = persisted.export_jsonl(
+                &cwd,
+                &home,
+                Some(&unreadable_output),
+                |_parent, _timestamp| Vec::new(),
+            );
+            fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o600))
+                .expect("restore unreadable output");
+            assert!(matches!(failed, Err(BranchExportError::Io { .. })));
+            assert_eq!(
+                fs::read(&unreadable_output).expect("unreadable output bytes"),
+                b"previous
+"
+            );
+        } else {
+            fs::set_permissions(&unreadable_output, fs::Permissions::from_mode(0o600))
+                .expect("restore unreadable output");
+        }
+    }
+
+    let root_error = persisted
+        .export_jsonl(&cwd, &home, Some(Path::new("/")), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect_err("filesystem root is rejected as a destination");
+    assert!(matches!(root_error, BranchExportError::Io { .. }));
+
+    let dangling_output = temp.path().join("dangling-output.jsonl");
+    std::os::unix::fs::symlink(temp.path().join("missing-target"), &dangling_output)
+        .expect("dangling output symlink");
+    let dangling_error = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&dangling_output),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect_err("dangling output symlink is rejected");
+    assert!(matches!(dangling_error, BranchExportError::Io { .. }));
+
+    let directory_output = temp.path().join("destination-directory");
+    fs::create_dir_all(&directory_output).expect("destination directory");
+    let directory_error = persisted
+        .export_jsonl(
+            &cwd,
+            &home,
+            Some(&directory_output),
+            |_parent, _timestamp| Vec::new(),
+        )
+        .expect_err("directory destination is rejected");
+    assert!(matches!(directory_error, BranchExportError::Io { .. }));
+    assert!(directory_output.is_dir());
+
+    let blocked_parent = temp.path().join("not-a-directory");
+    fs::write(&blocked_parent, "file").expect("blocking parent file");
+    let blocked_output = blocked_parent.join("out.jsonl");
+    let io_error = persisted
+        .export_jsonl(&cwd, &home, Some(&blocked_output), |_parent, _timestamp| {
+            Vec::new()
+        })
+        .expect_err("unwritable destination parent is rejected");
+    assert!(matches!(io_error, BranchExportError::Io { .. }));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let protected_dir = temp.path().join("protected");
+        fs::create_dir_all(&protected_dir).expect("protected dir");
+        let protected_output = protected_dir.join("export.jsonl");
+        fs::write(
+            &protected_output,
+            b"previous
+",
+        )
+        .expect("previous output");
+        fs::set_permissions(&protected_dir, fs::Permissions::from_mode(0o500))
+            .expect("protect directory");
+        let write_probe = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(protected_dir.join("probe"));
+        if let Err(_probe_error) = write_probe {
+            let failed = persisted.export_jsonl(
+                &cwd,
+                &home,
+                Some(&protected_output),
+                |_parent, _timestamp| Vec::new(),
+            );
+            fs::set_permissions(&protected_dir, fs::Permissions::from_mode(0o700))
+                .expect("restore protected directory");
+            assert!(matches!(failed, Err(BranchExportError::Io { .. })));
+            assert_eq!(
+                fs::read(&protected_output).expect("previous output after failure"),
+                b"previous
+"
+            );
+        } else {
+            fs::set_permissions(&protected_dir, fs::Permissions::from_mode(0o700))
+                .expect("restore protected directory");
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let rename_only_dir = temp.path().join("rename-only");
+        fs::create_dir_all(&rename_only_dir).expect("rename-only dir");
+        let rename_only_output = rename_only_dir.join("export.jsonl");
+        fs::write(
+            &rename_only_output,
+            b"previous
+",
+        )
+        .expect("rename-only previous output");
+        fs::set_permissions(&rename_only_dir, fs::Permissions::from_mode(0o300))
+            .expect("make directory rename-only");
+        let renamed = persisted.export_jsonl(
+            &cwd,
+            &home,
+            Some(&rename_only_output),
+            |_parent, _timestamp| Vec::new(),
+        );
+        fs::set_permissions(&rename_only_dir, fs::Permissions::from_mode(0o700))
+            .expect("restore rename-only directory");
+        let renamed = renamed.expect("rename-only directory export succeeds");
+        assert_eq!(renamed, rename_only_output);
+        assert_ne!(
+            fs::read(&renamed).expect("rename-only export bytes"),
+            b"previous
+"
+        );
+    }
+
+    let malformed_shape = |mutate: fn(&mut Map<String, Value>)| {
+        memory_manager
+            .session()
+            .serialize_branch(|parent, timestamp| {
+                let mut map = trailing_entry("bad-shape", parent, timestamp).into_map();
+                mutate(&mut map);
+                vec![Entry::from_map(map)]
+            })
+            .expect_err("malformed trailing entry is rejected")
+    };
+    assert!(matches!(
+        malformed_shape(|map| {
+            map.shift_remove("type");
+        }),
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::Malformed(_),
+        }
+    ));
+    assert!(matches!(
+        malformed_shape(|map| {
+            map.shift_remove("timestamp");
+        }),
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::MissingTimestamp,
+        }
+    ));
+    assert!(matches!(
+        malformed_shape(|map| {
+            map.insert("type".to_owned(), Value::String("message".to_owned()));
+        }),
+        BranchExportError::InvalidEntry {
+            index: 0,
+            reason: InvalidTrailingEntry::Malformed(_),
+        }
+    ));
+
+    for case in vector_cases("vectors/session/export.json") {
+        assert_upstream_vector(&case);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct GeneratedRow {
+    use_parent: bool,
+    choice: usize,
+    text: String,
+}
+
+fn generated_rows() -> impl Strategy<Value = Vec<GeneratedRow>> {
+    prop::collection::vec(
+        (prop::bool::weighted(0.8), any::<usize>(), ".{0,12}").prop_map(
+            |(use_parent, choice, text)| GeneratedRow {
+                use_parent,
+                choice,
+                text,
+            },
+        ),
+        0..12,
+    )
+}
+
+fn oracle_path(rows: &[GeneratedRow]) -> Vec<String> {
+    let parents: std::collections::HashMap<String, Option<String>> = rows
+        .iter()
+        .enumerate()
+        .map(|(index, row)| {
+            let parent = if index == 0 || !row.use_parent {
+                None
+            } else {
+                Some(format!("e{}", row.choice % index))
+            };
+            (format!("e{index}"), parent)
+        })
+        .collect();
+    let mut path = Vec::new();
+    let mut current = rows.last().map(|_| format!("e{}", rows.len() - 1));
+    while let Some(id) = current {
+        current = parents.get(&id).cloned().flatten();
+        path.push(id);
+    }
+    path.reverse();
+    path
+}
+
+fn generated_records(rows: &[GeneratedRow]) -> Vec<Value> {
+    let mut records = vec![serde_json::json!({
+        "type": "session",
+        "version": 3,
+        "id": "generated-export",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "cwd": "/project",
+    })];
+    for (index, row) in rows.iter().enumerate() {
+        let parent = if index == 0 || !row.use_parent {
+            None
+        } else {
+            Some(format!("e{}", row.choice % index))
+        };
+        records.push(serde_json::json!({
+            "type": "custom",
+            "customType": "generated",
+            "id": format!("e{index}"),
+            "parentId": parent,
+            "timestamp": "2026-01-01T00:00:01.000Z",
+            "data": {
+                "text": row.text,
+            },
+        }));
+    }
+    records
+}
+
+proptest! {
+    #[test]
+    fn generated_branch_round_trips(rows in generated_rows()) {
+        let path = oracle_path(&rows);
+        let input_records = generated_records(&rows);
+        let session = Session::from_records(
+            "/project",
+            NewSessionOptions::default(),
+            input_records,
+            ExportSources::new(),
+        )
+        .expect("generated session");
+        let before = session.to_jsonl().expect("generated source");
+        let exported = session
+            .serialize_branch(|_parent, _timestamp| Vec::new())
+            .expect("serialize generated branch");
+
+        prop_assert!(exported.ends_with('\n'));
+        prop_assert!(!exported.ends_with("\n\n"));
+        let output_records = records(&exported);
+        prop_assert_eq!(output_records.len(), path.len() + 1);
+        for (index, id) in path.iter().enumerate() {
+            let record = &output_records[index + 1];
+            prop_assert_eq!(&record["id"], id);
+            if index == 0 {
+                prop_assert_eq!(&record["parentId"], &Value::Null);
+            } else {
+                prop_assert_eq!(&record["parentId"], &Value::String(path[index - 1].clone()));
+            }
+        }
+        prop_assert_eq!(
+            session.to_jsonl().expect("generated source after"),
+            before
+        );
+
+        let reparsed = ovo_session::parse_session_lines(&exported);
+        let reopened = Session::from_records(
+            "/project",
+            NewSessionOptions::default(),
+            reparsed,
+            ExportSources::new(),
+        )
+        .expect("reopen generated export");
+        let roundtrip_ids: Vec<String> = reopened
+            .branch_path(None)
+            .iter()
+            .filter_map(|entry| entry.id().map(str::to_owned))
+            .collect();
+        prop_assert_eq!(roundtrip_ids, path);
+    }
+}

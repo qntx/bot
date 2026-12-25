@@ -52,6 +52,7 @@ export {
   AuthStorage,
   ReadOnlyAuthStorage,
 } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/auth-storage.js";
+export { serializeSessionBranch } from "../../node_modules/@earendil-works/pi-coding-agent/dist/core/session-export.js";
 // Built-in tool internals of @earendil-works/pi-coding-agent@1.10.0,
 // used by generate-tools.ts.
 export {

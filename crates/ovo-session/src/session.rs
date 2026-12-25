@@ -17,7 +17,8 @@
     reason = "branch structure mirrors upstream object construction"
 )]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use ovo_agent::AgentMessage;
@@ -28,13 +29,13 @@ use ovo_ai::types::content::TextOrBlocksWithImages;
 use ovo_ai::types::usage::Usage;
 use serde_json::{Map, Value};
 
-use crate::entry::{Entry, SessionHeader};
+use crate::entry::{Entry, EntryError, SessionHeader};
 use crate::js;
 use crate::lines::is_header;
 use crate::paths;
 use crate::projection::{
     ContextMessage, LeafSelector, SessionContext, SessionProjection, build_context_entries,
-    build_session_projection,
+    build_session_projection, walk_indexed_path,
 };
 use crate::sources::Sources;
 use crate::tree::SessionTree;
@@ -245,7 +246,7 @@ pub enum AppendError {
     #[error("failed to write session file {}", path.display())]
     Write {
         /// The session file.
-        path: std::path::PathBuf,
+        path: PathBuf,
         /// The I/O error.
         #[source]
         source: std::io::Error,
@@ -259,6 +260,65 @@ pub enum BranchError {
     /// The entry does not exist.
     #[error("Entry {0} not found")]
     EntryNotFound(String),
+}
+
+/// Why a trailing export entry is invalid.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum InvalidTrailingEntry {
+    /// Session headers belong only at the start of the export.
+    #[error("session headers cannot be trailing entries")]
+    SessionHeader,
+    /// Every entry needs a non-empty string id.
+    #[error("id must be a non-empty string")]
+    MissingId,
+    /// Every entry needs a string timestamp.
+    #[error("timestamp must be a string")]
+    MissingTimestamp,
+    /// The id already occurs in the exported branch or trailing entries.
+    #[error("duplicate id {0}")]
+    DuplicateId(String),
+    /// The entry does not continue the exported branch.
+    #[error("parentId must continue the exported branch")]
+    WrongParent,
+    /// A known entry type does not have its required shape.
+    #[error("entry does not match its type: {0}")]
+    Malformed(#[source] EntryError),
+}
+
+/// Why a branch export failed.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum BranchExportError {
+    /// A trailing entry does not continue the exported branch as a valid entry.
+    #[error("invalid trailing entry {index}: {reason}")]
+    InvalidEntry {
+        /// Zero-based trailing entry index.
+        index: usize,
+        /// What is invalid.
+        #[source]
+        reason: InvalidTrailingEntry,
+    },
+    /// The output path names the source session file.
+    #[error("export destination {} aliases source session file {}", output.display(), source_file.display())]
+    SourceConflict {
+        /// The resolved output path.
+        output: PathBuf,
+        /// The source session file.
+        source_file: PathBuf,
+    },
+    /// Serializing an output record failed.
+    #[error("failed to serialize branch export")]
+    Json(#[source] JsonError),
+    /// Reading or writing the export destination failed.
+    #[error("failed to export session branch to {}", path.display())]
+    Io {
+        /// The resolved output path.
+        path: PathBuf,
+        /// The I/O error.
+        #[source]
+        source: std::io::Error,
+    },
 }
 
 /// Why a new session could not be started.
@@ -302,6 +362,35 @@ impl From<NewSessionError> for LoadError {
             NewSessionError::RelativeCwd(cwd) => Self::RelativeCwd(cwd),
         }
     }
+}
+
+pub(crate) struct BranchSerialization {
+    pub(crate) jsonl: String,
+    pub(crate) timestamp: String,
+}
+
+fn session_header(
+    id: &str,
+    timestamp: &str,
+    cwd: &str,
+    parent_session: Option<&str>,
+) -> Map<String, Value> {
+    let mut header = Map::new();
+    header.insert("type".to_owned(), Value::String("session".to_owned()));
+    header.insert("version".to_owned(), Value::Number(3.into()));
+    header.insert("id".to_owned(), Value::String(id.to_owned()));
+    header.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
+    header.insert("cwd".to_owned(), Value::String(cwd.to_owned()));
+    if let Some(parent) = parent_session {
+        header.insert("parentSession".to_owned(), Value::String(parent.to_owned()));
+    }
+    header
+}
+
+fn push_jsonl_record(out: &mut String, record: &Map<String, Value>) -> Result<(), JsonError> {
+    out.push_str(&json::to_string(record)?);
+    out.push('\n');
+    Ok(())
 }
 
 /// The in-memory session: header, lines in original order (including the
@@ -361,7 +450,7 @@ impl Session {
             cwd,
             sources,
         };
-        session.start_new_session(&options, options.parent_session.clone())?;
+        session.start_new_session(&options, options.parent_session.as_deref())?;
         Ok(session)
     }
 
@@ -422,7 +511,7 @@ impl Session {
             session.lines = objects.into_iter().map(Entry::from_map).collect();
         } else {
             session
-                .start_new_session(&options, options.parent_session.clone())
+                .start_new_session(&options, options.parent_session.as_deref())
                 .map_err(LoadError::from)?;
             session
                 .lines
@@ -435,7 +524,7 @@ impl Session {
     fn start_new_session(
         &mut self,
         options: &NewSessionOptions,
-        parent_session: Option<String>,
+        parent_session: Option<&str>,
     ) -> Result<(), NewSessionError> {
         if let Some(id) = &options.id {
             if !is_valid_session_id(id) {
@@ -445,15 +534,7 @@ impl Session {
         // The id is generated before the timestamp, as upstream.
         let id = options.id.clone().unwrap_or_else(|| self.sources.uuid_v7());
         let timestamp = js::to_iso_string(self.sources.now_ms());
-        let mut header = Map::new();
-        header.insert("type".to_owned(), Value::String("session".to_owned()));
-        header.insert("version".to_owned(), Value::Number(3.into()));
-        header.insert("id".to_owned(), Value::String(id));
-        header.insert("timestamp".to_owned(), Value::String(timestamp));
-        header.insert("cwd".to_owned(), Value::String(self.cwd.clone()));
-        if let Some(parent) = parent_session {
-            header.insert("parentSession".to_owned(), Value::String(parent));
-        }
+        let header = session_header(&id, &timestamp, &self.cwd, parent_session);
         self.header = SessionHeader::from_map_unchecked(header.clone());
         self.lines = vec![Entry::from_map(header)];
         self.last_info = None;
@@ -1064,7 +1145,7 @@ impl Session {
         reason = "the options are owned by the call per the public API"
     )]
     pub fn new_session(&mut self, options: NewSessionOptions) -> Result<(), NewSessionError> {
-        self.start_new_session(&options, options.parent_session.clone())
+        self.start_new_session(&options, options.parent_session.as_deref())
     }
 
     /// Replace this session with the root-to-leaf path of `leaf_id`
@@ -1083,7 +1164,7 @@ impl Session {
     pub(crate) fn create_branched_session_with_parent(
         &mut self,
         leaf_id: &str,
-        parent_session: Option<String>,
+        parent_session: Option<&str>,
     ) -> Result<(), BranchError> {
         let path = self.branch_path(Some(leaf_id));
         if path.is_empty() {
@@ -1184,6 +1265,90 @@ impl Session {
         Ok(())
     }
 
+    /// Serialize the active branch as a fresh version 3 JSONL session.
+    ///
+    /// The exported header keeps the session id and cwd but receives the
+    /// current timestamp. Branch entries keep their ids and other fields;
+    /// their `parentId` chain is rewritten to the linear exported order.
+    /// `trailing` receives the final exported parent and the header
+    /// timestamp and appends export-only entries.
+    ///
+    /// # Errors
+    /// Returns [`BranchExportError::InvalidEntry`] when a trailing entry does
+    /// not form a valid continuation and [`BranchExportError::Json`] when a
+    /// record cannot be serialized.
+    pub fn serialize_branch(
+        &self,
+        trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
+    ) -> Result<String, BranchExportError> {
+        self.serialize_branch_with_timestamp(trailing)
+            .map(|serialization| serialization.jsonl)
+    }
+
+    pub(crate) fn serialize_branch_with_timestamp(
+        &self,
+        trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
+    ) -> Result<BranchSerialization, BranchExportError> {
+        let timestamp = js::to_iso_string(self.sources.now_ms());
+        let mut out = String::new();
+        push_jsonl_record(
+            &mut out,
+            &session_header(self.session_id(), &timestamp, &self.cwd, None),
+        )
+        .map_err(BranchExportError::Json)?;
+
+        let mut parent_id: Option<&str> = None;
+        let mut exported_ids = HashSet::new();
+        let entries: Vec<&Entry> = self.entries().collect();
+        for (id, entry) in walk_indexed_path(&entries, self.leaf.as_deref()) {
+            let mut copy = entry.as_map().clone();
+            copy.insert(
+                "parentId".to_owned(),
+                parent_id.map_or(Value::Null, |parent| Value::String(parent.to_owned())),
+            );
+            push_jsonl_record(&mut out, &copy).map_err(BranchExportError::Json)?;
+            exported_ids.insert(id.to_owned());
+            parent_id = Some(id);
+        }
+
+        let trailing_entries = trailing(parent_id, &timestamp);
+        let mut expected_parent = parent_id.map(str::to_owned);
+        for (index, entry) in trailing_entries.into_iter().enumerate() {
+            let invalid = |reason| BranchExportError::InvalidEntry { index, reason };
+            if entry.entry_type() == Some("session") {
+                return Err(invalid(InvalidTrailingEntry::SessionHeader));
+            }
+            let Some(id) = entry.id().filter(|id| !id.is_empty()) else {
+                return Err(invalid(InvalidTrailingEntry::MissingId));
+            };
+            if entry.timestamp().is_none() {
+                return Err(invalid(InvalidTrailingEntry::MissingTimestamp));
+            }
+            let parent_matches = match (entry.as_map().get("parentId"), expected_parent.as_deref())
+            {
+                (Some(Value::Null), None) => true,
+                (Some(Value::String(actual)), Some(expected)) => actual == expected,
+                _ => false,
+            };
+            if !parent_matches {
+                return Err(invalid(InvalidTrailingEntry::WrongParent));
+            }
+            if let Err(error) = entry.kind() {
+                return Err(invalid(InvalidTrailingEntry::Malformed(error)));
+            }
+            if !exported_ids.insert(id.to_owned()) {
+                return Err(invalid(InvalidTrailingEntry::DuplicateId(id.to_owned())));
+            }
+            expected_parent = Some(id.to_owned());
+            push_jsonl_record(&mut out, entry.as_map()).map_err(BranchExportError::Json)?;
+        }
+
+        Ok(BranchSerialization {
+            jsonl: out,
+            timestamp,
+        })
+    }
+
     /// Every line serialized compactly plus `"\n"`, in original order.
     ///
     /// # Errors
@@ -1191,8 +1356,7 @@ impl Session {
     pub fn to_jsonl(&self) -> Result<String, JsonError> {
         let mut out = String::new();
         for line in &self.lines {
-            out.push_str(&json::to_string(line.as_map())?);
-            out.push('\n');
+            push_jsonl_record(&mut out, line.as_map())?;
         }
         Ok(out)
     }

@@ -1,7 +1,8 @@
 //! Path resolution, encoding, and comparison helpers.
 //!
-//! Unlike upstream `normalizePath` this does no `~` expansion or `file://`
-//! handling: callers pass already-resolved host paths.
+//! Session identity paths are already resolved by callers. `resolve_host_path`
+//! is the export destination resolver and performs the contract's leading `~`
+//! expansion without upstream's `file://` handling.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -21,21 +22,7 @@ pub(crate) fn resolve(path: &str) -> Result<PathBuf, RelativePath> {
     if !input.is_absolute() {
         return Err(RelativePath(path.to_owned()));
     }
-    let mut out = PathBuf::new();
-    for component in input.components() {
-        match component {
-            Component::Prefix(prefix) => out.push(prefix.as_os_str()),
-            Component::RootDir => out.push(component.as_os_str()),
-            Component::CurDir => {}
-            Component::ParentDir => {
-                if out.file_name().is_some() {
-                    out.pop();
-                }
-            }
-            Component::Normal(part) => out.push(part),
-        }
-    }
-    Ok(out)
+    Ok(lexical(input))
 }
 
 /// `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--` — only the
@@ -62,14 +49,54 @@ pub(crate) fn default_session_dir(agent_dir: &Path, cwd: &str) -> PathBuf {
     agent_dir.join("sessions").join(encode_cwd(cwd))
 }
 
+/// An ISO timestamp with every `:` and `.` replaced by `-` for use in a file name.
+#[must_use]
+pub(crate) fn encode_timestamp(iso_timestamp: &str) -> String {
+    iso_timestamp
+        .chars()
+        .map(|c| if matches!(c, ':' | '.') { '-' } else { c })
+        .collect()
+}
+
 /// `{timestamp with every ":" and "." replaced by "-"}_{id}.jsonl`.
 #[must_use]
 pub(crate) fn file_name(iso_timestamp: &str, id: &str) -> String {
-    let encoded: String = iso_timestamp
-        .chars()
-        .map(|c| if matches!(c, ':' | '.') { '-' } else { c })
-        .collect();
-    format!("{encoded}_{id}.jsonl")
+    format!("{}_{id}.jsonl", encode_timestamp(iso_timestamp))
+}
+
+/// Lexically normalize a host path without touching the filesystem.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if out.file_name().is_some() {
+                    out.pop();
+                } else if !out.is_absolute() {
+                    out.push("..");
+                }
+            }
+            _ => out.push(component.as_os_str()),
+        }
+    }
+    out
+}
+
+fn expand_home(path: &Path, home: &Path) -> PathBuf {
+    path.strip_prefix("~")
+        .map_or_else(|_| path.to_path_buf(), |rest| home.join(rest))
+}
+
+/// Resolve `input` against `base`, expanding a leading `~` component with
+/// `home`, then lexically removing `.` and resolving `..` as Node `resolve`.
+pub(crate) fn resolve_host_path(input: &Path, base: &Path, home: &Path) -> PathBuf {
+    let input = expand_home(input, home);
+    if input.is_absolute() {
+        lexical(&input)
+    } else {
+        lexical(&base.join(input))
+    }
 }
 
 /// `pathsEqual`: compare normalised paths; on Windows both sides are

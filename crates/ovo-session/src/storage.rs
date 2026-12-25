@@ -31,16 +31,18 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::entry::Entry;
 use crate::lines::{is_header, parse_session_lines};
 use crate::list::{ListProgressFn, SessionInfo, read_session_header};
 use crate::paths;
 use crate::session::{
-    AppendError, BranchError, LoadError, NewEntry, NewSessionError, NewSessionOptions, Session,
+    AppendError, BranchError, BranchExportError, LoadError, NewEntry, NewSessionError,
+    NewSessionOptions, Session,
 };
 use crate::sources::Sources;
 
@@ -827,6 +829,148 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     file.write_all(bytes)
 }
 
+fn export_io(path: &Path, source: std::io::Error) -> BranchExportError {
+    BranchExportError::Io {
+        path: path.to_path_buf(),
+        source,
+    }
+}
+
+#[cfg(unix)]
+fn same_file_metadata(left: &fs::Metadata, right: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    left.dev() == right.dev() && left.ino() == right.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file_metadata(_left: &fs::Metadata, _right: &fs::Metadata) -> bool {
+    false
+}
+
+fn metadata_if_file(path: &Path) -> Result<Option<fs::Metadata>, BranchExportError> {
+    match fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata)),
+        Ok(_) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(export_io(path, error)),
+    }
+}
+
+fn resolve_missing_path(path: &Path) -> std::io::Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path must be absolute",
+        ));
+    }
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => resolved.push(component.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::Normal(part) => {
+                resolved.push(part);
+                match fs::symlink_metadata(&resolved) {
+                    Ok(_) => {
+                        resolved = fs::canonicalize(&resolved)?;
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(resolved)
+}
+
+fn resolved_file_location(path: &Path) -> std::io::Result<PathBuf> {
+    let path = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::path::absolute(path)?
+    };
+    let parent = path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "path has no parent directory",
+        )
+    })?;
+    let file_name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no file name")
+    })?;
+    Ok(resolve_missing_path(parent)?.join(file_name))
+}
+
+fn paths_alias(output: &Path, source: &Path) -> Result<bool, BranchExportError> {
+    let output_metadata = metadata_if_file(output)?;
+    let source_metadata = metadata_if_file(source)?;
+    if let (Some(output), Some(source)) = (&output_metadata, &source_metadata) {
+        if same_file_metadata(output, source) {
+            return Ok(true);
+        }
+    }
+    let output_location =
+        resolved_file_location(output).map_err(|error| export_io(output, error))?;
+    let source_location =
+        resolved_file_location(source).map_err(|error| export_io(source, error))?;
+    Ok(paths::paths_equal(&output_location, &source_location))
+}
+
+fn check_export_destination(output: &Path, source: Option<&Path>) -> Result<(), BranchExportError> {
+    if let Some(source) = source {
+        if paths_alias(output, source)? {
+            return Err(BranchExportError::SourceConflict {
+                output: output.to_path_buf(),
+                source_file: source.to_path_buf(),
+            });
+        }
+    }
+
+    match fs::symlink_metadata(output) {
+        Ok(_) => {
+            let metadata = fs::metadata(output).map_err(|error| export_io(output, error))?;
+            if !metadata.is_file() {
+                return Err(export_io(
+                    output,
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "export destination is not a file",
+                    ),
+                ));
+            }
+            fs::File::open(output).map_err(|error| export_io(output, error))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(export_io(output, error)),
+    }
+    Ok(())
+}
+
+fn publish_export(path: &Path, parent: &Path, bytes: &[u8]) -> Result<(), BranchExportError> {
+    fs::create_dir_all(parent).map_err(|error| export_io(path, error))?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(parent).map_err(|error| export_io(path, error))?;
+    temporary
+        .write_all(bytes)
+        .map_err(|error| export_io(path, error))?;
+    temporary
+        .as_file()
+        .sync_all()
+        .map_err(|error| export_io(path, error))?;
+    temporary
+        .persist(path)
+        .map(|_| ())
+        .map_err(|error| export_io(path, error.error))
+}
+
+fn default_export_file_name(timestamp: &str) -> String {
+    format!("session-{}.jsonl", paths::encode_timestamp(timestamp))
+}
+
 /// A session plus, when persisted, its file (upstream `SessionManager`).
 ///
 /// Blocking: every method performing I/O uses blocking `std::fs` calls on
@@ -883,6 +1027,50 @@ impl SessionManager {
     #[must_use]
     pub fn uses_default_session_dir(&self) -> bool {
         self.custom_session_dir().is_none()
+    }
+
+    /// Export the active branch as one complete version 3 JSONL file.
+    ///
+    /// Relative output paths resolve against `cwd`; a leading `~` component
+    /// resolves against `home`. Without `output`, the file is
+    /// `session-<ISO timestamp with ':' and '.' replaced by '-'>.jsonl` in
+    /// `cwd`. Parents are created recursively, the bytes
+    /// are written to a private temporary sibling, and the destination is
+    /// replaced atomically. Existing destinations must be readable
+    /// files and must not alias the source session file.
+    ///
+    /// # Errors
+    /// Returns [`BranchExportError`] for invalid trailing entries,
+    /// serialization failures, source aliases, unusable destinations, and
+    /// I/O failures. Errors before the atomic replacement leave the previous
+    /// destination untouched.
+    pub fn export_jsonl(
+        &self,
+        cwd: &Path,
+        home: &Path,
+        output: Option<&Path>,
+        trailing: impl FnOnce(Option<&str>, &str) -> Vec<Entry>,
+    ) -> Result<PathBuf, BranchExportError> {
+        let serialization = self.session.serialize_branch_with_timestamp(trailing)?;
+        let requested = output.map_or_else(
+            || PathBuf::from(default_export_file_name(&serialization.timestamp)),
+            Path::to_path_buf,
+        );
+        let cwd = std::path::absolute(cwd).map_err(|error| export_io(cwd, error))?;
+        let home = std::path::absolute(home).map_err(|error| export_io(home, error))?;
+        let output = paths::resolve_host_path(&requested, &cwd, &home);
+        let Some(parent) = output.parent() else {
+            return Err(export_io(
+                &output,
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "export destination has no parent directory",
+                ),
+            ));
+        };
+        check_export_destination(&output, self.session_file())?;
+        publish_export(&output, parent, serialization.jsonl.as_bytes())?;
+        Ok(output)
     }
 
     /// Append an entry and persist it. Blocking.
@@ -1005,7 +1193,7 @@ impl SessionManager {
         };
         let parent = file.file.to_string_lossy().into_owned();
         self.session
-            .create_branched_session_with_parent(leaf_id, Some(parent))
+            .create_branched_session_with_parent(leaf_id, Some(&parent))
             .map_err(CreateBranchedSessionError::from)?;
         let timestamp = self.session.header().timestamp().unwrap_or_default();
         let session_dir = file.session_dir.clone();
