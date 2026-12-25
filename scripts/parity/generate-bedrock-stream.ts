@@ -1,5 +1,5 @@
-import { writeFileSync } from "node:fs";
 // Serve binary AWS EventStream frames to the published Bedrock adapter on loopback.
+import { writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import type { Server } from "node:http";
 import { crc32 } from "node:zlib";
@@ -36,21 +36,26 @@ function header(name: string, value: string) {
   length.writeUInt16BE(v.length);
   return Buffer.concat([Buffer.from([n.length]), n, Buffer.from([7]), length, v]);
 }
-function frame(type: string, payload: unknown, messageType = "event", typeHeader = ":event-type") {
-  const body = Buffer.from(JSON.stringify(payload));
-  const headers = Buffer.concat([
-    header(":message-type", messageType),
-    header(typeHeader, type),
-    header(":content-type", "application/json"),
-  ]);
+function frameWithHeaders(headers: Array<[string, string]>, body: Buffer) {
+  const encodedHeaders = Buffer.concat(headers.map(([name, value]) => header(name, value)));
   const prelude = Buffer.alloc(12);
-  prelude.writeUInt32BE(16 + headers.length + body.length, 0);
-  prelude.writeUInt32BE(headers.length, 4);
+  prelude.writeUInt32BE(16 + encodedHeaders.length + body.length, 0);
+  prelude.writeUInt32BE(encodedHeaders.length, 4);
   prelude.writeUInt32BE(crc32(prelude.subarray(0, 8)), 8);
-  const withoutFinalCrc = Buffer.concat([prelude, headers, body]);
+  const withoutFinalCrc = Buffer.concat([prelude, encodedHeaders, body]);
   const crc = Buffer.alloc(4);
   crc.writeUInt32BE(crc32(withoutFinalCrc));
   return Buffer.concat([withoutFinalCrc, crc]);
+}
+function frame(type: string, payload: unknown, messageType = "event", typeHeader = ":event-type") {
+  return frameWithHeaders(
+    [
+      [":message-type", messageType],
+      [typeHeader, type],
+      [":content-type", "application/json"],
+    ],
+    Buffer.from(JSON.stringify(payload)),
+  );
 }
 const event = (type: string, payload: unknown) => frame(type, payload);
 const exception = (type: string, payload: unknown) =>
@@ -192,38 +197,26 @@ function exceptionCase(type: string) {
 }
 
 function rawFrame(type: string, payloadText: string) {
-  const body = Buffer.from(payloadText);
-  const headers = Buffer.concat([
-    header(":message-type", "event"),
-    header(":event-type", type),
-    header(":content-type", "application/json"),
-  ]);
-  const prelude = Buffer.alloc(12);
-  prelude.writeUInt32BE(16 + headers.length + body.length, 0);
-  prelude.writeUInt32BE(headers.length, 4);
-  prelude.writeUInt32BE(crc32(prelude.subarray(0, 8)), 8);
-  const withoutFinalCrc = Buffer.concat([prelude, headers, body]);
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(withoutFinalCrc));
-  return Buffer.concat([withoutFinalCrc, crc]);
+  return frameWithHeaders(
+    [
+      [":message-type", "event"],
+      [":event-type", type],
+      [":content-type", "application/json"],
+    ],
+    Buffer.from(payloadText),
+  );
 }
 
 function errorFrame(code: string, message: string) {
-  const body = Buffer.from("{}");
-  const headers = Buffer.concat([
-    header(":message-type", "error"),
-    header(":error-code", code),
-    header(":error-message", message),
-    header(":content-type", "application/json"),
-  ]);
-  const prelude = Buffer.alloc(12);
-  prelude.writeUInt32BE(16 + headers.length + body.length, 0);
-  prelude.writeUInt32BE(headers.length, 4);
-  prelude.writeUInt32BE(crc32(prelude.subarray(0, 8)), 8);
-  const withoutFinalCrc = Buffer.concat([prelude, headers, body]);
-  const crc = Buffer.alloc(4);
-  crc.writeUInt32BE(crc32(withoutFinalCrc));
-  return Buffer.concat([withoutFinalCrc, crc]);
+  return frameWithHeaders(
+    [
+      [":message-type", "error"],
+      [":error-code", code],
+      [":error-message", message],
+      [":content-type", "application/json"],
+    ],
+    Buffer.from("{}"),
+  );
 }
 
 const validPrefix = Buffer.concat([messageStart, textDelta(0, "partial")]);

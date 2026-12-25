@@ -34,7 +34,11 @@ use crate::types::usage::Usage;
 
 /// The largest frame accepted before its bytes are retained: 16 MiB of
 /// payload, 128 KiB of headers and 16 framing bytes.
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024 + 128 * 1024 + 16;
+const MAX_FRAME_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
+const MAX_FRAME_HEADERS_BYTES: usize = 128 * 1024;
+const FRAME_OVERHEAD_BYTES: usize = 16;
+const MAX_FRAME_BYTES: usize =
+    MAX_FRAME_PAYLOAD_BYTES + MAX_FRAME_HEADERS_BYTES + FRAME_OVERHEAD_BYTES;
 const PRELUDE_BYTES: usize = 12;
 const REDACTED_THINKING_PLACEHOLDER: &str = "[Reasoning redacted]";
 const DATA_RETENTION_DOCS: &str =
@@ -106,7 +110,12 @@ impl BedrockConverseStreamApi {
         })?;
         let payload = prepare_payload(model, context, options, self.env.as_ref(), false)
             .await
-            .map_err(|error| BedrockStreamError::plain(error.to_string()))?;
+            .map_err(|error| {
+                BedrockStreamError::plain(redact_secret_values(
+                    error.to_string(),
+                    [bearer.expose_secret()],
+                ))
+            })?;
         let url = format!("{}{}", model.base_url, payload.path);
         let request_body = bytes::Bytes::from(payload.body);
         let headers = request_headers(&bearer, &options.base, model);
@@ -257,10 +266,14 @@ fn stream_chunk_error(error: &impl ToString, bearer: &str) -> BedrockStreamError
 /// then the resolved API key, then `AWS_BEARER_TOKEN_BEDROCK` through the
 /// scoped and injected environments.
 fn resolve_bearer(options: &BedrockOptions, ambient: &dyn Env) -> Option<secrecy::SecretString> {
-    if let Some(token) = &options.bearer_token {
+    if let Some(token) = &options.bearer_token
+        && !token.expose_secret().is_empty()
+    {
         return Some(token.clone());
     }
-    if let Some(key) = &options.base.api_key {
+    if let Some(key) = &options.base.api_key
+        && !key.expose_secret().is_empty()
+    {
         return Some(key.clone());
     }
     env_value(
@@ -309,8 +322,9 @@ fn is_reserved_header(name: &str) -> bool {
     lower == "authorization" || lower == "host" || lower.starts_with("x-amz-")
 }
 
-/// Incremental frame input. The advertised total length is checked as soon as
-/// its four bytes arrive, before the frame can make the accumulation buffer grow.
+/// Incremental frame input. Advertised total, header and payload lengths are
+/// checked as soon as their prelude bytes arrive, before the frame can make
+/// the accumulation buffer grow.
 struct EventStreamFrames {
     buffer: BytesMut,
     decoder: MessageFrameDecoder,
@@ -340,6 +354,24 @@ impl EventStreamFrames {
             if advertised > MAX_FRAME_BYTES {
                 return Err(BedrockStreamError::plain(format!(
                     "Bedrock event frame length {advertised} exceeds the {MAX_FRAME_BYTES} byte limit"
+                )));
+            }
+        }
+        if !self.frame_started
+            && let Some(prefix) = self.buffer.first_chunk::<8>()
+        {
+            let headers = u32::from_be_bytes([prefix[4], prefix[5], prefix[6], prefix[7]]) as usize;
+            let advertised =
+                u32::from_be_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]) as usize;
+            if headers > MAX_FRAME_HEADERS_BYTES {
+                return Err(BedrockStreamError::plain(format!(
+                    "Bedrock event frame header length {headers} exceeds the {MAX_FRAME_HEADERS_BYTES} byte limit"
+                )));
+            }
+            let payload = advertised.saturating_sub(headers.saturating_add(FRAME_OVERHEAD_BYTES));
+            if payload > MAX_FRAME_PAYLOAD_BYTES {
+                return Err(BedrockStreamError::plain(format!(
+                    "Bedrock event frame payload length {payload} exceeds the {MAX_FRAME_PAYLOAD_BYTES} byte limit"
                 )));
             }
         }
@@ -987,7 +1019,11 @@ async fn flush_one_redacted(
     let OpenKind::Thinking(state) = &mut open.kind else {
         return Ok(());
     };
-    let length = open.redacted_chunks.iter().map(Vec::len).sum::<usize>();
+    let length = open
+        .redacted_chunks
+        .iter()
+        .try_fold(0_usize, |sum, chunk| sum.checked_add(chunk.len()))
+        .ok_or_else(|| malformed_wire("redactedContent total length overflows"))?;
     let mut bytes = Vec::with_capacity(length);
     for chunk in open.redacted_chunks.drain(..) {
         bytes.extend_from_slice(&chunk);

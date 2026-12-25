@@ -568,6 +568,23 @@ async fn bedrock_bearer_resolution_order_and_missing_token() {
         );
     }
 
+    {
+        let captured = authorization_capture(
+            &vectors,
+            Some(""),
+            Some("api-key-after-empty-explicit"),
+            None,
+            MapEnv::default(),
+        )
+        .await
+        .unwrap_or_else(|| panic!("missing empty-explicit fallback request"));
+        assert!(
+            captured.headers.get("authorization")
+                == Some(&"Bearer api-key-after-empty-explicit".to_owned()),
+            "an empty explicit bearer must fall through like pi's truthy chain"
+        );
+    }
+
     let simple = vector_case(&vectors, "simple");
     let options = transport_options(None, None);
     let (message, missing_capture) =
@@ -626,30 +643,47 @@ async fn bedrock_redirect_response_is_not_followed_with_credentials() {
 #[tokio::test]
 async fn bedrock_oversized_advertised_frame_fails_before_buffering() {
     let vectors = vector("vectors/ai/bedrock-stream.json");
-    let limit_plus_one = 16_u32 * 1024 * 1024 + 128 * 1024 + 16 + 1;
-    let case = bytes_case("oversized", &limit_plus_one.to_be_bytes(), 200);
-    let options = transport_options(None, None);
-    let (message, _) = run_transport(
-        &vectors,
-        &case,
-        options,
-        Some("frame-token"),
-        MapEnv::default(),
-    )
-    .await;
-    assert_eq!(
-        message.stop_reason,
-        StopReason::Error,
-        "oversized frame must fail the stream"
-    );
-    assert!(
-        message
-            .error_message
-            .as_deref()
-            .is_some_and(|error| error.contains("exceeds")),
-        "oversized frame error must name the limit: {:?}",
-        message.error_message
-    );
+    let payload_limit = 16_u32 * 1024 * 1024;
+    let headers_limit = 128_u32 * 1024;
+    let total_limit = payload_limit + headers_limit + 16;
+    let cases = [
+        ("oversized-total", (total_limit + 1).to_be_bytes().to_vec()),
+        ("oversized-payload", {
+            let mut prelude = (payload_limit + 17).to_be_bytes().to_vec();
+            prelude.extend(0_u32.to_be_bytes());
+            prelude
+        }),
+        ("oversized-headers", {
+            let mut prelude = (headers_limit + 17).to_be_bytes().to_vec();
+            prelude.extend((headers_limit + 1).to_be_bytes());
+            prelude
+        }),
+    ];
+    for (name, bytes) in cases {
+        let case = bytes_case(name, &bytes, 200);
+        let options = transport_options(None, None);
+        let (message, _) = run_transport(
+            &vectors,
+            &case,
+            options,
+            Some("frame-token"),
+            MapEnv::default(),
+        )
+        .await;
+        assert_eq!(
+            message.stop_reason,
+            StopReason::Error,
+            "{name} must fail the stream"
+        );
+        assert!(
+            message
+                .error_message
+                .as_deref()
+                .is_some_and(|error| error.contains("exceeds")),
+            "{name} error must name the limit: {:?}",
+            message.error_message
+        );
+    }
 }
 
 #[tokio::test]
